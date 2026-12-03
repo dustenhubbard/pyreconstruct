@@ -4,6 +4,7 @@ import pytest
 from scipy.ndimage import shift
 from PIL import Image
 
+from PyReconstruct.modules.calc import correlation
 from PyReconstruct.modules.datatypes import Transform
 from PyReconstruct.modules.gui.dialog import all_options
 from PyReconstruct.modules.gui.main import field_widget_4_data as fw
@@ -49,7 +50,7 @@ def test_weak_match_leaves_transform_history_and_propagation_unchanged(
     assert field.section.tform.equals(before)
     assert field.stored_tform.equals(Transform.identity())
     assert len(states.undo_states) == undo_count
-    assert messages == ["No reliable correlation match. The section was not moved."]
+    assert messages == [no_match_message(correlation.WEAK)]
 
 
 def test_masked_alignment_uses_options_and_can_be_undone(main_window, monkeypatch):
@@ -172,4 +173,18 @@ def test_ambiguous_match_leaves_transform_history_and_propagation_unchanged(
     assert field.stored_tform.equals(Transform([1, 0, 2, 0, 1, -3]))
     assert len(states.undo_states) == undo_count
     assert field.propagated_sections == propagated
-    assert messages == ["No reliable correlation match. The section was not moved."]
+    assert messages == [no_match_message(correlation.AMBIGUOUS)]
+
+
+def no_match_message(reason):
+    return fw.NO_MATCH_HEADER + fw.NO_MATCH_HELP[reason] + fw.NO_MATCH_FOOTER
+
+
+def test_too_little_tissue_names_the_cause(main_window, monkeypatch):
+    black = np.zeros((80, 96), dtype=np.uint8)
+    field, messages = prepare_field(main_window, monkeypatch, black, tissue())
+    field.corrAlign()
+    assert messages == [no_match_message(correlation.TOO_LITTLE_TISSUE)]
+    assert messages[0].startswith(
+        "No reliable correlation match. The section was not moved.")
+

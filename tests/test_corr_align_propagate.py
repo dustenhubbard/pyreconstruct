@@ -58,7 +58,7 @@ def _corr_stub(tform_list, *, mag, scaling, locked=False, b_layer=True):
 def _patch_corr(monkeypatch, offset):
     notified = []
     monkeypatch.setattr(fw, "notify", lambda *a, **k: notified.append(a))
-    monkeypatch.setattr(fw, "correlate", lambda a, b, **kwargs: offset)
+    monkeypatch.setattr(fw.correlation, "find_shift", lambda a, b, **kwargs: (offset, None))
     return notified
 
 

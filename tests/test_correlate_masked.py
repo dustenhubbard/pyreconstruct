@@ -3,7 +3,9 @@ import numpy as np
 import pytest
 from scipy.ndimage import gaussian_filter, shift
 
-from PyReconstruct.modules.calc.correlation import correlate
+from PyReconstruct.modules.calc.correlation import (
+    AMBIGUOUS, TOO_LITTLE_TISSUE, WEAK, correlate, find_shift,
+)
 
 
 def tissue(seed=1046, shape=(80, 96)):
@@ -120,3 +122,36 @@ def test_smooth_unique_tissue_still_aligns():
     previous = 100 + image * 20
     current = shift(previous, (4, -7), order=0, mode="constant", cval=0)
     assert correlate(current, previous) == (7, -4)
+
+
+@pytest.mark.parametrize("sigma", [3, 5, 8])
+@pytest.mark.parametrize("noise", [0.0, 0.5])
+def test_broad_peak_of_wide_features_still_aligns(sigma, noise):
+    # Features several pixels wide (a zoomed-in view) make one wide peak.
+    # Its own slope is not a second match.
+    rng = np.random.default_rng(1308)
+    base = gaussian_filter(rng.normal(size=(320, 400)), sigma)
+    base /= base.std()
+    blur = lambda: gaussian_filter(rng.normal(size=(240, 320)), 1) / 0.28
+    previous = base[44:284, 33:353] + noise * blur()
+    current = base[40:280, 40:360] + noise * blur()
+    to_bytes = lambda a: np.clip(128 + a * 25, 10, 245)
+    assert correlate(to_bytes(current), to_bytes(previous)) == (7, -4)
+
+
+@pytest.mark.parametrize("make_pair,reason", [
+    (lambda: (np.zeros((80, 96), np.uint8), tissue()), TOO_LITTLE_TISSUE),
+    (lambda: (np.full((80, 96), 100, np.uint8),) * 2, TOO_LITTLE_TISSUE),
+    (lambda: (tissue(1), tissue(2)), WEAK),
+    (lambda: (ambiguous_pattern("stripes"),) * 2, AMBIGUOUS),
+    (lambda: (ambiguous_pattern("tiles"),) * 2, AMBIGUOUS),
+])
+def test_no_match_names_its_reason(make_pair, reason):
+    assert find_shift(*make_pair()) == (None, reason)
+
+
+def test_match_has_no_reason():
+    previous = tissue()
+    current = shift(previous, (4, -7), order=0, mode="constant", cval=0)
+    assert find_shift(current, previous) == ((7, -4), None)
+
