@@ -1,7 +1,7 @@
 # Proofreading with focus mode
 
-An autosegmentation traces every structure in a series in minutes, and it makes
-errors. Proofreading is the work of checking one object, section by section, and
+An autosegmentation traces a series by computer, and its traces have errors.
+Proofreading is the work of checking one object, section by section, and
 correcting its traces. **Focus mode** is the PyReconstruct view for that work. It
 shows one object against everything else and turns a click into an edit.
 
@@ -33,7 +33,9 @@ section.
    that place on its section.
 
 Autosegmented traces are often jagged. **Operations ▸ Smooth object traces** in
-the same right-click menu smooths every trace of the object.
+the same right-click menu smooths the traces of the object. It leaves a
+malformed trace, or a trace too small to smooth, as it is, and lists the traces
+it left.
 
 ## Turn focus mode on
 
@@ -132,11 +134,12 @@ selection than with one click each.
 The same selection works for other edits: `Shift+M` merges the selected traces
 of one object, and `Delete` removes them.
 
-Focus mode copies the focused object when it turns on, and a `Cmd`-click and
-**Paste attributes** both use that copy. Do not copy other traces (`Cmd+C`)
-while focus mode is on. After such a copy, the next `Cmd`-click gives the
-clicked trace the name of what you copied. If that happens, undo it, leave
-focus mode, select a trace of your object and press `X` again.
+Focus mode copies the focused object when it turns on. A `Cmd`-click on a
+green trace and **Paste attributes** both paste the attributes of that copy
+onto every selected trace. Do not copy other traces (`Cmd+C`) while focus mode
+is on. After such a copy, a `Cmd`-click on a green trace gives the copied name
+to the clicked trace and to every other selected trace. If that happens, undo
+it, leave focus mode, select a trace of your object and press `X` again.
 
 ## Shortcuts
 
@@ -152,8 +155,9 @@ focus mode, select a trace of your object and press `X` again.
 | `Cmd+Z` (`Ctrl+Z` on Windows/Linux) | Undo |
 | `Page Up` / `Page Down` | Next / previous section |
 
-These are the defaults. **Help ▸ Shortcuts list** changes them, and it also
-changes the key you hold for the focus mode click. Before version 1.21.0 that
+These are the defaults. **Help ▸ Shortcuts list** changes all of them except
+`Page Up` and `Page Down`, and it also changes the key you hold for the focus
+mode click. Before version 1.21.0 that
 click was `Shift`-click.
 
 The [User Guide](USER_GUIDE.md) describes each tool and list in full.
