@@ -57,7 +57,9 @@ While focus mode is on:
 - All traces of the focused object on the section are selected. When you go to
   another section, its traces of the object are selected there too.
 - A plain click does not select or deselect a trace. A drag with the Pointer
-  tool still selects the traces it surrounds.
+  tool works as it does outside focus mode. A drag that starts on a selected
+  trace moves the selected traces. A drag that starts anywhere else selects
+  traces.
 - Z-traces and flags are not drawn.
 
 Go through the object one section at a time with `Page Up` and `Page Down`, and
@@ -106,20 +108,20 @@ piece into an object that already exists, turn focus mode on for that object and
 
 ## The click works both ways
 
-A `Cmd`-click (`Ctrl`-click on Windows/Linux) in focus mode does one of two
-things:
+What a `Cmd`-click (`Ctrl`-click on Windows/Linux) does in focus mode depends
+on the trace:
 
 | You click | Result |
 | --- | --- |
-| A green trace that is not selected (any other object) | The trace joins the focused object. |
-| A yellow trace (the focused object) | The trace moves to `<object>_split`. |
+| A green trace that is not selected | The trace joins the focused object. |
+| A yellow trace | The trace moves to `<object>_split`. |
+| A green trace that is already selected, for example by a drag | The trace is deselected and keeps its name. The traces that stay selected take the attributes of the focused object. |
 
-Both are undone with `Cmd+Z` (`Ctrl+Z` on Windows/Linux). An undo is also the
-way to get an autosegmentation name back after a wrong click.
+Each change is undone with `Cmd+Z` (`Ctrl+Z` on Windows/Linux). An undo is also
+the way to get an autosegmentation name back after a wrong click.
 
-A green trace that is already selected, for example by a drag, is different. A
-`Cmd`-click deselects it and does not rename it. Use **Paste attributes** for
-selected traces ([Change many traces at once](#change-many-traces-at-once)).
+For traces that are already selected, use **Paste attributes**
+([Change many traces at once](#change-many-traces-at-once)).
 
 A trace of a locked object does not change. PyReconstruct says the object is
 locked. Unlock it in the Object list first.
@@ -162,7 +164,6 @@ object and press `X` again.
 
 These are the defaults. **Help ▸ Shortcuts list** changes all of them except
 `Page Up` and `Page Down`, and it also changes the key you hold for the focus
-mode click. Before version 1.21.0 that
-click was `Shift`-click.
+mode click. Before version 1.21.0 that click was `Shift`-click.
 
 The [User Guide](USER_GUIDE.md) describes each tool and list in full.
