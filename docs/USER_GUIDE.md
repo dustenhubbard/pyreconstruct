@@ -996,8 +996,10 @@ active. Switch to a real alignment first.
   Pixels at or below the dark cutoff and at or above the bright cutoff are ignored,
   including black image borders. Set the cutoffs in **Series ▸ Options ▸ User/Series**.
   The defaults are 5 and 250 on a 0 to 255 intensity scale. Display brightness and
-  contrast do not affect alignment. A weak match displays a message and leaves the
-  section unchanged.
+  contrast do not affect alignment. When no reliable match is found, the section
+  stays where it is and a message says why: too little usable tissue in view, the
+  two sections do not look alike, or more than one position matches about equally
+  well. The message lists what to try for that cause.
 - **Propagate transform** records a transform adjustment and applies it across many
   sections: **Start propagation recording**, make your adjustment, then **Propagate
   to start** / **Propagate to end** (or simply navigate; while recording, moving to

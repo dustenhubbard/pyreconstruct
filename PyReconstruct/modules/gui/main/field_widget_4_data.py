@@ -11,8 +11,8 @@ from PyReconstruct.modules.calc import (
     pixmapPointToField,
     centroid,
     lineDistance,
-    correlate
 )
+from PyReconstruct.modules.calc import correlation
 from PyReconstruct.modules.datatypes import Transform
 from PyReconstruct.modules.gui.utils import (
     notify, 
@@ -26,6 +26,32 @@ from PyReconstruct.modules.backend.func.state_manager import (
 )
 
 from .field_widget_3_object import FieldWidgetObject
+
+NO_MATCH_HEADER = "No reliable correlation match. The section was not moved.\n\n"
+NO_MATCH_HELP = {
+    correlation.TOO_LITTLE_TISSUE: (
+        "Too little of the view shows usable tissue.\n"
+        "• Zoom out or pan until tissue fills most of the view on both sections.\n"
+        "• If the tissue is very dark or very bright, widen the cutoffs in "
+        "Series ▸ Options ▸ User/Series."
+    ),
+    correlation.WEAK: (
+        "The two sections do not look alike in this view.\n"
+        "• Check the comparison section. It is the section you viewed just "
+        "before this one.\n"
+        "• If the sections are far apart, line them up roughly by hand first. "
+        "Correlation finds only shifts that are small compared to the view.\n"
+        "• Pan to an area with clear features that both sections share."
+    ),
+    correlation.AMBIGUOUS: (
+        "More than one position matches about equally well, as with a "
+        "repeating pattern.\n"
+        "• Pan or zoom until the view holds a feature that appears only once, "
+        "such as a cell body or a blood vessel."
+    ),
+}
+NO_MATCH_FOOTER = "\n\nDisplay brightness and contrast do not change this result."
+
 
 class FieldWidgetData(FieldWidgetObject):
     """
@@ -550,7 +576,7 @@ class FieldWidgetData(FieldWidgetObject):
         arr_curr = self.section_layer.generateImageArray(dim, window, bc=False)
 
         try:
-            offset = correlate(
+            offset, reason = correlation.find_shift(
                 arr_curr, arr_prev,
                 dark_cutoff=self.series.getOption("correlation_dark_cutoff"),
                 bright_cutoff=self.series.getOption("correlation_bright_cutoff"),
@@ -559,7 +585,7 @@ class FieldWidgetData(FieldWidgetObject):
             notify(str(error))
             return
         if offset is None:
-            notify("No reliable correlation match. The section was not moved.")
+            notify(NO_MATCH_HEADER + NO_MATCH_HELP[reason] + NO_MATCH_FOOTER)
             return
         x, y = offset
 
