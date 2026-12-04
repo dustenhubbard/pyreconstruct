@@ -33,9 +33,9 @@ section.
    that place on its section.
 
 Autosegmented traces are often jagged. **Operations ▸ Smooth object traces** in
-the same right-click menu smooths the traces of the object. It leaves a
-malformed trace, or a trace too small to smooth, as it is, and lists the traces
-it left.
+the same right-click menu smooths the traces of the object. It leaves a trace
+with fewer than three points, or a trace too small to smooth, as it is, and
+lists the traces it left.
 
 ## Turn focus mode on
 
@@ -111,11 +111,15 @@ things:
 
 | You click | Result |
 | --- | --- |
-| A green trace (any other object) | The trace joins the focused object. |
+| A green trace that is not selected (any other object) | The trace joins the focused object. |
 | A yellow trace (the focused object) | The trace moves to `<object>_split`. |
 
 Both are undone with `Cmd+Z` (`Ctrl+Z` on Windows/Linux). An undo is also the
 way to get an autosegmentation name back after a wrong click.
+
+A green trace that is already selected, for example by a drag, is different. A
+`Cmd`-click deselects it and does not rename it. Use **Paste attributes** for
+selected traces ([Change many traces at once](#change-many-traces-at-once)).
 
 A trace of a locked object does not change. PyReconstruct says the object is
 locked. Unlock it in the Object list first.
@@ -135,11 +139,12 @@ The same selection works for other edits: `Shift+M` merges the selected traces
 of one object, and `Delete` removes them.
 
 Focus mode copies the focused object when it turns on. A `Cmd`-click on a
-green trace and **Paste attributes** both paste the attributes of that copy
-onto every selected trace. Do not copy other traces (`Cmd+C`) while focus mode
-is on. After such a copy, a `Cmd`-click on a green trace gives the copied name
-to the clicked trace and to every other selected trace. If that happens, undo
-it, leave focus mode, select a trace of your object and press `X` again.
+green trace that is not selected selects it. Then, like **Paste attributes**,
+it pastes the attributes of that copy onto every selected trace. Do not copy
+other traces (`Cmd+C`) while focus mode is on. After such a copy, the same
+click gives the copied name to the clicked trace and to every other selected
+trace. If that happens, undo it, leave focus mode, select a trace of your
+object and press `X` again.
 
 ## Shortcuts
 
