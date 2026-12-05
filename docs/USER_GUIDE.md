@@ -791,8 +791,8 @@ none, under **Help ▸ Shortcuts list**. Clicking a trace *without* a modifier d
 click-to-select is suppressed outright while focus mode is on, so an unmodified
 click neither selects another object's trace nor deselects one of the focused
 object's own.
-[Proofreading with focus mode](proofreading.md) shows the whole task with
-pictures: how to correct split and merge errors in an autosegmented object.
+[Proofreading with focus mode](proofreading.md) goes through fixing split and
+merge errors in an autosegmented object, with pictures.
 
 **Undo** (`Ctrl+Z`) / **Redo** (`Ctrl+Y`) cover actions on the field and actions
 taken through the lists, including series-wide edits such as renaming, recoloring,
