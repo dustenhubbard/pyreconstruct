@@ -515,12 +515,6 @@ MENUBAR_EXPECTED[_tail_at:_tail_at + len(_HELP_TAIL_OLD)] = _HELP_TAIL_NEW
 MENUBAR_EXPECTED.insert(
     MENUBAR_EXPECTED.index((1, "act", "submitissue_act")) + 1, _REQUEST_FEATURE_ROW
 )
-# Help > Online resources > "Class documents" (2026-10-22): the course
-# handouts on pyreconstruct.org/class/, directly under the user guide.
-_CLASS_DOCS_ROW = (2, "act", "openclass_act")
-MENUBAR_EXPECTED.insert(
-    MENUBAR_EXPECTED.index((2, "act", "openwiki_act")) + 1, _CLASS_DOCS_ROW
-)
 # Help > Diagnostics groups the seven reporting and log commands. Preserve
 # their order and action names while moving each one down a level.
 _DIAGNOSTICS_ACTIONS = [
@@ -535,8 +529,8 @@ MENUBAR_EXPECTED[_diag_at:_diag_at + 7] = [
     (1, "menu", "diagnosticsmenu"),
     *((2, "act", attr) for attr in _DIAGNOSTICS_ACTIONS),
 ]
-# Public lab reference links follow the website guide and class documents.
-_lab_links_at = MENUBAR_EXPECTED.index(_CLASS_DOCS_ROW) + 1
+# Public lab reference links follow the website guide.
+_lab_links_at = MENUBAR_EXPECTED.index((2, "act", "openwiki_act")) + 1
 MENUBAR_EXPECTED[_lab_links_at:_lab_links_at] = [
     (2, "act", "openlabwiki_act"),
     (2, "act", "openlabguide_act"),
@@ -600,12 +594,11 @@ def test_menubar_action_and_submenu_counts():
     selected traces (fork #438) took it from 125 to 126. Clean up >
     Duplicates... replaced its two duplicate finders, 126 to 125. The Dev
     build's Series > Images > Crop scaled images around an object... took it
-    to 126 (counted with the gate on, see dev_build). Help > Online
-    resources > Class documents took it to 127. The two lab wiki links take
-    it to 129, and Diagnostics adds one submenu, taking that count to 31.
+    to 126 (counted with the gate on, see dev_build). The two lab wiki links
+    take it to 128, and Diagnostics adds one submenu, taking that count to 31.
     """
     rows = _rows()
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 129
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 128
     assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 31
 
 
