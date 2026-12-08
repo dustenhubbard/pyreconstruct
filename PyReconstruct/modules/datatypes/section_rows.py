@@ -70,6 +70,7 @@ class SectionRows():
         self.coordinates = coordinates
         self.flags = [Flag.fromList(l, n) for l in section_data["flags"]]
         self.calgrid = section_data["calgrid"]
+        self.comment = section_data.get("comment", "")
         ## From a worker process of a large series' open (readFileRows):
         ## (name -> each row's closed flag, alignment -> name -> each row's
         ## geometry with that alignment's transform), or None. Its rows' x
