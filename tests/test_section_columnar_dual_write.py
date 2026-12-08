@@ -857,6 +857,10 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "then resyncColumnarStore() before its own save(). It reads .contours "
         "only to note each trace's place for `removed`, and renames through "
         "editTraceAttributes, which replaces the trace with a renamed copy",
+    "modules/datatypes/series.py::Series._mergedDuplicateTrace":
+        "DETACHED: writes only `merged = donor.copy()`, which no section "
+        "holds until combineInSection adds it with addTrace; the traces it "
+        "is given are only read",
     "modules/datatypes/series.py::Series.hideAllTraces":
         "REPAIRED: setHidden in place, then resyncColumnarStore()",
     "modules/datatypes/series.py::Series.hideObjects.edit":

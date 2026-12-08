@@ -5138,7 +5138,12 @@ class Series():
     ## what combining a duplicates row does (combineDuplicateTraces' mode)
     COMBINE_ONE_TRACE = "one trace"  # keep one trace, delete the others
     COMBINE_RENAME_ALL = "rename all"  # rename every trace, delete none
-    COMBINE_MODES = (COMBINE_ONE_TRACE, COMBINE_RENAME_ALL)
+    COMBINE_MERGED = "merged"  # one merged outline in place of the traces
+    COMBINE_MERGED_KEEP = "merged, keep originals"  # the outline beside them
+    COMBINE_MODES = (
+        COMBINE_ONE_TRACE, COMBINE_RENAME_ALL, COMBINE_MERGED,
+        COMBINE_MERGED_KEEP,
+    )
 
     @staticmethod
     def duplicateKeptMember(members : list, keep : str):
@@ -5181,7 +5186,13 @@ class Series():
         With COMBINE_ONE_TRACE, one member is kept (duplicateKeptMember) and
         every other member is removed; the one kept is renamed when its name
         is not the target. With COMBINE_RENAME_ALL nothing is removed, and
-        every member not already under the target is renamed.
+        every member not already under the target is renamed. With
+        COMBINE_MERGED every member is removed and one merged outline is
+        added under the target, its attributes from the "donor"
+        (duplicateKeptMember). COMBINE_MERGED_KEEP removes nothing and adds
+        the outline beside the members, so it needs a target new to the row:
+        under one of the row's own names the outline would duplicate a trace
+        it was made from, and the plan is None.
 
             Params:
                 group (dict): a group from findDuplicateTraces
@@ -5189,29 +5200,50 @@ class Series():
                 mode (str): one of COMBINE_MODES
             Returns:
                 (dict): "target", the normalized name; "kept", the member
-                    kept (None with COMBINE_RENAME_ALL); "removed", the
+                    kept (None but with COMBINE_ONE_TRACE); "removed", the
                     members deleted; "renamed", the members whose traces
-                    take the target name. None when the name is empty or the
-                    mode unknown.
+                    take the target name; "merged", True when a merged
+                    outline is added; "donor", the member that outline takes
+                    its attributes from (None unless merged). None when the
+                    name is empty, the mode unknown, or the originals are
+                    kept under a name the row already has.
         """
         target = normalizeObjectName(name or "")
         if not target or mode not in cls.COMBINE_MODES:
             return None
         members = group["members"]
+        merged = mode in (cls.COMBINE_MERGED, cls.COMBINE_MERGED_KEEP)
+        kept = donor = None
         if mode == cls.COMBINE_ONE_TRACE:
             kept = cls.duplicateKeptMember(members, target)
             removed = [m for m in members if m is not kept]
             renamed = [kept] if kept["name"] != target else []
-        else:
-            kept = None
+        elif mode == cls.COMBINE_RENAME_ALL:
             removed = []
             renamed = [m for m in members if m["name"] != target]
+        else:
+            if mode == cls.COMBINE_MERGED_KEEP and target in group["names"]:
+                return None
+            donor = cls.duplicateKeptMember(members, target)
+            removed = [] if mode == cls.COMBINE_MERGED_KEEP else list(members)
+            renamed = []
         return {
             "target": target,
             "kept": kept,
             "removed": removed,
             "renamed": renamed,
+            "merged": merged,
+            "donor": donor,
         }
+
+    @staticmethod
+    def duplicatePlanChanges(plan : dict) -> bool:
+        """True if carrying out a combine plan changes a trace.
+
+        A rename-all row whose traces all have the name already changes
+        nothing; every other plan deletes, renames or adds a trace.
+        """
+        return bool(plan["removed"] or plan["renamed"] or plan["merged"])
 
     def duplicateCombineLocks(self, plan : dict) -> dict:
         """The locked objects a combine plan would change, by how.
@@ -5239,14 +5271,19 @@ class Series():
             "rename": sorted(
                 {m["name"] for m in plan["renamed"] if locked(m["name"])}
             ),
-            "add": [target] if plan["renamed"] and locked(target) else [],
+            "add": (
+                [target]
+                if (plan["renamed"] or plan["merged"]) and locked(target)
+                else []
+            ),
         }
 
     def combineDuplicateTraces(self, choices : list,
                                mode : str = COMBINE_ONE_TRACE,
                                series_states=None, log_event=True,
                                ambiguous : list | None = None,
-                               removed : list | None = None) -> list:
+                               removed : list | None = None,
+                               refused : list | None = None) -> list:
         """Combine each chosen duplicate group under the name chosen for it.
 
         Each choice is a ``(group, name)`` tuple: ``group`` from
@@ -5260,6 +5297,19 @@ class Series():
             ``name``.
           * COMBINE_RENAME_ALL: every trace of the group is renamed to
             ``name`` and none is deleted. Each keeps its own color and tags.
+          * COMBINE_MERGED: the traces are joined into one outline under
+            ``name`` (see _mergedDuplicateTrace), with the tags of all of
+            them and the other attributes of the plan's donor, and are
+            deleted.
+          * COMBINE_MERGED_KEEP: the same outline is added, and the traces
+            stay as they are, under their own names. ``name`` must be new to
+            the group (see duplicateCombinePlan).
+
+        **A merge is checked before anything is deleted.** A merged-outline
+        group with an open trace, positive and negative traces together, or
+        no single outline within calc.grid.MERGE_UNION_TOLERANCE of the
+        traces' union is left whole, and goes into ``refused`` with the
+        reason. The other modes accept open traces.
 
         A rename goes through Section.editTraceAttributes, as a rename in the
         field does, so it is logged and the section's store sees it. The
@@ -5297,6 +5347,10 @@ class Series():
                     renamed away, with its index in that contour before the
                     combine. A list made before the combine can shift its own
                     indexes by these.
+                refused (list): optional; receives a (choice, reason) tuple
+                    for each merged-outline choice left whole because its
+                    traces did not merge, one of the calc.grid MERGE_*
+                    reasons
             Returns:
                 (list): the (group, name) tuples that were combined
         """
@@ -5310,8 +5364,33 @@ class Series():
                 continue  # a quantitative change to a locked object
             plans.setdefault(group["section"], []).append((choice, plan))
 
+        ## a row on a section deleted since the scan is stale: leave it out,
+        ## as the pass below would, before anything loads that section
+        plans = {s: p for s, p in plans.items() if s in self.sections}
         if not plans:
             return []
+
+        ## each merge is tried before the pass, so a section whose every
+        ## merge is refused can stay out of it (see ``active`` below)
+        merge_refused = {}
+        for snum, section_plans in plans.items():
+            merging = [(c, p) for c, p in section_plans if p["merged"]]
+            if not merging:
+                continue
+            section = self.loadSection(snum)
+            found, _unsure = self._resolveRecordedTraces(
+                section, [m for c, _p in merging for m in c[0]["members"]]
+            )
+            for choice, plan in merging:
+                members = choice[0]["members"]
+                if any(id(m) not in found for m in members):
+                    continue  # the pass finds it changed and leaves it
+                _trace, reason = self._mergedDuplicateTrace(
+                    section, [found[id(m)] for m in members],
+                    found[id(plan["donor"])], plan["target"],
+                )
+                if reason is not None:
+                    merge_refused[id(choice)] = reason
 
         combined = []
 
@@ -5346,6 +5425,37 @@ class Series():
                     continue  # two members on one trace: never guess
                 used |= ids
                 target = plan["target"]
+
+                if id(choice) in merge_refused:
+                    if refused is not None:
+                        refused.append((choice, merge_refused[id(choice)]))
+                    continue
+                if plan["merged"]:
+                    new_trace, reason = self._mergedDuplicateTrace(
+                        section, traces, found[id(plan["donor"])], target,
+                    )
+                    if new_trace is None:
+                        if refused is not None:
+                            refused.append((choice, reason))
+                        continue
+                    ## the outline exists before any trace goes
+                    for member in plan["removed"]:
+                        trace = found[id(member)]
+                        if removed is not None:
+                            removed.append(
+                                (snum, trace.name, positions[id(trace)])
+                            )
+                        section.removeTrace(trace, log_event=log_event)
+                        if log_event:
+                            self.addLog(
+                                trace.name, snum,
+                                "Combine duplicate traces "
+                                f"(merged into '{target}')",
+                            )
+                    section.addTrace(new_trace, log_event=log_event)
+                    changed = True
+                    combined.append(choice)
+                    continue
 
                 to_rename = [found[id(m)] for m in plan["renamed"]]
                 ## the tags the renamed traces take: their own, unless the
@@ -5407,15 +5517,17 @@ class Series():
                 section.save()
 
 
-        ## a section whose rows would change nothing is checked without an
-        ## undo state: entering enumerateSections with series_states records
-        ## one even when nothing changes, and that clears the redo history
-        def changes(plan):
-            return bool(plan["removed"] or plan["renamed"])
-
+        ## a section whose rows would change nothing, or whose every merge
+        ## was refused, is checked without an undo state: entering
+        ## enumerateSections with series_states records one even when nothing
+        ## changes, and that clears the redo history
         active = sorted(
             snum for snum, section_plans in plans.items()
-            if any(changes(plan) for _choice, plan in section_plans)
+            if any(
+                self.duplicatePlanChanges(plan)
+                and id(choice) not in merge_refused
+                for choice, plan in section_plans
+            )
         )
         for snum in sorted(set(plans) - set(active)):
             combineInSection(snum, self.loadSection(snum))
@@ -5428,6 +5540,50 @@ class Series():
                 combineInSection(snum, section)
 
         return combined
+
+    def _mergedDuplicateTrace(self, section : Section, traces : list,
+                              donor : Trace, name : str):
+        """The one outline that joins a duplicate group's traces.
+
+        The traces are mapped through the section's transform and merged on
+        the image's grid, as a merge in the field is (calc.grid
+        mergeOneOutline), and the outline is mapped back. It is accepted only
+        as exactly one outline within MERGE_UNION_TOLERANCE of the traces'
+        true union. The new trace copies the donor's color, fill mode and
+        sign, takes ``name``, and carries the tags of every trace. Nothing in
+        the section changes here.
+
+            Params:
+                section (Section): the section the traces are on
+                traces (list): the group's traces
+                donor (Trace): the trace whose attributes the outline takes
+                name (str): the outline's object name
+            Returns:
+                (tuple): (trace, None), the new trace not yet in the
+                    section, or (None, reason) with one of the calc.grid
+                    MERGE_* reasons
+        """
+        from PyReconstruct.modules.calc.grid import (
+            MERGE_MIXED_SIGN, MERGE_OPEN, mergeOneOutline,
+        )
+
+        if any(not trace.closed for trace in traces):
+            return None, MERGE_OPEN
+        if len({bool(trace.negative) for trace in traces}) > 1:
+            return None, MERGE_MIXED_SIGN
+        tform = section.tform
+        outline, reason = mergeOneOutline(
+            [tform.mapPointsArray(trace.points).tolist() for trace in traces],
+            section.mag,
+        )
+        if outline is None:
+            return None, reason
+        merged = donor.copy()
+        merged.name = name
+        merged.closed = True
+        merged.points = tform.map(outline, inverted=True)
+        merged.tags = set().union(*(trace.tags for trace in traces))
+        return merged, None
 
     def editObjectRadius(self, obj_names : list, new_rad : float, series_states=None):
         """Change the radii of all traces of an object.

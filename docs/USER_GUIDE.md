@@ -814,6 +814,14 @@ that object. **Combine into** sets what combining a row does:
 - **All traces, renamed** gives every trace in the row the name and deletes
   none. The traces still overlap, so the next scan lists them again, under the
   one name.
+- **One merged outline** joins the row's traces into one outline under the
+  name, with the tags of every trace and the color of the most detailed one
+  under the name (or in the whole row, for a new name), and deletes the traces. A row is left as it is when it has an open trace,
+  mixes positive and negative traces, or does not merge into one outline that
+  matches the traces' combined area; PyReconstruct says which rows and why.
+  Check **Keep the original traces under their old names** to add the outline
+  and delete nothing. That needs a name new to the row, and the originals are
+  listed again on the next scan.
 
 **Combine selected** and **Combine all** ask first, and one undo puts back
 everything a combine changed. A row that would delete or rename a trace of a
