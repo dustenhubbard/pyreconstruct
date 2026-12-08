@@ -3466,7 +3466,10 @@ Nightlies build new commits daily ahead of the next stable release. To run
   hooks; a Mesa software-OpenGL fallback on Windows for RDP/VM sessions; and a
   frozen-Windows multiprocessing fix so the Zarr conversion runs.
 
-[Unreleased]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.23.0...HEAD
+[Unreleased]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.26.0...HEAD
+[1.26.0]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.25.0...v1.26.0
+[1.25.0]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.24.0...v1.25.0
+[1.24.0]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.22.3...v1.23.0
 [1.21.0]: https://github.com/dustenhubbard/PyReconstruct/compare/v1.20.0...v1.21.0
 [1.20.0]: https://github.com/dustenhubbard/PyReconstruct/releases/tag/v1.20.0
