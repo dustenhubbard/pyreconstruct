@@ -969,7 +969,7 @@ general-purpose extension point.
 | `small_dist` | number | `0.01` | Finest 2D alignment nudge step, in field µm. |
 | `med_dist` | number | `0.1` | Fine 2D alignment nudge step, in field µm. |
 | `big_dist` | number | `1` | Coarse 2D alignment nudge step, in field µm. |
-| `autoseg` | object | `{}` | Dormant. See below. |
+| `autoseg` | object | `{}` | The Autoseg labels column's source, under `labels_source`. See below. |
 | `hover_columns` | array of `[string, boolean]` | see below | Which object data the field's hover pop-up shows, in display order. |
 
 Column defaults, in order:
@@ -1001,12 +1001,18 @@ says that deleting the entry under `options` restores the default. That check do
 look at `shown`: any value passes and is read by truthiness, so `[["Host", "false"]]`
 passes and shows the column.
 
-`autoseg` is a dormant placeholder, because the automatic segmentation feature that
-populated it is disabled. A series that never had it populated carries `{}`. Historic
-files may carry a flat map of job parameters (`zarr_current`, `iters`, `model_path`,
-`thresholds` and similar), and because `autoseg` is a recognized top-level key, that
-content is **preserved indefinitely** rather than pruned. Nothing reads it. Note that
-autoseg *colors* are not here; they are computer-scoped (see below).
+`autoseg` holds one key PyReconstruct reads, `labels_source`: the zarr folder and
+label group the Section list's Autoseg labels column reads, as
+`{"zarr": "<absolute folder path>", "group": "<label group>"}`. A labels import
+(File ▸ Import ▸ From neuroglancer zarr labels) writes it, naming the first group
+that imported, and List ▸ Set autoseg labels changes it. A series that never had it
+carries `{}`, and a value that is not that shape reads as no source. It is nested
+rather than a top-level key so that a build that does not know it keeps it: only
+top-level keys are pruned (below). The automatic segmentation feature that once
+populated `autoseg` is disabled, and historic files may carry a flat map of its job
+parameters (`zarr_current`, `iters`, `model_path`, `thresholds` and similar). That
+content is **preserved indefinitely** rather than pruned, and nothing reads it.
+Note that autoseg *colors* are not here; they are computer-scoped (see below).
 
 ### Unknown keys are silently deleted
 
@@ -1693,7 +1699,8 @@ re-checked.
 | List columns back-filled from defaults on use | `PyReconstruct/modules/gui/table/data_table.py` (`DataTable.__init__`) |
 | `hover_columns` not back-filled | `PyReconstruct/modules/gui/dialog/hover_columns.py` (`HoverColumnsOptionWidget.__init__`), `PyReconstruct/modules/gui/main/field_widget_1_base.py` (`FieldWidgetBase.createField`) |
 | Distance options are alignment nudge steps | `PyReconstruct/modules/gui/main/main_window.py` (`MainWindow.translate`), `PyReconstruct/modules/gui/dialog/all_options.py` (`AllOptionsDialog.createWidgets`) |
-| `autoseg` unreferenced by live code | `PyReconstruct/modules/gui/main/main_window.py` (the commented-out block under `# AUTOSEG FUNCTIONS TEMPORARILY REMOVED`), `PyReconstruct/modules/datatypes/series.py` (the `autoseg` comment in `Series.getEmptyDict`) |
+| `autoseg` job parameters unreferenced by live code | `PyReconstruct/modules/gui/main/main_window.py` (the commented-out block under `# AUTOSEG FUNCTIONS TEMPORARILY REMOVED`), `PyReconstruct/modules/datatypes/series.py` (the `autoseg` comment in `Series.getEmptyDict`) |
+| `autoseg.labels_source` read, written and set by a labels import | `PyReconstruct/modules/datatypes/series.py` (`Series.autosegLabelsSource`, `Series.setAutosegLabelsSource`), `PyReconstruct/modules/gui/main/main_window.py` (`MainWindow.importFromZarrLabels`), `PyReconstruct/modules/gui/table/section.py` (`SectionTableWidget.setAutosegSource`) |
 
 ### Migrations
 

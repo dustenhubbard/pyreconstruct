@@ -2877,9 +2877,13 @@ class Series():
             #  - It cannot grow without bound. The three writers set a fixed
             #    17 keys between them, all scalars or short lists, so a fully
             #    populated bag is about 400 bytes and stays that size.
-            #  - Nothing writes it today. Every caller has been commented out
-            #    since 2024 ("AUTOSEG FUNCTIONS TEMPORARILY REMOVED" in
+            #  - Nothing writes those today. Every caller has been commented
+            #    out since 2024 ("AUTOSEG FUNCTIONS TEMPORARILY REMOVED" in
             #    gui/main/main_window.py), so a current session adds nothing.
+            #
+            # One key here is live and separate from those: `labels_source`,
+            # the Section list's Autoseg labels column source, which a labels
+            # import sets (see Series.autosegLabelsSource).
             #
             # Pruning it would therefore save a few hundred bytes in old files
             # and throw away the parameters the dialogs want back on the day
@@ -6925,6 +6929,36 @@ class Series():
             return
 
         self._settingsStore().set_value(scope_code, option_name, value)
+
+    def autosegLabelsSource(self):
+        """The zarr and labels group the Section list's Autoseg labels column
+        reads, or None.
+
+        Kept under ``labels_source`` in the ``autoseg`` option. Only
+        top-level options are pruned, so a build that does not know the key
+        keeps it.
+        """
+        opts = self.options.get("autoseg")
+        source = opts.get("labels_source") if isinstance(opts, dict) else None
+        if not isinstance(source, dict):
+            return None
+        fp, group = source.get("zarr"), source.get("group")
+        if not (isinstance(fp, str) and fp and isinstance(group, str) and group):
+            return None
+        return fp, group
+
+    def setAutosegLabelsSource(self, fp : str, group : str):
+        """Remember the zarr and labels group the Autoseg labels column reads.
+
+            Params:
+                fp (str): the zarr folder
+                group (str): the labels array in it
+        """
+        opts = self.options.get("autoseg")
+        opts = dict(opts) if isinstance(opts, dict) else {}
+        opts["labels_source"] = {"zarr": fp, "group": group}
+        self.options["autoseg"] = opts
+        self.modified = True
     
     @property
     def user(self):

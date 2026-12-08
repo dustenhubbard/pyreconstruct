@@ -12,6 +12,7 @@ covers.
 """
 
 import itertools
+import os
 
 import numpy as np
 import zarr
@@ -20,6 +21,14 @@ NOT_IN_VOLUME = "Not in volume"
 NO_LABELS = "No labels"
 LABELED = "Labeled"
 UNREADABLE = "Unreadable"
+
+
+def label_groups(fp) -> list:
+    """The groups in a zarr folder that a labels import offers: all but raw."""
+    return [
+        name for name in sorted(os.listdir(fp))
+        if not name.startswith(".") and name != "raw"
+    ]
 
 
 def chunk_stored(array, coords) -> bool:
@@ -143,18 +152,58 @@ def scan_label_slices(array, placement, report=None, canceled=None):
     return states
 
 
-def scan_overlay(fp, group, placement, report=None, canceled=None):
-    """scan_label_slices on a labels array opened read-only from its folder.
+class SeriesThickness:
+    """The section thicknesses of a series, for a scan on a worker thread.
 
-    Never raises. An array that cannot be opened or read makes every section
-    without a state yet unreadable; with no array to measure, a section past
-    its depth cannot be told apart, so it is unreadable too.
+    Placing labels can need the thickness of raw's first section (see
+    get_label_resolutions). The worker gets this copy, made on the GUI
+    thread, and never the series, which can close while the scan runs.
+    """
+
+    def __init__(self, series):
+        self.sections = set(series.sections)
+        self.data = {"sections": {
+            snum: {"thickness": data.get("thickness")}
+            for snum, data in series.data["sections"].items()
+        }}
+
+
+def scan_source(fp, group, series=None, report=None, canceled=None):
+    """scan_label_slices on a labels array, placed the way label import places it.
+
+    Opens the zarr read-only and never raises. A source that cannot be opened
+    or placed (the folder is gone, the group or raw is missing, the array is
+    not integer labels) is unreadable as a whole.
 
     Params:
         fp (str): the zarr folder
         group (str): the labels array in it
-        placement, report, canceled: as scan_label_slices
+        series: the series, or a SeriesThickness copy of it, for raw's grid
+            when raw has no voxel size
+        report, canceled: as scan_label_slices
+    Returns:
+        (dict, bool) {section: state} for raw's sections, and False if the
+            source could not be opened or the scan failed part way; every
+            section without a state is then unreadable
     """
+    # here, not at the top: conversions reaches the GUI packages
+    from PyReconstruct.modules.backend.autoseg.conversions import (
+        get_zarr_array,
+        import_placement,
+        label_volume,
+    )
+
+    try:
+        data_zg = zarr.open(fp, mode="r")
+        labels_array = get_zarr_array(data_zg, group)
+        raw = get_zarr_array(data_zg, "raw")
+        label_volume(labels_array)  # refuses several channels
+        if not np.issubdtype(labels_array.dtype, np.integer):
+            return {}, False  # an image or a prediction, not label ids
+        placement = import_placement(labels_array, raw, series)
+    except Exception:
+        return {}, False
+
     states = {}
 
     def keep(found):
@@ -163,16 +212,7 @@ def scan_overlay(fp, group, placement, report=None, canceled=None):
             report(found)
 
     try:
-        array = zarr.open(fp, mode="r")[group]
-        scan_label_slices(array, placement, keep, canceled)
+        scan_label_slices(labels_array, placement, keep, canceled)
     except Exception:
-        if canceled is not None and canceled.is_set():
-            return states
-        keep({
-            snum: (
-                NOT_IN_VOLUME if placement.slice_index(snum) is None
-                else UNREADABLE
-            )
-            for snum in placement.sections if snum not in states
-        })
-    return states
+        return states, False
+    return states, True

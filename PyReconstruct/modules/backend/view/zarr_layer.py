@@ -44,12 +44,8 @@ class ZarrLayer():
         )
         from PyReconstruct.modules.backend.autoseg.placement import label_placement
 
-        # which overlay this is, kept apart from the series, whose two fields
-        # change before the next layer is made
-        self.fp = self.series.zarr_overlay_fp
-        self.group = self.series.zarr_overlay_group
-        group = zarr.open(self.fp)
-        overlay = group[self.group]
+        group = zarr.open(self.series.zarr_overlay_fp)
+        overlay = group[self.series.zarr_overlay_group]
         raw = group["raw"]
         # sizes and offsets in nm, whatever units each array declares. An
         # array with no size gets the grid label import gives it: raw the

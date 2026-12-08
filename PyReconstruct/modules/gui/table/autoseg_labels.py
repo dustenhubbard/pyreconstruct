@@ -1,23 +1,26 @@
-"""The Section list's Autoseg labels column: what the label overlay in view
+"""The Section list's Autoseg labels column: what the series' labels source
 holds on each section.
 
+The source is the zarr and labels group of the series' last import from
+neuroglancer zarr labels, or the one picked with List ▸ Set autoseg labels.
 The scan reads chunks, which takes seconds over a network share, so it runs on
 a worker thread and the cells fill in as each section's answer arrives. Until
-then a cell reads "Checking...". A finished scan is kept for its overlay, so
-switching back to an overlay shows it at once. A scan for an overlay no longer
-in view, or for a series that was closed, is stopped and anything it still
-sends is dropped. The worker holds only the zarr folder, the array name and
-the placement, never the series or a widget.
+then a cell reads "Checking...". A finished scan is kept for its source, so
+switching back to a source shows it at once. A scan for a source no longer
+set, or for a series that was closed, is stopped and anything it still sends
+is dropped. The worker holds only the zarr folder, the array name and a copy
+of the section thicknesses, never the series or a widget.
 """
 
 import threading
 
-import numpy as np
 from PySide6.QtCore import QObject, QThreadPool, Qt
 
 from PyReconstruct.modules.backend.autoseg.label_presence import (
     NOT_IN_VOLUME,
-    scan_overlay,
+    UNREADABLE,
+    SeriesThickness,
+    scan_source,
 )
 from PyReconstruct.modules.backend.threading import Worker
 
@@ -25,79 +28,82 @@ CHECKING = "Checking..."
 
 
 class AutosegLabels(QObject):
-    """Each section's state in the label overlay in view, scanned off the GUI thread."""
+    """Each section's state in the series' labels source, scanned off the GUI thread."""
 
     def __init__(self, mainwindow, on_states):
         """
             Params:
-                mainwindow: the main window, whose field holds the overlay
+                mainwindow: the main window, whose series names the source
                 on_states (callable): called with the section numbers whose
-                    state just arrived
+                    state just arrived (None: every section)
         """
         super().__init__()
         self.mainwindow = mainwindow
         self.on_states = on_states
-        self.key = None  # (zarr folder, array) of the states below
+        self.key = None  # (zarr folder, labels group) of the states below
         self.states = {}
-        self.cache = {}  # finished scans by key
+        self.done = False  # the scan of self.key has finished
+        self.readable = True  # and could open the source
+        self.cache = {}  # finished scans by key: (states, readable)
         self.generation = 0
         self.canceled = None
         self.worker = None
         self.closed = False
 
-    def target(self):
-        """(key, placement, depth) of the label overlay in view, or None.
-
-        None for no overlay, an image overlay, or labels that are not an
-        integer type: only label ids are scanned.
-        """
-        field = getattr(self.mainwindow, "field", None)
-        layer = getattr(field, "zarr_layer", None)
-        if layer is None or not getattr(layer, "is_labels", False):
+    def source(self):
+        """(zarr folder, labels group) the series remembers, or None."""
+        series = getattr(self.mainwindow, "series", None)
+        if series is None or not hasattr(series, "autosegLabelsSource"):
             return None
-        # a (1, z, y, x) array is behind a wrapper with no dtype, and only an
-        # integer one is taken as labels
-        dtype = getattr(layer.zarr, "dtype", None)
-        if dtype is not None and not np.issubdtype(dtype, np.integer):
-            return None
-        return (layer.fp, layer.group), layer.placement, layer.zarr.shape[0]
+        return series.autosegLabelsSource()
 
     def text(self, snum : int) -> str:
-        """The cell text for a section, starting a scan if one is needed."""
+        """The cell text for a section, starting a scan if one is needed.
+
+        Blank with no source. A section raw does not hold reads "Not in
+        volume" once the scan is done; every section reads "Unreadable" when
+        the source cannot be opened.
+        """
         if self.closed:
             return ""
-        target = self.target()
-        if target is None:
+        key = self.source()
+        if key is None:
             return ""
-        key, placement, depth = target
-        zi = placement.slice_index(snum)
-        if zi is None or zi >= depth:
-            return NOT_IN_VOLUME
         if key != self.key:
-            self.start(key, placement)
-        return self.states.get(snum, CHECKING)
+            self.start(key)
+        if snum in self.states:
+            return self.states[snum]
+        if self.done:
+            return NOT_IN_VOLUME if self.readable else UNREADABLE
+        return CHECKING
 
-    def start(self, key, placement):
-        """Show the states of an overlay: the kept ones, or a new scan."""
+    def start(self, key):
+        """Show the states of a source: the kept ones, or a new scan."""
         self.cancel()
         self.key = key
         if key in self.cache:
-            self.states = self.cache[key]
+            states, readable = self.cache[key]
+            self.states = dict(states)
+            self.done = True
+            self.readable = readable
             return
         self.states = {}
+        self.done = False
+        self.readable = True
         generation = self.generation
         canceled = threading.Event()
         fp, group = key
+        thickness = SeriesThickness(self.mainwindow.series)
 
         def job():
-            states = scan_overlay(
+            states, readable = scan_source(
                 fp,
                 group,
-                placement,
+                thickness,
                 report=lambda found: worker.signals.partial.emit((generation, found)),
                 canceled=canceled,
             )
-            return generation, states, canceled.is_set()
+            return generation, states, readable, canceled.is_set()
 
         worker = Worker(job)
         worker.signals.partial.connect(self._found, Qt.QueuedConnection)
@@ -114,14 +120,20 @@ class AutosegLabels(QObject):
         self.on_states(list(found))
 
     def _finished(self, payload):
-        generation, states, canceled = payload
+        generation, states, readable, canceled = payload
         if self.closed or generation != self.generation:
             return
         self.worker = None
         self.canceled = None
-        if not canceled:
-            self.states.update(states)
-            self.cache[self.key] = self.states
+        if canceled:
+            return
+        self.states.update(states)
+        self.done = True
+        self.readable = readable
+        self.cache[self.key] = (dict(self.states), readable)
+        # the sections raw does not hold, or all of them for a source that
+        # could not be opened, get their state only now
+        self.on_states(None)
 
     def cancel(self):
         """Stop the scan under way; what it sends from now on is dropped."""
@@ -131,24 +143,34 @@ class AutosegLabels(QObject):
         self.worker = None
         self.generation += 1
 
-    def sync(self):
-        """Forget the shown states if the overlay in view is another one.
+    def sourceChanged(self, reread=False):
+        """The series names another source: show its states.
 
-        The next text() for a section starts the scan, so nothing is scanned
-        while no list shows the column.
+        The lists ask for their cells again, and the first text() starts the
+        scan, so nothing is read while no list shows the column.
+
+            Params:
+                reread (bool): read the source again even if a scan of it is
+                    kept, as after an import or a pick, when it may have
+                    changed on disk
         """
-        target = self.target()
-        if target is None or target[0] != self.key:
+        source = self.source()
+        if reread:
+            self.cache.pop(source, None)
+        if reread or source != self.key:
             self.cancel()
             self.key = None
             self.states = {}
+            self.done = False
+        self.on_states(None)
 
     def forget(self):
-        """Drop every kept scan, so the overlay in view is read again."""
+        """Drop every kept scan, so the source is read again."""
         self.cancel()
         self.cache.clear()
         self.key = None
         self.states = {}
+        self.done = False
 
     def stop(self):
         """The series is closing: stop, and never call back again."""

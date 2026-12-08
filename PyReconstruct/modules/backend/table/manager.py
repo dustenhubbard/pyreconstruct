@@ -85,18 +85,13 @@ class TableManager():
         # the docked lists hidden by the collapse toggle, in hide order;
         # non-empty IS the collapsed state
         self._collapsed = []
-        # the Section list's Autoseg labels column, scanned per overlay
+        # the Section list's Autoseg labels column, scanned per labels source
         self.autoseg_labels = AutosegLabels(mainwindow, self._showAutosegLabels)
 
     def _showAutosegLabels(self, section_numbers=None):
         """Show Autoseg labels states in every Section list."""
         for table in self.tables["section"]:
             table.updateAutosegLabels(section_numbers)
-
-    def overlayChanged(self):
-        """The overlay in view changed: show the new one's Autoseg labels."""
-        self.autoseg_labels.sync()
-        self._showAutosegLabels()
     
     def newTable(self, table_type : str, section=None, selected_only=False):
         """Create a new object list widget.

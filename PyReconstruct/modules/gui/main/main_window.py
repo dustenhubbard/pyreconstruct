@@ -4347,7 +4347,6 @@ class MainWindow(QMainWindow):
         if getattr(self, "zarr_palette", None):
             self.zarr_palette.close()
         self.zarr_palette = ZarrPalette(groups, self)
-        self.field.table_manager.overlayChanged()
     
     def setLayerGroup(self, group_name):
         """Set the specific group displayed in the zarr layer."""
@@ -4357,7 +4356,6 @@ class MainWindow(QMainWindow):
             self.zarr_palette.cb.setCurrentText(group_name)
         self.series.zarr_overlay_group = group_name
         self.field.createZarrLayer()
-        self.field.table_manager.overlayChanged()
         self.field.generateView()
     
     def removeZarrLayer(self):
@@ -4367,7 +4365,6 @@ class MainWindow(QMainWindow):
         if self.zarr_palette:
             self.zarr_palette.close()
         self.field.createZarrLayer()
-        self.field.table_manager.overlayChanged()
         self.field.generateView()
 
     def exportToZarr(self):
@@ -6372,6 +6369,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
         
+        remembered = False
         for group in groups:
             if group in os.listdir(zarr_fp):
                 imported = labelsToObjects(
@@ -6380,6 +6378,15 @@ class MainWindow(QMainWindow):
                     group,
                 )
                 self.field.reload()
+                # the Section list's Autoseg labels column reads the first
+                # group that imported; List > Set autoseg labels picks another
+                if imported and not remembered:
+                    self.series.setAutosegLabelsSource(
+                        os.path.abspath(zarr_fp), group
+                    )
+                    self.seriesModified(True)
+                    self.field.table_manager.autoseg_labels.sourceChanged(reread=True)
+                    remembered = True
                 if imported is False:  # stop after the error window
                     break
         

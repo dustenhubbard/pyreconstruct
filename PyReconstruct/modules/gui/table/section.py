@@ -20,7 +20,8 @@ from PyReconstruct.modules.gui.utils import (
     noUndoWarning,
     notify,
 )
-from PyReconstruct.modules.gui.dialog import QuickDialog
+from PyReconstruct.modules.gui.dialog import QuickDialog, FileDialog
+from PyReconstruct.modules.backend.autoseg.label_presence import label_groups
 from PyReconstruct.modules.datatypes import Series, Section
 from PyReconstruct.modules.datatypes.section import transformStampLocal
 
@@ -72,6 +73,7 @@ class SectionTableWidget(DataTable):
                 [
                     ("refresh_act", "Refresh", "", self.refresh),
                     ("columns_act", "Set columns...", "", self.setColumns),
+                    ("autosegsource_act", "Set autoseg labels...", "", self.setAutosegSource),
                     ("export_act", "Export...", "", self.export),
                 ]
             },
@@ -212,10 +214,10 @@ class SectionTableWidget(DataTable):
         return transformStampLocal(stamp) if stamp else "Unknown"
 
     def autosegLabelsText(self, snum : int) -> str:
-        """What the label overlay in view holds on a section, as shown.
+        """What the series' labels source holds on a section, as shown.
 
-        Blank with no label overlay. Asking starts the scan, so nothing is
-        read while the column is off.
+        Blank with no source. Asking starts the scan, so nothing is read
+        while the column is off.
         """
         labels = getattr(self.manager, "autoseg_labels", None)
         return labels.text(snum) if labels is not None else ""
@@ -237,7 +239,11 @@ class SectionTableWidget(DataTable):
         self.process_check_event = False
         try:
             for row in range(self.table.rowCount()):
-                snum = int(self.table.item(row, 0).text().split()[0])
+                # a row the list is still building reads its state once made
+                first = self.table.item(row, 0)
+                if first is None:
+                    continue
+                snum = int(first.text().split()[0])
                 if wanted is not None and snum not in wanted:
                     continue
                 text = self.autosegLabelsText(snum)
@@ -250,8 +256,51 @@ class SectionTableWidget(DataTable):
             self.process_check_event = processing
         self.table.resizeColumnToContents(col)
 
+    def setAutosegSource(self):
+        """Pick the zarr and labels group the Autoseg labels column reads.
+
+        Asks the way File > Import > From neuroglancer zarr labels does, for
+        one group, and shows the column if it is off.
+        """
+        zarr_fp = FileDialog.get("dir", self, "Select Zarr File")
+        if not zarr_fp:
+            return
+        if not zarr_fp.endswith("zarr"):
+            notify("Selected file is not a valid zarr.")
+            return
+        groups = label_groups(zarr_fp)
+        if not groups:
+            notify("This zarr has no label groups.")
+            return
+        zarr_fp = os.path.abspath(zarr_fp)
+        current = self.series.autosegLabelsSource()
+        if current and current[0] == zarr_fp and current[1] in groups:
+            selected = current[1]
+        else:
+            selected = groups[0]
+        structure = [
+            ["Label group:"],
+            [(True, "combo", groups, selected)],
+        ]
+        response, confirmed = QuickDialog.get(self, structure, "Autoseg Labels")
+        if not confirmed:
+            return
+
+        self.series.setAutosegLabelsSource(zarr_fp, response[0])
+        self.mainwindow.seriesModified(True)
+        labels = getattr(self.manager, "autoseg_labels", None)
+        if labels is not None:
+            labels.sourceChanged(reread=True)
+        if not dict(self.columns).get("Autoseg labels"):
+            self.columns = [
+                [name, True if name == "Autoseg labels" else shown]
+                for name, shown in self.columns
+            ]
+            self.series.setOption("section_columns", [list(c) for c in self.columns])
+            self.manager.recreateTable(self)
+
     def refresh(self):
-        """Reload the section data, and read the label overlay again."""
+        """Reload the section data, and read the labels source again."""
         labels = getattr(self.manager, "autoseg_labels", None)
         if labels is not None:
             labels.forget()

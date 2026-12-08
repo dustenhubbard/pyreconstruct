@@ -1179,6 +1179,33 @@ def is_label_array(array):
     )
 
 
+def import_placement(labels_array, raw, series=None, raw_attrs=None):
+    """Where label import places a labels array, and so which slice each
+    section gets.
+
+    Params:
+        labels_array: the zarr labels array
+        raw: the zarr's raw array
+        series: the series imported into, for raw's grid when raw has no
+            voxel size (see get_label_resolutions)
+        raw_attrs (dict): window, sections and true_mag to use instead of
+            the ones stored on raw
+    Returns:
+        (LabelPlacement) where the labels sit
+    """
+    resolution, raw_resolution = get_label_resolutions(labels_array, raw, series, raw_attrs)
+    attrs = raw.attrs if raw_attrs is None else raw_attrs
+    return label_placement(
+        resolution,
+        raw_resolution,
+        get_label_offset(labels_array, raw),
+        attrs["window"],
+        attrs["sections"],
+        attrs["true_mag"],
+        raw.shape[-2],
+    )
+
+
 def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
                   min_area_px=Series.PIXEL_DUST_DEFAULT_PX):
     """Import label data for a single section.
@@ -1197,24 +1224,13 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
     
     labels_array = get_zarr_array(data_zg, group)
     raw = get_zarr_array(data_zg, "raw")
-    resolution, raw_resolution = get_label_resolutions(labels_array, raw, series, raw_attrs)
-
-    offset = get_label_offset(labels_array, raw)
 
     ## by section: the first axis of a (1, z, y, x) array is its channel,
     ## and read as the section it sent a whole volume to findContours
     labels = label_volume(labels_array)
 
     attrs = raw.attrs if raw_attrs is None else raw_attrs
-    placement = label_placement(
-        resolution,
-        raw_resolution,
-        offset,
-        attrs["window"],
-        attrs["sections"],
-        attrs["true_mag"],
-        raw.shape[-2],
-    )
+    placement = import_placement(labels_array, raw, series, raw_attrs)
 
     ## Get section transformation
     try:
