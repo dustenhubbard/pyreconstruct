@@ -259,7 +259,7 @@ class SectionTableWidget(DataTable):
     def setAutosegSource(self):
         """Pick the zarr and labels group the Autoseg labels column reads.
 
-        Asks the way File > Import > From neuroglancer zarr labels does, for
+        Asks the way Series > Import series data > From neuroglancer zarr labels does, for
         one group, and shows the column if it is off.
         """
         zarr_fp = FileDialog.get("dir", self, "Select Zarr File")

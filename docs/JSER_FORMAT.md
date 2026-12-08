@@ -1004,7 +1004,7 @@ passes and shows the column.
 `autoseg` holds one key PyReconstruct reads, `labels_source`: the zarr folder and
 label group the Section list's Autoseg labels column reads, as
 `{"zarr": "<absolute folder path>", "group": "<label group>"}`. A labels import
-(File ▸ Import ▸ From neuroglancer zarr labels) writes it, naming the first group
+(Series ▸ Import series data ▸ From neuroglancer zarr labels) writes it, naming the first group
 that imported, and List ▸ Set autoseg labels changes it. A series that never had it
 carries `{}`, and a value that is not that shape reads as no source. It is nested
 rather than a top-level key so that a build that does not know it keeps it: only
