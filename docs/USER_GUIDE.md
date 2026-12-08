@@ -902,7 +902,10 @@ marked), **Thickness**, **Locked**, **Brightness**, **Contrast**, **Image Source
 and **Comment**, which is off until you turn it on in **List ▸ Set columns…**.
 Double-click a Comment cell to type a note for that section; double-clicking any
 other cell goes to the section. Comments save with the series, and a locked section
-can still have one.
+can still have one. **Alignment changed**, also off until you turn it on, shows when
+the section's transform in the current alignment last changed, in your computer's
+time zone; the list's title names that alignment. A transform set before this column
+existed shows "Unknown".
 The context menu locks/unlocks sections, sets brightness/contrast (set, increment,
 match to the in-view section, or optimize), edits thickness, edits comments, edits the image source,
 inserts a section above/below, copies, and deletes. **Modify ▸ Edit all image

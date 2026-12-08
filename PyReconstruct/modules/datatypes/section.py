@@ -3,6 +3,7 @@ import sys
 import json
 import math
 from collections import namedtuple
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Union
 
@@ -630,6 +631,17 @@ def tracesWithoutCounterpart(donor : Contour, keeper : Contour) -> list:
     ]
 
 
+def transformStampNow() -> str:
+    """Now, in UTC, to the minute: the format of a `tform_changed` stamp."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def transformStampLocal(stamp : str) -> str:
+    """A `tform_changed` stamp shown in this computer's time zone."""
+    when = datetime.strptime(stamp, "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
+    return when.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
 class Section():
 
     ## Class-level defaults for the dual write. `__init__` assigns instance
@@ -669,6 +681,12 @@ class Section():
     ## The section's note from the section list's Comment column; "" for
     ## none. A class default for the same `__new__` reason as the ones above.
     comment = ""
+    ## alignment name -> when this section's transform in that alignment last
+    ## changed, "YYYY-MM-DDTHH:MMZ" in UTC (`transformStampNow`). None on a bare
+    ## `__new__` instance; `tform_changed_copy` is the copy `clearTracking`
+    ## keeps, so a change to the stamps alone still counts as a modification.
+    tform_changed = None
+    tform_changed_copy = None
 
     def __init__(self, n : int, series):
         """Load the section file.
@@ -770,6 +788,7 @@ class Section():
 
         ## Optional: written only when non-empty (OPTIONAL_SECTION_KEYS)
         self.comment = section_data.get("comment", "")
+        self.tform_changed = dict(section_data.get("tform_changed") or {})
 
         ## Modify temp_hide based on group visibility
         self.setGroupVisibility(series.groups_visibility)
@@ -783,8 +802,32 @@ class Section():
     @tform.setter
     def tform(self, new_tform):
         if self.series.alignment != "no-alignment":
-            self.tforms[self.series.alignment] = new_tform
+            self.setAlignmentTransform(self.series.alignment, new_tform)
             self._dualWriteTransformChange()  # test-only
+
+    def setAlignmentTransform(self, alignment : str, new_tform):
+        """Set one alignment's transform, and stamp the time if it changed.
+
+        Every writer of a section transform comes here (the field's edits
+        through the `tform` setter, and the three transform imports), except
+        the two that rewrite the whole set: `Series.modifyAlignments`, which
+        moves the stamps with the names, and the undo restore, which restores
+        them. A transform equal to the one it replaces is not a change and is
+        not stamped: undo records a section only when it is modified, and the
+        old matrix is what says it was.
+        """
+        old = self.tforms.get(alignment)
+        self.tforms[alignment] = new_tform
+        if old is None or not old.equals(new_tform):
+            self.stampTransformChange(alignment)
+
+    def stampTransformChange(self, alignment : str, when : str = None):
+        """Record that `alignment`'s transform on this section changed now."""
+        if alignment == "no-alignment":
+            return
+        stamps = dict(self.tform_changed or {})
+        stamps[alignment] = when or transformStampNow()
+        self.tform_changed = stamps
 
     @property
     def brightness(self):
@@ -1489,6 +1532,12 @@ class Section():
         # optional keys: only when set, so a section without one keeps its bytes
         if self.comment:
             d["comment"] = self.comment
+        stamps = {
+            a: t for a, t in sorted((self.tform_changed or {}).items())
+            if a in d["tforms"]
+        }
+        if stamps:
+            d["tform_changed"] = stamps
 
         return d
     
@@ -1735,7 +1784,12 @@ class Section():
             self.getAllModifiedNames()
             or self.tformsModified()
             or self.flags_modified
+            or self.tformStampsModified()
         )
+
+    def tformStampsModified(self) -> bool:
+        """True if a transform's change time moved since tracking was cleared."""
+        return dict(self.tform_changed or {}) != dict(self.tform_changed_copy or {})
 
     def clearTracking(self):
         """Clear the added_traces and removed_traces lists."""
@@ -1745,6 +1799,7 @@ class Section():
         self.ztraces_before = {}
         self.tforms_values_copy = [t.copy() for t in self.tforms.values()]
         self.tforms_names_copy = list(self.tforms)
+        self.tform_changed_copy = dict(self.tform_changed or {})
         self.flags_modified = False
 
     # --- the columnar dual write ---------------------------------------------
