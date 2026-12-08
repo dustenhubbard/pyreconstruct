@@ -22,6 +22,7 @@ from PyReconstruct.modules.gui.utils import (
 )
 from PyReconstruct.modules.gui.dialog import QuickDialog
 from PyReconstruct.modules.datatypes import Series, Section
+from PyReconstruct.modules.datatypes.section import transformStampLocal
 
 class SectionTableWidget(DataTable):
 
@@ -183,7 +184,30 @@ class SectionTableWidget(DataTable):
             item = QTableWidgetItem(section_data.get("comment", ""))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
             items.append(item)
+        elif item_type == "Alignment changed":
+            items.append(QTableWidgetItem(
+                self.alignmentChangedText(section_data)
+            ))
         return items
+
+    def updateTitle(self):
+        """Name the alignment in the title: the Alignment changed column
+        shows the current alignment's times, and the title says which."""
+        self.setWindowTitle(f"Section List (alignment: {self.series.alignment})")
+
+    def alignmentChangedText(self, section_data : dict) -> str:
+        """When the current alignment last changed on a section, as shown.
+
+        Blank under no-alignment (there is no transform to change), and
+        "Unknown" when the section has no time for the alignment: the
+        transform was last set by a build that kept no times, or by an
+        import from another format.
+        """
+        alignment = self.series.alignment
+        if alignment == "no-alignment":
+            return ""
+        stamp = (section_data.get("tform_changed") or {}).get(alignment)
+        return transformStampLocal(stamp) if stamp else "Unknown"
     
     def updateData(self, snum : int):
         """Update the tables for a single section.

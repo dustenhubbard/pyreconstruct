@@ -2844,7 +2844,8 @@ class Series():
                 "Brightness"   : True,
                 "Contrast"     : True,
                 "Image Source" : True,
-                "Comment"      : False
+                "Comment"      : False,
+                "Alignment changed": False
 
             }.items()),
             
@@ -3334,13 +3335,20 @@ class Series():
                     # remap for undo to restore them
                     self.remapStoredAlignments(alignment_dict)
                 old_tforms = section.tforms.copy()
+                old_stamps = dict(section.tform_changed or {})
                 new_tforms = {}
+                new_stamps = {}
                 for new_a, old_a in alignment_dict.items():
                     if old_a is None or old_a not in old_tforms:
                         continue
                     else:
                         new_tforms[new_a] = old_tforms[old_a]
+                        # the change time goes with the matrix: a rename
+                        # moves it, a copy copies it, a delete drops it
+                        if old_a in old_stamps:
+                            new_stamps[new_a] = old_stamps[old_a]
                 section.tforms = new_tforms
+                section.tform_changed = new_stamps
                 section.save()
         
         if log_event:
@@ -5965,10 +5973,12 @@ class Series():
                 for alignment, new_name in import_as:
                     if not mags_match:
                         o_section.tforms[alignment].magScale(o_section.mag, s_section.mag)
-                    s_section.tforms[new_name] = o_section.tforms[alignment].copy()
+                    s_section.setAlignmentTransform(
+                        new_name, o_section.tforms[alignment].copy()
+                    )
             else:  # write blank if section not in other series
                 for alignment, new_name in import_as:
-                    s_section.tforms[new_name] = Transform.identity()
+                    s_section.setAlignmentTransform(new_name, Transform.identity())
             s_section.save()
 
         # Logged after the loop, not before: enumerateSections can raise partway
@@ -6129,6 +6139,17 @@ class Series():
                 g = group
         return g
     
+    def logTransformChange(self, snum : int, alignment : str = None):
+        """Log a change to one section's transform, naming the alignment.
+
+            Params:
+                snum (int): the section whose transform changed
+                alignment (str): the alignment changed; the current one if
+                    not given
+        """
+        alignment = alignment or self.alignment
+        self.addLog(None, snum, f"Modify transform (alignment {alignment})")
+
     def addLog(self, obj_name : str, snum : Optional[int], event : str):
         """Add a log to the log set.
 

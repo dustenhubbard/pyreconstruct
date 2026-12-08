@@ -524,6 +524,7 @@ class SeriesData():
                 "flags": [f.copy() for f in section.flags],
                 "tforms": section.tforms.copy(),
                 "comment": section.comment,
+                "tform_changed": dict(section.tform_changed or {}),
             }
             
             self.data["sections"][section.n] = d
@@ -539,6 +540,7 @@ class SeriesData():
             d["flags"] = [f.copy() for f in section.flags]
             d["tforms"] = section.tforms.copy()
             d["comment"] = section.comment
+            d["tform_changed"] = dict(section.tform_changed or {})
         
         if update_traces:
             

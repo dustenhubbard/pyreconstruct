@@ -142,7 +142,7 @@ def test_undo_with_one_state_restores_traces_ztraces_tforms_and_flags(bench):
     assert bench.calls == [
         ("a", SNUM, "Modify trace(s)"),
         ("z1", SNUM, "Modify ztrace"),
-        (None, SNUM, "Modify transform"),
+        (None, SNUM, "Modify transform (alignment default)"),
         (None, SNUM, "Modify flag(s)"),
         "resync",
     ]
@@ -173,7 +173,7 @@ def test_redo_after_one_undo_brings_everything_back(bench):
     assert bench.calls == [
         ("a", SNUM, "Modify trace(s)"),
         ("z1", SNUM, "Modify ztrace"),
-        (None, SNUM, "Modify transform"),
+        (None, SNUM, "Modify transform (alignment default)"),
         (None, SNUM, "Modify flag(s)"),
         "resync",
     ]
@@ -206,7 +206,7 @@ def test_undo_with_several_states_takes_each_name_from_its_latest_state(bench):
     assert bench.series.modified_ztraces == set()
     assert bench.calls == [
         ("a", SNUM, "Modify trace(s)"),
-        (None, SNUM, "Modify transform"),
+        (None, SNUM, "Modify transform (alignment default)"),
         "resync",
     ]
     assert bench.stacks() == (2, 1)
@@ -267,7 +267,7 @@ def test_redo_walks_forward_through_every_undone_state(bench):
     assert bench.series.modified_ztraces == set()
     assert bench.calls == [
         ("a", SNUM, "Modify trace(s)"),
-        (None, SNUM, "Modify transform"),
+        (None, SNUM, "Modify transform (alignment default)"),
         "resync",
     ]
     assert bench.stacks() == (3, 0)

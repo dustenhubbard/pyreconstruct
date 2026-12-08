@@ -270,7 +270,7 @@ def importSwiftTransforms(series: Series, project_fp: str, scale: int = 1, cal_g
         else:
             tform = section.tform.getList()
 
-        section.tforms[new_alignment_name] = Transform(tform)
+        section.setAlignmentTransform(new_alignment_name, Transform(tform))
 
         section.save()
     

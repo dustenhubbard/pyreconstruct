@@ -78,7 +78,7 @@ def importTransforms(series : Series, tforms_fp : str, series_states=None, log_e
                 tform = tforms[section_num]
             else:
                 tform = section.tform.copy()
-            section.tforms[new_alignment_name] = tform
+            section.setAlignmentTransform(new_alignment_name, tform)
             section.save()
         series.alignment = new_alignment_name
         series.save()

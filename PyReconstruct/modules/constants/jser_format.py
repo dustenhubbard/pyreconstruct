@@ -357,6 +357,7 @@ SECTION_KEYS = (
 #: SECTION_KEYS and before any key this build has no concept of.
 OPTIONAL_SECTION_KEYS = (
     "comment",
+    "tform_changed",
 )
 
 #: The schema this build's writer emits, stamped into the series object as

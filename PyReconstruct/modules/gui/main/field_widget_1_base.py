@@ -954,7 +954,7 @@ class FieldWidgetBase:
             # Replay the recorded delta without recording it again through
             # changeTform, which would compound it on subsequent sections.
             self.section.tform = new_tform
-            self.series.addLog(None, self.section.n, "Modify transform")
+            self.series.logTransformChange(self.section.n)
             self.saveState()
             self.propagated_sections.add(new_section_num)
 

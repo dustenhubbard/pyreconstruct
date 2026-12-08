@@ -466,16 +466,17 @@ re-derived from the model.
 | `flags` | array | array of flag rows | The section's flags. See [4.2](#42-flag-rows). |
 | `calgrid` | boolean | | Marks the section as a calibration grid image. |
 
-One optional key follows the nine. The writer emits it only when it holds something, and a
-reader never back-fills it, so a section without it keeps its bytes.
+Two optional keys follow the nine. The writer emits each only when it holds something, and a
+reader never back-fills them, so a section without them keeps its bytes.
 
 | Key | JSON type | Units / legal values | Meaning |
 | --- | --- | --- | --- |
 | `comment` | string | non-empty text | The section's note, shown in the Section list's **Comment** column. Absent means no comment. |
+| `tform_changed` | object | alignment name -> `"YYYY-MM-DDTHH:MMZ"` (UTC) | When the section's transform in that alignment last changed, shown in the Section list's **Alignment changed** column. Only alignments in `tforms` are written, never `no-alignment`. An alignment without an entry shows "Unknown". |
 
-A build without this key (every release through v1.25.0) opens a file that has it, and keeps it
-on any section it does not load. A section such a build loads and saves again is rebuilt from
-its model, which drops the comment.
+A build without these keys (every release through v1.25.0) opens a file that has them, and keeps
+them on any section it does not load. A section such a build loads and saves again is rebuilt
+from its model, which drops them.
 
 ### Coordinates
 
