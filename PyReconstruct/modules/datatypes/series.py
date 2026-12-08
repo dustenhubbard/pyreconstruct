@@ -5127,6 +5127,11 @@ class Series():
 
         return groups
 
+    ## what combining a duplicates row does (combineDuplicateTraces' mode)
+    COMBINE_ONE_TRACE = "one trace"  # keep one trace, delete the others
+    COMBINE_RENAME_ALL = "rename all"  # rename every trace, delete none
+    COMBINE_MODES = (COMBINE_ONE_TRACE, COMBINE_RENAME_ALL)
+
     @staticmethod
     def duplicateKeptMember(members : list, keep : str):
         """The member of a duplicate group that combining under ``keep`` keeps.
@@ -5134,38 +5139,131 @@ class Series():
         A name can hold more than one trace of the group (a structure traced
         twice under one name), so the name alone does not pick a trace. The
         one with the most points is kept, as the most detailed tracing, then
-        the first in its contour. The dialog reads this too, to know which
-        traces a combine removed.
+        the first in its contour.
+
+        A name none of the members has (one typed into the list) picks from
+        the whole group by the same rule, and the object name breaks a tie
+        left between two contours. That member gives the trace kept its
+        color, tags and points, and is renamed to ``keep``.
 
             Params:
                 members (list): the group's member records
                 keep (str): the object name chosen
             Returns:
-                (dict): the member record kept, or None when no member has
-                    that name
+                (dict): the member record kept, or None for a group with no
+                    members
         """
-        candidates = [m for m in members if m["name"] == keep]
+        candidates = [m for m in members if m["name"] == keep] or list(members)
         if not candidates:
             return None
-        return min(candidates, key=lambda m: (-m["points"], m["index"]))
+        return min(
+            candidates, key=lambda m: (-m["points"], m["index"], m["name"])
+        )
 
-    def combineDuplicateTraces(self, choices : list, series_states=None,
-                               log_event=True, ambiguous : list = None) -> list:
-        """Combine each chosen duplicate group into one trace.
+    @classmethod
+    def duplicateCombinePlan(cls, group : dict, name : str,
+                             mode : str = COMBINE_ONE_TRACE):
+        """What combining a duplicate group under a name would change.
 
-        Each choice is a ``(group, keep)`` tuple: ``group`` from
-        findDuplicateTraces and ``keep`` the object name to keep, one of the
-        group's own "names". One trace under that name survives (see
-        duplicateKeptMember) and takes the tags of every other trace in the
-        group; the others are deleted.
+        Reads nothing but the group, so the list and the field layer can ask
+        before the series does. The name is normalized as every object name
+        is (normalizeObjectName); a name that normalizes to nothing plans
+        nothing.
 
-        **Nothing is inferred.** A choice whose ``keep`` is empty, None, or not
-        one of the group's names is skipped.
+        With COMBINE_ONE_TRACE, one member is kept (duplicateKeptMember) and
+        every other member is removed; the one kept is renamed when its name
+        is not the target. With COMBINE_RENAME_ALL nothing is removed, and
+        every member not already under the target is renamed.
 
-        **A locked object never loses a trace here.** A group that would delete
-        a trace of a locked object is skipped whole. Keeping a locked trace is
-        allowed: the others are deleted and only its tags change, which leaves
-        every measurement of it as it was.
+            Params:
+                group (dict): a group from findDuplicateTraces
+                name (str): the object name the row combines under
+                mode (str): one of COMBINE_MODES
+            Returns:
+                (dict): "target", the normalized name; "kept", the member
+                    kept (None with COMBINE_RENAME_ALL); "removed", the
+                    members deleted; "renamed", the members whose traces
+                    take the target name. None when the name is empty or the
+                    mode unknown.
+        """
+        target = normalizeObjectName(name or "")
+        if not target or mode not in cls.COMBINE_MODES:
+            return None
+        members = group["members"]
+        if mode == cls.COMBINE_ONE_TRACE:
+            kept = cls.duplicateKeptMember(members, target)
+            removed = [m for m in members if m is not kept]
+            renamed = [kept] if kept["name"] != target else []
+        else:
+            kept = None
+            removed = []
+            renamed = [m for m in members if m["name"] != target]
+        return {
+            "target": target,
+            "kept": kept,
+            "removed": removed,
+            "renamed": renamed,
+        }
+
+    def duplicateCombineLocks(self, plan : dict) -> dict:
+        """The locked objects a combine plan would change, by how.
+
+        A lock guards trace data, so a combine may not delete a trace of a
+        locked object, rename one away from it, or add one to it. Keeping a
+        locked trace under its own name only adds tags to it, which leaves
+        its measurements as they were, so that is allowed.
+
+            Params:
+                plan (dict): from duplicateCombinePlan
+            Returns:
+                (dict): "delete", "rename" and "add", each a sorted list of
+                    the locked object names that way; all three empty when
+                    the plan may go ahead
+        """
+        def locked(name):
+            return bool(self.getAttr(name, "locked"))
+
+        target = plan["target"]
+        return {
+            "delete": sorted(
+                {m["name"] for m in plan["removed"] if locked(m["name"])}
+            ),
+            "rename": sorted(
+                {m["name"] for m in plan["renamed"] if locked(m["name"])}
+            ),
+            "add": [target] if plan["renamed"] and locked(target) else [],
+        }
+
+    def combineDuplicateTraces(self, choices : list,
+                               mode : str = COMBINE_ONE_TRACE,
+                               series_states=None, log_event=True,
+                               ambiguous : list | None = None,
+                               removed : list | None = None) -> list:
+        """Combine each chosen duplicate group under the name chosen for it.
+
+        Each choice is a ``(group, name)`` tuple: ``group`` from
+        findDuplicateTraces and ``name`` the object name to combine under,
+        one of the group's own "names" or a new one. The name is normalized
+        (see duplicateCombinePlan). ``mode`` says what combining does:
+
+          * COMBINE_ONE_TRACE: one trace survives (see duplicateKeptMember)
+            and takes the tags of every other trace in the group; the others
+            are deleted. The survivor is renamed when its name is not
+            ``name``.
+          * COMBINE_RENAME_ALL: every trace of the group is renamed to
+            ``name`` and none is deleted. Each keeps its own color and tags.
+
+        A rename goes through Section.editTraceAttributes, as a rename in the
+        field does, so it is logged and the section's store sees it. The
+        renamed trace moves to the end of its new contour.
+
+        **Nothing is inferred.** A choice whose name is empty or None is
+        skipped.
+
+        **A locked object never changes here.** A group that would delete a
+        trace of a locked object, rename one away from it, or add one to it
+        is skipped whole (see duplicateCombineLocks). Keeping a locked trace
+        under its own name is allowed: only its tags change.
 
         **A group is combined whole or not at all.** Sections are loaded fresh,
         so each member is re-found the way deleteMalformedTraces re-finds a
@@ -5174,53 +5272,64 @@ class Series():
         the members set aside for the second reason go into ``ambiguous``.
 
         All the chosen groups are combined in one pass of enumerateSections,
-        so they are one undo step.
+        so they are one undo step. A section whose rows change nothing (every
+        trace already under the name) is checked outside that pass, so a
+        combine that changes nothing records no undo step and leaves the redo
+        history as it was.
 
             Params:
-                choices (list): (group, keep) tuples, described above
+                choices (list): (group, name) tuples, described above
+                mode (str): one of COMBINE_MODES
                 series_states (dict): optional dict of undo states for GUI
                 log_event (bool): True if events should be logged
                 ambiguous (list): optional; receives each member record set
                     aside because more than one trace could be it
+                removed (list): optional; receives a (section, name, index)
+                    tuple for each trace that left its contour, deleted or
+                    renamed away, with its index in that contour before the
+                    combine. A list made before the combine can shift its own
+                    indexes by these.
             Returns:
-                (list): the (group, keep) tuples that were combined
+                (list): the (group, name) tuples that were combined
         """
-        plans = {}
+        plans : dict[int, list] = {}
         for choice in choices:
-            group, keep = choice
-            if not keep or keep not in group["names"]:
-                continue  # no choice made: never guess which name is right
-            kept = self.duplicateKeptMember(group["members"], keep)
-            doomed = [m for m in group["members"] if m is not kept]
-            if any(self.getAttr(m["name"], "locked") for m in doomed):
-                continue  # deleting a trace is a quantitative change
-            plans.setdefault(group["section"], []).append(
-                (choice, keep, kept, doomed)
-            )
+            group, name = choice
+            plan = self.duplicateCombinePlan(group, name, mode)
+            if plan is None:
+                continue  # no name given: never guess which name is right
+            if any(self.duplicateCombineLocks(plan).values()):
+                continue  # a quantitative change to a locked object
+            plans.setdefault(group["section"], []).append((choice, plan))
 
         if not plans:
             return []
 
         combined = []
-        for snum, section in self.enumerateSections(
-            message="Combining duplicate traces...",
-            series_states=series_states,
-            section_numbers=sorted(plans),
-        ):
+
+        def combineInSection(snum, section):
             section_plans = plans.get(snum, [])
             records = [
                 member
-                for _choice, _keep, kept, doomed in section_plans
-                for member in [kept] + doomed
+                for choice, _plan in section_plans
+                for member in choice[0]["members"]
             ]
             found, unsure = self._resolveRecordedTraces(section, records)
             if ambiguous is not None:
                 ambiguous.extend(unsure)
 
+            ## each trace's place in its contour before anything here moves
+            ## it, for ``removed``
+            positions = {}
+            for cname in {r["name"] for r in records}:
+                for i, trace in enumerate(section.contours.get(cname, [])):
+                    positions[id(trace)] = i
+
             used = set()
-            kept_names = set()
-            for choice, keep, kept, doomed in section_plans:
-                members = [kept] + doomed
+            tag_changed = set()
+            changed = False
+            for choice, plan in section_plans:
+                members = choice[0]["members"]
                 if any(id(m) not in found for m in members):
                     continue  # changed since the scan: leave the group whole
                 traces = [found[id(m)] for m in members]
@@ -5228,24 +5337,59 @@ class Series():
                 if len(ids) != len(traces) or ids & used:
                     continue  # two members on one trace: never guess
                 used |= ids
-                kept_trace = traces[0]
-                for trace in traces[1:]:
-                    kept_trace.mergeTags(trace)
-                    section.removeTrace(trace, log_event=log_event)
-                    if log_event:
-                        self.addLog(
-                            trace.name, snum,
-                            f"Combine duplicate traces (kept '{keep}')",
+                target = plan["target"]
+
+                to_rename = [found[id(m)] for m in plan["renamed"]]
+                ## the tags the renamed traces take: their own, unless the
+                ## one-trace combine renames the trace it keeps, which takes
+                ## the tags of the whole group with it
+                new_tags = None
+                if plan["kept"] is not None:
+                    kept_trace = found[id(plan["kept"])]
+                    if to_rename:
+                        new_tags = set(kept_trace.tags)
+                    for member in plan["removed"]:
+                        trace = found[id(member)]
+                        if to_rename:
+                            new_tags |= trace.tags
+                        else:
+                            kept_trace.mergeTags(trace)
+                        if removed is not None:
+                            removed.append(
+                                (snum, trace.name, positions[id(trace)])
+                            )
+                        section.removeTrace(trace, log_event=log_event)
+                        if log_event:
+                            self.addLog(
+                                trace.name, snum,
+                                f"Combine duplicate traces (kept '{target}')",
+                            )
+                    if not to_rename:
+                        tag_changed.add(kept_trace.name)
+                    changed = changed or bool(plan["removed"])
+
+                if to_rename:
+                    if removed is not None:
+                        removed.extend(
+                            (snum, trace.name, positions[id(trace)])
+                            for trace in to_rename
                         )
-                kept_names.add(kept_trace.name)
+                    ## a rename through the section, as the field's own: the
+                    ## trace is replaced by a renamed copy, which the store
+                    ## and the log both see
+                    section.editTraceAttributes(
+                        to_rename, target, None, new_tags, None,
+                        log_event=log_event,
+                    )
+                    changed = True
                 combined.append(choice)
 
-            if kept_names:
+            if changed:
                 ## mergeTags rewrote the kept traces' tags in place, outside
                 ## Section: name their contours as modified so the undo state
                 ## records them, and rebuild the columnar store, which no hook
                 ## told about the new tags (see Section.resyncColumnarStore)
-                section.modified_contours.update(kept_names)
+                section.modified_contours.update(tag_changed)
                 section.resyncColumnarStore()
                 # here, not after the pass: a series opened at a later
                 # progress update closes this one, and asks to save it only
@@ -5253,6 +5397,27 @@ class Series():
                 # the pass (see Series.passWroteSection)
                 self.modified = True
                 section.save()
+
+
+        ## a section whose rows would change nothing is checked without an
+        ## undo state: entering enumerateSections with series_states records
+        ## one even when nothing changes, and that clears the redo history
+        def changes(plan):
+            return bool(plan["removed"] or plan["renamed"])
+
+        active = sorted(
+            snum for snum, section_plans in plans.items()
+            if any(changes(plan) for _choice, plan in section_plans)
+        )
+        for snum in sorted(set(plans) - set(active)):
+            combineInSection(snum, self.loadSection(snum))
+        if active:
+            for snum, section in self.enumerateSections(
+                message="Combining duplicate traces...",
+                series_states=series_states,
+                section_numbers=active,
+            ):
+                combineInSection(snum, section)
 
         return combined
 

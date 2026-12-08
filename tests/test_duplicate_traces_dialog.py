@@ -1,8 +1,10 @@
 """The duplicates list behind `Series ▸ Clean up ▸ Duplicates...`.
 
 `DuplicateTracesDialog` is a real widget, driven here on the offscreen platform.
-Each row is one structure traced more than once. Its Keep cell is a drop-down
-of the row's own names, and the name picked there is the one combining keeps.
+Each row is one structure traced more than once. Its Name cell is an editable
+drop-down of the row's own names that also takes a typed name, and "Combine
+into" picks what combining does: one trace under that name, or every trace
+renamed to it (#1272).
 
 What is pinned here:
 
@@ -17,6 +19,12 @@ What is pinned here:
   * combined rows go, refused rows stay, and the rows left on that section
     still point at their own traces
   * no Delete buttons, and the copied table includes the picked names
+  * the header reads Name; a typed name is taken as typed, normalized, never
+    completed from the row's names, and spaces alone are no name
+  * "Combine into" has two modes, starts on one trace, and its mode reaches
+    the callback and the confirmation, which says when a typed name joins an
+    object already in the series
+  * after a rename, "Go to trace" on a row left frames the trace it named
 """
 import re
 
@@ -153,8 +161,7 @@ def _pick(dialog, group, name):
 
 def _shown(dialog, group):
     """The name a row's drop-down shows, or "" for none."""
-    combo = _combo(dialog, _row_of(dialog, group))
-    return combo.currentText() if combo.currentIndex() >= 0 else ""
+    return _combo(dialog, _row_of(dialog, group)).currentText()
 
 
 @pytest.fixture
@@ -170,15 +177,28 @@ def confirmed(monkeypatch):
 
 
 class _Combine:
-    """A combine callback that records its calls and applies a chosen few."""
+    """A combine callback that records its calls and applies a chosen few.
+
+    It reports the traces it took out the way the series does, from
+    Series.duplicateCombinePlan, so the list's prune can be checked."""
 
     def __init__(self, refuse=()):
         self.calls = []
+        self.modes = []
         self.refuse = refuse
 
-    def __call__(self, choices):
+    def __call__(self, choices, mode, removed):
+        from PyReconstruct.modules.datatypes.series import Series
         self.calls.append(list(choices))
-        return [c for c in choices if c[0] not in self.refuse]
+        self.modes.append(mode)
+        applied = [c for c in choices if c[0] not in self.refuse]
+        for group, name in applied:
+            plan = Series.duplicateCombinePlan(group, name, mode)
+            removed.extend(
+                (m["section"], m["name"], m["index"])
+                for m in plan["removed"] + plan["renamed"]
+            )
+        return applied
 
 
 # ---------------------------------------------------------------------------
@@ -394,12 +414,204 @@ def test_the_copied_table_carries_the_picked_names(qtbot):
     assert row.split("\t")[:4] == ["B", "A, B", "3", "2"]
 
 
-def test_the_heading_explains_the_pick_and_the_undo(qtbot):
+def test_the_heading_explains_the_name_the_modes_and_the_undo(qtbot):
+    """Changed deliberately with the typed name and "Combine into" (#1272):
+    it said "Pick the name to keep in each row." before."""
     dialog = _dialog(qtbot, [_group(("A", 0), ("B", 0))], combine=_Combine())
     heading = dialog.help_icon.toolTip()
-    assert "Pick the name to keep in each row." in heading
+    assert "Pick a name in each row's Name cell, or type a new one." in heading
     assert "adds the tags of the other traces to it" in heading
+    assert "gives every trace in the row the name and deletes none" in heading
     assert "Nothing changes until you combine" in heading
+
+
+# ---------------------------------------------------------------------------
+# a typed name and "Combine into" (#1272)
+# ---------------------------------------------------------------------------
+
+def test_the_header_names_the_name_column(qtbot):
+    """Golden, changed deliberately: the first column was "Keep" until it
+    took a typed name (#1272)."""
+    dialog = _dialog(qtbot, [_group(("A", 0), ("B", 0))], combine=_Combine())
+    assert DuplicateTracesDialog.COLUMNS == [
+        "Name", "Traced as", "Section", "Traces", "Overlap", "Location (x, y)",
+    ]
+    assert dialog.table.horizontalHeaderItem(0).text() == "Name"
+
+
+def test_the_name_cell_takes_a_typed_name(qtbot):
+    cross = _group(("A", 0), ("B", 0))
+    dialog = _dialog(qtbot, [cross], combine=_Combine())
+    combo = _combo(dialog, 0)
+    assert combo.isEditable()
+    assert combo.lineEdit().placeholderText() == "Pick or type a name"
+    assert not dialog.combine_all_button.isEnabled()
+
+    qtbot.keyClicks(combo.lineEdit(), "d01 ax")
+
+    assert dialog.table.item(0, 0).text() == "d01 ax"
+    assert dialog.choices() == [(cross, "d01_ax")]
+    assert dialog.combine_all_button.isEnabled()
+
+
+def test_a_typed_name_is_not_completed_from_the_rows_names(qtbot):
+    """Typing the start of a listed name leaves it as typed: dropping an
+    ending such as _AN is the point of typing one."""
+    cross = _group(("d01ax01_AN", 0), ("autoseg_7", 0))
+    dialog = _dialog(qtbot, [cross], combine=_Combine())
+    combo = _combo(dialog, 0)
+
+    qtbot.keyClicks(combo.lineEdit(), "d01ax01")
+    qtbot.keyClick(combo.lineEdit(), Qt.Key_Return)
+
+    assert _shown(dialog, cross) == "d01ax01"
+    assert dialog.choices() == [(cross, "d01ax01")]
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "autoseg_7", "d01ax01_AN",
+    ]
+
+
+def test_a_name_of_only_spaces_is_no_name(qtbot, confirmed):
+    cross = _group(("A", 0), ("B", 0))
+    combine = _Combine()
+    dialog = _dialog(qtbot, [cross], combine=combine)
+    qtbot.keyClicks(_combo(dialog, 0).lineEdit(), "   ")
+
+    assert dialog.choices() == []
+    assert not dialog.combine_all_button.isEnabled()
+    dialog.combineAll()
+    assert combine.calls == []
+
+
+def test_combine_into_offers_two_modes_and_starts_on_one_trace(qtbot):
+    from PyReconstruct.modules.datatypes.series import Series
+    dialog = _dialog(qtbot, [_group(("A", 0), ("A", 1))], combine=_Combine())
+    combo = dialog.mode_combo
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "One trace, the most detailed", "All traces, renamed",
+    ]
+    assert combo.currentIndex() == 0
+    assert dialog.mode() == Series.COMBINE_ONE_TRACE
+
+
+def test_without_a_callback_there_is_no_combine_into(qtbot):
+    dialog = _dialog(qtbot, [_group(("A", 0), ("B", 0))])
+    assert dialog.mode_combo is None
+
+
+@pytest.mark.parametrize("index, mode, says", [
+    (0, "one trace", "adds the tags of the other traces to it, and deletes "
+                     "the others."),
+    (1, "rename all", "gives every trace the name in its Name cell and "
+                      "deletes none of them."),
+])
+def test_the_mode_reaches_the_callback_and_the_confirmation(
+        qtbot, confirmed, index, mode, says):
+    same = _group(("A", 0), ("A", 1))
+    combine = _Combine()
+    dialog = _dialog(qtbot, [same], combine=combine)
+    dialog.mode_combo.setCurrentIndex(index)
+
+    dialog.combine_all_button.click()
+
+    assert combine.modes == [mode]
+    assert says in confirmed[0]
+
+
+def test_the_confirmation_says_a_typed_name_joins_an_object(qtbot, confirmed):
+    """`D` is an object elsewhere in the series, so the row's traces join it.
+    A name of the row's own is not called out."""
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QWidget
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    parent.series = SimpleNamespace(data={"objects": {"A": 1, "D": 1}})
+    first = _group(("A", 0), ("B", 0), section=1)
+    second = _group(("A", 3), ("C", 0), section=2)
+    combine = _Combine()
+    dialog = DuplicateTracesDialog(parent, [first, second], combine=combine)
+    qtbot.addWidget(dialog)
+    _pick(dialog, first, "A")
+    qtbot.keyClicks(_combo(dialog, _row_of(dialog, second)).lineEdit(), "D")
+
+    dialog.combine_all_button.click()
+
+    assert (
+        "This name is already an object in the series, and the traces join "
+        "it:\n\n  D\n\n"
+    ) in confirmed[0]
+    assert "  A\n" not in confirmed[0]
+    assert len(combine.calls) == 1
+
+
+def test_go_to_trace_after_rename_all_frames_the_moved_up_trace(qtbot,
+                                                               confirmed):
+    """Renaming `A`[0] away to `B` moves a later `A`[2] on that section up to
+    `A`[1], and "Go to trace" on its row goes there."""
+    done = _group(("A", 0), ("B", 0), section=1)
+    later = _group(("A", 2), ("C", 0), section=1)
+    went = []
+    dialog = _dialog(qtbot, [done, later], navigate=lambda *a: went.append(a),
+                     combine=_Combine(refuse=(later,)))
+    dialog.mode_combo.setCurrentIndex(1)
+    _pick(dialog, done, "B")
+    dialog.table.selectRow(_row_of(dialog, done))
+
+    dialog.combine_selected_button.click()
+    dialog.table.selectRow(_row_of(dialog, later))
+    dialog.goto_button.click()
+
+    assert dialog.records == [later]
+    assert went == [(1, "A", 1)]
+
+
+def test_go_to_trace_frames_the_donor_for_a_typed_name(qtbot):
+    cross = _group(("A", 0), ("B", 4), section=7)
+    cross["members"][1]["points"] = 9
+    went = []
+    dialog = _dialog(qtbot, [cross], navigate=lambda *a: went.append(a),
+                     combine=_Combine())
+    qtbot.keyClicks(_combo(dialog, 0).lineEdit(), "NEW")
+    dialog.table.selectRow(0)
+
+    dialog.goto_button.click()
+
+    assert went == [(7, "B", 4)]
+
+
+def test_go_to_trace_after_a_real_rename_all_lands_on_the_rows_trace(
+        qtbot, confirmed, tmp_path):
+    """End to end through the series: after one row is renamed, "Go to
+    trace" on a row left on that section names the trace it showed before."""
+    from test_duplicate_traces import (
+        SQUARE, _load_series, _only, _seed, _shifted,
+    )
+    far = _shifted(SQUARE, 300.0, 300.0)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [
+        ("A", SQUARE, ()), ("B", SQUARE, ()),
+        ("A", far, ()), ("C", far, ()),
+    ])
+    groups = series.findDuplicateTraces(0.95)
+    ab, ac = _only(groups, "A", "B"), _only(groups, "A", "C")
+
+    def combine(choices, mode, removed):
+        return series.combineDuplicateTraces(choices, mode, removed=removed)
+
+    went = []
+    dialog = _dialog(qtbot, [ab, ac], navigate=lambda *a: went.append(a),
+                     combine=combine)
+    dialog.mode_combo.setCurrentIndex(1)
+    _pick(dialog, ab, "B")
+    dialog.table.selectRow(_row_of(dialog, ab))
+    dialog.combine_selected_button.click()
+    dialog.table.selectRow(_row_of(dialog, ac))
+    dialog.goto_button.click()
+
+    (section, name, index), = went
+    trace = series.loadSection(section).contours[name][index]
+    assert (section, name) == (snum, "A")
+    assert [tuple(p) for p in trace.points] == [tuple(p) for p in far]
 
 
 # ---------------------------------------------------------------------------

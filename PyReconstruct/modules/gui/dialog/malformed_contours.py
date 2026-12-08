@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 
+from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.trace import normalizeObjectName
 from PyReconstruct.modules.gui.utils import undo_chord
 from PyReconstruct.modules.gui.utils import notifyConfirm
 
@@ -29,7 +31,7 @@ from PyReconstruct.modules.gui.utils import notifyConfirm
 # the heading once Delete has emptied a list
 DELETED_LINE = "All listed traces have been deleted. You can close this window."
 
-# the Keep cell of the duplicates list stores the row's names here
+# the Name cell of the duplicates list stores the row's names here
 NAMES_ROLE = Qt.UserRole + 1
 
 
@@ -657,11 +659,11 @@ class PixelDustDialog(MalformedContoursDialog):
         )
 
 
-class _KeepNameCombo(QComboBox):
+class _NameCombo(QComboBox):
     """A drop-down that ignores the mouse wheel.
 
     Several styles change a combo box's value on a wheel turn over it, so
-    scrolling the list would change the picks it passed over. The wheel
+    scrolling the list would change the names it passed over. The wheel
     scrolls the table instead.
     """
 
@@ -669,58 +671,78 @@ class _KeepNameCombo(QComboBox):
         event.ignore()
 
 
-class _KeepNameDelegate(QStyledItemDelegate):
-    """The drop-down in a duplicates row's Keep cell.
+class _NameDelegate(QStyledItemDelegate):
+    """The editable drop-down in a duplicates row's Name cell.
 
-    The pick is stored as the cell's own text, so it travels with its row
-    through a column sort and reaches the copied table as it is; the
+    It lists the row's names, and takes a typed name too. The text is
+    stored as the cell's own text on every change, so it travels with its
+    row through a column sort and reaches the copied table as it is; the
     drop-down is only the editor over it, kept open on every row.
     """
 
-    PLACEHOLDER = "Pick a name"
+    PLACEHOLDER = "Pick or type a name"
 
     def createEditor(self, parent, option, index):
-        combo = _KeepNameCombo(parent)
+        combo = _NameCombo(parent)
+        combo.setEditable(True)
+        # Return in the box must not add the typed name to the row's names
+        combo.setInsertPolicy(QComboBox.NoInsert)
+        # no completer: an inline completion would put a listed name's ending
+        # back on a name typed to drop it (d01_AN typed as d01)
+        combo.setCompleter(None)
         combo.addItems(index.data(NAMES_ROLE) or [])
-        combo.setPlaceholderText(self.PLACEHOLDER)
+        combo.lineEdit().setPlaceholderText(self.PLACEHOLDER)
         combo.setCurrentIndex(-1)
-        combo.currentIndexChanged.connect(
-            lambda _i, c=combo: self.commitData.emit(c)
+        combo.currentTextChanged.connect(
+            lambda _text, c=combo: self.commitData.emit(c)
         )
         return combo
 
     def setEditorData(self, editor, index):
         name = index.data(Qt.DisplayRole) or ""
+        if editor.currentText() == name:
+            return  # the editor's own commit: leave the cursor where it is
         editor.blockSignals(True)
-        editor.setCurrentIndex(editor.findText(name) if name else -1)
+        found = editor.findText(name) if name else -1
+        editor.setCurrentIndex(found)
+        if found < 0:
+            editor.setEditText(name)
         editor.blockSignals(False)
 
     def setModelData(self, editor, model, index):
-        name = editor.currentText() if editor.currentIndex() >= 0 else ""
-        model.setData(index, name, Qt.EditRole)
+        model.setData(index, editor.currentText(), Qt.EditRole)
 
 
 class DuplicateTracesDialog(MalformedContoursDialog):
-    """Review duplicate traces and combine each structure into one trace.
+    """Review duplicate traces and combine each structure under one name.
 
     Each row is one group from Series.findDuplicateTraces: a structure traced
-    more than once, under one name or under several. The Keep cell is a
-    drop-down of the row's names. A row with one name has it picked; a row
-    with more than one starts with none, because which name is right is a
-    question about the data, and a row with no name picked is never combined.
+    more than once, under one name or under several. The Name cell is an
+    editable drop-down of the row's names, which also takes a typed name. A
+    row with one name has it filled in; a row with more than one starts
+    empty, because which name is right is a question about the data, and a
+    row with no name is never combined.
 
-    "Combine selected" and "Combine all" hand the picked rows to the
-    ``combine`` callback, after a confirmation. Combining keeps one trace
-    under the picked name with the tags of the others and deletes the rest
-    (Series.combineDuplicateTraces). The base class's Delete buttons never
-    appear: this dialog passes no ``delete`` callback up.
+    "Combine selected" and "Combine all" hand the named rows to the
+    ``combine`` callback, after a confirmation, with the mode picked in
+    "Combine into" (Series.COMBINE_MODES): keep one trace under the name with
+    the tags of the others and delete the rest, or rename every trace and
+    delete none (Series.combineDuplicateTraces). The base class's Delete
+    buttons never appear: this dialog passes no ``delete`` callback up.
     """
 
-    COLUMNS = ["Keep", "Traced as", "Section", "Traces", "Overlap",
+    COLUMNS = ["Name", "Traced as", "Section", "Traces", "Overlap",
                "Location (x, y)"]
     WINDOW_TITLE = "Duplicates"
     DEFAULT_SORT_COLUMN = 2  # "Section"
-    KEEP_COLUMN = 0
+    NAME_COLUMN = 0
+
+    # the "Combine into" items, in order: (text, Series mode); the first is
+    # the default, the combine the list had before the choice existed
+    MODE_ITEMS = (
+        ("One trace, the most detailed", Series.COMBINE_ONE_TRACE),
+        ("All traces, renamed", Series.COMBINE_RENAME_ALL),
+    )
 
     def __init__(self, mainwindow: QWidget, records: list, navigate=None,
                  combine=None):
@@ -731,28 +753,56 @@ class DuplicateTracesDialog(MalformedContoursDialog):
                 records (list): groups from Series.findDuplicateTraces
                 navigate (callable): optional navigate(section_num, obj_name,
                     index) callback for "Go to trace"
-                combine (callable): optional combine(choices) callback taking
-                    ``(group, keep)`` tuples as
-                    Series.combineDuplicateTraces does and returning the
-                    tuples it combined. The Combine buttons are only shown
-                    when it is provided.
+                combine (callable): optional combine(choices, mode, removed)
+                    callback taking ``(group, name)`` tuples, a mode and a
+                    list to fill as Series.combineDuplicateTraces does, and
+                    returning the tuples it combined. The Combine buttons and
+                    "Combine into" are only shown when it is provided.
         """
         self.combine = combine
         super().__init__(mainwindow, records, navigate=navigate, delete=None)
         self.resize(760, 440)
         self.table.setItemDelegateForColumn(
-            self.KEEP_COLUMN, _KeepNameDelegate(self.table)
+            self.NAME_COLUMN, _NameDelegate(self.table)
         )
-        self._openKeepEditors()
+        self._openNameEditors()
+        self._addModeChoice()
         self.table.itemChanged.connect(self._syncCombineButtons)
         self._syncCombineButtons()
 
-    def _openKeepEditors(self):
-        """Put a drop-down over every row's Keep cell."""
+    def _openNameEditors(self):
+        """Put a drop-down over every row's Name cell."""
         for row in range(self.table.rowCount()):
-            item = self.table.item(row, self.KEEP_COLUMN)
+            item = self.table.item(row, self.NAME_COLUMN)
             if item is not None:
                 self.table.openPersistentEditor(item)
+
+    def _addModeChoice(self):
+        """Put "Combine into" under the list, when there is a combine."""
+        self.mode_combo = None
+        if not self.combine:
+            return
+        self.mode_combo = QComboBox(self)
+        for text, mode in self.MODE_ITEMS:
+            self.mode_combo.addItem(text, mode)
+        self.mode_combo.setToolTip(
+            "What combining a row does: keep one trace under the name and "
+            "delete the others, or give every trace the name and delete none"
+        )
+        label = QLabel("Combine into:", self)
+        label.setBuddy(self.mode_combo)
+        row = QHBoxLayout()
+        row.addWidget(label)
+        row.addWidget(self.mode_combo)
+        row.addStretch(1)
+        # under the table, above the buttons
+        self.layout().insertLayout(2, row)
+
+    def mode(self):
+        """The Series mode picked in "Combine into"."""
+        if self.mode_combo is None:
+            return self.MODE_ITEMS[0][1]
+        return self.mode_combo.currentData()
 
     def _populate(self):
         """Fill the table from the groups."""
@@ -760,9 +810,9 @@ class DuplicateTracesDialog(MalformedContoursDialog):
         for row, group in enumerate(self.records):
             self._records_by_key[row] = group
             names = list(group["names"])
-            keep = QTableWidgetItem(names[0] if len(names) == 1 else "")
-            keep.setData(Qt.UserRole, row)
-            keep.setData(NAMES_ROLE, names)
+            name = QTableWidgetItem(names[0] if len(names) == 1 else "")
+            name.setData(Qt.UserRole, row)
+            name.setData(NAMES_ROLE, names)
             section = QTableWidgetItem()
             section.setData(Qt.DisplayRole, int(group["section"]))
             count = QTableWidgetItem()
@@ -770,7 +820,7 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             ratio = QTableWidgetItem()
             ratio.setData(Qt.DisplayRole, round(float(group["ratio"]), 8))
             cells = [
-                keep,
+                name,
                 QTableWidgetItem(", ".join(names)),
                 section,
                 count,
@@ -779,33 +829,37 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             ]
             for col, item in enumerate(cells):
                 item.setTextAlignment(Qt.AlignCenter)
-                if col != self.KEEP_COLUMN:
+                if col != self.NAME_COLUMN:
                     item.setToolTip(item.text())
                 self.table.setItem(row, col, item)
 
-    def _keepAtRow(self, row):
-        """The name picked in a row, or "" when none is."""
-        item = self.table.item(row, self.KEEP_COLUMN)
-        return item.text() if item is not None else ""
+    def _nameAtRow(self, row):
+        """The name in a row, normalized as an object name, or "" for none.
+
+        Normalized here so what the confirmation names and what the series
+        combines under are one string (see normalizeObjectName).
+        """
+        item = self.table.item(row, self.NAME_COLUMN)
+        return normalizeObjectName(item.text()) if item is not None else ""
 
     def _choicesForRows(self, rows):
-        """(group, keep) for each of the rows with a name picked, and how
-        many rows had none."""
+        """(group, name) for each of the rows with a name, and how many rows
+        had none."""
         choices = []
         unpicked = 0
         for row in rows:
             group = self._recordAtRow(row)
             if group is None:
                 continue
-            keep = self._keepAtRow(row)
-            if keep:
-                choices.append((group, keep))
+            name = self._nameAtRow(row)
+            if name:
+                choices.append((group, name))
             else:
                 unpicked += 1
         return choices, unpicked
 
     def choices(self):
-        """Return (group, keep) for every row with a name picked."""
+        """Return (group, name) for every row with a name."""
         return self._choicesForRows(range(self.table.rowCount()))[0]
 
     def _selectedRows(self):
@@ -821,7 +875,7 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             return
         self.combine_selected_button = QPushButton("Combine selected", self)
         self.combine_selected_button.setToolTip(
-            "Combine each selected row into one trace under the name picked "
+            "Combine each selected row under the name in its Name cell "
             "(can be undone)"
         )
         self.combine_selected_button.clicked.connect(self.combineSelected)
@@ -829,14 +883,14 @@ class DuplicateTracesDialog(MalformedContoursDialog):
 
         self.combine_all_button = QPushButton("Combine all", self)
         self.combine_all_button.setToolTip(
-            "Combine every row with a name picked into one trace under that "
-            "name (can be undone)"
+            "Combine every row that has a name, under that name "
+            "(can be undone)"
         )
         self.combine_all_button.clicked.connect(self.combineAll)
         self.extra_buttons.append((self.combine_all_button, False))
 
     def _syncCombineButtons(self, *_args):
-        """Enable each Combine button only while it has a picked row to act on."""
+        """Enable each Combine button only while it has a named row to act on."""
         if self.combine_all_button is None:
             return
         self.combine_all_button.setEnabled(bool(self.choices()))
@@ -850,61 +904,105 @@ class DuplicateTracesDialog(MalformedContoursDialog):
         self._syncCombineButtons()
 
     def combineSelected(self):
-        """Combine the selected rows that have a name picked."""
+        """Combine the selected rows that have a name."""
         self._combineRows(self._selectedRows())
 
     def combineAll(self):
-        """Combine every row that has a name picked."""
+        """Combine every row that has a name."""
         self._combineRows(range(self.table.rowCount()))
 
-    def _combineRows(self, rows):
-        """Confirm, combine the picked rows, and prune the ones combined."""
-        if not self.combine:
-            return
-        choices, unpicked = self._choicesForRows(rows)
-        if not choices:
-            return
+    def _objectsElsewhere(self, choices):
+        """The typed names that are already objects in the series.
+
+        A name none of a row's traces has but some other trace in the series
+        does: combining the row puts its traces in that object.
+        """
+        data = getattr(self.series, "data", None)
+        if data is None:
+            return []
+        try:
+            objects = data["objects"]
+        except (KeyError, TypeError):
+            return []
+        return sorted({
+            name for group, name in choices
+            if name not in group["names"] and name in objects
+        })
+
+    def _confirmationText(self, choices, unpicked, mode):
+        """The question asked before a combine, for these rows and mode."""
         count = len(choices)
         noun = "row" if count == 1 else "rows"
+        if mode == Series.COMBINE_RENAME_ALL:
+            what = (
+                "In each row, PyReconstruct gives every trace the name in its "
+                "Name cell and deletes none of them. The traces still "
+                "overlap, so the next scan lists them again, under the one "
+                "name."
+            )
+        else:
+            what = (
+                "In each row, PyReconstruct keeps one trace under the name in "
+                "its Name cell, adds the tags of the other traces to it, and "
+                "deletes the others. The trace kept is the most detailed one "
+                "already under that name, or in the whole row when the name "
+                "is new to it."
+            )
+        elsewhere = self._objectsElsewhere(choices)
+        joining = ""
+        if elsewhere:
+            listed = "\n".join(f"  {name}" for name in elsewhere)
+            joining = (
+                "\n\nThis name is already an object in the series, and the "
+                f"traces join it:\n\n{listed}"
+                if len(elsewhere) == 1 else
+                "\n\nThese names are already objects in the series, and the "
+                f"traces join them:\n\n{listed}"
+            )
         unpicked_note = ""
         if unpicked:
             was = "row was" if unpicked == 1 else "rows were"
             unpicked_note = (
                 f"\n\n{unpicked} {was} left alone because no name is picked."
             )
+        return (
+            f"Combine {count} {noun}?\n\n{what}{joining}{unpicked_note}\n\n"
+            f"This can be undone ({undo_chord()})."
+        )
+
+    def _combineRows(self, rows):
+        """Confirm, combine the named rows, and prune the ones combined."""
+        if not self.combine:
+            return
+        choices, unpicked = self._choicesForRows(rows)
+        if not choices:
+            return
+        mode = self.mode()
         if not notifyConfirm(
-            f"Combine {count} {noun}?\n\n"
-            "In each row, PyReconstruct keeps one trace under the name you "
-            "picked, adds the tags of the other traces to it, and deletes "
-            f"the others.{unpicked_note}\n\n"
-            f"This can be undone ({undo_chord()}).",
-            yn=True,
+            self._confirmationText(choices, unpicked, mode), yn=True,
         ) or not self._forOpenSeries():
             return
-        applied = self.combine(choices) or []
+        removed = []
+        applied = self.combine(choices, mode=mode, removed=removed) or []
         if self._forOpenSeries():
-            self._pruneCombined(applied)
+            self._pruneCombined(applied, removed)
 
-    def _pruneCombined(self, applied):
+    def _pruneCombined(self, applied, removed):
         """Drop the combined rows, and shift the traces of the rows left.
 
-        A combine deletes every trace of a group but the one kept, so a later
-        trace of the same object on the same section moves up in its contour.
-        Each remaining member's index follows, so "Go to trace" still frames
-        the trace in its row. Traces in two groups are never the same
-        trace, so no remaining row loses a member here.
+        A combine takes traces out of their contours, deleted or renamed
+        away, so a later trace of the same object on the same section moves
+        up in its contour. ``removed`` is the series' own account of each
+        trace that left, (section, name, index) with the index from before
+        the combine, and each remaining member's index follows it, so "Go to
+        trace" still frames the trace in its row. A renamed trace goes to the
+        end of its new contour, which moves no trace already there. Traces in
+        two groups are never the same trace, so no remaining row loses a
+        member here.
         """
         if not applied:
             return
-        from PyReconstruct.modules.datatypes.series import Series
-        combined_ids = {id(group) for group, _keep in applied}
-        removed = []
-        for group, keep in applied:
-            kept = Series.duplicateKeptMember(group["members"], keep)
-            removed.extend(
-                (m["section"], m["name"], m["index"])
-                for m in group["members"] if m is not kept
-            )
+        combined_ids = {id(group) for group, _name in applied}
         for group in self._records_by_key.values():
             if id(group) in combined_ids:
                 continue
@@ -929,15 +1027,14 @@ class DuplicateTracesDialog(MalformedContoursDialog):
         self._updateRowActionButtons()
 
     def _memberToShow(self, row):
-        """The member "Go to trace" frames: the one kept, once a name is
-        picked, and the row's first trace until then."""
+        """The member "Go to trace" frames: the one a one-trace combine
+        would keep, once the row has a name, and its first trace until then."""
         group = self._recordAtRow(row)
         if group is None:
             return None
-        keep = self._keepAtRow(row)
-        if keep:
-            from PyReconstruct.modules.datatypes.series import Series
-            kept = Series.duplicateKeptMember(group["members"], keep)
+        name = self._nameAtRow(row)
+        if name:
+            kept = Series.duplicateKeptMember(group["members"], name)
             if kept is not None:
                 return kept
         return group["members"][0]
@@ -971,11 +1068,14 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             f"{num_rows} {structures} traced more than once, across "
             f"{num_sections} {sections}. Each row is one structure, whether "
             "its traces share a name or not.\n\n"
-            "Pick the name to keep in each row. Combining a row keeps one "
-            "trace under that name, adds the tags of the other traces to it, "
-            "and deletes the others. A row with one name has it picked "
-            "already. A row with more than one is left alone until you pick "
-            "one.\n\n"
+            "Pick a name in each row's Name cell, or type a new one. A row "
+            "with one name has it filled in already. A row with more than "
+            "one is left alone until you pick or type one.\n\n"
+            "“Combine into” sets what combining a row does. “One trace, the "
+            "most detailed” keeps one trace under the name, adds the tags of "
+            "the other traces to it, and deletes the others. “All traces, "
+            "renamed” gives every trace in the row the name and deletes "
+            "none.\n\n"
             "Select a row and click “Go to trace” to see it in the field.\n\n"
             # the column shows Series.findDuplicateTraces' "ratio", the lowest
             # of the pairs that joined the group. Groups chain, so two traces

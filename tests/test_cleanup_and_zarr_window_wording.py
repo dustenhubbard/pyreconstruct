@@ -71,13 +71,16 @@ def test_the_pixel_dust_list_explains_the_area_column(qtbot):
 
 
 def test_the_duplicates_heading_asks_for_one_name_per_row(qtbot):
+    """Changed deliberately when the Name cell took a typed name (#1272)."""
     heading = _heading(
-        qtbot, DuplicateTracesDialog(None, [_group()], combine=lambda c: [])
+        qtbot, DuplicateTracesDialog(
+            None, [_group()], combine=lambda c, mode, removed: []
+        )
     )
-    assert "Pick the name to keep in each row." in heading
-    assert "A row with more than one is left alone until you pick one." in (
-        heading
-    )
+    assert "Pick a name in each row's Name cell, or type a new one." in heading
+    assert (
+        "A row with more than one is left alone until you pick or type one."
+    ) in heading
 
 
 def test_the_duplicates_help_says_what_the_overlap_number_is(qtbot):

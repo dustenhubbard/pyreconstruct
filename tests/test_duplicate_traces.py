@@ -6,7 +6,8 @@ duplicates with no list to check first, the other listed cross-name pairs. Now
 or not and reports one group per structure, however many times it was traced.
 `Series.combineDuplicateTraces` then combines the groups the user chose a name
 for: one trace under that name survives, carrying the tags of the others, and
-the rest are deleted.
+the rest are deleted. Or every trace of the group takes that name, and none is
+deleted.
 
 What is pinned here:
 
@@ -25,6 +26,11 @@ What is pinned here:
   * a group whose traces changed since the scan is left whole, never half done
   * the field layer saves first, refreshes every name, and says why a row was
     not combined, suggesting a locked name to keep only when keeping it works
+  * a typed name (#1272): one trace under it keeps the most detailed trace of
+    the row, renamed; "All traces, renamed" deletes nothing; each is one undo
+    step across sections; the name is normalized and joins an object of that
+    name; a locked source or target refuses the row; and the series reports
+    where each trace left its contour, so the list can shift its rows
 
 Runs against the real shapes1.jser fixture with synthetic traces layered on, the
 same way tests/test_data_cleanup.py does.
@@ -643,13 +649,17 @@ def test_combined_tags_reach_the_disk(tmp_path):
 
 
 def test_a_group_with_no_name_chosen_is_never_combined(tmp_path):
+    """No name, an empty one, or one that is only spaces (which normalizes to
+    empty). A name new to the row was refused here too until a typed name
+    could be combined under (#1272)."""
     series = _load_series(tmp_path)
     snum = _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
     group = _only(series.findDuplicateTraces(0.95), "A", "B")
 
-    assert series.combineDuplicateTraces([(group, None)]) == []
-    assert series.combineDuplicateTraces([(group, "")]) == []
-    assert series.combineDuplicateTraces([(group, "Z")]) == []
+    for mode in series.COMBINE_MODES:
+        assert series.combineDuplicateTraces([(group, None)], mode) == []
+        assert series.combineDuplicateTraces([(group, "")], mode) == []
+        assert series.combineDuplicateTraces([(group, "  \t ")], mode) == []
 
     assert _count(series, snum, "A") == 1
     assert _count(series, snum, "B") == 1
@@ -1096,3 +1106,382 @@ def test_the_field_layer_reports_identical_traces_it_cannot_tell_apart(
     assert len(notices) == 1
     assert notices[0].startswith("PyReconstruct did not combine ")
     assert f"  B on section {snum}" in notices[0]
+
+
+# ---------------------------------------------------------------------------
+# a typed name, and "All traces, renamed" (#1272)
+#
+# The list's Name cell takes a name none of the row's traces has, and its
+# "Combine into" picks one of two modes: keep one trace (the combine above),
+# or give every trace the name and delete none.
+# ---------------------------------------------------------------------------
+
+DETAILED = [(0, 0), (5, 0), (10, 0), (10, 5), (10, 10), (0, 10)]
+
+
+def _points(series, snum, name):
+    """The points of each trace of an object, in contour order."""
+    return [
+        [tuple(p) for p in t.points]
+        for t in series.loadSection(snum).contours.get(name, [])
+    ]
+
+
+def _two_sections(series):
+    snums = _snums_with_closed(series)
+    if len(snums) < 2:
+        pytest.skip("fixture has one section with closed traces")
+    return snums[0], snums[1]
+
+
+def test_one_trace_under_a_typed_name_and_undo_across_sections(tmp_path):
+    """A name new to the row: the most detailed trace of the whole row is
+    kept, renamed, with every tag; one undo puts both sections back."""
+    series = _load_series(tmp_path)
+    first, second = _two_sections(series)
+    _seed(series, [("A", DETAILED, ("a",)), ("B", SQUARE, ("b",))], first)
+    _seed(series, [("C", SQUARE, ("c1",)), ("C", DETAILED, ("c2",))], second)
+    groups = series.findDuplicateTraces(0.95)
+    ab, cc = _only(groups, "A", "B"), _only(groups, "C", "C")
+    before = {
+        (snum, name): _points(series, snum, name)
+        for snum, name in [(first, "A"), (first, "B"), (second, "C")]
+    }
+
+    states = _states(series)
+    removed = []
+    applied = series.combineDuplicateTraces(
+        [(ab, "NEW"), (cc, "NEW")], series.COMBINE_ONE_TRACE,
+        series_states=states, removed=removed,
+    )
+
+    assert len(applied) == 2
+    assert len(states.undos) == 1
+    for snum, tags in [(first, ["a", "b"]), (second, ["c1", "c2"])]:
+        assert _tags(series, snum, "NEW") == [tags]
+        assert _points(series, snum, "NEW") == [list(map(tuple, DETAILED))]
+    assert [_count(series, first, n) for n in "AB"] == [0, 0]
+    assert _count(series, second, "C") == 0
+    assert sorted(removed) == sorted([
+        (first, "A", 0), (first, "B", 0), (second, "C", 0), (second, "C", 1),
+    ])
+
+    states.undoState()
+
+    for (snum, name), points in before.items():
+        assert _points(series, snum, name) == points
+    assert _count(series, first, "NEW") == 0
+    assert _count(series, second, "NEW") == 0
+    assert _tags(series, first, "A") == [["a"]]
+    assert _tags(series, second, "C") == [["c1"], ["c2"]]
+
+
+def test_all_traces_renamed_and_undo_across_sections(tmp_path):
+    """Nothing is deleted: every trace takes the name and keeps its own points
+    and tags. One undo restores the names and counts on both sections."""
+    series = _load_series(tmp_path)
+    first, second = _two_sections(series)
+    _seed(series, [("A", DETAILED, ("a",)), ("B", SQUARE, ("b",))], first)
+    _seed(series, [("C", SQUARE, ("c",)), ("D", SQUARE, ("d",))], second)
+    groups = series.findDuplicateTraces(0.95)
+    ab, cd = _only(groups, "A", "B"), _only(groups, "C", "D")
+    before = {
+        (snum, name): _points(series, snum, name)
+        for snum, name in [(first, "A"), (first, "B"),
+                           (second, "C"), (second, "D")]
+    }
+
+    states = _states(series)
+    removed = []
+    applied = series.combineDuplicateTraces(
+        [(ab, "NEW"), (cd, "C")], series.COMBINE_RENAME_ALL,
+        series_states=states, removed=removed,
+    )
+
+    assert len(applied) == 2
+    assert len(states.undos) == 1
+    assert _count(series, first, "NEW") == 2
+    assert sorted(map(sorted, _tags(series, first, "NEW"))) == [["a"], ["b"]]
+    assert sorted(_points(series, first, "NEW")) == sorted(
+        before[(first, "A")] + before[(first, "B")]
+    )
+    assert [_count(series, first, n) for n in "AB"] == [0, 0]
+    # one of the row's own names: only the other trace is renamed
+    assert _tags(series, second, "C") == [["c"], ["d"]]
+    assert _count(series, second, "D") == 0
+    assert sorted(removed) == sorted([
+        (first, "A", 0), (first, "B", 0), (second, "D", 0),
+    ])
+
+    states.undoState()
+
+    for (snum, name), points in before.items():
+        assert _points(series, snum, name) == points
+    assert _count(series, first, "NEW") == 0
+    assert _tags(series, second, "C") == [["c"]]
+    assert _tags(series, second, "D") == [["d"]]
+
+    states.undoState(redo=True)
+    assert _count(series, first, "NEW") == 2
+    assert _count(series, second, "C") == 2
+
+
+def test_a_typed_name_is_normalized_like_every_object_name(tmp_path):
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+
+    applied = series.combineDuplicateTraces(
+        [(group, "  d01 ax, 02 ")], series.COMBINE_RENAME_ALL
+    )
+
+    assert applied == [(group, "  d01 ax, 02 ")]
+    assert _count(series, snum, "d01_ax__02") == 2
+
+
+def test_a_typed_name_already_in_the_series_takes_the_traces(tmp_path):
+    """The row's traces join the object of that name elsewhere on the
+    section, and the object list sees them there."""
+    far = _shifted(SQUARE, 300.0, 300.0)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [
+        ("D", far, ("d",)), ("A", SQUARE, ("a",)), ("B", SQUARE, ("b",)),
+    ])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+
+    series.combineDuplicateTraces([(group, "D")], series.COMBINE_RENAME_ALL)
+
+    assert _tags(series, snum, "D") == [["d"], ["a"], ["b"]]
+    assert "A" not in series.data["objects"]
+    assert "B" not in series.data["objects"]
+    assert series.data.getCount("D") == 3
+
+
+def test_a_renamed_trace_reaches_the_disk_and_the_log(tmp_path):
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ("a",)), ("B", SQUARE, ("b",))])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    before = len(series.log_set.all_logs)
+
+    series.combineDuplicateTraces([(group, "NEW")], series.COMBINE_RENAME_ALL)
+
+    from PyReconstruct.modules.datatypes.section import Section
+    fresh = Section(snum, series)
+    assert sorted(sorted(t.tags) for t in fresh.contours["NEW"]) == [
+        ["a"], ["b"],
+    ]
+    assert not fresh.contours.get("A") and not fresh.contours.get("B")
+    events = {
+        (log.obj_name, log.event) for log in series.log_set.all_logs[before:]
+    }
+    # logged as a rename is, which the log folds into object events when the
+    # name's last trace on the section goes
+    for source in ("A", "B"):
+        assert any(
+            name == "NEW" and event.endswith(f" from {source}")
+            for name, event in events
+        ), events
+
+
+def test_the_attribute_donor_is_the_most_points_then_the_lowest_index():
+    from PyReconstruct.modules.datatypes.series import Series
+
+    def member(name, index, points):
+        return {"name": name, "index": index, "points": points}
+
+    few, many = member("A", 0, 4), member("B", 3, 9)
+    assert Series.duplicateKeptMember([few, many], "NEW") is many
+    early, late = member("B", 1, 4), member("A", 2, 4)
+    assert Series.duplicateKeptMember([late, early], "NEW") is early
+    # a name of the row still picks among its own traces only
+    assert Series.duplicateKeptMember([few, many], "A") is few
+
+
+def test_a_renamed_kept_trace_of_a_locked_object_refuses_the_row(tmp_path):
+    """One trace under a typed name renames the trace it keeps, so a locked
+    donor refuses the row, as a locked trace to delete does."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", DETAILED, ()), ("B", SQUARE, ())])
+    series.setAttr("A", "locked", True)
+    group = _only(
+        series.findDuplicateTraces(0.95, include_locked=True), "A", "B"
+    )
+
+    assert series.combineDuplicateTraces(
+        [(group, "NEW")], series.COMBINE_ONE_TRACE
+    ) == []
+    assert (_count(series, snum, "A"), _count(series, snum, "B")) == (1, 1)
+    assert _count(series, snum, "NEW") == 0
+
+
+def test_a_rename_all_that_changes_nothing_keeps_the_redo_history(tmp_path):
+    """Every trace already under the name: the row counts as combined, but no
+    undo step is recorded, so an edit undone before it can still be redone."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("A", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "A")
+    states = _states(series)
+    far = _shifted(SQUARE, 300.0, 300.0)
+    for _snum, section in series.enumerateSections(
+        series_states=states, section_numbers=[snum]
+    ):
+        _make(section, "EARLIER", far)
+        section.save()
+    states.undoState()
+    assert (len(states.undos), len(states.redos)) == (0, 1)
+    before = series.modified
+
+    assert series.combineDuplicateTraces(
+        [(group, "A")], series.COMBINE_RENAME_ALL, series_states=states
+    ) == [(group, "A")]
+
+    assert (len(states.undos), len(states.redos)) == (0, 1)
+    assert _count(series, snum, "A") == 2
+    assert series.modified == before
+    states.undoState(redo=True)
+    assert _count(series, snum, "EARLIER") == 1
+
+
+def test_a_stale_row_that_would_change_nothing_is_not_counted(tmp_path):
+    """The no-change check still re-finds each trace: a row whose trace was
+    deleted after the scan is left in the list."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("A", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "A")
+    section = series.loadSection(snum)
+    section.removeTrace(section.contours["A"][1], log_event=False)
+    section.save()
+
+    assert series.combineDuplicateTraces(
+        [(group, "A")], series.COMBINE_RENAME_ALL
+    ) == []
+
+
+def test_a_locked_source_refuses_a_rename_all_row(tmp_path):
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
+    series.setAttr("B", "locked", True)
+    group = _only(
+        series.findDuplicateTraces(0.95, include_locked=True), "A", "B"
+    )
+
+    assert series.combineDuplicateTraces(
+        [(group, "NEW")], series.COMBINE_RENAME_ALL
+    ) == []
+    assert (_count(series, snum, "A"), _count(series, snum, "B")) == (1, 1)
+    # the locked name as the target: only A is renamed, into a locked object
+    assert series.combineDuplicateTraces(
+        [(group, "B")], series.COMBINE_RENAME_ALL
+    ) == []
+    assert (_count(series, snum, "A"), _count(series, snum, "B")) == (1, 1)
+
+
+def test_a_locked_target_elsewhere_refuses_the_row_in_both_modes(tmp_path):
+    far = _shifted(SQUARE, 300.0, 300.0)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [
+        ("D", far, ()), ("A", SQUARE, ()), ("B", SQUARE, ()),
+    ])
+    series.setAttr("D", "locked", True)
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+
+    for mode in series.COMBINE_MODES:
+        assert series.combineDuplicateTraces([(group, "D")], mode) == []
+    assert [_count(series, snum, n) for n in "ABD"] == [1, 1, 1]
+
+
+def test_rename_all_still_combines_an_open_group(tmp_path):
+    """Open traces are refused only by the merged outline, which this list
+    does not have yet (#1272 part b)."""
+    series = _load_series(tmp_path)
+    snum, group = _one_open_group(series)
+
+    applied = series.combineDuplicateTraces(
+        [(group, "OPEN")], series.COMBINE_RENAME_ALL
+    )
+
+    assert applied == [(group, "OPEN")]
+    assert _count(series, snum, "OPEN") == 2
+
+
+def test_a_member_deleted_after_the_scan_leaves_a_rename_all_row_whole(
+        tmp_path):
+    series = _load_series(tmp_path)
+    snum = _seed(series, [
+        ("A", SQUARE, ("a",)), ("B", SQUARE, ("b",)), ("C", SQUARE, ("c",)),
+    ])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B", "C")
+    _remove_first(series, snum, "C")
+
+    assert series.combineDuplicateTraces(
+        [(group, "NEW")], series.COMBINE_RENAME_ALL
+    ) == []
+    assert _count(series, snum, "NEW") == 0
+    assert (_count(series, snum, "A"), _count(series, snum, "B")) == (1, 1)
+
+
+def test_removed_names_each_trace_by_its_place_before_the_combine(tmp_path):
+    """`A` holds an unrelated trace before the row's, so the row's `A` was
+    `A`[1]; a later row's member `A`[2] then moves up by one, which is what
+    the list shifts its rows by."""
+    far = _shifted(SQUARE, 300.0, 300.0)
+    farther = _shifted(SQUARE, 600.0, 600.0)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [
+        ("A", far, ()), ("A", SQUARE, ()), ("B", SQUARE, ()),
+        ("A", farther, ()), ("C", farther, ()),
+    ])
+    groups = series.findDuplicateTraces(0.95)
+    ab, ac = _only(groups, "A", "B"), _only(groups, "A", "C")
+    assert [m["index"] for m in ac["members"] if m["name"] == "A"] == [2]
+
+    removed = []
+    series.combineDuplicateTraces(
+        [(ab, "B")], series.COMBINE_RENAME_ALL, removed=removed
+    )
+
+    assert removed == [(snum, "A", 1)]
+    # the later row's A, shifted as the list shifts it, is the farther square
+    assert _points(series, snum, "A")[1] == [
+        tuple(p) for p in farther
+    ]
+
+
+def test_the_field_layer_refreshes_the_typed_name(tmp_path, monkeypatch):
+    series = _load_series(tmp_path)
+    _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    mod, notices = _field(monkeypatch)
+    field = _StubField(series)
+    removed = []
+
+    applied = mod.FieldWidgetObject.combineDuplicateTraces(
+        field, [(group, "NEW")], series.COMBINE_RENAME_ALL, removed
+    )
+
+    assert applied == [(group, "NEW")]
+    assert field.updated == [{"A", "B", "NEW"}]
+    assert len(removed) == 2
+    assert notices == []
+
+
+def test_the_field_layer_says_a_rename_would_change_a_locked_object(
+        tmp_path, monkeypatch):
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
+    series.setAttr("B", "locked", True)
+    group = _only(
+        series.findDuplicateTraces(0.95, include_locked=True), "A", "B"
+    )
+    mod, notices = _field(monkeypatch)
+
+    assert mod.FieldWidgetObject.combineDuplicateTraces(
+        _StubField(series), [(group, "NEW")], series.COMBINE_RENAME_ALL
+    ) == []
+    assert notices == [
+        "PyReconstruct did not combine 1 row because it would change a "
+        "locked object:\n\n  B\n\nCombining never deletes or renames a trace "
+        "of a locked object, and never adds one to it. Unlock it and combine "
+        "again."
+    ]
+    assert _count(series, snum, "B") == 1
