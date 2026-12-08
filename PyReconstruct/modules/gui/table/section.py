@@ -188,6 +188,8 @@ class SectionTableWidget(DataTable):
             items.append(QTableWidgetItem(
                 self.alignmentChangedText(section_data)
             ))
+        elif item_type == "Autoseg labels":
+            items.append(QTableWidgetItem(self.autosegLabelsText(snum)))
         return items
 
     def updateTitle(self):
@@ -208,6 +210,52 @@ class SectionTableWidget(DataTable):
             return ""
         stamp = (section_data.get("tform_changed") or {}).get(alignment)
         return transformStampLocal(stamp) if stamp else "Unknown"
+
+    def autosegLabelsText(self, snum : int) -> str:
+        """What the label overlay in view holds on a section, as shown.
+
+        Blank with no label overlay. Asking starts the scan, so nothing is
+        read while the column is off.
+        """
+        labels = getattr(self.manager, "autoseg_labels", None)
+        return labels.text(snum) if labels is not None else ""
+
+    def updateAutosegLabels(self, section_numbers=None):
+        """Show new Autoseg labels states in place, as a scan sends them.
+
+        Only that column's cells change, so a scan filling a long list does
+        not rebuild every row.
+
+            Params:
+                section_numbers (list): the sections to show (default: all)
+        """
+        if self.table is None or "Autoseg labels" not in self.horizontal_headers:
+            return
+        col = self.horizontal_headers.index("Autoseg labels")
+        wanted = None if section_numbers is None else set(section_numbers)
+        processing = self.process_check_event
+        self.process_check_event = False
+        try:
+            for row in range(self.table.rowCount()):
+                snum = int(self.table.item(row, 0).text().split()[0])
+                if wanted is not None and snum not in wanted:
+                    continue
+                text = self.autosegLabelsText(snum)
+                item = self.table.item(row, col)
+                if item is None:
+                    self.table.setItem(row, col, QTableWidgetItem(text))
+                elif item.text() != text:
+                    item.setText(text)
+        finally:
+            self.process_check_event = processing
+        self.table.resizeColumnToContents(col)
+
+    def refresh(self):
+        """Reload the section data, and read the label overlay again."""
+        labels = getattr(self.manager, "autoseg_labels", None)
+        if labels is not None:
+            labels.forget()
+        super().refresh()
     
     def updateData(self, snum : int):
         """Update the tables for a single section.

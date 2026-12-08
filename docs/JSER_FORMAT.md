@@ -982,7 +982,7 @@ Column defaults, in order:
 - `flag_columns`: `Section` on, `Color` on, `Flag` on, `Resolved` off,
   `Last Comment` on.
 - `section_columns`: `Thickness` on, `Locked` on, `Brightness` on, `Contrast` on,
-  `Image Source` on, `Comment` off, `Alignment changed` off.
+  `Image Source` on, `Comment` off, `Alignment changed` off, `Autoseg labels` off.
 - `ztrace_columns`: `Start` on, `End` on, `Distance` on, `Groups` on, `Alignment` on.
 - `hover_columns`: `Name` off, `Host` on, `Section Range` off, `Comment` on,
   `Object Alignment` on, `Object Groups` on, `Trace Tags` on.

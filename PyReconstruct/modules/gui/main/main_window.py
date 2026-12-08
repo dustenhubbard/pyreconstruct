@@ -4347,6 +4347,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "zarr_palette", None):
             self.zarr_palette.close()
         self.zarr_palette = ZarrPalette(groups, self)
+        self.field.table_manager.overlayChanged()
     
     def setLayerGroup(self, group_name):
         """Set the specific group displayed in the zarr layer."""
@@ -4356,6 +4357,7 @@ class MainWindow(QMainWindow):
             self.zarr_palette.cb.setCurrentText(group_name)
         self.series.zarr_overlay_group = group_name
         self.field.createZarrLayer()
+        self.field.table_manager.overlayChanged()
         self.field.generateView()
     
     def removeZarrLayer(self):
@@ -4365,6 +4367,7 @@ class MainWindow(QMainWindow):
         if self.zarr_palette:
             self.zarr_palette.close()
         self.field.createZarrLayer()
+        self.field.table_manager.overlayChanged()
         self.field.generateView()
 
     def exportToZarr(self):
@@ -6570,6 +6573,10 @@ class MainWindow(QMainWindow):
         # the close is committed: an image read ahead for the series is of no
         # use now, and a read under way finishes into nothing
         dropReadAhead()
+        # and a label scan under way stops at its next chunk
+        manager = getattr(getattr(self, "field", None), "table_manager", None)
+        if manager is not None:
+            manager.autoseg_labels.stop()
         # the series to reopen after an in-place update, read after the save,
         # which gives a series saved for the first time here its path
         reopen = None

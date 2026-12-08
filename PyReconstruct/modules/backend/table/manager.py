@@ -7,6 +7,7 @@ from PyReconstruct.modules.gui.table import (
     ZtraceTableWidget,
     FlagTableWidget
 )
+from PyReconstruct.modules.gui.table.autoseg_labels import AutosegLabels
 from PyReconstruct.modules.datatypes import (
     Series,
     Section,
@@ -84,6 +85,18 @@ class TableManager():
         # the docked lists hidden by the collapse toggle, in hide order;
         # non-empty IS the collapsed state
         self._collapsed = []
+        # the Section list's Autoseg labels column, scanned per overlay
+        self.autoseg_labels = AutosegLabels(mainwindow, self._showAutosegLabels)
+
+    def _showAutosegLabels(self, section_numbers=None):
+        """Show Autoseg labels states in every Section list."""
+        for table in self.tables["section"]:
+            table.updateAutosegLabels(section_numbers)
+
+    def overlayChanged(self):
+        """The overlay in view changed: show the new one's Autoseg labels."""
+        self.autoseg_labels.sync()
+        self._showAutosegLabels()
     
     def newTable(self, table_type : str, section=None, selected_only=False):
         """Create a new object list widget.
@@ -623,6 +636,7 @@ class TableManager():
         showing its stale data and writing edits into an object no file ever
         sees again (found 2026-08-28).
         """
+        self.autoseg_labels.stop()
         for n, l in self.tables.items():
             for t in list(l):
                 t.close()

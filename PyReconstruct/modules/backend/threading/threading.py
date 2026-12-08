@@ -52,11 +52,15 @@ class WorkerSignals(QObject):
     progress
         int indicating % progress
 
+    partial
+        object, a piece of the result sent while the work runs
+
     '''
     error = Signal(tuple)
     result = Signal(tuple)
     finished = Signal()
     progress = Signal(int)
+    partial = Signal(object)
 
 
 class Worker(QRunnable, QObject):

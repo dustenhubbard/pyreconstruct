@@ -2845,7 +2845,8 @@ class Series():
                 "Contrast"     : True,
                 "Image Source" : True,
                 "Comment"      : False,
-                "Alignment changed": False
+                "Alignment changed": False,
+                "Autoseg labels": False
 
             }.items()),
             
