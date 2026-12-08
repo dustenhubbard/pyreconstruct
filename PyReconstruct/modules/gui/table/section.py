@@ -118,6 +118,7 @@ class SectionTableWidget(DataTable):
                 ]
             },
             ("thickness_act", "Edit thickness...", "", self.editThickness),
+            ("comment_act", "Edit comment...", "", self.editComment),
             ("editsrc_act", "Edit image source...", "", self.editSrc),
             {
                 "attr_name": "insertmenu",
@@ -176,6 +177,12 @@ class SectionTableWidget(DataTable):
             items.append(QTableWidgetItem(
                 str(section_data["src"])
             ))
+        elif item_type == "Comment":
+            # editable only through editItem (double-click): the table keeps
+            # NoEditTriggers so no other cell can be typed into
+            item = QTableWidgetItem(section_data.get("comment", ""))
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            items.append(item)
         return items
     
     def updateData(self, snum : int):
@@ -215,19 +222,32 @@ class SectionTableWidget(DataTable):
         else:
             return n_list
     
+    def columnName(self, col : int) -> str:
+        """The header text of a column."""
+        header = self.table.horizontalHeaderItem(col)
+        return header.text() if header is not None else ""
+
     def itemChanged(self, item : QTableWidgetItem):
-        """User checked a lock checkbox."""
+        """User checked a lock checkbox or finished typing a comment."""
         if not self.process_check_event:
             return
         # split first: the calgrid row's cell reads "0 (calgrid)", and a bare
         # int() raised, leaving the checkbox flipped on screen with the real
         # lock unchanged (found 2026-08-28); every sibling reader here splits
         snum = int(self.table.item(item.row(), 0).text().split()[0])
+        if self.columnName(item.column()) == "Comment":
+            self.setComments(item.text(), section_numbers=[snum])
+            return
         lock = item.checkState() == Qt.CheckState.Checked
         self.lockSections(lock, section_numbers=[snum])
     
     def mouseDoubleClickEvent(self, event=None):
-        """Find the section when double-clicked."""
+        """Edit a comment, or find the section, when double-clicked."""
+        if event is not None and self.table is not None:
+            item = self.table.itemAt(event.position().toPoint())
+            if item is not None and self.columnName(item.column()) == "Comment":
+                self.table.editItem(item)
+                return
         super().mouseDoubleClickEvent(event)
         self.findSection()
 
@@ -433,6 +453,73 @@ class SectionTableWidget(DataTable):
         self.mainwindow.field.reload()
         self.mainwindow.seriesModified(True)
             
+    def editComment(self):
+        """Ask for one comment and set it on the selected sections."""
+        section_numbers = self.getSelected()
+        if not section_numbers:
+            return
+        existing = {
+            self.series.data["sections"][snum].get("comment", "")
+            for snum in section_numbers
+        }
+        text = existing.pop() if len(existing) == 1 else ""
+        comment, confirmed = QInputDialog.getText(
+            self,
+            "Section Comment",
+            "Comment (leave empty to remove):",
+            text=text
+        )
+        if not confirmed:
+            return
+        self.setComments(comment, section_numbers=section_numbers)
+
+    def setComments(self, comment : str, section_numbers=None, log_event=True):
+        """Set one comment on a set of sections.
+
+        Both ways in (typing in the Comment cell, and Edit comment...) come
+        here, and it has the shape of lockSections: save the field first, then
+        change each section through the iterator, then reload the field. The
+        field holds its own Section objects, so a comment written any other way
+        would be overwritten by the field's next save.
+
+        Deliberately NOT gated on the section lock, like setBC: the lock guards
+        alignment and trace data, and a note changes neither. Not on the undo
+        stack, like thickness and lock edits.
+
+            Params:
+                comment (str): the comment; "" removes it
+                section_numbers (list): the sections to change
+                log_event (bool): True to log each change
+        """
+        if section_numbers is None:
+            section_numbers = self.getSelected()
+        if not section_numbers:
+            return
+        comment = comment.strip()
+        changed = [
+            snum for snum in section_numbers
+            if self.series.data["sections"][snum].get("comment", "") != comment
+        ]
+        if changed:
+            self.mainwindow.saveAllData()
+            for snum, section in self.series.enumerateSections(
+                show_progress=len(changed) > 1,
+                message="Setting section comments...",
+                section_numbers=changed,
+            ):
+                section.comment = comment
+                section.save()
+                if log_event:
+                    self.series.addLog(None, snum, "Edit section comment")
+
+        # redraw the rows even when nothing changed, so a cell that was typed
+        # into shows the stored text again
+        self.manager.updateSections(section_numbers)
+
+        if changed:
+            self.mainwindow.field.reload()
+            self.mainwindow.seriesModified(True)
+
     def editSrc(self, log_event=True):
         """Modify the image source for a single section."""
         snum = self.getSelected(single=True)

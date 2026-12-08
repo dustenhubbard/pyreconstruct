@@ -522,7 +522,8 @@ class SeriesData():
                 "src": section.src,
                 "mag": section.mag,
                 "flags": [f.copy() for f in section.flags],
-                "tforms": section.tforms.copy()
+                "tforms": section.tforms.copy(),
+                "comment": section.comment,
             }
             
             self.data["sections"][section.n] = d
@@ -537,6 +538,7 @@ class SeriesData():
             d["mag"] = section.mag
             d["flags"] = [f.copy() for f in section.flags]
             d["tforms"] = section.tforms.copy()
+            d["comment"] = section.comment
         
         if update_traces:
             

@@ -92,6 +92,7 @@ from .jser_format import (
     FILL_MODE_ROW_KEYS,
     TRACE_ID_ROW_KEY,
     SECTION_KEYS,
+    OPTIONAL_SECTION_KEYS,
     SERIES_KEYS,
     TOP_LEVEL_KEYS
 )

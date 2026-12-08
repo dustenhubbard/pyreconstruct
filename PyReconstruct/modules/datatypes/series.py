@@ -2843,8 +2843,9 @@ class Series():
                 "Locked"       : True,
                 "Brightness"   : True,
                 "Contrast"     : True,
-                "Image Source" : True
-                
+                "Image Source" : True,
+                "Comment"      : False
+
             }.items()),
             
             "ztrace_columns": list({  # MFO

@@ -352,6 +352,13 @@ SECTION_KEYS = (
     "calgrid",
 )
 
+#: Section keys a writer emits only when they hold something. A reader never
+#: back-fills them, so a section without one keeps its bytes. They sort after
+#: SECTION_KEYS and before any key this build has no concept of.
+OPTIONAL_SECTION_KEYS = (
+    "comment",
+)
+
 #: The schema this build's writer emits, stamped into the series object as
 #: ``schema_version`` by ``Series.getDict``.
 #:

@@ -898,9 +898,13 @@ edit shape/radius, create a flag on a trace, and delete.
 ### Section list
 
 Lists all sections. Columns: **Section** (number; calibration-grid sections are
-marked), **Thickness**, **Locked**, **Brightness**, **Contrast**, **Image Source**.
+marked), **Thickness**, **Locked**, **Brightness**, **Contrast**, **Image Source**,
+and **Comment**, which is off until you turn it on in **List ▸ Set columns…**.
+Double-click a Comment cell to type a note for that section; double-clicking any
+other cell goes to the section. Comments save with the series, and a locked section
+can still have one.
 The context menu locks/unlocks sections, sets brightness/contrast (set, increment,
-match to the in-view section, or optimize), edits thickness, edits the image source,
+match to the in-view section, or optimize), edits thickness, edits comments, edits the image source,
 inserts a section above/below, copies, and deletes. **Modify ▸ Edit all image
 sources…** bulk-renames image sources, and **Reorder sections** renumbers them
 sequentially. Section thickness must be a positive, finite number. Invalid values
