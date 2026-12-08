@@ -109,7 +109,9 @@ def _record_stub(base_tform):
     stub = types.SimpleNamespace(
         section=section,
         section_layer=types.SimpleNamespace(section=section),
-        series=types.SimpleNamespace(addLog=lambda *a, **k: None),
+        series=types.SimpleNamespace(
+            addLog=lambda *a, **k: None, logTransformChange=lambda *a, **k: None
+        ),
         propagate_tform=True,
         stored_tform=Transform.identity(),
         prepareProfileAdjustment=lambda kind: True,
@@ -204,6 +206,7 @@ def _prop_stub(monkeypatch, base_tforms, current_section, locked=()):
             current_section=current_section,
             loadSection=lambda snum: sections[snum],
             addLog=lambda *a, **k: None,
+            logTransformChange=lambda *a, **k: None,
         ),
         series_states=_FakeSeriesStates(sections.keys()),
         propagate_tform=True,
