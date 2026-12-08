@@ -521,24 +521,32 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         return deleted
 
-    def combineDuplicateTraces(self, choices: list) -> list:
+    def combineDuplicateTraces(self, choices: list, mode: str = None,
+                               removed: list = None) -> list:
         """Combine the duplicate groups chosen in the duplicates list.
 
         The callback behind the list's Combine buttons. Each choice is a
-        ``(group, keep)`` tuple naming the object to keep. Mirrors
+        ``(group, name)`` tuple naming the object to combine under, one of
+        the row's names or a typed one, and ``mode`` is one of
+        Series.COMBINE_MODES (the one-trace combine when None). Mirrors
         deleteMalformedContours: save field data, combine through the series
         (whose enumerateSections records one undo state for the batch),
         then refresh the tables and field. Returns the choices actually
-        combined so the dialog can prune exactly those rows.
+        combined so the dialog can prune exactly those rows, and fills
+        ``removed`` as Series.combineDuplicateTraces does, so it can shift
+        the indexes of the rows left.
 
-        Series.combineDuplicateTraces refuses a group that would delete a
-        trace of a locked object, and one whose traces changed since the scan.
-        This layer says which, so no row goes uncombined without a reason.
-        It suggests keeping a locked object's name only when that would let
+        Series.combineDuplicateTraces refuses a group that would change a
+        locked object (see Series.duplicateCombineLocks), and one whose
+        traces changed since the scan. This layer says which, so no row goes
+        uncombined without a reason. When every refusal is a delete, it
+        suggests keeping a locked object's name only when that would let
         every refused row combine.
         """
         if not choices:
             return []
+        if mode is None:
+            mode = self.series.COMBINE_ONE_TRACE
 
         # the rows the series will refuse for a lock, named so the notice can
         # explain itself; the series checks the lock again regardless
@@ -548,21 +556,29 @@ class FieldWidgetObject(FieldWidgetTrace):
         # locked trace. With two (a row of one locked name always has two),
         # every pick deletes a locked trace, and only unlocking helps.
         keeping_helps = True
+        # every refusal a delete: the notice keeps its narrower wording
+        only_deletes = True
         valid = []
-        for group, keep in choices:
-            if not keep or keep not in group["names"]:
+        for group, name in choices:
+            plan = self.series.duplicateCombinePlan(group, name, mode)
+            if plan is None:
                 continue
-            valid.append((group, keep))
-            kept = self.series.duplicateKeptMember(group["members"], keep)
+            valid.append((group, name))
+            locks = self.series.duplicateCombineLocks(plan)
+            names = set(locks["delete"]) | set(locks["rename"]) | set(
+                locks["add"]
+            )
+            if not names:
+                continue
+            locked_names |= names
+            locked_rows += 1
+            if locks["rename"] or locks["add"]:
+                only_deletes = False
             locked = [
                 m for m in group["members"]
                 if self.series.getAttr(m["name"], "locked")
             ]
-            names = {m["name"] for m in locked if m is not kept}
-            if names:
-                locked_names |= names
-                locked_rows += 1
-                keeping_helps = keeping_helps and len(locked) == 1
+            keeping_helps = keeping_helps and len(locked) == 1
 
         # persist field edits to section data before reloading sections
         self.mainwindow.saveAllData()
@@ -571,8 +587,10 @@ class FieldWidgetObject(FieldWidgetTrace):
         ambiguous = []
         applied = series.combineDuplicateTraces(
             valid,
+            mode=mode,
             series_states=self.series_states,
             ambiguous=ambiguous,
+            removed=removed,
         )
         if self.series is not series:
             # a .jser opened from the Finder during the combine's progress
@@ -583,8 +601,10 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         if applied:
             names = set()
-            for group, _keep in applied:
+            for group, name in applied:
                 names.update(group["names"])
+                plan = series.duplicateCombinePlan(group, name, mode)
+                names.add(plan["target"])
             self.table_manager.updateObjects(names)
             self.reload()
             self.mainwindow.seriesModified(True)
@@ -592,24 +612,37 @@ class FieldWidgetObject(FieldWidgetTrace):
         if locked_names:
             rows = "1 row" if locked_rows == 1 else f"{locked_rows} rows"
             plural = len(locked_names) > 1
-            if keeping_helps:
-                advice = (
-                    "Unlock them, or keep their names, and combine again."
-                    if plural else
-                    "Unlock it, or keep its name, and combine again."
+            it_they = "they" if locked_rows > 1 else "it"
+            listed = "\n".join(f"  {n}" for n in sorted(locked_names))
+            if only_deletes:
+                if keeping_helps:
+                    advice = (
+                        "Unlock them, or keep their names, and combine again."
+                        if plural else
+                        "Unlock it, or keep its name, and combine again."
+                    )
+                else:
+                    advice = (
+                        "Unlock them and combine again." if plural
+                        else "Unlock it and combine again."
+                    )
+                notify(
+                    f"PyReconstruct did not combine {rows} because "
+                    f"{it_they} would delete traces of "
+                    f"{'locked objects' if plural else 'a locked object'}:"
+                    "\n\n" + listed + "\n\n" + advice
                 )
             else:
-                advice = (
-                    "Unlock them and combine again." if plural
-                    else "Unlock it and combine again."
+                notify(
+                    f"PyReconstruct did not combine {rows} because "
+                    f"{it_they} would change "
+                    f"{'locked objects' if plural else 'a locked object'}:"
+                    "\n\n" + listed + "\n\n"
+                    "Combining never deletes or renames a trace of a locked "
+                    "object, and never adds one to it. "
+                    + ("Unlock them and combine again." if plural
+                       else "Unlock it and combine again.")
                 )
-            notify(
-                f"PyReconstruct did not combine {rows} because "
-                f"{'they' if locked_rows > 1 else 'it'} would delete traces "
-                f"of {'locked objects' if plural else 'a locked object'}:"
-                "\n\n" + "\n".join(f"  {n}" for n in sorted(locked_names))
-                + "\n\n" + advice
-            )
             if self.series is not series:
                 # opened under the notice: the rest name the series left
                 return []

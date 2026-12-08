@@ -61,9 +61,11 @@ CASES = {
         "Nothing is removed until you choose to delete.",
     ),
     "duplicates": (
-        lambda: DuplicateTracesDialog(None, [_group()], combine=lambda c: []),
+        lambda: DuplicateTracesDialog(
+            None, [_group()], combine=lambda c, mode, removed: []
+        ),
         "1 structure traced more than once.",
-        "Pick the name to keep in each row.",
+        "Pick a name in each row's Name cell, or type a new one.",
     ),
 }
 

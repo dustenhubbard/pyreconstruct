@@ -801,6 +801,24 @@ touched more than one section, undo asks whether to revert all of them or only t
 current section. Three actions are genuinely not undoable and warn before running:
 deleting sections, reordering sections, and optimizing brightness/contrast.
 
+**Duplicates**: **Series ▸ Clean up ▸ Duplicates…** lists each structure traced
+more than once, whether its traces share a name or not, one row per structure.
+In a row's **Name** cell, pick one of the row's names or type a new one; a name
+that is already an object elsewhere in the series takes the row's traces into
+that object. **Combine into** sets what combining a row does:
+
+- **One trace, the most detailed** keeps one trace under the name, adds the tags
+  of the other traces to it, and deletes the others. The trace kept is the one
+  with the most points among those already under the name, or in the whole row
+  for a new name.
+- **All traces, renamed** gives every trace in the row the name and deletes
+  none. The traces still overlap, so the next scan lists them again, under the
+  one name.
+
+**Combine selected** and **Combine all** ask first, and one undo puts back
+everything a combine changed. A row that would delete or rename a trace of a
+locked object, or add a trace to one, is skipped, and PyReconstruct says which.
+
 **Find a contour** on the current section with **Section ▸ Find contour…**
 (`Shift+F`); jump to an object's first contour anywhere in the series with
 **Series ▸ Find first object contour…** (`Ctrl+F`).
