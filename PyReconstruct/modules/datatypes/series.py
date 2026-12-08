@@ -5364,6 +5364,9 @@ class Series():
                 continue  # a quantitative change to a locked object
             plans.setdefault(group["section"], []).append((choice, plan))
 
+        ## a row on a section deleted since the scan is stale: leave it out,
+        ## as the pass below would, before anything loads that section
+        plans = {s: p for s, p in plans.items() if s in self.sections}
         if not plans:
             return []
 

@@ -1364,6 +1364,29 @@ def test_a_stale_row_that_would_change_nothing_is_not_counted(tmp_path):
     ) == []
 
 
+@pytest.mark.parametrize("mode, name", [
+    ("one trace", "NEW"), ("rename all", "NEW"), ("rename all", "A"),
+    ("merged", "NEW"), ("merged keep", "NEW"),
+])
+def test_a_row_on_a_section_deleted_since_the_scan_is_left_alone(tmp_path, mode, name):
+    """Every mode, the merged ones and a rename that changes nothing
+    included, skips a row whose section is gone and still combines the rest."""
+    series = _load_series(tmp_path)
+    other = "A" if name == "A" else "B"  # "A": every trace already named
+    gone = _seed(series, [("A", SQUARE, ()), (other, SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", other)
+    series.deleteSections([gone], log_event=False)
+    assert gone not in series.sections
+
+    mode = {
+        "one trace": series.COMBINE_ONE_TRACE,
+        "rename all": series.COMBINE_RENAME_ALL,
+        "merged": series.COMBINE_MERGED,
+        "merged keep": series.COMBINE_MERGED_KEEP,
+    }[mode]
+    assert series.combineDuplicateTraces([(group, name)], mode) == []
+
+
 def test_a_locked_source_refuses_a_rename_all_row(tmp_path):
     series = _load_series(tmp_path)
     snum = _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
