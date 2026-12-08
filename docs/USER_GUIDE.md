@@ -1428,7 +1428,6 @@ on Windows and Linux it is `Ctrl` or `Alt`, shown after it.
 **Help ▸ Online resources** links to:
 
 - this [PyReconstruct user guide](https://pyreconstruct.org/USER_GUIDE/),
-- [class documents](https://pyreconstruct.org/class/),
 - the [Harris lab wiki](https://pyreconstruct.org/harrislabwiki/) and its
   [PyReconstruct guide](https://cloud.wikis.utexas.edu/wiki/spaces/khlab/pages/53543200/PyReconstruct+user+guide),
 - this distribution's [source code](https://github.com/dustenhubbard/PyReconstruct),
