@@ -92,6 +92,7 @@ def test_fallback_captures_deleted_names_and_copies_the_remaining_trace(
         contours_fp=str(tmp_path / "baseline.s0"),
         updated_contours={"axon", "deleted"},
         src_fp=str(tmp_path / "section"),
+        tform_changed={},
     )
 
     trace.points[0] = (90.0, 91.0)
@@ -110,6 +111,7 @@ def test_serialized_dirty_baseline_reads_back_independent_contours(tmp_path):
     state = FieldState(
         {"axon": Contour("axon", [trace])}, {}, {}, [],
         contours_fp=str(tmp_path / "baseline.s0"),
+        tform_changed={},
     )
 
     trace.points[0] = (90.0, 91.0)

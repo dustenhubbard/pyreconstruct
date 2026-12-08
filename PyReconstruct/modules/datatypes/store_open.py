@@ -713,6 +713,7 @@ def _fillSeriesData(store : HybridStore, series):
             "flags": [Flag.fromList(f, snum) for f in h["flags"]],
             "tforms": tforms.copy(),
             "comment": h.get("comment", ""),
+            "tform_changed": dict(h.get("tform_changed") or {}),
         }
         arrays = {
             f: np.frombuffer(blob, dtype=dtype)

@@ -71,6 +71,7 @@ class SectionRows():
         self.flags = [Flag.fromList(l, n) for l in section_data["flags"]]
         self.calgrid = section_data["calgrid"]
         self.comment = section_data.get("comment", "")
+        self.tform_changed = dict(section_data.get("tform_changed") or {})
         ## From a worker process of a large series' open (readFileRows):
         ## (name -> each row's closed flag, alignment -> name -> each row's
         ## geometry with that alignment's transform), or None. Its rows' x

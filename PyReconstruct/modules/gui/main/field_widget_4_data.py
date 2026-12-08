@@ -243,7 +243,7 @@ class FieldWidgetData(FieldWidgetObject):
                 self.tform_before_change = (self.section.n, self.section.tform.copy())
 
         self.section.tform = new_tform
-        self.series.addLog(None, self.section.n, "Modify transform")
+        self.series.logTransformChange(self.section.n)
 
         self.generateView()
         self.saveState()
@@ -398,7 +398,7 @@ class FieldWidgetData(FieldWidgetObject):
                     self.series_states.addSectionUndo(snum)
                     self.propagated_sections.add(snum)
                     if log_event:
-                        self.series.addLog(None, snum, "Modify transform")
+                        self.series.logTransformChange(snum)
                     progress += 1
                     progbar.setValue(progress/final_value * 100)
             finally:
@@ -678,6 +678,7 @@ class FieldWidgetData(FieldWidgetObject):
                 section.flags,
                 contours_fp,
                 src_fp=section.filepath if contours_fp else None,
+                tform_changed=section.tform_changed,
             )
             section_states.current_state.oids = captureObjectIds(
                 self.series, section, section.contours

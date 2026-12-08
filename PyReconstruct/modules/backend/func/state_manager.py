@@ -40,7 +40,9 @@ class FieldState():
             contours_fp : str = None,
             updated_contours=None,
             updated_ztraces=None,
-            src_fp : str = None
+            src_fp : str = None,
+            *,
+            tform_changed : dict,
         ):
         """Create a field state with traces and the transform.
 
@@ -55,6 +57,11 @@ class FieldState():
                     bytes are copied to contours_fp as the baseline instead of
                     re-serializing the contours. Only valid when that file
                     still equals the in-memory contours (see initialize).
+                tform_changed (dict): the section's transform change times
+                    (`Section.tform_changed`). Required, so no new place that
+                    makes a state can forget them: an undo that put back the
+                    transforms and not their times would show a change time
+                    for a transform that was undone.
         """
         self.contours = {}
         self.contours_fp = contours_fp
@@ -155,6 +162,8 @@ class FieldState():
         for alignment_name in tforms:
             self.tforms[alignment_name] = tforms[alignment_name].copy()
         
+        self.tform_changed = dict(tform_changed or {})
+
         # save flags
         self.flags = []
         for flag in flags:
@@ -181,7 +190,10 @@ class FieldState():
         self.undo_group_viz = {}
 
     def copy(self):
-        c = FieldState(self.contours, self.ztraces, self.tforms, self.flags, self.contours_fp)
+        c = FieldState(
+            self.contours, self.ztraces, self.tforms, self.flags,
+            self.contours_fp, tform_changed=self.tform_changed,
+        )
         c.ztraces_before = {n: z.copy() for n, z in self.ztraces_before.items()}
         c.obj_snapshot = deepcopy(self.obj_snapshot)
         c.oids = dict(self.oids)
@@ -267,6 +279,9 @@ class FieldState():
     
     def getTforms(self):
         return self.tforms.copy()
+
+    def getTformChanged(self):
+        return dict(self.tform_changed)
 
     def getFlags(self):
         return deepcopy(self.flags)
@@ -720,7 +735,8 @@ class SectionStates():
             section.tforms,
             section.flags,
             contours_fp,
-            src_fp=(section.filepath if section_clean else None)
+            src_fp=(section.filepath if section_clean else None),
+            tform_changed=section.tform_changed,
         )
         self.current_state.oids = captureObjectIds(
             series, section, section.contours
@@ -754,7 +770,8 @@ class SectionStates():
             section.flags,
             None,
             updated_contours,
-            updated_ztraces
+            updated_ztraces,
+            tform_changed=section.tform_changed,
         )
         self.current_state.ztraces_before = {
             n: z.copy() for n, z in section.ztraces_before.items()
@@ -828,10 +845,16 @@ class SectionStates():
         for zname in modified_ztraces:
             series.addLog(zname, section.n, "Modify ztrace")
 
-        # restore the transforms
+        # restore the transforms and the times they changed, as they were in
+        # that state; the times are put back, not stamped anew, so an undo
+        # shows the time of the change it returns to
+        before = section.tforms
         section.tforms = target_state.getTforms()
-        if section.tformsModified():
-            series.addLog(None, section.n, "Modify transform")
+        section.tform_changed = target_state.getTformChanged()
+        for alignment, tform in section.tforms.items():
+            old = before.get(alignment)
+            if old is not None and not old.equals(tform):
+                series.logTransformChange(section.n, alignment)
 
         # restore the flags
         restored_flags = target_state.getFlags()

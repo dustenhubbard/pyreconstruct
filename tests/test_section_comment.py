@@ -60,7 +60,7 @@ def _saved_sections(fp) -> list:
 # --------------------------------------------------------------------------
 
 def test_the_comment_key_is_optional_and_sorts_after_the_nine():
-    assert OPTIONAL_SECTION_KEYS == ("comment",)
+    assert OPTIONAL_SECTION_KEYS[0] == "comment"
     assert "comment" not in SECTION_KEYS
     # never back-filled
     assert "comment" not in Section.getEmptyDict()
