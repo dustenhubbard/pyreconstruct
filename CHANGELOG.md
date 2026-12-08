@@ -13,6 +13,211 @@ Nightlies build new commits daily ahead of the next stable release. To run
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-08
+
+### Added
+- **Open a series from a terminal with `pyrecon file.jser` or `pyreconstruct file.jser`.**
+  All-users Windows installs make the commands available to every user.
+- **Help ▸ Online resources ▸ Class documents opens the class pages on
+  pyreconstruct.org.**
+- **New 3D scenes open in orthographic view.** Turn off Scene ▸ View ▸
+  Orthographic to use perspective projection.
+- **Choose the number of trace buttons per row and tool columns.** Set both in
+  Series ▸ Options ▸ View; PyReconstruct remembers them for your user.
+- **Profile backups before adjustments.** PyReconstruct offers a new
+  brightness/contrast or alignment profile, or saves a separate backup across
+  all sections before adjusting the current profile.
+
+### Changed
+- **PyReconstruct explains when an administrator must complete an update.**
+- **Security fixes for reading and writing image files, including JPEG, TIFF,
+  PNG, GIF, PDF and EPS.** Exporting a section as SVG or PNG works as before.
+- **Object List refresh reloads only objects matching its filters.** Other
+  object measurements remain unchanged.
+- **Help ▸ Diagnostics groups the reporting commands and log tools.**
+  Help ▸ Online resources also links to the Harris lab wiki and its
+  PyReconstruct guide.
+- **Help ▸ PyReconstruct user guide now opens the guide on pyreconstruct.org.** The older GitHub wiki pages stay online.
+- **A new series made from images is offered 0.002 µm/px, the tSEM pixel
+  size.** A notice then shows each new series' calibration, and a series from a
+  .ser keeps its own.
+- **A section saved with no calibration takes the one its series uses.** This
+  covers a .ser section with no image and a .jser section with no saved value.
+- **Neuroglancer Zarr export writes far fewer files and uses less memory.**
+  Empty areas are not stored, and the export no longer copies the Zarr after
+  writing it.
+- **Paging through neighboring sections can take less time.** The improvement
+  applies when you pause briefly between steps in the same direction.
+- **Opening a series while another is open needs less memory.** A load that
+  fails or is canceled after the file is chosen leaves no series open.
+- **Traces draw faster on dense sections, most of all with the whole section in
+  view.** Paging and zooming show the same picture as before.
+- **The name under the mouse keeps up on dense sections zoomed out.** It shows
+  the same trace as before, and paging is a little faster.
+- **Large series open faster.** A series with half a million traces opens in
+  about a third of the time, with the same objects and numbers as before.
+- **Paging through a large series no longer stalls every few sections.** The
+  pause of about a second that came every 4 to 10 section changes on a series
+  with half a million traces is gone, and memory use is the same as before.
+- **Changing sections in a large series is faster.** A section with half a
+  million points opens about 0.15 s sooner, and PyReconstruct uses a little
+  less memory while paging.
+- **Paging through the sections of a large series is faster.** Stepping to
+  the next or previous section waits less after an edit and with the whole
+  section in view, and less for the image to open on a series with image
+  files.
+- **Settings move to the PyReconstruct organization and keep existing preferences.**
+  Older builds keep their stored settings.
+- **The update notice is now a compact icon in the status bar.** Hover
+  over it to see the available version, or click to check for updates.
+
+### Fixed
+- **Invalid filters no longer hide the trace and object lists.** PyReconstruct
+  shows a message and keeps the last valid filter and rows.
+- **Reload selected changes only selected objects and z-traces.** Unselected
+  meshes and scale cubes remain unchanged.
+- **3D settings are accessible from the scene and rebuild open meshes.** Scene ▸
+  3D settings opens the same controls as Series ▸ Options ▸ View.
+- **Affine alignment rejects landmarks that cannot define an invertible
+  transform.** Select trace centers that are not all on one line in either
+  section.
+- **Invalid text transforms are rejected before any section changes.** The notice
+  identifies the line that needs correction.
+- **Transform imports ask before replacing an existing alignment.** This applies
+  to text files and SWiFT projects, including same-named files in different
+  folders.
+- **Trace measurements and lists update after every alignment edit.** This
+  includes translations, rotations, and changes that preserve area.
+- **Zarr images retain fine detail when alignment enlarges or stretches them.**
+- **Align by correlation finds good matches on real tissue and skips dark and
+  bright flaws.** Wide features no longer make it refuse a good match, and when
+  it finds no reliable match it leaves the section unchanged and says why and
+  what to try. Adjust the intensity cutoffs in Series ▸ Options ▸ User/Series.
+- **An empty rectangle draw no longer merges existing selected traces.**
+- **Status bar names with stacked accents, such as Ẫ, no longer lose their
+  top.** The alignment and brightness/contrast pills make room for the accent.
+- **Opening another series no longer keeps the last one in memory after a
+  clean-up list was shown.** Pixel dust, Duplicates, the self-crossing lists
+  and the smoothing list let go of the series they named.
+- **A slow click in Combo trace mode starts a point-by-point trace.** A click
+  held longer than a moment, with a pixel or two of drift, no longer draws
+  nothing.
+- **Opening another series frees the memory of the one that was open.** The
+  first series opened in a session stayed in memory until PyReconstruct quit,
+  so a second open of a large series could double its memory use.
+- **Unfinished traces stay aligned with the image when resizing the window.**
+  Polygon and scissors vertices keep their image coordinates.
+- **A trace name with an extra space at either end saves without a popup.** A name with spaces or commas inside it still shows a note with the saved name.
+- **An open asked for while another open runs is now skipped with a notice.**
+  The skipped series no longer leaves its working folder on disk.
+- **Changing sections while a series opens no longer shows a file error.**
+- **Canceling the Open Series file dialog keeps your unsaved edits.** The
+  file dialog now comes before the save prompt, so backing out of it leaves
+  the open series exactly as it was.
+- **3D exports keep object files and cleanup inside their destination folders.**
+  Object names with path separators receive distinct filenames.
+- **Exported 3D scenes preserve opacity for objects, z-traces, and scale cubes.**
+- **A NUL character in the series code or a backup name now gives a clear notice.**
+  Save and close still finish, and Series ▸ Series code ▸ Set series code and
+  File ▸ Backup ▸ Settings refuse the character.
+- **A close that is blocked or interrupted never leaves a series with sections missing.**
+  A backup folder inside the series' hidden working folder is no longer
+  accepted, since a close deletes that folder.
+- **When a save or close fails, the window and the series stay open.** Free
+  space or close the program using the file, then save or close again.
+- **Concurrent backups keep both copies.** Backups with the same series code in
+  one folder no longer overwrite one another.
+- **CSV, XML and crop log exports no longer stop on a name with a broken
+  character.** Old or damaged files can hold such a name, and the export now
+  writes the character as text.
+- **Imported curation statuses no longer show an unrelated person's name.**
+- **Opening a series from the Finder no longer redirects or loses work.**
+  While a dialog or progress window is open, including at startup, or a
+  series is opening, importing, saving or closing, PyReconstruct skips the
+  open and says so.
+- **A series opens again after you edit an object with a broken character in its
+  name.** Old or damaged files can hold such a name, and it now stays the same
+  through Save and reopen.
+- **A new series finds its images when a folder name contains "zarr".**
+- **List CSV exports preserve commas, quotes and line breaks in text.** Custom
+  column names and their values stay in the correct spreadsheet columns, and a
+  multiline Object List comment stays in one row.
+- **Deleting an object from the Object list removes a group it leaves empty
+  from View ▸ Groups.** Undo brings the group back hidden or shown as before.
+- **The tool buttons no longer hide under the sliders in a short window.**
+  The brightness and contrast sliders and the section buttons move left of the
+  tool column when it reaches down to them, so every button can be clicked.
+- **Trace tools draw normally while a z-trace is unfinished.** Select the
+  Ztool again to keep adding points, then right-click to finish.
+- **The alignment menu checks the current alignment after reimporting transforms.**
+  This also works when replacing an alignment after switching to another one.
+- **Save As now reports failures to move, rename or write the series.** The
+  notice says where the series and its working files are.
+- **On Linux, a series whose code holds a NUL character no longer freezes
+  PyReconstruct.** Its own settings, such as backups, now load and save.
+- **Opening a series with no series code no longer marks it as edited.**
+  Changing sections then saves nothing until you edit something.
+- **On Linux and Windows, a series code can no longer reach another series' settings.**
+  A code with a doubled slash or backslash, a trailing backslash, or a "." or
+  ".." part has settings of its own.
+- **Series with invalid trace IDs still open with every trace intact.** Duplicate IDs produce a warning in the log with the object name, section, and trace number.
+- **On Linux with Noto Sans, code in What's New matches the size of the text around it.**
+- **The progress window closes when a legacy series import finishes or fails.**
+- **Newly selected tools ignore mouse buttons held before the tool change.**
+  Release the button and press again to use the new tool.
+- **Retrying a failed history offload no longer duplicates retained history.**
+  The series keeps its original history until the offload succeeds.
+- **Importing user columns now prompts to save before closing the series.**
+- **Knife cuts preserve trace signs and missed geometry.** Cuts split every visit to an open trace crossing and refuse to discard every piece of a selected trace.
+- **Merging traces no longer removes holes or reverses their sign.** Manual
+  merges refuse mixed positive and negative selections; auto-merge combines
+  only traces with the same sign.
+- **Existing 3D mesh files stay intact when mesh conversion fails.**
+- **A failed 3D refresh keeps the previous mesh.** Other objects continue
+  loading when a surface cannot be generated.
+- **Quantitative mesh exports preserve small surface areas and volumes.**
+  Positive measurements are no longer rounded to zero.
+- **3D meshes follow each section's thickness.**
+- **16-bit Neuroglancer images display correctly after import.**
+- **Scrolling over an unfocused options slider scrolls the page.** Click or
+  drag a slider to change its value, or focus it before using the scroll wheel.
+- **Series ▸ Options opens at a width that fits every tab.**
+  Every tab remains accessible on smaller screens through scrolling.
+- **Renaming a palette preserves its buttons and selection.** Both palette
+  editors reject non-finite stamp radii.
+- **Palette CSV export and import preserve tags and trace shapes.** Invalid
+  rows leave existing palettes unchanged.
+- **Quantitative exports keep measurements in the correct rows and columns.**
+  Names, tags, and metadata containing separators or line breaks export correctly.
+- **Quick drags work for drawing, trace movement, selection and stamp sizing.**
+- **Saving a series preserves its existing file permissions.** Private files
+  stay private, and group-writable files keep group write access.
+- **A large scale bar no longer covers palette buttons.** The scale bar's size
+  is now a maximum that depends on the room the buttons leave, and a typed length
+  that would cover them is drawn one decade shorter, labeled with the length drawn,
+  or hidden when no length fits.
+- **Converting to scaled images now preserves an existing output folder.**
+  Choose a new output path to start the conversion.
+- **Export scene asks once before replacing existing scene files.** The
+  confirmation lists both files when they exist, and Cancel leaves them intact.
+- **A Scissors cut that cannot finish while traces are hidden puts the trace
+  back in its old place.** The object's other traces and their Trace List rows
+  keep their order.
+- **macOS trackpad swipes change sections in the corrected direction.** Reverse
+  trackpad section scrolling in Series ▸ Options ▸ User/Series saves your choice
+  without changing mouse-wheel or zoom direction.
+- **Invalid section thicknesses leave the selected sections unchanged.**
+  Thickness must be positive and finite.
+- **Traces in hidden groups can no longer be picked in an empty view.**
+- **Open traces are picked only along their drawn segments and endpoints.**
+- **Brightness optimization uses the displayed levels of 16-bit Zarr images.**
+- **Undo and redo restore complete trace and flag edits.** Pasted traces
+  undo together, z-trace moves preserve points on other sections, and flag
+  edits remain undoable after redo.
+- **View magnification ignores `nan`, `inf` and values too large or too small
+  to use.** The view stays as it was instead of getting an invalid size.
+- **Horizontal and oblique z-traces keep their tube shape.**
+
 ## [1.25.0] - 2026-10-18
 
 ### Added
