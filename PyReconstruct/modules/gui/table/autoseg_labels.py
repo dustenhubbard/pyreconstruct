@@ -7,8 +7,8 @@ The scan reads chunks, which takes seconds over a network share, so it runs on
 a worker thread and the cells fill in as each section's answer arrives. Until
 then a cell reads "Checking...". A finished scan is kept for its source, so
 switching back to a source shows it at once. A scan for a source no longer
-set, or for a series that was closed, is stopped and anything it still sends
-is dropped. The worker holds only the zarr folder, the array name and a copy
+set, for a series that was closed, or that no list shows any more, is
+stopped and anything it still sends is dropped. The worker holds only the zarr folder, the array name and a copy
 of the section thicknesses, never the series or a widget.
 """
 
@@ -163,6 +163,18 @@ class AutosegLabels(QObject):
             self.states = {}
             self.done = False
         self.on_states(None)
+
+    def idle(self):
+        """No list shows the column: stop an unfinished scan.
+
+        A finished scan is kept. An unfinished one is dropped, and the next
+        list to show the column starts it over.
+        """
+        if self.done or self.key is None:
+            return
+        self.cancel()
+        self.key = None
+        self.states = {}
 
     def forget(self):
         """Drop every kept scan, so the source is read again."""

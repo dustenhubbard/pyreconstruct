@@ -299,6 +299,13 @@ class SectionTableWidget(DataTable):
             self.series.setOption("section_columns", [list(c) for c in self.columns])
             self.manager.recreateTable(self)
 
+    def closeEvent(self, event):
+        """Close the list; stop an unfinished scan no other list shows."""
+        super().closeEvent(event)
+        idle = getattr(self.manager, "autosegLabelsMaybeIdle", None)
+        if idle is not None:
+            idle()
+
     def refresh(self):
         """Reload the section data, and read the labels source again."""
         labels = getattr(self.manager, "autoseg_labels", None)

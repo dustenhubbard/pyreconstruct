@@ -92,6 +92,18 @@ class TableManager():
         """Show Autoseg labels states in every Section list."""
         for table in self.tables["section"]:
             table.updateAutosegLabels(section_numbers)
+
+    def autosegLabelsShown(self) -> bool:
+        """True while some Section list shows the Autoseg labels column."""
+        return any(
+            "Autoseg labels" in table.horizontal_headers
+            for table in self.tables["section"]
+        )
+
+    def autosegLabelsMaybeIdle(self):
+        """Stop an unfinished scan once no Section list shows its column."""
+        if not self.autosegLabelsShown():
+            self.autoseg_labels.idle()
     
     def newTable(self, table_type : str, section=None, selected_only=False):
         """Create a new object list widget.
@@ -127,6 +139,10 @@ class TableManager():
 
         new_table = table_type_classes[table_type](*args, **kwargs)
         self.tables[table_type].append(new_table)
+        if table_type == "section":
+            # a scan that answered while the list built its rows (its
+            # progress dialog runs the event loop) found no list to show in
+            new_table.updateAutosegLabels()
 
         anchor = self._dockedAnchor(new_table)
         if hasattr(self.mainwindow, "setTabPosition"):
@@ -574,6 +590,9 @@ class TableManager():
             table.createTable(self.section)
         else:
             table.createTable()
+        if table in self.tables["section"]:
+            # the column may have just been turned off
+            self.autosegLabelsMaybeIdle()
     
     def recreateTables(self, refresh_data=False):
         """Update all tables.

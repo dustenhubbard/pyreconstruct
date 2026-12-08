@@ -1,7 +1,7 @@
 """The Section list's Autoseg labels column (#1275).
 
 The column reads the zarr and labels group the series remembers: the last
-File > Import > From neuroglancer zarr labels, or the one picked with
+Series > Import series data > From neuroglancer zarr labels, or the one picked with
 List > Set autoseg labels. Each section reads "Not in volume", "No labels",
 "Labeled" or "Unreadable", placed on its slice the way the import places it.
 The scan reads only stored chunks (an unwritten one with fill 0 is empty),
@@ -673,3 +673,101 @@ def test_states_that_arrive_while_rows_are_built_skip_the_unbuilt_rows(labels_li
 
     col = labels_list.getHeaders().index("Autoseg labels")
     assert labels_list.table.item(1, col).text() == NO_LABELS
+
+
+# lists opened, hidden and closed through the table manager
+# --------------------------------------------------------------------------
+
+def _column_on(series, shown=True):
+    series.setOption("section_columns", [
+        [name, shown if name == "Autoseg labels" else on]
+        for name, on in series.getOption("section_columns")
+    ])
+
+
+@pytest.fixture
+def managed(main_window, tmp_path):
+    """The window's table manager, with a labels source and the column on."""
+    series = main_window.series
+    snums = _first(series)
+    series.setAutosegLabelsSource(_source(tmp_path, snums), "labels")
+    _column_on(series)
+    return main_window.field.table_manager, snums
+
+
+@pytest_gui
+def test_a_list_whose_scan_answers_while_it_is_built_shows_the_answer(managed, qtbot, monkeypatch):
+    from PyReconstruct.modules.backend.table import manager as manager_module
+    from PyReconstruct.modules.gui.table.section import SectionTableWidget
+
+    manager, snums = managed
+    labels = manager.autoseg_labels
+
+    class AnsweredWhileBuilt(SectionTableWidget):
+        # the scan finishes before newTable registers the list, as it can
+        # while the list's progress dialog runs the event loop
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            qtbot.waitUntil(lambda: labels.done, timeout=5000)
+
+    monkeypatch.setitem(manager_module.table_type_classes, "section", AnsweredWhileBuilt)
+    manager.newTable("section")
+
+    cells = _cells(manager.tables["section"][-1])
+    assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+    assert "Checking..." not in cells.values()
+
+
+def _held_list(managed, qtbot, monkeypatch):
+    from PyReconstruct.modules.gui.table import autoseg_labels
+
+    manager, _ = managed
+    held = _HeldScans()
+    monkeypatch.setattr(autoseg_labels, "scan_source", held)
+    manager.newTable("section")
+    qtbot.waitUntil(lambda: len(held.calls) == 1, timeout=5000)
+    return manager, manager.tables["section"][-1], held
+
+
+@pytest_gui
+def test_hiding_the_column_stops_an_unfinished_scan(managed, qtbot, monkeypatch):
+    manager, widget, held = _held_list(managed, qtbot, monkeypatch)
+    labels = manager.autoseg_labels
+    canceled = labels.canceled
+
+    _column_on(widget.series, False)
+    widget.columns = widget.series.getOption("section_columns")
+    manager.recreateTable(widget)
+
+    assert canceled.is_set()
+    assert labels.key is None and labels.worker is None
+    held.release(0)  # the stopped scan finishes anyway; what it sends is dropped
+    qtbot.wait(200)
+    assert not labels.done and labels.states == {}
+
+    # showing the column again scans again
+    _column_on(widget.series)
+    widget.columns = widget.series.getOption("section_columns")
+    manager.recreateTable(widget)
+    qtbot.waitUntil(lambda: len(held.calls) == 2, timeout=5000)
+    held.release(1)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+
+
+@pytest_gui
+def test_closing_the_last_list_that_shows_the_column_stops_the_scan(managed, qtbot, monkeypatch):
+    manager, widget, held = _held_list(managed, qtbot, monkeypatch)
+    labels = manager.autoseg_labels
+    manager.newTable("section")
+    other = manager.tables["section"][-1]
+    canceled = labels.canceled
+
+    other.close()
+    assert not canceled.is_set()  # the first list still shows the column
+
+    widget.close()
+    assert canceled.is_set()
+    assert labels.key is None
+    for index in range(len(held.calls)):
+        held.release(index)
+
