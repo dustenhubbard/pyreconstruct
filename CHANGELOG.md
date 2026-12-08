@@ -18,8 +18,6 @@ Nightlies build new commits daily ahead of the next stable release. To run
 ### Added
 - **Open a series from a terminal with `pyrecon file.jser` or `pyreconstruct file.jser`.**
   All-users Windows installs make the commands available to every user.
-- **Help ▸ Online resources ▸ Class documents opens the class pages on
-  pyreconstruct.org.**
 - **New 3D scenes open in orthographic view.** Turn off Scene ▸ View ▸
   Orthographic to use perspective projection.
 - **Choose the number of trace buttons per row and tool columns.** Set both in

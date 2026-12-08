@@ -11,14 +11,13 @@ full release notes on GitHub (linked from the dialog).
 #### New
 
 - **Open a series from a terminal** with `pyrecon file.jser` or `pyreconstruct file.jser`.
-- **New 3D scenes open in orthographic view.** Turn it off in Scene ▸ View ▸ Orthographic.
+- **New 3D scenes open in orthographic view,** with no perspective, so an object looks the same size near or far. Turn it off in Scene ▸ View ▸ Orthographic.
 - **Choose how many trace buttons fit in a row and how many tool columns there are,** in Series ▸ Options ▸ View.
 - **PyReconstruct offers a new profile or a backup before you adjust brightness/contrast or alignment.**
-- **Help ▸ Online resources ▸ Class documents** opens the class pages on pyreconstruct.org.
 
 #### Improved
 
-- **Align by correlation is more reliable on real tissue.** It skips dark and bright flaws, and when it finds no reliable match it leaves the section as it was and says why. Set the cutoffs in Series ▸ Options ▸ User/Series.
+- **Align by correlation is more reliable.** It skips dark and bright flaws, and when it finds no reliable match it leaves the section as it was and says why. Set the cutoffs in Series ▸ Options ▸ User/Series.
 - **Alignment changes are safer.** Imports ask before replacing an alignment, invalid transforms are refused before any section changes, and measurements update after every alignment edit.
 - **Large series open, page and draw faster.** A series with half a million traces opens in about a third of the time.
 - **Opening a second series needs less memory.**
