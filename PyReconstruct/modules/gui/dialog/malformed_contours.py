@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QComboBox,
+    QCheckBox,
     QStyledItemDelegate,
 )
 from PySide6.QtCore import Qt
@@ -25,7 +26,7 @@ from PySide6.QtCore import Qt
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.datatypes.trace import normalizeObjectName
 from PyReconstruct.modules.gui.utils import undo_chord
-from PyReconstruct.modules.gui.utils import notifyConfirm
+from PyReconstruct.modules.gui.utils import notify, notifyConfirm
 
 
 # the heading once Delete has emptied a list
@@ -726,9 +727,13 @@ class DuplicateTracesDialog(MalformedContoursDialog):
     "Combine selected" and "Combine all" hand the named rows to the
     ``combine`` callback, after a confirmation, with the mode picked in
     "Combine into" (Series.COMBINE_MODES): keep one trace under the name with
-    the tags of the others and delete the rest, or rename every trace and
-    delete none (Series.combineDuplicateTraces). The base class's Delete
-    buttons never appear: this dialog passes no ``delete`` callback up.
+    the tags of the others and delete the rest, rename every trace and
+    delete none, or join the traces into one merged outline under the name
+    (Series.combineDuplicateTraces). With the merged outline, "Keep the
+    original traces under their old names" adds the outline and deletes
+    nothing; a row whose name is one of its own is then left alone. The base
+    class's Delete buttons never appear: this dialog passes no ``delete``
+    callback up.
     """
 
     COLUMNS = ["Name", "Traced as", "Section", "Traces", "Overlap",
@@ -742,7 +747,9 @@ class DuplicateTracesDialog(MalformedContoursDialog):
     MODE_ITEMS = (
         ("One trace, the most detailed", Series.COMBINE_ONE_TRACE),
         ("All traces, renamed", Series.COMBINE_RENAME_ALL),
+        ("One merged outline", Series.COMBINE_MERGED),
     )
+    KEEP_ORIGINALS_TEXT = "Keep the original traces under their old names"
 
     def __init__(self, mainwindow: QWidget, records: list, navigate=None,
                  combine=None):
@@ -756,8 +763,9 @@ class DuplicateTracesDialog(MalformedContoursDialog):
                 combine (callable): optional combine(choices, mode, removed)
                     callback taking ``(group, name)`` tuples, a mode and a
                     list to fill as Series.combineDuplicateTraces does, and
-                    returning the tuples it combined. The Combine buttons and
-                    "Combine into" are only shown when it is provided.
+                    returning the tuples it combined. The Combine buttons,
+                    "Combine into" and its keep-originals box are only shown
+                    when it is provided.
         """
         self.combine = combine
         super().__init__(mainwindow, records, navigate=navigate, delete=None)
@@ -780,6 +788,7 @@ class DuplicateTracesDialog(MalformedContoursDialog):
     def _addModeChoice(self):
         """Put "Combine into" under the list, when there is a combine."""
         self.mode_combo = None
+        self.keep_originals = None
         if not self.combine:
             return
         self.mode_combo = QComboBox(self)
@@ -787,22 +796,40 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             self.mode_combo.addItem(text, mode)
         self.mode_combo.setToolTip(
             "What combining a row does: keep one trace under the name and "
-            "delete the others, or give every trace the name and delete none"
+            "delete the others, give every trace the name and delete none, "
+            "or join the traces into one outline under the name"
         )
         label = QLabel("Combine into:", self)
         label.setBuddy(self.mode_combo)
+        self.keep_originals = QCheckBox(self.KEEP_ORIGINALS_TEXT, self)
+        self.keep_originals.setToolTip(
+            "Add the merged outline and delete none of the traces it was "
+            "made from. Needs a name new to the row."
+        )
+        self.mode_combo.currentIndexChanged.connect(self._syncKeepOriginals)
+        self._syncKeepOriginals()
         row = QHBoxLayout()
         row.addWidget(label)
         row.addWidget(self.mode_combo)
+        row.addWidget(self.keep_originals)
         row.addStretch(1)
         # under the table, above the buttons
         self.layout().insertLayout(2, row)
 
+    def _syncKeepOriginals(self, *_args):
+        """Offer keeping the originals only with the merged outline."""
+        self.keep_originals.setEnabled(
+            self.mode_combo.currentData() == Series.COMBINE_MERGED
+        )
+
     def mode(self):
-        """The Series mode picked in "Combine into"."""
+        """The Series mode picked in "Combine into", with its box."""
         if self.mode_combo is None:
             return self.MODE_ITEMS[0][1]
-        return self.mode_combo.currentData()
+        mode = self.mode_combo.currentData()
+        if mode == Series.COMBINE_MERGED and self.keep_originals.isChecked():
+            return Series.COMBINE_MERGED_KEEP
+        return mode
 
     def _populate(self):
         """Fill the table from the groups."""
@@ -929,11 +956,34 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             if name not in group["names"] and name in objects
         })
 
-    def _confirmationText(self, choices, unpicked, mode):
-        """The question asked before a combine, for these rows and mode."""
+    def _confirmationText(self, choices, unpicked, mode, own_name=0):
+        """The question asked before a combine, for these rows and mode.
+
+        ``own_name`` counts the rows set aside because keeping the originals
+        needs a name new to the row.
+        """
         count = len(choices)
         noun = "row" if count == 1 else "rows"
-        if mode == Series.COMBINE_RENAME_ALL:
+        if mode == Series.COMBINE_MERGED_KEEP:
+            what = (
+                "In each row, PyReconstruct joins the traces into one "
+                "outline, with the tags of all of them, and adds it under "
+                "the name in its Name cell. The original traces stay as "
+                "they are, under their old names. They still overlap the "
+                "new outline, so the next scan lists them as duplicates "
+                "again."
+            )
+        elif mode == Series.COMBINE_MERGED:
+            what = (
+                "In each row, PyReconstruct joins the traces into one "
+                "outline under the name in its Name cell, with the tags of "
+                "all of them, and deletes the traces. The outline takes its "
+                "color from the most detailed trace. A row is left alone if "
+                "it has an open trace, mixes positive and negative traces, "
+                "or does not merge into one outline that matches the "
+                "traces' combined area."
+            )
+        elif mode == Series.COMBINE_RENAME_ALL:
             what = (
                 "In each row, PyReconstruct gives every trace the name in its "
                 "Name cell and deletes none of them. The traces still "
@@ -965,6 +1015,8 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             unpicked_note = (
                 f"\n\n{unpicked} {was} left alone because no name is picked."
             )
+        if own_name:
+            unpicked_note += "\n\n" + self._ownNameText(own_name)
         return (
             f"Combine {count} {noun}?\n\n{what}{joining}{unpicked_note}\n\n"
             f"This can be undone ({undo_chord()})."
@@ -978,14 +1030,37 @@ class DuplicateTracesDialog(MalformedContoursDialog):
         if not choices:
             return
         mode = self.mode()
+        own_name = 0
+        if mode == Series.COMBINE_MERGED_KEEP:
+            # the outline beside a trace of the same name would be a
+            # duplicate of it (see Series.duplicateCombinePlan)
+            kept = [(g, n) for g, n in choices if n not in g["names"]]
+            own_name = len(choices) - len(kept)
+            choices = kept
+            if not choices:
+                notify(self._ownNameText(own_name))
+                return
         if not notifyConfirm(
-            self._confirmationText(choices, unpicked, mode), yn=True,
+            self._confirmationText(choices, unpicked, mode, own_name),
+            yn=True,
         ) or not self._forOpenSeries():
             return
         removed = []
         applied = self.combine(choices, mode=mode, removed=removed) or []
         if self._forOpenSeries():
             self._pruneCombined(applied, removed)
+
+    @staticmethod
+    def _ownNameText(count):
+        """Why keeping the originals leaves ``count`` rows alone."""
+        rows, its = ("1 row was", "its") if count == 1 else (
+            f"{count} rows were", "their"
+        )
+        return (
+            f"{rows} left alone because {its} name is already one of {its} "
+            "traces' names. To keep the original traces, type a name new to "
+            "the row."
+        )
 
     def _pruneCombined(self, applied, removed):
         """Drop the combined rows, and shift the traces of the rows left.
@@ -1075,7 +1150,10 @@ class DuplicateTracesDialog(MalformedContoursDialog):
             "most detailed” keeps one trace under the name, adds the tags of "
             "the other traces to it, and deletes the others. “All traces, "
             "renamed” gives every trace in the row the name and deletes "
-            "none.\n\n"
+            "none. “One merged outline” joins the traces into one outline "
+            "under the name and deletes them, or, with “Keep the original "
+            "traces under their old names”, deletes none of them; that "
+            "needs a name new to the row.\n\n"
             "Select a row and click “Go to trace” to see it in the field.\n\n"
             # the column shows Series.findDuplicateTraces' "ratio", the lowest
             # of the pairs that joined the group. Groups chain, so two traces

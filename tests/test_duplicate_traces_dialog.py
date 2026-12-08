@@ -422,6 +422,7 @@ def test_the_heading_explains_the_name_the_modes_and_the_undo(qtbot):
     assert "Pick a name in each row's Name cell, or type a new one." in heading
     assert "adds the tags of the other traces to it" in heading
     assert "gives every trace in the row the name and deletes none" in heading
+    assert "“One merged outline” joins the traces into one outline" in heading
     assert "Nothing changes until you combine" in heading
 
 
@@ -483,12 +484,15 @@ def test_a_name_of_only_spaces_is_no_name(qtbot, confirmed):
     assert combine.calls == []
 
 
-def test_combine_into_offers_two_modes_and_starts_on_one_trace(qtbot):
+def test_combine_into_offers_three_modes_and_starts_on_one_trace(qtbot):
+    """Golden, changed deliberately: "One merged outline" joined the two
+    modes it had (#1272)."""
     from PyReconstruct.modules.datatypes.series import Series
     dialog = _dialog(qtbot, [_group(("A", 0), ("A", 1))], combine=_Combine())
     combo = dialog.mode_combo
     assert [combo.itemText(i) for i in range(combo.count())] == [
         "One trace, the most detailed", "All traces, renamed",
+        "One merged outline",
     ]
     assert combo.currentIndex() == 0
     assert dialog.mode() == Series.COMBINE_ONE_TRACE
@@ -504,6 +508,9 @@ def test_without_a_callback_there_is_no_combine_into(qtbot):
                      "the others."),
     (1, "rename all", "gives every trace the name in its Name cell and "
                       "deletes none of them."),
+    (2, "merged", "joins the traces into one outline under the name in its "
+                  "Name cell, with the tags of all of them, and deletes the "
+                  "traces."),
 ])
 def test_the_mode_reaches_the_callback_and_the_confirmation(
         qtbot, confirmed, index, mode, says):
@@ -651,3 +658,104 @@ def test_base_dialog_grows_no_extra_button(qtbot):
     assert box.standardButtons() == QDialogButtonBox.Close
     assert _button_texts(dialog) == ["Close", "Go to trace", "Copy table list",
                                      "Save table as CSV…"]
+
+
+# ---------------------------------------------------------------------------
+# one merged outline, and keeping the originals (#1272)
+# ---------------------------------------------------------------------------
+
+def test_keep_originals_is_offered_only_with_the_merged_outline(qtbot):
+    from PyReconstruct.modules.datatypes.series import Series
+    dialog = _dialog(qtbot, [_group(("A", 0), ("B", 0))], combine=_Combine())
+    box = dialog.keep_originals
+    assert box.text() == "Keep the original traces under their old names"
+    assert not box.isChecked()
+
+    for index, enabled in [(0, False), (1, False), (2, True), (0, False)]:
+        dialog.mode_combo.setCurrentIndex(index)
+        assert box.isEnabled() is enabled
+
+    box.setChecked(True)  # checked, but with a mode that has no originals
+    assert dialog.mode() == Series.COMBINE_ONE_TRACE
+    dialog.mode_combo.setCurrentIndex(2)
+    assert dialog.mode() == Series.COMBINE_MERGED_KEEP
+    box.setChecked(False)
+    assert dialog.mode() == Series.COMBINE_MERGED
+
+
+def test_without_a_callback_there_is_no_keep_originals(qtbot):
+    dialog = _dialog(qtbot, [_group(("A", 0), ("B", 0))])
+    assert dialog.keep_originals is None
+
+
+def _keeping_originals(dialog):
+    dialog.mode_combo.setCurrentIndex(2)
+    dialog.keep_originals.setChecked(True)
+
+
+def test_keeping_originals_says_they_will_be_listed_again(qtbot, confirmed):
+    cross = _group(("A", 0), ("B", 0))
+    combine = _Combine()
+    dialog = _dialog(qtbot, [cross], combine=combine)
+    qtbot.keyClicks(_combo(dialog, 0).lineEdit(), "NEW")
+    _keeping_originals(dialog)
+
+    dialog.combine_all_button.click()
+
+    assert combine.modes == ["merged, keep originals"]
+    assert combine.calls == [[(cross, "NEW")]]
+    assert (
+        "The original traces stay as they are, under their old names. They "
+        "still overlap the new outline, so the next scan lists them as "
+        "duplicates again."
+    ) in confirmed[0]
+
+
+def test_keeping_originals_leaves_a_row_under_its_own_name_alone(
+        qtbot, confirmed):
+    """Under one of the row's own names the outline would duplicate a trace
+    it was made from, so that row is set aside, and the confirmation says
+    why; the row stays in the list."""
+    own = _group(("A", 0), ("B", 0), section=1)
+    new = _group(("C", 0), ("D", 0), section=2)
+    combine = _Combine()
+    dialog = _dialog(qtbot, [own, new], combine=combine)
+    _pick(dialog, own, "A")
+    qtbot.keyClicks(_combo(dialog, _row_of(dialog, new)).lineEdit(), "NEW")
+    _keeping_originals(dialog)
+
+    dialog.combine_all_button.click()
+
+    assert combine.calls == [[(new, "NEW")]]
+    assert confirmed[0].startswith("Combine 1 row?")
+    assert (
+        "1 row was left alone because its name is already one of its "
+        "traces' names. To keep the original traces, type a name new to "
+        "the row."
+    ) in confirmed[0]
+    assert dialog.records == [own]
+
+
+def test_keeping_originals_with_only_own_names_combines_nothing(
+        qtbot, confirmed, monkeypatch):
+    from PyReconstruct.modules.gui.dialog import malformed_contours
+    told = []
+    monkeypatch.setattr(
+        malformed_contours, "notify", lambda message, *a, **k: told.append(
+            message
+        ),
+    )
+    same = _group(("A", 0), ("A", 1))
+    combine = _Combine()
+    dialog = _dialog(qtbot, [same], combine=combine)
+    _keeping_originals(dialog)
+
+    dialog.combine_all_button.click()
+
+    assert combine.calls == []
+    assert confirmed == []
+    assert told == [
+        "1 row was left alone because its name is already one of its "
+        "traces' names. To keep the original traces, type a name new to "
+        "the row."
+    ]

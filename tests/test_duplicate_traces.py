@@ -31,6 +31,13 @@ What is pinned here:
     step across sections; the name is normalized and joins an object of that
     name; a locked source or target refuses the row; and the series reports
     where each trace left its contour, so the list can shift its rows
+  * one merged outline (#1272): the traces become one outline within the
+    measured tolerance of their union, with every tag and the donor's
+    attributes, in one undo step across sections; keeping the originals
+    leaves them byte-equal and needs a name new to the row; an open trace,
+    mixed sign, or an outline off the union refuses the row and leaves it
+    untouched; and a combine that changes nothing leaves the series
+    unmodified (#1280)
 
 Runs against the real shapes1.jser fixture with synthetic traces layered on, the
 same way tests/test_data_cleanup.py does.
@@ -1376,7 +1383,7 @@ def test_a_locked_source_refuses_a_rename_all_row(tmp_path):
     assert (_count(series, snum, "A"), _count(series, snum, "B")) == (1, 1)
 
 
-def test_a_locked_target_elsewhere_refuses_the_row_in_both_modes(tmp_path):
+def test_a_locked_target_elsewhere_refuses_the_row_in_every_mode(tmp_path):
     far = _shifted(SQUARE, 300.0, 300.0)
     series = _load_series(tmp_path)
     snum = _seed(series, [
@@ -1391,8 +1398,7 @@ def test_a_locked_target_elsewhere_refuses_the_row_in_both_modes(tmp_path):
 
 
 def test_rename_all_still_combines_an_open_group(tmp_path):
-    """Open traces are refused only by the merged outline, which this list
-    does not have yet (#1272 part b)."""
+    """Open traces are refused only by the merged outline."""
     series = _load_series(tmp_path)
     snum, group = _one_open_group(series)
 
@@ -1485,3 +1491,364 @@ def test_the_field_layer_says_a_rename_would_change_a_locked_object(
         "again."
     ]
     assert _count(series, snum, "B") == 1
+
+
+# ---------------------------------------------------------------------------
+# one merged outline, and keeping the originals (#1272)
+# ---------------------------------------------------------------------------
+
+# overlaps SQUARE by 10 / 10.2 of its area, so the two group at 0.95
+NUDGED = _shifted(SQUARE, 0.2)
+
+
+def _traces(series, snum, name):
+    return list(series.loadSection(snum).contours.get(name, []))
+
+
+def _union_distance(series, snum, name, members):
+    """How far the one trace under ``name`` sits from the members' union,
+    in grid cells (see calc.grid.mergeUnionDistance)."""
+    from PyReconstruct.modules.calc.grid import mergeUnionDistance
+    section = series.loadSection(snum)
+    (merged,) = section.contours[name]
+    tform = section.tform
+    return mergeUnionDistance(
+        [tform.mapPointsArray(points).tolist() for points in members],
+        tform.mapPointsArray(merged.points).tolist(),
+        section.mag,
+    )
+
+
+def test_one_merged_outline_and_undo_across_sections(tmp_path):
+    """Each row becomes one trace under the name, within the tolerance of
+    the true union, with every tag of the row and the donor's color; the
+    traces it was made from are gone. One undo puts both sections back, and
+    redo brings the outlines back."""
+    from PyReconstruct.modules.calc.grid import MERGE_UNION_TOLERANCE
+    series = _load_series(tmp_path)
+    first, second = _two_sections(series)
+    _seed(series, [("A", DETAILED, ("a",)), ("B", NUDGED, ("b",))], first)
+    _seed(series, [("C", SQUARE, ("c1",)), ("C", NUDGED, ("c2",))], second)
+    section = series.loadSection(first)
+    section.contours["A"][0].color = (1, 2, 3)  # the donor: most points
+    section.save()
+    groups = series.findDuplicateTraces(0.95)
+    ab, cc = _only(groups, "A", "B"), _only(groups, "C", "C")
+    before = {
+        (snum, name): _points(series, snum, name)
+        for snum, name in [(first, "A"), (first, "B"), (second, "C")]
+    }
+
+    states = _states(series)
+    removed, refused = [], []
+    applied = series.combineDuplicateTraces(
+        [(ab, "NEW"), (cc, "C")], series.COMBINE_MERGED,
+        series_states=states, removed=removed, refused=refused,
+    )
+
+    assert applied == [(ab, "NEW"), (cc, "C")]
+    assert refused == []
+    assert len(states.undos) == 1
+    assert [_count(series, first, n) for n in ("A", "B", "NEW")] == [0, 0, 1]
+    assert _count(series, second, "C") == 1
+    assert _tags(series, first, "NEW") == [["a", "b"]]
+    assert _tags(series, second, "C") == [["c1", "c2"]]
+    (merged,) = _traces(series, first, "NEW")
+    assert tuple(merged.color) == (1, 2, 3)
+    assert merged.closed
+    for snum, name, members in [
+        (first, "NEW", [DETAILED, NUDGED]), (second, "C", [SQUARE, NUDGED]),
+    ]:
+        assert _union_distance(series, snum, name, members) <= (
+            MERGE_UNION_TOLERANCE
+        )
+    assert sorted(removed) == sorted([
+        (first, "A", 0), (first, "B", 0), (second, "C", 0), (second, "C", 1),
+    ])
+
+    states.undoState()
+
+    for (snum, name), points in before.items():
+        assert _points(series, snum, name) == points
+    assert _count(series, first, "NEW") == 0
+    assert _tags(series, first, "A") == [["a"]]
+    assert _tags(series, second, "C") == [["c1"], ["c2"]]
+
+    states.undoState(redo=True)
+    assert _count(series, first, "NEW") == 1
+    assert _count(series, second, "C") == 1
+
+
+def test_the_merged_outline_reaches_the_disk_and_the_log(tmp_path):
+    """Each trace merged is logged as a deletion and as a combine naming the
+    outline, and the outline as a new trace. `A` keeps a trace elsewhere so
+    its rows are not folded into "Delete object"."""
+    far = _shifted(SQUARE, 300.0, 300.0)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [
+        ("A", far, ()), ("A", SQUARE, ("a",)), ("B", NUDGED, ("b",)),
+    ])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    before = len(series.log_set.all_logs)
+
+    series.combineDuplicateTraces([(group, "NEW")], series.COMBINE_MERGED)
+
+    from PyReconstruct.modules.datatypes.section import Section
+    fresh = Section(snum, series)
+    assert [sorted(t.tags) for t in fresh.contours["NEW"]] == [["a", "b"]]
+    assert len(fresh.contours["A"]) == 1 and not fresh.contours.get("B")
+    events = {
+        (log.obj_name, log.event) for log in series.log_set.all_logs[before:]
+    }
+    assert ("A", "Delete trace(s)") in events
+    assert ("A", "Combine duplicate traces (merged into 'NEW')") in events
+    # the outline is the object's first trace, which the log folds
+    assert ("NEW", "Create object") in events
+
+
+def test_keeping_the_originals_leaves_them_byte_equal(tmp_path):
+    """The outline is added under a name new to the row; every trace it was
+    made from keeps its name, points, tags and color. Undo takes the outline
+    away and nothing else."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ("a",)), ("B", NUDGED, ("b",))])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    section = series.loadSection(snum)
+    before = {
+        name: [t.getList() for t in section.contours[name]] for name in "AB"
+    }
+    states = _states(series)
+    removed = []
+
+    applied = series.combineDuplicateTraces(
+        [(group, "NEW")], series.COMBINE_MERGED_KEEP,
+        series_states=states, removed=removed,
+    )
+
+    assert applied == [(group, "NEW")]
+    assert removed == []
+    section = series.loadSection(snum)
+    assert {
+        name: [t.getList() for t in section.contours[name]] for name in "AB"
+    } == before
+    assert _tags(series, snum, "NEW") == [["a", "b"]]
+
+    states.undoState()
+    assert _count(series, snum, "NEW") == 0
+    section = series.loadSection(snum)
+    assert {
+        name: [t.getList() for t in section.contours[name]] for name in "AB"
+    } == before
+
+
+def test_keeping_the_originals_needs_a_name_new_to_the_row(tmp_path):
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+
+    assert series.duplicateCombinePlan(
+        group, "A", series.COMBINE_MERGED_KEEP
+    ) is None
+    assert series.combineDuplicateTraces(
+        [(group, "A")], series.COMBINE_MERGED_KEEP
+    ) == []
+    assert [_count(series, snum, n) for n in "AB"] == [1, 1]
+
+
+def _merge_refused(series, snum, group, mode=None):
+    """Combine one row as a merged outline; assert it is left as it was and
+    return the reason it was refused."""
+    mode = mode or series.COMBINE_MERGED
+    section = series.loadSection(snum)
+    before = {
+        name: [t.getList() for t in section.contours.get(name, [])]
+        for name in set(group["names"]) | {"NEW"}
+    }
+    states = _states(series)
+    refused = []
+
+    assert series.combineDuplicateTraces(
+        [(group, "NEW")], mode, series_states=states, refused=refused,
+    ) == []
+
+    section = series.loadSection(snum)
+    assert {
+        name: [t.getList() for t in section.contours.get(name, [])]
+        for name in before
+    } == before
+    assert len(states.undos) == 0
+    assert not series.modified
+    assert [choice for choice, _reason in refused] == [(group, "NEW")]
+    return refused[0][1]
+
+
+def test_an_open_trace_refuses_the_merged_outline(tmp_path):
+    from PyReconstruct.modules.calc.grid import MERGE_OPEN
+    series = _load_series(tmp_path)
+    snum, group = _one_open_group(series)
+    series.modified = False
+    assert _merge_refused(series, snum, group) == MERGE_OPEN
+
+
+def test_mixed_sign_refuses_the_merged_outline(tmp_path):
+    from PyReconstruct.modules.calc.grid import MERGE_MIXED_SIGN
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())])
+    section = series.loadSection(snum)
+    section.contours["B"][0].negative = True
+    section.resyncColumnarStore()
+    section.save()
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    series.modified = False
+    assert _merge_refused(series, snum, group) == MERGE_MIXED_SIGN
+
+
+# two C shapes that close into a ring: the union has a hole the merged
+# outline fills, so the outline covers far more than the traces do. Away from
+# the fixture's own traces, which a scan this loose would join to them.
+LEFT_C = _shifted(
+    [(0, 0), (6, 0), (6, 2), (2, 2), (2, 8), (6, 8), (6, 10), (0, 10)],
+    500.0, 500.0,
+)
+RIGHT_C = _shifted(
+    [(4, 0), (10, 0), (10, 10), (4, 10), (4, 8), (8, 8), (8, 2), (4, 2)],
+    500.0, 500.0,
+)
+
+
+def test_an_outline_that_fills_a_hole_refuses_the_row(tmp_path):
+    from PyReconstruct.modules.calc.grid import MERGE_DIFFERS
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", LEFT_C, ()), ("B", RIGHT_C, ())])
+    group = _only(series.findDuplicateTraces(0.01), "A", "B")
+    series.modified = False
+    assert _merge_refused(series, snum, group) == MERGE_DIFFERS
+
+
+def test_an_outline_that_loses_area_beyond_the_tolerance_refuses_the_row(
+        tmp_path, monkeypatch):
+    """The grid merge returns one outline, but one that falls short of the
+    union by more than the tolerance (here, a tenth of the square shaved off
+    one side): the row is left untouched rather than losing that area."""
+    from PyReconstruct.modules.calc import grid
+    real = grid.mergeTracesInField
+
+    def shaved(field_traces, mag):
+        (outline,) = real(field_traces, mag)
+        xs = [x for x, _ in outline]
+        cut = max(xs) - (max(xs) - min(xs)) * 0.1
+        return [[(min(x, cut), y) for x, y in outline]]
+
+    monkeypatch.setattr(grid, "mergeTracesInField", shaved)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    series.modified = False
+    assert _merge_refused(series, snum, group) == grid.MERGE_DIFFERS
+
+
+def test_a_merge_that_would_lose_most_of_a_trace_refuses_the_row(
+        tmp_path, monkeypatch):
+    from PyReconstruct.modules.calc import grid
+
+    def loses(field_traces, mag):
+        raise grid.MergeLosesArea(mag, mag)
+
+    monkeypatch.setattr(grid, "mergeTracesInField", loses)
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "B")
+    series.modified = False
+    assert _merge_refused(series, snum, group) == grid.MERGE_LOSES_AREA
+
+
+def test_a_merged_outline_refuses_a_row_with_a_locked_member(tmp_path):
+    """The merged outline deletes every trace of the row, so a locked member
+    refuses it. Keeping the originals deletes none, so it may go ahead."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())])
+    series.setAttr("B", "locked", True)
+    group = _only(
+        series.findDuplicateTraces(0.95, include_locked=True), "A", "B"
+    )
+
+    assert series.combineDuplicateTraces(
+        [(group, "NEW")], series.COMBINE_MERGED
+    ) == []
+    assert [_count(series, snum, n) for n in ("A", "B", "NEW")] == [1, 1, 0]
+
+    assert series.combineDuplicateTraces(
+        [(group, "NEW")], series.COMBINE_MERGED_KEEP
+    ) == [(group, "NEW")]
+    assert [_count(series, snum, n) for n in ("A", "B", "NEW")] == [1, 1, 1]
+
+
+def test_the_field_layer_merges_and_names_the_rows_it_refused(
+        tmp_path, monkeypatch):
+    series = _load_series(tmp_path)
+    first, second = _two_sections(series)
+    _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())], first)
+    _seed(series, [("C", LEFT_C, ()), ("D", RIGHT_C, ())], second)
+    ab = _only(series.findDuplicateTraces(0.95), "A", "B")
+    cd = _only(series.findDuplicateTraces(0.01), "C", "D")
+    mod, notices = _field(monkeypatch)
+    field = _StubField(series)
+
+    applied = mod.FieldWidgetObject.combineDuplicateTraces(
+        field, [(ab, "NEW"), (cd, "NEW")], series.COMBINE_MERGED
+    )
+
+    assert applied == [(ab, "NEW")]
+    assert field.updated == [{"A", "B", "NEW"}]
+    assert notices == [
+        "PyReconstruct did not merge 1 row. Its traces are as they were."
+        "\n\n  1 row with a merged outline that would not match the traces' "
+        "combined area\n\n“One trace, the most detailed” and “All traces, "
+        "renamed” can still combine these rows."
+    ]
+    assert [_count(series, second, n) for n in "CD"] == [1, 1]
+
+
+def test_a_combine_that_changes_nothing_leaves_the_series_unmodified(
+        tmp_path, monkeypatch):
+    """#1280: every trace already has the name, so the row is combined (and
+    the list prunes it) but nothing is refreshed or marked modified."""
+    series = _load_series(tmp_path)
+    _seed(series, [("A", SQUARE, ()), ("A", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "A")
+    mod, notices = _field(monkeypatch)
+    field = _StubField(series)
+    series.modified = False
+
+    applied = mod.FieldWidgetObject.combineDuplicateTraces(
+        field, [(group, "A")], series.COMBINE_RENAME_ALL
+    )
+
+    assert applied == [(group, "A")]
+    assert field.modified == []
+    assert field.updated == []
+    assert field.reloaded == 0
+    assert not series.modified
+    assert notices == []
+
+
+def test_a_merged_row_with_a_locked_trace_is_told_only_to_unlock(
+        tmp_path, monkeypatch):
+    """The merged outline deletes every trace of the row whatever its name,
+    so keeping the locked object's name would not help."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("B", NUDGED, ())])
+    series.setAttr("B", "locked", True)
+    group = _only(
+        series.findDuplicateTraces(0.95, include_locked=True), "A", "B"
+    )
+    mod, notices = _field(monkeypatch)
+
+    assert mod.FieldWidgetObject.combineDuplicateTraces(
+        _StubField(series), [(group, "A")], series.COMBINE_MERGED
+    ) == []
+    assert notices == [
+        "PyReconstruct did not combine 1 row because it would delete traces "
+        "of a locked object:\n\n  B\n\nUnlock it and combine again."
+    ]
+    assert [_count(series, snum, n) for n in "AB"] == [1, 1]

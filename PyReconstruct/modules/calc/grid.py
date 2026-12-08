@@ -486,6 +486,82 @@ def mergeTracesInField(field_traces : list, mag : float) -> list:
     return result
 
 
+# How far a merged outline may sit from the true union of its traces, in grid
+# cells on average along the union's outline: the area between the two, over
+# the outline's length times the cell size. Grid rounding and point reduction
+# move an outline by a fraction of a cell, so the bound scales with the cell
+# and with the outline's length rather than with its area, which would refuse
+# small traces and pass large ones. Measured on 31,437 closed traces and 513
+# duplicate groups from two traced series: a median of 0.20 to 0.25 of a cell,
+# and 0.44 at most.
+MERGE_UNION_TOLERANCE = 0.5
+
+# why a merge that replaces its traces was refused: the first two are checked
+# by its caller before merging, the rest by mergeOneOutline
+MERGE_OPEN = "open trace"  # an open trace has no area to merge
+MERGE_MIXED_SIGN = "mixed sign"  # positive and negative traces together
+MERGE_NO_OUTLINE = "no outline"  # a trace would vanish, or nothing closed
+MERGE_SEVERAL = "several outlines"  # the traces do not all touch
+MERGE_LOSES_AREA = "loses area"  # see MergeLosesArea
+MERGE_DIFFERS = "differs from union"  # beyond MERGE_UNION_TOLERANCE
+
+
+def mergeUnionDistance(field_traces : list, outline : list,
+                       mag : float) -> float:
+    """How far an outline sits from the union of the traces, in grid cells.
+
+    The area of their symmetric difference over the length of the union's
+    outline and the cell mergeTracesInField used (see
+    MERGE_UNION_TOLERANCE). Each trace is filled as the merge sees it, so a
+    hole inside one trace is not a difference; a hole the traces leave
+    between them is.
+
+        Params:
+            field_traces (list): the traces merged, points in field units
+            outline (list): the merged outline, points in field units
+            mag (float): the section magnification
+        Returns:
+            (float): the mean distance in cells; infinity when the union has
+                no outline to measure along
+    """
+    import shapely
+
+    union = shapely.union_all([_filledShape(t) for t in field_traces])
+    if union.length == 0:
+        return float("inf")
+    cell = mergeCellSize(field_traces, mag)
+    difference = _filledShape(outline).symmetric_difference(union).area
+    return difference / (union.length * cell)
+
+
+def mergeOneOutline(field_traces : list, mag : float):
+    """Merge closed traces into exactly one outline that matches their union.
+
+    For a merge that replaces its traces with no one looking at the result,
+    as the duplicates list does: mergeTracesInField, accepted only when it
+    gives one outline within MERGE_UNION_TOLERANCE of the true union.
+
+        Params:
+            field_traces (list): the traces to merge, points in field units
+            mag (float): the section magnification
+        Returns:
+            (tuple): (outline, None) with the outline's points in field
+                units, or (None, reason) with one of the MERGE_* reasons
+    """
+    try:
+        merged = mergeTracesInField(field_traces, mag)
+    except MergeLosesArea:
+        return None, MERGE_LOSES_AREA
+    if not merged:
+        return None, MERGE_NO_OUTLINE
+    if len(merged) > 1:
+        return None, MERGE_SEVERAL
+    outline = merged[0]
+    if mergeUnionDistance(field_traces, outline, mag) > MERGE_UNION_TOLERANCE:
+        return None, MERGE_DIFFERS
+    return outline, None
+
+
 def cutTraces(trace_list, cut_trace, del_threshold=0.0, closed=True):
     """Cut a set of traces using polygon operations.
     

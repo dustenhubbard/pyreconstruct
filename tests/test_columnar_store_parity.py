@@ -3169,8 +3169,10 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
     `editTraceShape`, `makeNegative`, `translateTraces`) and the sixth,
     `Series.splitObject`, is remove / `.copy()` / add-the-copy. The other five
     mean the removal: `Section.deleteTraces` and, in `series.py`,
-    `deleteObjects`, `deleteTracesFromSections`, `deleteAllTraces`,
-    `deleteMalformedTraces` and `combineDuplicateTraces`. `SectionColumns.removeRow` TOMBSTONES: the row
+    `deleteObjects`, `deleteTracesFromSections`, `deleteAllTraces` and
+    `deleteMalformedTraces`. `combineDuplicateTraces` deletes the traces it
+    removes too, but its merged outline adds a new trace in the same function,
+    so the walk counts it with the re-adders. `SectionColumns.removeRow` TOMBSTONES: the row
     number retires and every view over it raises from then on, so the *mutate*
     step has nothing left to write through, as this test measures.
 
@@ -3210,18 +3212,20 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
     }, readds
     assert len(readds) == 13, readds
     # repairSelfCrossingTraces (2026-08-25) removes the crossed trace and
-    # re-adds the repaired copy, so it lands on the readd side
-    assert sum(readds.values()) == 7, (
+    # re-adds the repaired copy, so it lands on the readd side.
+    # combineDuplicateTraces (2026-12-07) joined it: its merged outline removes
+    # a row's traces and adds the outline, a new trace, so it calls addTrace.
+    # The traces it removes are never added back.
+    assert sum(readds.values()) == 8, (
         f"the remove/mutate/add shape has changed: {readds}. The argument for "
         f"keeping `remove` off the view rests on it."
     )
-    ## The six that mean the removal -- named, so a caller that starts reusing
+    ## The five that mean the removal -- named, so a caller that starts reusing
     ## the object it just removed flips one of these and fails here.
     ## deleteTracesFromSections is deleteObjects over a chosen set
     ## of sections, and deletes the same way.
     assert [key for key, readd in sorted(readds.items()) if not readd] == [
         "modules/datatypes/section.py:deleteTraces",
-        "modules/datatypes/series.py:combineDuplicateTraces",
         "modules/datatypes/series.py:deleteAllTraces",
         "modules/datatypes/series.py:deleteMalformedTraces",
         "modules/datatypes/series.py:deleteObjects",

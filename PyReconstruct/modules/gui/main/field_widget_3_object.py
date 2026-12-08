@@ -29,6 +29,56 @@ from PyReconstruct.modules.gui.table import (
 
 
 from .field_widget_2_trace import FieldWidgetTrace
+from PyReconstruct.modules.calc.grid import (
+    MERGE_DIFFERS,
+    MERGE_LOSES_AREA,
+    MERGE_MIXED_SIGN,
+    MERGE_NO_OUTLINE,
+    MERGE_OPEN,
+    MERGE_SEVERAL,
+)
+
+
+# what each Series.combineDuplicateTraces ``refused`` reason says, in the
+# order the notice lists them
+MERGE_REFUSALS = (
+    (MERGE_OPEN, "an open trace, which has no area to merge"),
+    (MERGE_MIXED_SIGN, "positive and negative traces together"),
+    (MERGE_SEVERAL, "traces that do not all touch"),
+    (MERGE_NO_OUTLINE, "a trace too small to leave an outline"),
+    (MERGE_LOSES_AREA,
+     "a merged outline that would lose most of a trace's area"),
+    (MERGE_DIFFERS,
+     "a merged outline that would not match the traces' combined area"),
+)
+
+
+def mergeRefusedText(refused: list) -> str:
+    """The notice for the rows a merged-outline combine left whole.
+
+        Params:
+            refused (list): (choice, reason) tuples from
+                Series.combineDuplicateTraces
+    """
+    counts = {}
+    for _choice, reason in refused:
+        counts[reason] = counts.get(reason, 0) + 1
+    lines = []
+    for reason, text in MERGE_REFUSALS:
+        if reason in counts:
+            n = counts.pop(reason)
+            lines.append(f"  {n} {'row' if n == 1 else 'rows'} with {text}")
+    for reason, n in counts.items():  # a reason this list does not know
+        lines.append(f"  {n} {'row' if n == 1 else 'rows'}: {reason}")
+    total = len(refused)
+    rows = "1 row" if total == 1 else f"{total} rows"
+    their = "Its" if total == 1 else "Their"
+    return (
+        f"PyReconstruct did not merge {rows}. {their} traces are as they "
+        "were.\n\n" + "\n".join(lines) + "\n\n"
+        "“One trace, the most detailed” and “All traces, renamed” can "
+        "still combine these rows."
+    )
 
 
 def object_color_seed(series_data, obj_names : list):
@@ -537,11 +587,17 @@ class FieldWidgetObject(FieldWidgetTrace):
         the indexes of the rows left.
 
         Series.combineDuplicateTraces refuses a group that would change a
-        locked object (see Series.duplicateCombineLocks), and one whose
-        traces changed since the scan. This layer says which, so no row goes
-        uncombined without a reason. When every refusal is a delete, it
-        suggests keeping a locked object's name only when that would let
-        every refused row combine.
+        locked object (see Series.duplicateCombineLocks), one whose traces
+        changed since the scan, and a merged-outline group whose traces do
+        not merge. This layer says which, so no row goes uncombined without
+        a reason. When every refusal is a delete, it suggests keeping a
+        locked object's name only when that would let every refused row
+        combine.
+
+        The tables, the field and the series' modified mark are refreshed
+        only when a combined row changed a trace: a row whose traces all
+        have the name already is combined, and pruned, with nothing to
+        refresh.
         """
         if not choices:
             return []
@@ -554,8 +610,10 @@ class FieldWidgetObject(FieldWidgetTrace):
         locked_rows = 0
         # keeping a locked name saves a row only when the row holds one
         # locked trace. With two (a row of one locked name always has two),
-        # every pick deletes a locked trace, and only unlocking helps.
-        keeping_helps = True
+        # every pick deletes a locked trace, and only unlocking helps. A
+        # merged outline deletes every trace whatever the name, so there
+        # unlocking is the only way too.
+        keeping_helps = mode == self.series.COMBINE_ONE_TRACE
         # every refusal a delete: the notice keeps its narrower wording
         only_deletes = True
         valid = []
@@ -585,12 +643,14 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         series = self.series
         ambiguous = []
+        refused = []
         applied = series.combineDuplicateTraces(
             valid,
             mode=mode,
             series_states=self.series_states,
             ambiguous=ambiguous,
             removed=removed,
+            refused=refused,
         )
         if self.series is not series:
             # a .jser opened from the Finder during the combine's progress
@@ -599,15 +659,21 @@ class FieldWidgetObject(FieldWidgetTrace):
             # MainWindow._closeCleanupLists)
             return []
 
-        if applied:
-            names = set()
-            for group, name in applied:
+        names = set()
+        for group, name in applied:
+            plan = series.duplicateCombinePlan(group, name, mode)
+            if series.duplicatePlanChanges(plan):
                 names.update(group["names"])
-                plan = series.duplicateCombinePlan(group, name, mode)
                 names.add(plan["target"])
+        if names:
             self.table_manager.updateObjects(names)
             self.reload()
             self.mainwindow.seriesModified(True)
+
+        if refused:
+            notify(mergeRefusedText(refused))
+            if self.series is not series:
+                return []
 
         if locked_names:
             rows = "1 row" if locked_rows == 1 else f"{locked_rows} rows"
@@ -664,7 +730,10 @@ class FieldWidgetObject(FieldWidgetTrace):
             if id(group) not in combined
             and any(id(m) in unsure for m in group["members"])
         )
-        missed = len(valid) - len(applied) - locked_rows - unsure_rows
+        missed = (
+            len(valid) - len(applied) - locked_rows - unsure_rows
+            - len(refused)
+        )
         if missed > 0:
             rows, its = ("1 row", "Its") if missed == 1 else (
                 f"{missed} rows", "Their"
