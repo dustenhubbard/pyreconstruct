@@ -852,7 +852,7 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "copy inserted (addTrace), both store-aware",
     "modules/datatypes/series.py::Series.copyTracesToSections":
         "DETACHED: `new_trace = trace.copy()`, re-projected, then addTrace",
-    "modules/datatypes/series.py::Series.combineDuplicateTraces":
+    "modules/datatypes/series.py::Series.combineDuplicateTraces.combineInSection":
         "REPAIRED: mergeTags in place on the trace kept under its own name, "
         "then resyncColumnarStore() before its own save(). It reads .contours "
         "only to note each trace's place for `removed`, and renames through "

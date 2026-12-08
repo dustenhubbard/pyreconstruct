@@ -5236,8 +5236,8 @@ class Series():
     def combineDuplicateTraces(self, choices : list,
                                mode : str = COMBINE_ONE_TRACE,
                                series_states=None, log_event=True,
-                               ambiguous : list = None,
-                               removed : list = None) -> list:
+                               ambiguous : list | None = None,
+                               removed : list | None = None) -> list:
         """Combine each chosen duplicate group under the name chosen for it.
 
         Each choice is a ``(group, name)`` tuple: ``group`` from
@@ -5271,7 +5271,10 @@ class Series():
         the members set aside for the second reason go into ``ambiguous``.
 
         All the chosen groups are combined in one pass of enumerateSections,
-        so they are one undo step.
+        so they are one undo step. A section whose rows change nothing (every
+        trace already under the name) is checked outside that pass, so a
+        combine that changes nothing records no undo step and leaves the redo
+        history as it was.
 
             Params:
                 choices (list): (group, name) tuples, described above
@@ -5288,7 +5291,7 @@ class Series():
             Returns:
                 (list): the (group, name) tuples that were combined
         """
-        plans = {}
+        plans : dict[int, list] = {}
         for choice in choices:
             group, name = choice
             plan = self.duplicateCombinePlan(group, name, mode)
@@ -5302,11 +5305,8 @@ class Series():
             return []
 
         combined = []
-        for snum, section in self.enumerateSections(
-            message="Combining duplicate traces...",
-            series_states=series_states,
-            section_numbers=sorted(plans),
-        ):
+
+        def combineInSection(snum, section):
             section_plans = plans.get(snum, [])
             records = [
                 member
@@ -5396,6 +5396,27 @@ class Series():
                 # the pass (see Series.passWroteSection)
                 self.modified = True
                 section.save()
+
+
+        ## a section whose rows would change nothing is checked without an
+        ## undo state: entering enumerateSections with series_states records
+        ## one even when nothing changes, and that clears the redo history
+        def changes(plan):
+            return bool(plan["removed"] or plan["renamed"])
+
+        active = sorted(
+            snum for snum, section_plans in plans.items()
+            if any(changes(plan) for _choice, plan in section_plans)
+        )
+        for snum in sorted(set(plans) - set(active)):
+            combineInSection(snum, self.loadSection(snum))
+        if active:
+            for snum, section in self.enumerateSections(
+                message="Combining duplicate traces...",
+                series_states=series_states,
+                section_numbers=active,
+            ):
+                combineInSection(snum, section)
 
         return combined
 

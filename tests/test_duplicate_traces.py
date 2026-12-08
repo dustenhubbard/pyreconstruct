@@ -1314,6 +1314,49 @@ def test_a_renamed_kept_trace_of_a_locked_object_refuses_the_row(tmp_path):
     assert _count(series, snum, "NEW") == 0
 
 
+def test_a_rename_all_that_changes_nothing_keeps_the_redo_history(tmp_path):
+    """Every trace already under the name: the row counts as combined, but no
+    undo step is recorded, so an edit undone before it can still be redone."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("A", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "A")
+    states = _states(series)
+    far = _shifted(SQUARE, 300.0, 300.0)
+    for _snum, section in series.enumerateSections(
+        series_states=states, section_numbers=[snum]
+    ):
+        _make(section, "EARLIER", far)
+        section.save()
+    states.undoState()
+    assert (len(states.undos), len(states.redos)) == (0, 1)
+    before = series.modified
+
+    assert series.combineDuplicateTraces(
+        [(group, "A")], series.COMBINE_RENAME_ALL, series_states=states
+    ) == [(group, "A")]
+
+    assert (len(states.undos), len(states.redos)) == (0, 1)
+    assert _count(series, snum, "A") == 2
+    assert series.modified == before
+    states.undoState(redo=True)
+    assert _count(series, snum, "EARLIER") == 1
+
+
+def test_a_stale_row_that_would_change_nothing_is_not_counted(tmp_path):
+    """The no-change check still re-finds each trace: a row whose trace was
+    deleted after the scan is left in the list."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", SQUARE, ()), ("A", SQUARE, ())])
+    group = _only(series.findDuplicateTraces(0.95), "A", "A")
+    section = series.loadSection(snum)
+    section.removeTrace(section.contours["A"][1], log_event=False)
+    section.save()
+
+    assert series.combineDuplicateTraces(
+        [(group, "A")], series.COMBINE_RENAME_ALL
+    ) == []
+
+
 def test_a_locked_source_refuses_a_rename_all_row(tmp_path):
     series = _load_series(tmp_path)
     snum = _seed(series, [("A", SQUARE, ()), ("B", SQUARE, ())])
