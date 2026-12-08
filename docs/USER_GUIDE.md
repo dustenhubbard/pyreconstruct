@@ -931,7 +931,15 @@ other cell goes to the section. Comments save with the series, and a locked sect
 can still have one. **Alignment changed**, also off until you turn it on, shows when
 the section's transform in the current alignment last changed, in your computer's
 time zone; the list's title names that alignment. A transform set before this column
-existed shows "Unknown".
+existed shows "Unknown". **Autoseg labels**, also off until you turn it on, says what
+the autoseg labels hold on each section: "Labeled", "No labels", "Not in volume" (the
+section has no slice in them), or "Unreadable". It reads the zarr and label group of the
+series' last **Series ▸ Import series data ▸ From neuroglancer zarr labels…**, the first group when
+you import several at once. **List ▸ Set autoseg labels…** picks another, and the
+choice saves with the series. The cells read "Checking..." while PyReconstruct reads
+the labels, which takes a few seconds over a network share. They are blank until labels
+are imported or picked, and read "Unreadable" when the zarr or its label group is no
+longer there. **List ▸ Refresh** reads the labels again.
 The context menu locks/unlocks sections, sets brightness/contrast (set, increment,
 match to the in-view section, or optimize), edits thickness, edits comments, edits the image source,
 inserts a section above/below, copies, and deletes. **Modify ▸ Edit all image

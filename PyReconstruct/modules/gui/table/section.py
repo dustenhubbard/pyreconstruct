@@ -20,7 +20,8 @@ from PyReconstruct.modules.gui.utils import (
     noUndoWarning,
     notify,
 )
-from PyReconstruct.modules.gui.dialog import QuickDialog
+from PyReconstruct.modules.gui.dialog import QuickDialog, FileDialog
+from PyReconstruct.modules.backend.autoseg.label_presence import label_groups
 from PyReconstruct.modules.datatypes import Series, Section
 from PyReconstruct.modules.datatypes.section import transformStampLocal
 
@@ -72,6 +73,7 @@ class SectionTableWidget(DataTable):
                 [
                     ("refresh_act", "Refresh", "", self.refresh),
                     ("columns_act", "Set columns...", "", self.setColumns),
+                    ("autosegsource_act", "Set autoseg labels...", "", self.setAutosegSource),
                     ("export_act", "Export...", "", self.export),
                 ]
             },
@@ -188,6 +190,8 @@ class SectionTableWidget(DataTable):
             items.append(QTableWidgetItem(
                 self.alignmentChangedText(section_data)
             ))
+        elif item_type == "Autoseg labels":
+            items.append(QTableWidgetItem(self.autosegLabelsText(snum)))
         return items
 
     def updateTitle(self):
@@ -208,6 +212,106 @@ class SectionTableWidget(DataTable):
             return ""
         stamp = (section_data.get("tform_changed") or {}).get(alignment)
         return transformStampLocal(stamp) if stamp else "Unknown"
+
+    def autosegLabelsText(self, snum : int) -> str:
+        """What the series' labels source holds on a section, as shown.
+
+        Blank with no source. Asking starts the scan, so nothing is read
+        while the column is off.
+        """
+        labels = getattr(self.manager, "autoseg_labels", None)
+        return labels.text(snum) if labels is not None else ""
+
+    def updateAutosegLabels(self, section_numbers=None):
+        """Show new Autoseg labels states in place, as a scan sends them.
+
+        Only that column's cells change, so a scan filling a long list does
+        not rebuild every row.
+
+            Params:
+                section_numbers (list): the sections to show (default: all)
+        """
+        if self.table is None or "Autoseg labels" not in self.horizontal_headers:
+            return
+        col = self.horizontal_headers.index("Autoseg labels")
+        wanted = None if section_numbers is None else set(section_numbers)
+        processing = self.process_check_event
+        self.process_check_event = False
+        try:
+            for row in range(self.table.rowCount()):
+                # a row the list is still building reads its state once made
+                first = self.table.item(row, 0)
+                if first is None:
+                    continue
+                snum = int(first.text().split()[0])
+                if wanted is not None and snum not in wanted:
+                    continue
+                text = self.autosegLabelsText(snum)
+                item = self.table.item(row, col)
+                if item is None:
+                    self.table.setItem(row, col, QTableWidgetItem(text))
+                elif item.text() != text:
+                    item.setText(text)
+        finally:
+            self.process_check_event = processing
+        self.table.resizeColumnToContents(col)
+
+    def setAutosegSource(self):
+        """Pick the zarr and labels group the Autoseg labels column reads.
+
+        Asks the way Series > Import series data > From neuroglancer zarr labels does, for
+        one group, and shows the column if it is off.
+        """
+        zarr_fp = FileDialog.get("dir", self, "Select Zarr File")
+        if not zarr_fp:
+            return
+        if not zarr_fp.endswith("zarr"):
+            notify("Selected file is not a valid zarr.")
+            return
+        groups = label_groups(zarr_fp)
+        if not groups:
+            notify("This zarr has no label groups.")
+            return
+        zarr_fp = os.path.abspath(zarr_fp)
+        current = self.series.autosegLabelsSource()
+        if current and current[0] == zarr_fp and current[1] in groups:
+            selected = current[1]
+        else:
+            selected = groups[0]
+        structure = [
+            ["Label group:"],
+            [(True, "combo", groups, selected)],
+        ]
+        response, confirmed = QuickDialog.get(self, structure, "Autoseg Labels")
+        if not confirmed:
+            return
+
+        self.series.setAutosegLabelsSource(zarr_fp, response[0])
+        self.mainwindow.seriesModified(True)
+        labels = getattr(self.manager, "autoseg_labels", None)
+        if labels is not None:
+            labels.sourceChanged(reread=True)
+        if not dict(self.columns).get("Autoseg labels"):
+            self.columns = [
+                [name, True if name == "Autoseg labels" else shown]
+                for name, shown in self.columns
+            ]
+            self.series.setOption("section_columns", [list(c) for c in self.columns])
+            self.manager.recreateTable(self)
+
+    def closeEvent(self, event):
+        """Close the list; stop an unfinished scan no other list shows."""
+        super().closeEvent(event)
+        idle = getattr(self.manager, "autosegLabelsMaybeIdle", None)
+        if idle is not None:
+            idle()
+
+    def refresh(self):
+        """Reload the section data, and read the labels source again."""
+        labels = getattr(self.manager, "autoseg_labels", None)
+        if labels is not None:
+            labels.forget()
+        super().refresh()
     
     def updateData(self, snum : int):
         """Update the tables for a single section.

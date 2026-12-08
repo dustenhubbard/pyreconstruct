@@ -1,0 +1,218 @@
+"""Which sections of a labels array hold any label.
+
+The Section list's Autoseg labels column. Each section gets one state: outside
+the array, no labels, labeled, or unreadable. Nothing here writes to the zarr
+or touches Qt, so the scan can run on a worker thread.
+
+A chunk that was never written holds the fill value, so with a fill of 0 it is
+empty and is not read. A stored chunk is read, because the pipeline stores
+all-zero chunks too: a chunk being present never means labeled on its own.
+Each chunk is read at most once, and its answer is used for every slice it
+covers.
+"""
+
+import itertools
+import os
+
+import numpy as np
+import zarr
+
+NOT_IN_VOLUME = "Not in volume"
+NO_LABELS = "No labels"
+LABELED = "Labeled"
+UNREADABLE = "Unreadable"
+
+
+def label_groups(fp) -> list:
+    """The groups in a zarr folder that a labels import offers: all but raw."""
+    return [
+        name for name in sorted(os.listdir(fp))
+        if not name.startswith(".") and name != "raw"
+    ]
+
+
+def chunk_stored(array, coords) -> bool:
+    """True if the chunk at coords is in the array's store.
+
+    zarr 2 has no public call for this. ``_chunk_key`` builds the key every
+    read and write uses, so a key missing from the store is a chunk never
+    written.
+    """
+    return array._chunk_key(tuple(coords)) in array.chunk_store
+
+
+def stored_chunks(array):
+    """The coords of every stored chunk, from one listing of the array's folder.
+
+    One listing is much faster than a lookup per chunk, above all over a
+    network share. Returns None when the store keeps chunks in nested folders
+    (a "/" separator) or cannot be listed; chunk_stored answers then.
+    """
+    if (getattr(array, "_dimension_separator", None) or ".") != ".":
+        return None
+    try:
+        names = zarr.storage.listdir(array.chunk_store, array.path)
+    except Exception:
+        return None
+    found = set()
+    for name in names:
+        parts = name.split(".")
+        if len(parts) != array.ndim:
+            continue
+        try:
+            found.add(tuple(int(p) for p in parts))
+        except ValueError:
+            continue
+    return found
+
+
+def section_slices(placement, depth):
+    """{section: label slice} for each section with a slice in the array.
+
+    Params:
+        placement (LabelPlacement): where the labels sit
+        depth (int): the array's number of slices
+    """
+    slices = {}
+    for snum in placement.sections:
+        zi = placement.slice_index(snum)
+        if zi is not None and zi < depth:
+            slices[snum] = zi
+    return slices
+
+
+def scan_label_slices(array, placement, report=None, canceled=None):
+    """The state of each of raw's sections in a labels array.
+
+    Params:
+        array: a zarr labels array, (z, y, x) or channel first (1, z, y, x),
+            of an integer type
+        placement (LabelPlacement): where the labels sit
+        report (callable): called with {section: state} as each run of
+            slices that shares chunks is done, so a caller can show them early
+        canceled (threading.Event): stop between chunk reads once set
+    Returns:
+        (dict) {section: state} for every section in placement.sections;
+            sections left when canceled are missing
+    """
+    zaxis = array.ndim - 3
+    depth = array.shape[zaxis]
+    zchunk = array.chunks[zaxis]
+    grid = [range(-(-n // c)) for n, c in zip(array.shape, array.chunks)]
+    empty_fill = array.fill_value in (0, None)
+    other_axes = tuple(i for i in range(array.ndim) if i != zaxis)
+
+    slices = section_slices(placement, depth)
+    states = {
+        snum: NOT_IN_VOLUME for snum in placement.sections if snum not in slices
+    }
+    if report and states:
+        report(dict(states))
+
+    stored = stored_chunks(array)
+    by_chunk = {}
+    for snum, zi in slices.items():
+        by_chunk.setdefault(zi // zchunk, {})[snum] = zi - (zi // zchunk) * zchunk
+
+    for zc in sorted(by_chunk):
+        wanted = by_chunk[zc]  # {section: slice within the chunk}
+        open_slices = set(wanted.values())
+        failed = False
+        lists = list(grid)
+        lists[zaxis] = [zc]
+        for coords in itertools.product(*lists):
+            if canceled is not None and canceled.is_set():
+                return states
+            present = (
+                coords in stored if stored is not None
+                else chunk_stored(array, coords)
+            )
+            if not present and empty_fill:
+                continue
+            try:
+                block = np.asarray(array.blocks[coords])
+            except Exception:
+                failed = True
+                break
+            labeled = np.any(block, axis=other_axes)
+            open_slices -= {i for i in open_slices if labeled[i]}
+            if not open_slices:
+                break
+        done = {
+            snum: (
+                LABELED if i not in open_slices
+                else UNREADABLE if failed
+                else NO_LABELS
+            )
+            for snum, i in wanted.items()
+        }
+        states.update(done)
+        if report:
+            report(done)
+    return states
+
+
+class SeriesThickness:
+    """The section thicknesses of a series, for a scan on a worker thread.
+
+    Placing labels can need the thickness of raw's first section (see
+    get_label_resolutions). The worker gets this copy, made on the GUI
+    thread, and never the series, which can close while the scan runs.
+    """
+
+    def __init__(self, series):
+        self.sections = set(series.sections)
+        self.data = {"sections": {
+            snum: {"thickness": data.get("thickness")}
+            for snum, data in series.data["sections"].items()
+        }}
+
+
+def scan_source(fp, group, series=None, report=None, canceled=None):
+    """scan_label_slices on a labels array, placed the way label import places it.
+
+    Opens the zarr read-only and never raises. A source that cannot be opened
+    or placed (the folder is gone, the group or raw is missing, the array is
+    not integer labels) is unreadable as a whole.
+
+    Params:
+        fp (str): the zarr folder
+        group (str): the labels array in it
+        series: the series, or a SeriesThickness copy of it, for raw's grid
+            when raw has no voxel size
+        report, canceled: as scan_label_slices
+    Returns:
+        (dict, bool) {section: state} for raw's sections, and False if the
+            source could not be opened or the scan failed part way; every
+            section without a state is then unreadable
+    """
+    # here, not at the top: conversions reaches the GUI packages
+    from PyReconstruct.modules.backend.autoseg.conversions import (
+        get_zarr_array,
+        import_placement,
+        label_volume,
+    )
+
+    try:
+        data_zg = zarr.open(fp, mode="r")
+        labels_array = get_zarr_array(data_zg, group)
+        raw = get_zarr_array(data_zg, "raw")
+        label_volume(labels_array)  # refuses several channels
+        if not np.issubdtype(labels_array.dtype, np.integer):
+            return {}, False  # an image or a prediction, not label ids
+        placement = import_placement(labels_array, raw, series)
+    except Exception:
+        return {}, False
+
+    states = {}
+
+    def keep(found):
+        states.update(found)
+        if report:
+            report(found)
+
+    try:
+        scan_label_slices(labels_array, placement, keep, canceled)
+    except Exception:
+        return states, False
+    return states, True

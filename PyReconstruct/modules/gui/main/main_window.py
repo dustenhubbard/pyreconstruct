@@ -6369,6 +6369,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
         
+        remembered = False
         for group in groups:
             if group in os.listdir(zarr_fp):
                 imported = labelsToObjects(
@@ -6377,6 +6378,15 @@ class MainWindow(QMainWindow):
                     group,
                 )
                 self.field.reload()
+                # the Section list's Autoseg labels column reads the first
+                # group that imported; List > Set autoseg labels picks another
+                if imported and not remembered:
+                    self.series.setAutosegLabelsSource(
+                        os.path.abspath(zarr_fp), group
+                    )
+                    self.seriesModified(True)
+                    self.field.table_manager.autoseg_labels.sourceChanged(reread=True)
+                    remembered = True
                 if imported is False:  # stop after the error window
                     break
         
@@ -6570,6 +6580,10 @@ class MainWindow(QMainWindow):
         # the close is committed: an image read ahead for the series is of no
         # use now, and a read under way finishes into nothing
         dropReadAhead()
+        # and a label scan under way stops at its next chunk
+        manager = getattr(getattr(self, "field", None), "table_manager", None)
+        if manager is not None:
+            manager.autoseg_labels.stop()
         # the series to reopen after an in-place update, read after the save,
         # which gives a series saved for the first time here its path
         reopen = None

@@ -181,10 +181,19 @@ def test_menu_import_stops_only_on_a_failed_group(monkeypatch, results, attempte
     monkeypatch.setattr(main_window.os, "listdir", lambda fp: list(groups))
     monkeypatch.setattr(main_window, "labelsToObjects", fake_labels_to_objects)
 
+    # a group that imports is remembered for the Section list's Autoseg
+    # labels column (tests/test_autoseg_labels_column.py)
     window = types.SimpleNamespace(
-        series=object(),
-        field=types.SimpleNamespace(reload=lambda: None, refuseWhileRoiBox=lambda: False),
+        series=types.SimpleNamespace(setAutosegLabelsSource=lambda fp, group: None),
+        field=types.SimpleNamespace(
+            reload=lambda: None,
+            refuseWhileRoiBox=lambda: False,
+            table_manager=types.SimpleNamespace(
+                autoseg_labels=types.SimpleNamespace(sourceChanged=lambda reread=False: None)
+            ),
+        ),
         saveAllData=lambda: None,
+        seriesModified=lambda modified=True: None,
         seriesTransition=contextlib.nullcontext,
     )
 
