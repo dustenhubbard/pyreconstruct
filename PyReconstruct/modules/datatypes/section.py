@@ -32,7 +32,8 @@ from PyReconstruct.modules.constants import (
     keyed_trace_row_from_positional,
     TRACE_ID_ROW_KEY,
     KEYED_TRACE_ROW_KEYS,
-    SECTION_KEYS
+    SECTION_KEYS,
+    OPTIONAL_SECTION_KEYS
 )
 
 from PyReconstruct.modules.backend.exports import export_svg, export_png
@@ -665,6 +666,9 @@ class Section():
     ## derived id tells identical traces apart only by row order, so it is
     ## not proof of which trace a clean-up row named.
     trace_ids_trusted = False
+    ## The section's note from the section list's Comment column; "" for
+    ## none. A class default for the same `__new__` reason as the ones above.
+    comment = ""
 
     def __init__(self, n : int, series):
         """Load the section file.
@@ -763,6 +767,9 @@ class Section():
         self.flags = [Flag.fromList(l, self.n) for l in section_data["flags"]]
 
         self.calgrid = section_data["calgrid"]
+
+        ## Optional: written only when non-empty (OPTIONAL_SECTION_KEYS)
+        self.comment = section_data.get("comment", "")
 
         ## Modify temp_hide based on group visibility
         self.setGroupVisibility(series.groups_visibility)
@@ -1180,7 +1187,7 @@ class Section():
         # writer's order; keys this build has no concept of (e.g. the legacy
         # scalar brightness/contrast pair) are preserved, sorted, after the
         # documented nine. Rebuilt in place: the caller holds this dict.
-        canon_keys_inplace(section_data, SECTION_KEYS)
+        canon_keys_inplace(section_data, SECTION_KEYS + OPTIONAL_SECTION_KEYS)
 
         # Canonical contour order, so an object added later in a session lands in
         # the same place as one that was there from the start.
@@ -1478,6 +1485,10 @@ class Section():
         d["flags"] = [f.getList() for f in self.flags]
 
         d["calgrid"] = self.calgrid
+
+        # optional keys: only when set, so a section without one keeps its bytes
+        if self.comment:
+            d["comment"] = self.comment
 
         return d
     
