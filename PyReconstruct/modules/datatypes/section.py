@@ -821,7 +821,7 @@ class Section():
         if old is None or not old.equals(new_tform):
             self.stampTransformChange(alignment)
 
-    def stampTransformChange(self, alignment : str, when : str = None):
+    def stampTransformChange(self, alignment : str, when : Optional[str] = None):
         """Record that `alignment`'s transform on this section changed now."""
         if alignment == "no-alignment":
             return

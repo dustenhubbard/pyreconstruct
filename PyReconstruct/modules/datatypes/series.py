@@ -6139,7 +6139,7 @@ class Series():
                 g = group
         return g
     
-    def logTransformChange(self, snum : int, alignment : str = None):
+    def logTransformChange(self, snum : int, alignment : Optional[str] = None):
         """Log a change to one section's transform, naming the alignment.
 
             Params:
@@ -6150,11 +6150,12 @@ class Series():
         alignment = alignment or self.alignment
         self.addLog(None, snum, f"Modify transform (alignment {alignment})")
 
-    def addLog(self, obj_name : str, snum : Optional[int], event : str):
+    def addLog(self, obj_name : Optional[str], snum : Optional[int], event : str):
         """Add a log to the log set.
 
             Params:
-                obj_name (str): the name of the modified object
+                obj_name (str): the name of the modified object, or None when
+                    the event is on no single object
                 snum (int): the section number of the event, or None for
                     an event on the whole series
                 event (str): the description of the event

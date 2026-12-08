@@ -11,11 +11,13 @@ series, a save and reopen, renumbering, and the list's column and title.
 """
 import re
 import shutil
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from PyReconstruct.modules.backend.func.state_manager import FieldState, SectionStates
+from PyReconstruct.modules.backend.func.state_manager import FieldState, SectionStates, SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.constants import OPTIONAL_SECTION_KEYS, SECTION_KEYS
 from PyReconstruct.modules.datatypes import Series, Transform
@@ -78,11 +80,34 @@ def test_the_key_is_optional_and_never_back_filled():
     assert "tform_changed" not in Section.getEmptyDict()
 
 
-def test_a_stamp_is_utc_to_the_minute_and_shown_in_local_time():
+def test_a_stamp_is_utc_to_the_minute():
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ", transformStampNow())
-    shown = transformStampLocal(T1)
-    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d", shown)
-    assert shown.endswith(":04")
+
+
+@pytest.fixture
+def local_zone(monkeypatch):
+    """Set this computer's time zone for one test, then put it back."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("the time zone can be set only where time.tzset exists")
+
+    def set_zone(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield set_zone
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.mark.parametrize("zone, shown", [
+    ("UTC", "2026-12-01 15:04"),
+    ("America/Chicago", "2026-12-01 09:04"),
+    ("Asia/Kathmandu", "2026-12-01 20:49"),  # a quarter-hour offset
+    ("Asia/Tokyo", "2026-12-02 00:04"),  # past midnight: the date moves too
+])
+def test_a_stamp_is_shown_in_this_computer_s_time_zone(local_zone, zone, shown):
+    local_zone(zone)
+    assert transformStampLocal(T1) == shown
 
 
 def test_an_edit_stamps_only_that_alignment_on_that_section(jser, clock):
@@ -407,12 +432,164 @@ def test_undo_and_redo_put_back_the_stamps_of_the_state_they_return_to(real_seri
     assert section.tform_changed == {"default": T1}
 
 
-def test_the_field_states_made_on_calibrate_keep_the_stamps():
-    """`FieldWidget.setMag` builds its own state; it passes the stamps."""
-    source = (REPO_ROOT / "PyReconstruct/modules/gui/main/field_widget_4_data.py").read_text()
-    block = source[source.index("section_states.current_state = FieldState("):]
-    block = block[:block.index(")\n")]
-    assert "tform_changed=section.tform_changed" in block
+def _all_stamps(series) -> dict:
+    return {snum: _stamps(series, snum) for snum in sorted(series.sections)}
+
+
+def _log_events(series) -> list:
+    logged = []
+    real_add_log = series.addLog
+    series.addLog = lambda o, s, e: (logged.append((s, e)), real_add_log(o, s, e))
+    return logged
+
+
+def _field_stub(monkeypatch, series, current_section, stored_tform=None):
+    """The parts of the field `setMag` and `propagateTo` use, on a real series."""
+    from PyReconstruct.modules.gui.main import field_widget_4_data as fw
+
+    series.current_section = current_section
+    current = series.loadSection(current_section)
+    stub = SimpleNamespace(
+        section=current,
+        b_section=None,
+        section_layer=SimpleNamespace(section=current),
+        series=series,
+        series_states=SeriesStates(series),
+        propagate_tform=True,
+        stored_tform=stored_tform,
+        propagated_sections={current_section},
+        prepareProfileAdjustment=lambda kind: True,
+        cancelOpenScissorsCut=lambda: None,
+        reload=lambda *a, **k: None,
+        table_manager=SimpleNamespace(recreateTables=lambda **k: None),
+    )
+    monkeypatch.setattr(fw, "getProgbar", lambda *a, **k: SimpleNamespace(
+        setValue=lambda v: None, close=lambda: None,
+    ))
+    return fw.FieldWidgetData, stub
+
+
+def test_undo_and_redo_of_an_import_that_adds_and_replaces_put_back_every_stamp(jser, tmp_path, clock):
+    source_fp = tmp_path / "source.jser"
+    shutil.copyfile(FIXTURE, source_fp)
+    source = _open(source_fp)
+    target = _open(jser)
+    try:
+        snums = sorted(target.sections)
+        _move(source, snums[0])
+        _move(target, snums[1])
+        before = _all_stamps(target)
+        logged = _log_events(target)
+
+        # one import that makes a new alignment and replaces the current one
+        clock.now = T2
+        states = SeriesStates(target)
+        target.importTransforms(
+            source, [("default", "imported"), ("default", "default")],
+            series_states=states,
+        )
+        after = _all_stamps(target)
+        for snum in snums:
+            expected = {"imported": T2}
+            if snum in snums[:2]:
+                expected["default"] = T2
+            assert after[snum] == expected
+
+        clock.now = "2026-12-03T10:00Z"
+        del logged[:]
+        states.undoState()
+        assert _all_stamps(target) == before
+        # only the alignment there before and after is logged, where it moved
+        assert sorted(logged) == [
+            (snum, "Modify transform (alignment default)") for snum in snums[:2]
+        ]
+
+        states.undoState(redo=True)
+        assert _all_stamps(target) == after
+    finally:
+        source.close()
+        target.close()
+
+
+def test_undo_and_redo_of_a_rename_move_the_stamp_and_stamp_nothing(jser, clock):
+    series = _open(jser)
+    try:
+        snums = sorted(series.sections)
+        _move(series, snums[0])
+        before = _all_stamps(series)
+        logged = _log_events(series)
+
+        clock.now = T2
+        states = SeriesStates(series)
+        mapping = {a: a for a in series.loadSection(snums[0]).tforms}
+        mapping["renamed"], mapping["default"] = "default", None
+        series.modifyAlignments(mapping, series_states=states)
+        renamed = _all_stamps(series)
+        assert renamed[snums[0]] == {"renamed": T1}
+
+        del logged[:]
+        states.undoState()
+        assert _all_stamps(series) == before
+        states.undoState(redo=True)
+        assert _all_stamps(series) == renamed
+        assert not [e for _, e in logged if e.startswith("Modify transform")]
+    finally:
+        series.close()
+
+
+def test_undo_and_redo_of_a_calibration_keep_the_stamps(jser, monkeypatch, clock):
+    series = _open(jser)
+    try:
+        snums = sorted(series.sections)
+        _move(series, snums[1])
+        before = _all_stamps(series)
+        mags = {snum: series.loadSection(snum).mag for snum in snums}
+
+        clock.now = T2
+        field, stub = _field_stub(monkeypatch, series, snums[0])
+        field.setMag(stub, mags[snums[0]] * 2)
+        assert _all_stamps(series) == before
+
+        stub.series_states.undoState()
+        assert {snum: series.loadSection(snum).mag for snum in snums} == mags
+        assert _all_stamps(series) == before
+
+        stub.series_states.undoState(redo=True)
+        assert series.loadSection(snums[0]).mag == mags[snums[0]] * 2
+        assert _all_stamps(series) == before
+    finally:
+        series.close()
+
+
+def test_a_propagation_with_logging_off_stamps_and_the_stamps_survive_a_reopen(jser, monkeypatch, clock):
+    series = _open(jser)
+    try:
+        snums = sorted(series.sections)
+        for snum in snums:
+            section = series.loadSection(snum)
+            section.align_locked = False
+            section.save()
+        logged = _log_events(series)
+
+        field, stub = _field_stub(
+            monkeypatch, series, snums[0], Transform([1, 0, 0.5, 0, 1, -0.25]),
+        )
+        field.propagateTo(stub, to_end=True, log_event=False)
+        assert logged == []
+        for snum in snums[1:]:
+            assert _stamps(series, snum) == {"default": T1}
+        assert _stamps(series, snums[0]) == {}
+        series.saveJser()
+    finally:
+        series.close()
+
+    again = _open(jser)
+    try:
+        assert _all_stamps(again) == {
+            snum: ({"default": T1} if snum != snums[0] else {}) for snum in snums
+        }
+    finally:
+        again.close()
 
 
 # --------------------------------------------------------------------------
