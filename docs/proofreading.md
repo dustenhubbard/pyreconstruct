@@ -231,12 +231,12 @@ message, there's a gap between them. They're still one object
 
 ### The Knife says the outline crosses over itself
 
-Nothing was cut. Zoom in and cut again. If it says so again, one of the
-object's traces on this section crosses over itself, and it may not be the one
-you're cutting. **Series ▸ Clean up ▸ Repair self-crossing traces…** asks first,
-then repairs the small crossings on every section and lists the traces it
-couldn't repair. Fix those with the [Scissors](USER_GUIDE.md#scissors-shiftk)
-tool.
+Nothing was cut. The message can come from any selected trace, even one the
+line doesn't cross, and a very small trace can set it off when the view is
+wide. Zoom in and cut again. If it keeps coming back, a trace may cross over
+itself. **Series ▸ Clean up ▸ Repair self-crossing traces…** asks first, then
+repairs the small crossings on every section and lists the traces it couldn't
+repair. Fix those with the [Scissors](USER_GUIDE.md#scissors-shiftk) tool.
 
 ### A small piece disappears after a cut
 
