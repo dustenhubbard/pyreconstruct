@@ -222,6 +222,8 @@ body { -webkit-font-smoothing: antialiased; }
 .md-typeset .md-clipboard { color: var(--pr-muted); }
 .md-typeset .md-clipboard:hover { color: var(--pr-link); }
 .md-typeset kbd { font-family: var(--md-code-font); }
+/* The shortcut tables: a key stays on one line, so it reads as one key. */
+.md-typeset .key-tables td code { white-space: nowrap; }
 .md-typeset mark { border-radius: 3px; }
 
 /* Tables: a hairline frame, surface header, no heavy shadow. */

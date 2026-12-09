@@ -25,8 +25,11 @@ never consulted: launching with the switch set does not change the guide.
 
 Keys are written the way PyReconstruct shows them on each platform: on macOS Qt
 reads Ctrl as Command, Alt as Option and Meta as Control (the same names
-``gui/modifiers.display_label`` uses), so a key with any of those shows the
-macOS form first, e.g. ``Cmd+Shift+V`` (``Ctrl+Shift+V`` on Windows/Linux).
+``gui/modifiers.display_label`` uses). The shortcut tables give each platform
+its own column: ``Cmd+Shift+V`` under macOS, ``Ctrl+Shift+V`` under
+Windows/Linux. The tool table and the tool headings have one key, so a key
+with any of those names shows the macOS form first, e.g. ``Cmd+Shift+V``
+(``Ctrl+Shift+V`` on Windows/Linux).
 
 Usage:
     python3 scripts/docs_tables.py --write   # rewrite the guide's tables
@@ -135,14 +138,26 @@ def tool_actions(root: Path = ROOT) -> dict:
     raise LookupError("mode_shortcuts not found in gui/main/main_window.py")
 
 
+def _mac_key(stored: str) -> str:
+    """A stored key with the modifier names macOS shows."""
+    return re.sub(r"\b(Ctrl|Alt|Meta)\b", lambda m: MAC_NAMES[m.group(1)], stored)
+
+
 def key_text(stored: str) -> str:
-    """A key as the guide writes it: macOS first where macOS names it differently."""
+    """A key in one cell: macOS first where macOS names it differently."""
     if not stored:
         return "(none)"
-    mac = re.sub(r"\b(Ctrl|Alt|Meta)\b", lambda m: MAC_NAMES[m.group(1)], stored)
+    mac = _mac_key(stored)
     if mac == stored:
         return f"`{stored}`"
     return f"`{mac}` (`{stored}` on Windows/Linux)"
+
+
+def key_cells(stored: str) -> tuple:
+    """A key in two cells: (macOS, Windows/Linux)."""
+    if not stored:
+        return ("(none)", "(none)")
+    return (f"`{_mac_key(stored)}`", f"`{stored}`")
 
 
 def _modifier_text(stored: str) -> str:
@@ -177,7 +192,10 @@ def render_tools(root: Path = ROOT) -> str:
 
 
 def shortcut_rows(root: Path = ROOT) -> list:
-    """(heading, [(key cell, description)]) per group, as the dialog shows them."""
+    """(heading, [(description, macOS key, Windows/Linux key)]) per group.
+
+    The groups, their order and the descriptions are the dialog's.
+    """
     keys = defaults(root)
     hidden = set(hidden_actions(root))
     groups = []
@@ -192,8 +210,8 @@ def shortcut_rows(root: Path = ROOT) -> list:
         if name in hidden:
             continue
         if not name:  # the dialog's continuation line of the row above
-            key, prev = rows[-1]
-            rows[-1] = (key, f"{prev.rstrip('.')}. {desc.rstrip('.')}.")
+            prev, *cells = rows[-1]
+            rows[-1] = (f"{prev.rstrip('.')}. {desc.rstrip('.')}.", *cells)
             continue
         if name in keys:
             stored = keys[name]
@@ -203,7 +221,7 @@ def shortcut_rows(root: Path = ROOT) -> list:
                 stored = _modifier_text(stored)
         else:
             stored = name  # a literal row: "Page Up", "Ctrl+#, Ctrl+Shift+#"
-        rows.append((key_text(stored), desc))
+        rows.append((desc, *key_cells(stored)))
     return [(heading, rows) for heading, rows in groups if rows]
 
 
@@ -211,8 +229,13 @@ def render_shortcuts(root: Path = ROOT) -> str:
     """The default shortcuts, grouped as Help > Shortcuts list groups them."""
     lines = []
     for heading, rows in shortcut_rows(root):
-        lines += [f"### {heading}", "", "| Key | Action |", "|---|---|"]
-        lines += [f"| {_cell(key)} | {_cell(desc)} |" for key, desc in rows]
+        lines += [
+            f"### {heading}",
+            "",
+            "| Action | macOS | Windows/Linux |",
+            "|---|---|---|",
+        ]
+        lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
         lines.append("")
     return "\n".join(lines).rstrip()
 

@@ -1532,8 +1532,8 @@ overwrites the backup.
 ## 13. Keyboard shortcuts
 
 These are the defaults, in the groups and words of **Help ▸ Shortcuts list**
-(`?`). `Cmd` and `Option` are the macOS keys, and the Windows and Linux keys
-follow in parentheses. In the Trace Palette table's Key column, `#` is a number
+(`?`). Each table gives the macOS keys in one column and the Windows and Linux
+keys in the next. In the Trace Palette table's key columns, `#` is a number
 key. In a preset name, `{#}` means a number in braces, such as `{01}`.
 
 To change a shortcut, click its box in the list, press the new keys and click
@@ -1542,143 +1542,147 @@ arrow keys and `?`, are fixed.
 
 ![The Shortcuts list: editable boxes for the shortcuts that can be changed, plain text for the fixed ones, and Reset Defaults, Cancel and OK buttons.](assets/images/user-guide/13-shortcuts-list.png)
 
+<div class="key-tables" markdown>
+
 <!-- generated: shortcuts (from PyReconstruct's source; to update, run: python3 scripts/docs_tables.py --write) -->
 ### General
 
-| Key | Action |
-|---|---|
-| `Delete/Backspace` | Delete selected traces. Remove last point when polyline tracing or using scissors. Delete selected entry in lists. |
-| `? (Shift+/)` | Display keyboard shortcuts |
-| `Cmd+,` (`Ctrl+,` on Windows/Linux) | View all options |
-| `Page Up` | Display the next (higher) section |
-| `Page Down` | Display the preceding (lower) section |
-| `/` | Switch between current and last viewed section |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Delete selected traces. Remove last point when polyline tracing or using scissors. Delete selected entry in lists. | `Delete/Backspace` | `Delete/Backspace` |
+| Display keyboard shortcuts | `? (Shift+/)` | `? (Shift+/)` |
+| View all options | `Cmd+,` | `Ctrl+,` |
+| Display the next (higher) section | `Page Up` | `Page Up` |
+| Display the preceding (lower) section | `Page Down` | `Page Down` |
+| Switch between current and last viewed section | `/` | `/` |
 
 ### View
 
-| Key | Action |
-|---|---|
-| `X` | Focus mode |
-| `Cmd` (`Ctrl` on Windows/Linux) | Hold and click in focus mode to split or incorporate a trace |
-| `H` | Hide trace layer |
-| `A` | Show all traces (ignore hidden) |
-| `I` | Hide image |
-| `-` | Decrease brightness |
-| `=` | Increase brightness |
-| `[` | Decrease contrast |
-| `]` | Increase contrast |
-| `Space` | Section blend |
-| `Home` | Set view to image |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Focus mode | `X` | `X` |
+| Hold and click in focus mode to split or incorporate a trace | `Cmd` | `Ctrl` |
+| Hide trace layer | `H` | `H` |
+| Show all traces (ignore hidden) | `A` | `A` |
+| Hide image | `I` | `I` |
+| Decrease brightness | `-` | `-` |
+| Increase brightness | `=` | `=` |
+| Decrease contrast | `[` | `[` |
+| Increase contrast | `]` | `]` |
+| Section blend | `Space` | `Space` |
+| Set view to image | `Home` | `Home` |
 
 ### Field Interactions
 
-| Key | Action |
-|---|---|
-| `Cmd+A` (`Ctrl+A` on Windows/Linux) | Select all traces on section, or all rows in a focused data list |
-| `Cmd+D` (`Ctrl+D` on Windows/Linux) | Deselect all traces on section, or all rows in a focused data list |
-| `Cmd+Shift+I` (`Ctrl+Shift+I` on Windows/Linux) | Invert which traces are selected on section, or which rows in a focused data list |
-| `Cmd+E` (`Ctrl+E` on Windows/Linux) | Edit attributes of selected trace(s) |
-| `Cmd+Shift+R` (`Ctrl+Shift+R` on Windows/Linux) | Smooth selection (traces, or objects over the object list) |
-| `Shift+M` | Merge selected traces |
-| `Cmd+Shift+M` (`Ctrl+Shift+M` on Windows/Linux) | Merge attributes of selected traces |
-| `Shift+H` | Hide selected traces |
-| `Cmd+U` (`Ctrl+U` on Windows/Linux) | Unhide all hidden traces on current section |
-| `Shift+G` | Set palette button's name, color and radius from first copied (else selected) trace |
-| `Cmd+Shift+G` (`Ctrl+Shift+G` on Windows/Linux) | Set current palette button's attributes and shape from first copied (else selected) trace |
-| `Cmd+Shift+U` (`Ctrl+Shift+U` on Windows/Linux) | Unlock current section |
-| `Cmd+T` (`Ctrl+T` on Windows/Linux) | Modify transform on current section |
-| `Cmd+\` (`Ctrl+\` on Windows/Linux) | Align by correlation |
-| `Cmd+Shift+H` (`Ctrl+Shift+H` on Windows/Linux) | Set host(s) for selected trace(s) |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Select all traces on section, or all rows in a focused data list | `Cmd+A` | `Ctrl+A` |
+| Deselect all traces on section, or all rows in a focused data list | `Cmd+D` | `Ctrl+D` |
+| Invert which traces are selected on section, or which rows in a focused data list | `Cmd+Shift+I` | `Ctrl+Shift+I` |
+| Edit attributes of selected trace(s) | `Cmd+E` | `Ctrl+E` |
+| Smooth selection (traces, or objects over the object list) | `Cmd+Shift+R` | `Ctrl+Shift+R` |
+| Merge selected traces | `Shift+M` | `Shift+M` |
+| Merge attributes of selected traces | `Cmd+Shift+M` | `Ctrl+Shift+M` |
+| Hide selected traces | `Shift+H` | `Shift+H` |
+| Unhide all hidden traces on current section | `Cmd+U` | `Ctrl+U` |
+| Set palette button's name, color and radius from first copied (else selected) trace | `Shift+G` | `Shift+G` |
+| Set current palette button's attributes and shape from first copied (else selected) trace | `Cmd+Shift+G` | `Ctrl+Shift+G` |
+| Unlock current section | `Cmd+Shift+U` | `Ctrl+Shift+U` |
+| Modify transform on current section | `Cmd+T` | `Ctrl+T` |
+| Align by correlation | `Cmd+\` | `Ctrl+\` |
+| Set host(s) for selected trace(s) | `Cmd+Shift+H` | `Ctrl+Shift+H` |
 
 ### Edit
 
-| Key | Action |
-|---|---|
-| `Cmd+Z` (`Ctrl+Z` on Windows/Linux) | Undo |
-| `Cmd+Y` (`Ctrl+Y` on Windows/Linux) | Redo |
-| `Cmd+C` (`Ctrl+C` on Windows/Linux) | Copy selected traces, or selected cells in a focused data list |
-| `Cmd+Option+C` (`Ctrl+Alt+C` on Windows/Linux) | Copy selected traces onto other sections |
-| `Cmd+Option+X` (`Ctrl+Alt+X` on Windows/Linux) | Delete selected trace name(s) from chosen sections |
-| `Cmd+Shift+D` (`Ctrl+Shift+D` on Windows/Linux) | Add selected object(s) to the 3D scene |
-| `Cmd+X` (`Ctrl+X` on Windows/Linux) | Cut selected traces to clipboard |
-| `Cmd+V` (`Ctrl+V` on Windows/Linux) | Paste clipboard traces into section |
-| `Cmd+Shift+V` (`Ctrl+Shift+V` on Windows/Linux) | Apply first copied trace's name, color, tags and fill to selected trace(s) |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Undo | `Cmd+Z` | `Ctrl+Z` |
+| Redo | `Cmd+Y` | `Ctrl+Y` |
+| Copy selected traces, or selected cells in a focused data list | `Cmd+C` | `Ctrl+C` |
+| Copy selected traces onto other sections | `Cmd+Option+C` | `Ctrl+Alt+C` |
+| Delete selected trace name(s) from chosen sections | `Cmd+Option+X` | `Ctrl+Alt+X` |
+| Add selected object(s) to the 3D scene | `Cmd+Shift+D` | `Ctrl+Shift+D` |
+| Cut selected traces to clipboard | `Cmd+X` | `Ctrl+X` |
+| Paste clipboard traces into section | `Cmd+V` | `Ctrl+V` |
+| Apply first copied trace's name, color, tags and fill to selected trace(s) | `Cmd+Shift+V` | `Ctrl+Shift+V` |
 
 ### Navigate
 
-| Key | Action |
-|---|---|
-| `Cmd+F` (`Ctrl+F` on Windows/Linux) | Find first instance of a trace in the series |
-| `Shift+F` | Find a trace on the current section |
-| `Cmd+G` (`Ctrl+G` on Windows/Linux) | Go to a specific section number |
-| `Cmd+K` (`Ctrl+K` on Windows/Linux) | Search the menus for a command |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Find first instance of a trace in the series | `Cmd+F` | `Ctrl+F` |
+| Find a trace on the current section | `Shift+F` | `Shift+F` |
+| Go to a specific section number | `Cmd+G` | `Ctrl+G` |
+| Search the menus for a command | `Cmd+K` | `Ctrl+K` |
 
 ### File
 
-| Key | Action |
-|---|---|
-| `Cmd+O` (`Ctrl+O` on Windows/Linux) | Open a series file |
-| `Cmd+S` (`Ctrl+S` on Windows/Linux) | Save |
-| `Cmd+Shift+B` (`Ctrl+Shift+B` on Windows/Linux) | Backup series |
-| `Cmd+N` (`Ctrl+N` on Windows/Linux) | New series |
-| `Cmd+Option+R` (`Ctrl+Alt+R` on Windows/Linux) | Restart |
-| `Cmd+Q` (`Ctrl+Q` on Windows/Linux) | Quit |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Open a series file | `Cmd+O` | `Ctrl+O` |
+| Save | `Cmd+S` | `Ctrl+S` |
+| Backup series | `Cmd+Shift+B` | `Ctrl+Shift+B` |
+| New series | `Cmd+N` | `Ctrl+N` |
+| Restart | `Cmd+Option+R` | `Ctrl+Alt+R` |
+| Quit | `Cmd+Q` | `Ctrl+Q` |
 
 ### Lists
 
-| Key | Action |
-|---|---|
-| `Cmd+Option+S` (`Ctrl+Alt+S` on Windows/Linux) | Show or hide the lists |
-| `Cmd+Shift+O` (`Ctrl+Shift+O` on Windows/Linux) | Open Object List |
-| `Cmd+Shift+C` (`Ctrl+Shift+C` on Windows/Linux) | Toggle curation columns in object list |
-| `Cmd+Shift+T` (`Ctrl+Shift+T` on Windows/Linux) | Open Trace List |
-| `Cmd+Option+Z` (`Ctrl+Alt+Z` on Windows/Linux) | Open Z-trace List |
-| `Cmd+Shift+S` (`Ctrl+Shift+S` on Windows/Linux) | Open Section List |
-| `Cmd+Shift+F` (`Ctrl+Shift+F` on Windows/Linux) | Open Flag List |
-| `Cmd+Shift+A` (`Ctrl+Shift+A` on Windows/Linux) | Switch/modify alignments |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Show or hide the lists | `Cmd+Option+S` | `Ctrl+Alt+S` |
+| Open Object List | `Cmd+Shift+O` | `Ctrl+Shift+O` |
+| Toggle curation columns in object list | `Cmd+Shift+C` | `Ctrl+Shift+C` |
+| Open Trace List | `Cmd+Shift+T` | `Ctrl+Shift+T` |
+| Open Z-trace List | `Cmd+Option+Z` | `Ctrl+Alt+Z` |
+| Open Section List | `Cmd+Shift+S` | `Ctrl+Shift+S` |
+| Open Flag List | `Cmd+Shift+F` | `Ctrl+Shift+F` |
+| Switch/modify alignments | `Cmd+Shift+A` | `Ctrl+Shift+A` |
 
 ### Trace Palette
 
-| Key | Action |
-|---|---|
-| `#, Shift+#` | Select a trace on the palette |
-| `Cmd+#, Cmd+Shift+#` (`Ctrl+#, Ctrl+Shift+#` on Windows/Linux) | Edit attributes of a single trace on the palette |
-| `Cmd+Shift+P` (`Ctrl+Shift+P` on Windows/Linux) | Switch/modify palettes |
-| `Cmd+]` (`Ctrl+]` on Windows/Linux) | Increment palette {#} up |
-| `Cmd+[` (`Ctrl+[` on Windows/Linux) | Increment palette {#} down |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Select a trace on the palette | `#, Shift+#` | `#, Shift+#` |
+| Edit attributes of a single trace on the palette | `Cmd+#, Cmd+Shift+#` | `Ctrl+#, Ctrl+Shift+#` |
+| Switch/modify palettes | `Cmd+Shift+P` | `Ctrl+Shift+P` |
+| Increment palette {#} up | `Cmd+]` | `Ctrl+]` |
+| Increment palette {#} down | `Cmd+[` | `Ctrl+[` |
 
 ### Movements
 
-| Key | Action |
-|---|---|
-| `Left/Right/Up/Down` | Translate selected traces or image (when no trace selected) |
-| `Cmd+Left/Right/Up/Down` (`Ctrl+Left/Right/Up/Down` on Windows/Linux) | Translate traces or image by small step |
-| `Shift+Left/Right/Up/Down` | Translate trace or image by large step |
-| `Cmd+Shift+Left/Right` (`Ctrl+Shift+Left/Right` on Windows/Linux) | Rotate the section (image and traces) around the cursor |
-| `F1, Shift+F1, F2, Shift+F2` | Scale image in X and Y |
-| `F3, Shift+F3, F4, Shift+F4` | Shear image in X and Y |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Translate selected traces or image (when no trace selected) | `Left/Right/Up/Down` | `Left/Right/Up/Down` |
+| Translate traces or image by small step | `Cmd+Left/Right/Up/Down` | `Ctrl+Left/Right/Up/Down` |
+| Translate trace or image by large step | `Shift+Left/Right/Up/Down` | `Shift+Left/Right/Up/Down` |
+| Rotate the section (image and traces) around the cursor | `Cmd+Shift+Left/Right` | `Ctrl+Shift+Left/Right` |
+| Scale image in X and Y | `F1, Shift+F1, F2, Shift+F2` | `F1, Shift+F1, F2, Shift+F2` |
+| Shear image in X and Y | `F3, Shift+F3, F4, Shift+F4` | `F3, Shift+F3, F4, Shift+F4` |
 
 ### Tool Palette
 
-| Key | Action |
-|---|---|
-| `P` | Use pointer tool |
-| `Z` | Use pan/zoom tool |
-| `K` | Use knife tool |
-| `Shift+K` | Use scissors tool |
-| `C` | Use closed trace tool |
-| `O` | Use open trace tool |
-| `S` | Use stamp tool |
-| `G` | Use grid tool |
-| `F` | Use flag tool |
-| `Q` | Use host tool |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Use pointer tool | `P` | `P` |
+| Use pan/zoom tool | `Z` | `Z` |
+| Use knife tool | `K` | `K` |
+| Use scissors tool | `Shift+K` | `Shift+K` |
+| Use closed trace tool | `C` | `C` |
+| Use open trace tool | `O` | `O` |
+| Use stamp tool | `S` | `S` |
+| Use grid tool | `G` | `G` |
+| Use flag tool | `F` | `F` |
+| Use host tool | `Q` | `Q` |
 
 ### 3D Scene
 
-| Key | Action |
-|---|---|
-| `? (Shift+/)` | Display shortcuts in 3D scene |
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Display shortcuts in 3D scene | `? (Shift+/)` | `? (Shift+/)` |
 <!-- /generated: shortcuts -->
+
+</div>
 
 ---
 
