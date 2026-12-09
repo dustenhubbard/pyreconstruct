@@ -831,6 +831,48 @@ locked object, or add a trace to one, is skipped, and PyReconstruct says which.
 (`Shift+F`); jump to an object's first contour anywhere in the series with
 **Series ▸ Find first object contour…** (`Ctrl+F`).
 
+### Importing traces from another series
+
+To bring objects or traces from one series into another, open the series that
+should receive them and choose **Series ▸ Import series data ▸ From another
+series…**. Pick the other `.jser`. If the two series have different
+calibrations, PyReconstruct asks before it goes on.
+
+On the **Traces** tab, check **Import traces**, then choose what comes in:
+
+- **From section** and **to** limit the import to a range of sections. Both
+  ends are included, and both must be sections of the open series. They start
+  at the first and last sections, so leave them as they are to import every
+  section.
+- **Object regex filters** limits the import to the objects you name. Pick a
+  name from the list or type one. Each entry must match the whole object name,
+  so `d01` brings in `d01` only, and `d01.*` brings in `d01`, `d01_spine` and so
+  on. Use **+** to add more names. Leave the list empty to import every object.
+- **Restrict to obj groups** limits the import to objects in the groups you
+  pick, as they are grouped in the other series. With both filters set, an
+  object must pass both.
+- **Import object attributes** also brings in the groups, hosts, user columns
+  and 3D settings of the objects that come in.
+
+The other options decide what happens where traces from the two series
+overlap. Hold the pointer on an option with a `ˀ` for its tip.
+
+- **Overlap threshold** sets how much two traces must overlap to count as the
+  same trace. 0.95 suits most cases.
+- **Above the threshold**, the two traces are the same trace. Keep the current
+  series' trace (the default) or the importing series' trace.
+- **Below the threshold**, the two traces overlap but differ. **Both series**
+  (the default) keeps both and flags them, so nothing is lost.
+- **Check series histories** uses both series' logs, so objects that one person
+  deleted or renamed do not come back. If the two logs have no shared start,
+  PyReconstruct says so and asks whether to go on with a plain merge of both
+  series. **Flag conflicts** flags the traces it could not sort out.
+
+Click **OK**. One undo (`Cmd+Z`, or `Ctrl+Z` on Windows/Linux) reverts the
+import. The other tabs bring in
+z-traces, flags, object groups, alignments, palettes and brightness/contrast
+profiles from the same series in the same pass.
+
 ---
 
 ## 9. Data lists
