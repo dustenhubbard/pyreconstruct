@@ -8,9 +8,9 @@ tracing tools, the data lists, alignment, 3D reconstruction, and backups.
 > **About screenshots.** The screenshots and clips show PyReconstruct on macOS
 > with a small test series.
 
-> **Shortcuts.** The shortcuts in this guide are the defaults, written with the
-> macOS keys. On Windows and Linux, press `Ctrl` where the guide writes `Cmd`,
-> and `Alt` where it writes `Option`.
+> **Shortcuts.** The shortcuts in this guide are the defaults. On macOS, use
+> `Cmd` for `Ctrl` and `Option` for `Alt`. On Windows and Linux, use `Ctrl` for
+> `Cmd` and `Alt` for `Option`.
 > [Keyboard shortcuts](#13-keyboard-shortcuts) lists both forms and says how to
 > change them. To find a command by name, press `Cmd+K`
 > ([Getting help](#14-getting-help)).
@@ -165,7 +165,8 @@ and [DEV_UV.md](DEV_UV.md).
 
 - From an installer: open **PyReconstruct** like any other application, or
   double-click a `.jser` file if PyReconstruct is its default application. In a
-  new terminal, `pyreconstruct path/to/series.jser` opens that series. On Linux,
+  new terminal, `pyreconstruct path/to/series.jser` opens that series; for
+  PyReconstruct Dev the command is `pyreconstruct-dev`. On Linux,
   if the command isn't found, use the full path the installer printed. On macOS
   the commands are set up the first time PyReconstruct runs.
 - From a source install: run `PyReconstruct`, or
@@ -240,8 +241,10 @@ What's New popup.
 ### Checking automatically on startup
 
 **Help ▸ Automatically check for updates** turns the startup check on or off. It
-is **on by default**. When it's on, an installed build checks in the background
-at most **once every 24 hours**. If there's a newer build, a download icon
+is **on by default**. When it's on, an installed build normally checks for new
+updates in the background at most **once every 24 hours**. A Dev update you
+already chose can be prepared again at the next launch, even with automatic
+checking off. If there's a newer build, a download icon
 appears on the right of the status bar. Hover over it to see **Update
 available** and the version. The icon stays across launches until you click it,
 and a click opens the update just like **Help ▸ Check for updates…**. Turning
