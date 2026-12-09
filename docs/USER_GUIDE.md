@@ -855,8 +855,9 @@ On the **Traces** tab, check **Import traces**, then choose what comes in:
 - **Import object attributes** also brings in object groups, hosts, user
   columns and 3D settings from the other series.
 
-The other options decide what happens where traces from the two series
-overlap. Hold the pointer on an option with a `ˀ` for its tip.
+The other options decide what happens where two traces of the same object
+overlap on a section, one from each series. Hold the pointer on an option
+with a `ˀ` for its tip.
 
 - **Overlap threshold** sets how much two traces must overlap to count as the
   same trace. 0.95 suits most cases.
@@ -879,7 +880,8 @@ and brightness/contrast profiles from the same series in the same pass.
 
 Click **OK**. Each tab's import can be its own undo step, so a traces and
 flags import takes two undos (`Cmd+Z`, or `Ctrl+Z` on Windows/Linux), and the
-first takes back the flags. Some of what an import adds stays, such as
+first takes back the flags. When undo asks, pick **All sections**, or the
+other sections keep the import. Some of what an import adds stays, such as
 imported tag sets, and undo does not take back imported palettes or
 brightness/contrast profiles. Keep a copy of the series if you may want all of
 it back.
