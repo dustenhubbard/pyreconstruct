@@ -22,7 +22,7 @@ release matching the channel. It then compares that release's version with
 the installed version using PEP 440 ordering:
 
 ```text
-1.23.0 < 1.24.0.dev20260927 < 1.24.0
+1.24.0 < 1.25.0.dev202610151111 < 1.25.0
 ```
 
 Windows and macOS installers must also match the app's flavor. Dev assets
@@ -33,12 +33,12 @@ carry `-Dev`; the stable app never offers those assets.
 | Channel | Tag | Example |
 | --- | --- | --- |
 | Stable | `vX.Y.Z` | `v1.23.0` |
-| Nightly | `vX.Y.Z.devYYYYMMDD` | `v1.24.0.dev20260927` |
+| Nightly | `vX.Y.Z.devYYYYMMDDHHMM` | `v1.25.0.dev202610151111` |
 
 The nightly base defaults to the next minor release after the newest stable.
-The date is UTC. `setuptools-scm` derives the embedded version from the tag,
-and the build checks that they agree. Asset names use the version without
-the leading `v`.
+The date and time are UTC. `setuptools-scm` derives the embedded version from
+the tag, and the build checks that they agree. Asset names use the version
+without the leading `v`.
 
 ## The nightly build
 
@@ -81,7 +81,7 @@ existing tag, replacing the example below with the failed tag:
 
 ```bash
 gh workflow run build-installers.yml --repo dustenhubbard/pyreconstruct \
-  --ref v1.24.0.dev20260927
+  --ref v1.25.0.dev202610151111
 ```
 
 ## Stable releases
