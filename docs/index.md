@@ -132,7 +132,7 @@ Includes Python. Or install with `curl -fsSL https://pyreconstruct.org/install.s
 </div>
 </div>
 
-[Installation help](USER_GUIDE.md#1-installing-pyreconstruct) · [All releases & checksums](https://github.com/dustenhubbard/PyReconstruct/releases/latest) · [Stable & Beta channels](RELEASE_CHANNELS.md)
+[Installation help](USER_GUIDE.md#1-installing-pyreconstruct) · [All releases & checksums](https://github.com/dustenhubbard/PyReconstruct/releases/latest) · [Stable & Nightly channels](RELEASE_CHANNELS.md)
 { .pr-download-help }
 
 </section>
