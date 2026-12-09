@@ -1434,7 +1434,7 @@ on Windows and Linux it is `Ctrl` or `Alt`, shown after it.
 | `Cmd+Shift+M` (`Ctrl+Shift+M` on Windows/Linux) | Merge attributes of selected traces |
 | `Shift+H` | Hide selected traces |
 | `Cmd+U` (`Ctrl+U` on Windows/Linux) | Unhide all hidden traces on current section |
-| `Shift+G` | Set current palette button's attributes from first copied (else selected) trace |
+| `Shift+G` | Set palette button's name, color and radius from first copied (else selected) trace |
 | `Cmd+Shift+G` (`Ctrl+Shift+G` on Windows/Linux) | Set current palette button's attributes and shape from first copied (else selected) trace |
 | `Cmd+Shift+U` (`Ctrl+Shift+U` on Windows/Linux) | Unlock current section |
 | `Cmd+T` (`Ctrl+T` on Windows/Linux) | Modify transform on current section |

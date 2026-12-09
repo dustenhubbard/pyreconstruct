@@ -382,7 +382,7 @@ help_shortcuts = [
     ("mergeobjects_act", "Merge attributes of selected traces"),
     ("hidetraces_act", "Hide selected traces"),
     ("unhideall_act", "Unhide all hidden traces on current section"),
-    ("pastetopalette_act", "Set current palette button's attributes from first copied (else selected) trace"),
+    ("pastetopalette_act", "Set palette button's name, color and radius from first copied (else selected) trace"),
     ("pastetopalettewithshape_act", "Set current palette button's attributes and shape from first copied (else selected) trace"),
     ("unlocksection_act", "Unlock current section"),
     ("changetform_act", "Modify transform on current section"),
