@@ -982,9 +982,10 @@ Each list has its own menu bar.
 
 Double-click a row to go to the object's first section. By default the list
 shows **Name**, **Start** and **End** (first and last sections), **Host**,
-**Groups**, **Locked** (while it's checked, the field and the lists won't add,
-delete or change the object's traces), **Last user**, **Comment** and **3D**
-(check the box to put the object in the 3D scene). Turn the rest on in
+**Groups**, **Locked** (blocks trace additions, deletions and edits; visibility
+can still change, and the Trace list can ask to unlock first), **Last user**,
+**Comment** and **3D** (check the box to put the object in the 3D scene). Turn
+the rest on in
 **Columns ▸ Set columns…**:
 the measurements **Count** (number of traces), **Flat area**, **Volume** and
 **Radius** (average over the traces), and **Superhosts**, **Trace tags**,
@@ -1099,6 +1100,10 @@ with **Series ▸ Log ▸ Offload log history…**, which moves older entries to
 external CSV. If an offload fails, the series keeps its original history; fix
 the error and retry.
 
+From a source install, `PyReconstruct --check-history path/to/series.jser` lists
+unreadable history rows. Give it a folder to check `.jser` files in its
+subfolders too, excluding hidden files and folders. It changes nothing.
+
 ---
 
 ## 10. Alignment
@@ -1122,9 +1127,10 @@ that session's locks. Before you change a section's transform, unlock it:
   (`Cmd+A` selects all), right-click and choose **Unlock sections**. **Lock
   sections** locks them again.
 
-A lock blocks a typed transform, the keyboard nudges, **Estimate affine
-transform**, **Align by correlation** and propagation; the nudges and **Estimate
-affine transform** do nothing and show no message. It also blocks the Section
+A lock blocks changes to the section's transform through typed numbers,
+keyboard nudges, **Estimate affine transform**, **Align by correlation** or
+propagation. Keyboard nudges of the section and **Estimate affine transform** do
+nothing and show no message. It also blocks the Section
 list's thickness and image-source edits and deletion, and **Edit all image
 sources…** and **Reorder sections** need every section unlocked. It doesn't block
 brightness, contrast or comment changes, or **Alignments ▸ Import alignments**,
