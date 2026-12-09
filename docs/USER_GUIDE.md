@@ -269,6 +269,8 @@ PyReconstruct is organized around serial-section microscopy: a block of tissue i
 cut into an ordered stack of thin sections, each imaged, and structures are traced
 through the stack.
 
+### Key terms
+
 - **Series**. A complete project: an ordered set of sections plus series-wide
   settings. You work on one series at a time. A series is stored as a single
   `.jser` file (see below).
@@ -356,7 +358,9 @@ If a series' image files can't be found when it opens, PyReconstruct asks whethe
 you'd like to locate them and lets you pick the image folder (you can also do this
 later via **Series ▸ Images ▸ Find/change image directory**).
 
-**Recovering an unsaved session.** If a series was left open or not saved cleanly
+#### Recovering an unsaved session
+
+If a series was left open or not saved cleanly
 (for example after a crash), reopening it detects the leftover working folder and
 offers to recover the unsaved session. If the same series appears to be open in
 another window (it was touched within the last few seconds), PyReconstruct shows
@@ -457,8 +461,13 @@ The main window shows the current section's image with its traces drawn on top
 (the column of mode buttons, top-right by default), the **trace palette** (the row
 of preset traces, bottom-center), section-increment buttons, brightness/contrast
 sliders, and a scale bar. Each overlay group can be dragged to reposition it, and
-**View ▸ Palette ▸ Reset palette position** restores the defaults. The scale
-bar's size is a maximum that also depends on the space available: when the other
+**View ▸ Palette ▸ Reset palette position** restores the defaults.
+
+![The main window with its parts labeled: the field, the tool palette at the top right, the brightness and contrast sliders, the section buttons at the bottom right, the trace palette at the bottom center, and the scale bar at the bottom left.](assets/images/user-guide/05-main-window-labeled.png)
+
+### Scale bar
+
+The scale bar's size is a maximum that also depends on the space available: when the other
 overlays need the room, PyReconstruct draws the bar shorter, and its label shows
 the length drawn. Zoomed far out, where no length leaves room for its whole label,
 the bar is hidden. A length typed with the bar's right-click **Set the scale bar
@@ -467,8 +476,6 @@ overlays, for example in a smaller window or with a thicker bar, PyReconstruct
 draws it one decade shorter (3.2 µm becomes 0.32 µm), as a zoom does, and its
 label shows the length drawn. If no shorter length fits either, the bar is
 hidden. The typed length is kept and is drawn again when the room comes back.
-
-![The main window with its parts labeled: the field, the tool palette at the top right, the brightness and contrast sliders, the section buttons at the bottom right, the trace palette at the bottom center, and the scale bar at the bottom left.](assets/images/user-guide/05-main-window-labeled.png)
 
 ### Moving between sections
 
@@ -619,6 +626,8 @@ only.
 <figcaption markdown>**Click Closed Trace (or press `C`), then drag a loop and let go.** The trace takes the selected preset's name and color.</figcaption>
 </figure>
 
+#### Drawing modes
+
 Right-click either button to choose the drawing **mode**:
 
 - **Scribble**: hold and drag to draw freehand; release to finish.
@@ -628,6 +637,8 @@ Right-click either button to choose the drawing **mode**:
   button is held, if the pointer stays still; click-and-drag scribbles.
 
 ![The Closed Trace settings dialog: Mode (Scribble, Poly or Combo), Closed Trace Shape (Trace, Rectangle or Ellipse), Automatically merge overlapping traces, and Apply rolling average while scribbling.](assets/images/user-guide/06-closed-trace-mode-dialog.png)
+
+#### Shapes and merging
 
 For **Closed Trace** you can also pick a fixed **shape** (freehand **Trace**,
 **Rectangle**, or **Ellipse**; drag to size). **Automatically merge overlapping
@@ -702,6 +713,8 @@ near the palette.
 
 ![The trace palette: two rows of ten preset buttons, with the selected preset's name, circle1, above them in orange.](assets/images/user-guide/07-trace-palette.png)
 
+### Presets
+
 - The default palette has **20 presets**, arranged as two rows of ten.
 - In **Series ▸ Options ▸ View**, set **Trace buttons per row** and **Tool
   columns** to change their arrangement. PyReconstruct remembers both settings
@@ -717,11 +730,17 @@ near the palette.
   name, color, fill mode, tags, the trace **shape**, and the **stamp radius
   (microns)** used by the Stamp and Grid tools.
 
+![The dialog a right-click on a preset opens: Name, Color, Shape, Fill, Stamp radius (microns), Trace Tags and Object Groups.](assets/images/user-guide/07-trace-palette-edit.png)
+
+### Buttons beside the palette
+
 The small buttons beside the palette let you bulk-increment numbered preset names
 (`+`/`−`, applied to all presets or only the active one), open **Modify all
 palettes**, and show help. Preset names containing a number pattern can also
 auto-increment as you place traces, which is handy for numbering a sequence of
 objects.
+
+### Managing palettes
 
 You can reset the palette (**Series ▸ Trace palette ▸ Reset current palette**) and
 export/import palettes as CSV (**Series ▸ Trace palette ▸ Export as CSV… / Import
@@ -733,6 +752,8 @@ Windows/Linux) also copies its shape.
 Stamp radii must be finite, positive numbers in both palette editors. Renaming a
 palette preserves its buttons and selection.
 
+#### Palette CSV format
+
 Palette CSV exports preserve tags containing spaces, commas, or quotes. The
 `TagsJSON` column stores a JSON list of tag strings, such as `["axon,1", "two words"]`.
 CSV imports also accept older files with space-separated tags in a `Tags` column.
@@ -742,8 +763,6 @@ The `Fill` column needs a style (`none`, `transparent`, or `solid`) and a condit
 (`none`, `selected`, `unselected`, or `always`), separated by a space.
 An invalid row cancels the import without changing any palette.
 
-![The dialog a right-click on a preset opens: Name, Color, Shape, Fill, Stamp radius (microns), Trace Tags and Object Groups.](assets/images/user-guide/07-trace-palette-edit.png)
-
 ---
 
 ## 8. Working with traces
@@ -752,6 +771,8 @@ Most trace editing is on the **field context menu** (right-click selected traces
 with keyboard shortcuts for the common actions. Selected-trace actions affect *all*
 selected traces. Choose **Trace ▸ Edit attributes…** to edit selected traces,
 or **Ztrace ▸ Edit z-trace attributes…** to edit selected z-traces.
+
+### Editing selected traces
 
 - **Edit attributes** (`Ctrl+E`): change name, color, tags, and fill mode.
 - **Merge traces** (`Shift+M`): merge the exteriors of selected closed traces
@@ -770,6 +791,8 @@ or **Ztrace ▸ Edit z-trace attributes…** to edit selected z-traces.
 
 ![The field context menu, opened on a selected star: Trace, Object, Ztrace, View and Series alignment submenus, then Cut, Copy, Copy to sections, Delete from sections, Paste, Paste attributes, Select all traces, Deselect all traces, Invert selection and Delete.](assets/images/user-guide/08-field-context-menu.png)
 
+### Field menu and view toggles
+
 On the field (right-click empty space, or use the shortcuts):
 
 - **Select all** (`Ctrl+A`) / **Deselect** (`Ctrl+D`).
@@ -781,6 +804,8 @@ On the field (right-click empty space, or use the shortcuts):
   - **Toggle section blend** (`Space`) blends the current and last-viewed section
     to compare them.
   - **Toggle hide image** (`I`), **Toggle focus mode** (`X`).
+
+### Focus mode
 
 In **Focus mode**, a **Ctrl-click** (`Cmd`-click on macOS) on a trace edits which
 object it belongs to: clicking a trace of the focused object splits that trace out
@@ -794,12 +819,16 @@ object's own.
 [Proofreading with focus mode](proofreading.md) goes through fixing split and
 merge errors in an autosegmented object, with pictures.
 
+### Undo and redo
+
 **Undo** (`Ctrl+Z`) / **Redo** (`Ctrl+Y`) cover actions on the field and actions
 taken through the lists, including series-wide edits such as renaming, recoloring,
 or changing the radius or shape of an object across every section. When an action
 touched more than one section, undo asks whether to revert all of them or only the
 current section. Three actions are genuinely not undoable and warn before running:
 deleting sections, reordering sections, and optimizing brightness/contrast.
+
+### Duplicates
 
 !!! note "Being tested in PyReconstruct Dev"
     Typing a new name in a row's **Name** cell, **Combine into** and its three
@@ -808,7 +837,7 @@ deleting sections, reordering sections, and optimizing brightness/contrast.
     release. PyReconstruct Stable 1.26.0 keeps one trace under one of the row's
     names and deletes the others.
 
-**Duplicates**: **Series ▸ Clean up ▸ Duplicates…** lists each structure traced
+**Series ▸ Clean up ▸ Duplicates…** lists each structure traced
 more than once, whether its traces share a name or not, one row per structure.
 In a row's **Name** cell, pick one of the row's names or type a new one; a name
 that is already an object elsewhere in the series takes the row's traces into
@@ -835,6 +864,8 @@ everything a combine changed. A row that would delete or rename a trace of a
 locked object, or add a trace to one, is skipped, and PyReconstruct says which.
 
 ![The Duplicates list with three rows: star traced twice on section 0, tri01 and triangle on section 1 with its Name cell empty, and square traced twice on section 2; below it, Combine into set to One trace, the most detailed.](assets/images/user-guide/08-duplicates.png)
+
+### Finding a contour
 
 **Find a contour** on the current section with **Section ▸ Find contour…**
 (`Shift+F`); jump to an object's first contour anywhere in the series with
@@ -1170,6 +1201,8 @@ Each object has a **3D type** (set in **Edit 3D settings…** from the object li
 
 Z-traces render as tubes. **Edit 3D settings…** also sets per-object **opacity**.
 
+### 3D quality settings
+
 3D quality is controlled in **Scene ▸ 3D settings** in the scene window or
 **Series ▸ Options ▸ View** in the main window. Both open the same controls: an
 **XY Resolution** slider (less detail/faster ↔ more detail/slower), the **3D
@@ -1194,6 +1227,8 @@ returning to the scene rebuilds meshes after trace edits.
 - Set the camera along an axis with **X** / **Y** / **Z**, fit everything with
   **Home** ("Focus on all"), and center on the selection with **F**.
 - Press **`?`** in the scene for its full shortcut list.
+
+### Scene window menus
 
 The 3D window has its own menu bar:
 
@@ -1258,6 +1293,8 @@ folder you choose, with a filename you configure. There are two ways to make one
 - **Automatic backups**: enable **Auto-backup (create backup on every save)** in
   the backup settings, and a backup is written every time you Save or Save As.
 
+#### Backup settings
+
 **File ▸ Backup ▸ Settings…** configures the **Backup Folder** and the filename
 template. The template is assembled from optional parts joined by a delimiter: a
 prefix, the series code, the series name, the date and time (with customizable
@@ -1280,6 +1317,8 @@ On a case-insensitive filesystem, codes that differ only in upper and lower case
 also share one subfolder. Each backup file still gets its own name, so none is overwritten.
 
 ![The Backup Settings dialog: This Series, My Defaults (all series) with the backup folder and auto-backup, and Backup Naming with the example backup file name.](assets/images/user-guide/12-backup-settings.png)
+
+#### Restoring a backup
 
 Because backups are just `.jser` files, **restore a backup by opening it** with
 **File ▸ Open series…**. If the configured backup folder is missing at save time (for
