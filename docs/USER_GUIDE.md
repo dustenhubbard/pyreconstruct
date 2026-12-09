@@ -843,8 +843,8 @@ you go to. Press `X` again to leave.
 In focus mode a plain click doesn't select or deselect a trace, and a
 `Cmd+click` changes which object a trace belongs to. Don't copy anything
 (`Cmd+C`) while focus mode is on, because the `Cmd+click` uses whatever was
-copied last. If you did, press `X` to leave focus mode, click one of the
-object's traces and press `X` again.
+copied last. If you did, press `X` to leave focus mode, press `Cmd+D` to clear
+the selection, click one of the object's traces and press `X` again.
 
 - On one of the focused object's traces, the `Cmd+click` takes the trace out,
   into an object named `<object>_split`.
