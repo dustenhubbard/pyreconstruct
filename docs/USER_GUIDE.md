@@ -1413,7 +1413,7 @@ overwrites the backup.
 These are the defaults, in the groups and words of **Help ▸ Shortcuts list**
 (`?`). `Cmd` and `Option` are the macOS keys, and the Windows and Linux keys
 follow in parentheses. In the Trace Palette table's Key column, `#` is a number
-key. In a palette name, `{#}` means a number in braces, such as `{01}`.
+key. In a preset name, `{#}` means a number in braces, such as `{01}`.
 
 To change a shortcut, click its box in the list, press the new keys and click
 **OK**. Shortcuts shown as plain text, such as `Page Up`, `Page Down`, the
