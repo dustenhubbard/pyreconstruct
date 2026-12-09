@@ -2,26 +2,18 @@
 
 PyReconstruct is a desktop application for tracing, annotating, and
 3D-reconstructing serial-section and volume electron-microscopy (EM) data. This
-guide covers installing the app, opening and building a series, the tracing
-tools, the data lists, alignment, 3D reconstruction, and backups.
-
-This guide describes PyReconstruct as it currently behaves in this
-distribution. **Help ▸ Online resources ▸ PyReconstruct user guide** opens
-[this guide](https://pyreconstruct.org/USER_GUIDE/). **Help ▸ Online resources**
-also links to the Harris lab wiki, and **Help ▸ Shortcuts list** lists the
-current key bindings.
+guide covers installing PyReconstruct, opening and building a series, the
+tracing tools, the data lists, alignment, 3D reconstruction, and backups.
 
 > **About screenshots.** The screenshots and clips show PyReconstruct on macOS
-> with a small test series. They are shot from PyReconstruct itself, and shot
-> again when PyReconstruct changes.
->
-> Contributions of screenshots are welcome. See [CONTRIBUTING.md](https://github.com/dustenhubbard/PyReconstruct/blob/main/CONTRIBUTING.md).
+> with a small test series.
 
-> **Shortcuts.** Key combinations shown here are the **defaults**. Almost all of
-> them are rebindable under **Help ▸ Shortcuts list** (press `?`). A few menu
-> shortcuts are fixed: `PgUp`/`PgDown` (section navigation) and `?` (the shortcuts
-> list itself). This guide writes `Ctrl` and `Alt`; on macOS press `Cmd` and
-> `Option`. [Keyboard shortcuts](#13-keyboard-shortcuts) lists both forms.
+> **Shortcuts.** The shortcuts in this guide are the defaults. On macOS, use
+> `Cmd` for `Ctrl` and `Option` for `Alt`. On Windows and Linux, use `Ctrl` for
+> `Cmd` and `Alt` for `Option`.
+> [Keyboard shortcuts](#13-keyboard-shortcuts) lists both forms and says how to
+> change them. To find a command by name, press `Cmd+K`
+> ([Getting help](#14-getting-help)).
 
 ---
 
@@ -41,15 +33,15 @@ current key bindings.
 12. [Saving and backups](#12-saving-and-backups)
 13. [Keyboard shortcuts](#13-keyboard-shortcuts)
 14. [Getting help](#14-getting-help)
-15. [Credits](#credits)
+
+The guide ends with the [Credits](#credits).
 
 ---
 
 ## 1. Installing PyReconstruct
 
-There are two ways to install PyReconstruct: a one-click installer (recommended
-for most users) or a from-source install with `pip` (for developers and other
-platforms).
+Install PyReconstruct with a one-click installer (recommended for most users)
+or from source (for developers and other platforms).
 
 ### One-click installers (Windows, macOS, and Linux)
 
@@ -59,207 +51,227 @@ that platform's installer directly; every build, its SHA-256 checksum, and past
 versions are on the
 **[Releases page](https://github.com/dustenhubbard/PyReconstruct/releases/latest)**.
 
-- **Windows**:
-  [`PyReconstruct-1.26.0-Windows-x86_64-Setup.exe`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-Windows-x86_64-Setup.exe).
-  Choose **Install for me only** for a per-user install without administrator
-  rights, or **Install for all users** for a shared install with an administrator
-  prompt. From a terminal, `/CURRENTUSER` and `/ALLUSERS` select the same modes.
-  In builds after 1.25.0, the installer adds the terminal commands to your PATH
-  for a per-user install or the system PATH for all users. Open a new terminal
-  to use them. Builds are unsigned for now, so Windows SmartScreen may warn that
-  the publisher is unknown; choose **More info ▸ Run anyway**. Re-running a newer
-  installer upgrades the existing installation. Choose the same mode and folder
-  when upgrading.
-- **macOS**: open the `.dmg` and drag **PyReconstruct** onto the **Applications**
-  shortcut. PyReconstruct is signed and notarized by Apple, so the first launch
-  shows the usual question for an app downloaded from the internet. Click **Open**.
-  `/Applications` makes PyReconstruct available to all users. For a per-user
-  install, drag PyReconstruct into `~/Applications` instead. Replacing a shared
-  copy may require an administrator's approval.
+#### Windows
 
-  Versions before 1.24.0 were not signed. To open one of those, clear the
-  quarantine flag once in Terminal:
+1. Download
+   [`PyReconstruct-1.26.0-Windows-x86_64-Setup.exe`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-Windows-x86_64-Setup.exe)
+   and run it.
+2. The builds are unsigned for now, so Windows SmartScreen may warn that the
+   publisher is unknown. Click **More info**, then **Run anyway**.
+3. Choose **Install for me only**, which needs no administrator rights, or
+   **Install for all users**, which asks for an administrator.
 
-  ```
-  xattr -dr com.apple.quarantine /Applications/PyReconstruct.app
-  ```
+To upgrade, run a newer installer and choose the same mode and folder. From a
+terminal, `/CURRENTUSER` and `/ALLUSERS` select the same modes.
+
+The installer adds the `pyreconstruct` and `pyrecon` terminal commands to your
+PATH, or to the system PATH for all users. Open a new terminal to use them.
+
+#### macOS
+
+1. Download
+   [`PyReconstruct-1.26.0-macOS-arm64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-arm64.dmg)
+   for Apple Silicon, or
+   [`PyReconstruct-1.26.0-macOS-x86_64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-x86_64.dmg)
+   for an Intel Mac.
+2. Open the `.dmg` and drag **PyReconstruct** onto the **Applications** shortcut.
+3. Open PyReconstruct. It is signed with a Developer ID and notarized by Apple,
+   so the first launch shows the usual question for an app downloaded from the
+   internet. Click **Open**.
 
 ![The PyReconstruct installer window on macOS: the PyReconstruct app icon on the left, an arrow, and the Applications folder shortcut on the right.](assets/images/user-guide/01-macos-dmg-window.png)
 
-Both macOS builds are native:
-[`PyReconstruct-1.26.0-macOS-arm64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-arm64.dmg) for
-Apple Silicon and
-[`PyReconstruct-1.26.0-macOS-x86_64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-x86_64.dmg) for an
-Intel Mac. The in-app updater serves each Mac its matching architecture.
+`/Applications` makes PyReconstruct available to all users. For a per-user
+install, drag PyReconstruct into `~/Applications` instead. Replacing a shared
+copy may require an administrator's approval.
 
-- **Linux**: install the AppImage with one command:
+Versions before 1.24.0 were not signed. To open one of those, clear the
+quarantine flag once in Terminal:
 
-  ```
-  curl -fsSL https://pyreconstruct.org/install.sh | bash
-  ```
+```
+xattr -dr com.apple.quarantine /Applications/PyReconstruct.app
+```
 
-  It needs no root and no Python. It adds a `pyreconstruct` command and a menu
-  entry. Re-run it to update. For PyReconstruct Dev, end the command with
-  `bash -s -- --dev`. To uninstall, end it with `bash -s -- --uninstall`. You can
-  also download
-  [`PyReconstruct-1.26.0-linux-x86_64.AppImage`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-linux-x86_64.AppImage)
-  and run it directly, or install from source with a system
-  **Python 3.11, 3.12 or 3.13**:
+#### Linux
 
-  ```
-  curl -fsSL https://pyreconstruct.org/install-from-source.sh | bash
-  ```
+On x86_64 Linux with glibc 2.28 or newer, install the AppImage with one command:
 
-  If FUSE is missing, PyReconstruct still starts, only more slowly, and the
-  installer names the package that speeds it up.
+```
+curl -fsSL https://pyreconstruct.org/install.sh | bash
+```
+
+It needs no root and no Python, and it adds a `pyreconstruct` command and a menu
+entry. If FUSE is missing, its launcher unpacks PyReconstruct before each
+launch, which is slower, and the installer suggests a FUSE package.
+
+- To update, run the same command again.
+- For PyReconstruct Dev, the nightly build ([Update channels](#update-channels)),
+  end the command with `bash -s -- --dev`.
+- To uninstall, end it with `bash -s -- --uninstall`, or with
+  `bash -s -- --uninstall --dev` for Dev.
+
+You can also download
+[`PyReconstruct-1.26.0-linux-x86_64.AppImage`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-linux-x86_64.AppImage),
+mark it executable, and run it (without FUSE, add `--appimage-extract-and-run`).
+Or install from source with a system **Python 3.11, 3.12 or 3.13**:
+
+```
+curl -fsSL https://pyreconstruct.org/install-from-source.sh | bash
+```
 
 ### From source (other platforms and developers)
 
-PyReconstruct requires **Python 3.11, 3.12 or 3.13**. Its native dependencies are
-tested on those versions (the project pins `>=3.11,<3.14`). Your
-system `python3` may be newer, and installing against it will fail; the steps
-below get you 3.11 without changing your system Python (use `--python 3.12` or
-`--python 3.13` in place of `--python 3.11` for those). The recommended tool is
-[uv](https://docs.astral.sh/uv/), which downloads Python 3.11 for you. Install
-it with `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv`).
+PyReconstruct needs **Python 3.11, 3.12 or 3.13**. Your system `python3` may be
+newer, and an install against it fails. The steps below use
+[uv](https://docs.astral.sh/uv/getting-started/installation/), which downloads
+Python 3.11 for you without changing your system Python. Install uv first; you
+also need Git. For 3.12 or 3.13, change `--python 3.11` to match.
 
-For a quick, non-editable install into a fresh 3.11 environment:
+For a quick, non-editable install of the latest unreleased code on `main`,
+create an environment:
 
 ```
-uv venv --python 3.11 && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+uv venv --python 3.11
+```
+
+Activate it with `source .venv/bin/activate` on macOS and Linux, or with
+`.venv\Scripts\Activate.ps1` in Windows PowerShell. Then:
+
+```
 uv pip install git+https://github.com/dustenhubbard/PyReconstruct
 PyReconstruct
 ```
 
-`pip` pulls in the runtime dependencies (PySide6, VTK, vedo, NumPy, SciPy,
-scikit-image, shapely, trimesh, zarr, and others). If you already have
-`python3.11` on PATH, plain `venv` works instead of `uv`: `python3.11 -m venv
-.venv && source .venv/bin/activate`, then `pip install git+…`.
+If you already have `python3.11` on PATH, plain `venv` and `pip` work in place
+of uv: `python3.11 -m venv .venv`, activate it the same way, then
+`pip install git+https://github.com/dustenhubbard/PyReconstruct`.
 
-To **track the latest unreleased code on `main`** (what the retired in-app
-"Developer" channel used to offer), clone the repository and let uv build the
-environment from the committed `uv.lock`. This is the canonical developer setup:
-`uv sync` reads the checkout's `.python-version` (3.11), provisions the
-interpreter, and installs the exact pinned dependency set. To use 3.12 or 3.13
-instead, set `UV_PYTHON=3.12` (or `3.13`) in your shell before `uv sync` and `uv run`.
+For development, clone the repository and let uv build the environment from the
+committed `uv.lock`:
 
 ```
 git clone https://github.com/dustenhubbard/PyReconstruct
 cd PyReconstruct
-uv sync                            # creates .venv from uv.lock (exact pinned deps)
-uv run PyReconstruct               # launch
+uv sync
+uv run PyReconstruct
 ```
 
-To move to the newest `main` later: `git pull`, then `uv run PyReconstruct`.
-There is no manual reinstall step, because `uv run` re-syncs `.venv` to the
-lockfile automatically.
-
-If you prefer a plain `venv` and already have `python3.11` on PATH, an editable
-install works too, though it resolves dependencies fresh rather than from
-`uv.lock`: `python3.11 -m venv .venv && source .venv/bin/activate`, then
-`pip install -e .` (rerun only when `pyproject.toml` changes; a bare `git pull`
-otherwise suffices).
-
-For a full development setup (test suite, dev tooling, the parallel conda
-`pyrecon_dev` environment, code layout), see
+Plain `venv` works here too: in an activated environment, `pip install -e .`
+makes an editable install. For the full development setup, see
 [CONTRIBUTING.md](https://github.com/dustenhubbard/PyReconstruct/blob/main/CONTRIBUTING.md)
 and [DEV_UV.md](DEV_UV.md).
 
-### Launching the app
+### Starting PyReconstruct
 
-- From an installer: launch **PyReconstruct** like any other installed application.
-- From a source install: run `PyReconstruct` on the command line.
-
-The command accepts a few optional flags, e.g. `PyReconstruct -f path/to/series.jser`
-to open a series directly on launch. (Run `PyReconstruct --help` for the full
-list.)
+- From an installer: open **PyReconstruct** like any other application, or
+  double-click a `.jser` file if PyReconstruct is its default application. In a
+  new terminal, `pyreconstruct path/to/series.jser` opens that series; for
+  PyReconstruct Dev the command is `pyreconstruct-dev`. On Linux,
+  if the command isn't found, use the full path the installer printed. On macOS
+  the commands are set up the first time PyReconstruct runs.
+- From a source install: run `PyReconstruct`, or
+  `PyReconstruct path/to/series.jser` to open a series. `PyReconstruct --help`
+  lists the other options.
 
 ---
 
 ## 2. Keeping PyReconstruct up to date
 
-The frozen Windows and macOS one-click builds can update themselves from within the
-app. The updater downloads the new build from GitHub Releases and **verifies it
-against a published SHA-256 checksum before installing**. If the checksum can't be
-reached or doesn't match, nothing is installed. (On Linux, re-run the install
-command to update; see [Installing PyReconstruct](#1-installing-pyreconstruct).)
+PyReconstruct installed from the Windows or macOS installer can update itself.
+The updater downloads the new build from GitHub Releases and **verifies it
+against a published SHA-256 checksum before installing**. If the checksum can't
+be reached or doesn't match, nothing is installed. On Linux,
+**Help ▸ Check for updates…** shows the terminal command that updates your
+installation ([Linux](#linux)).
 
 ### Update channels
 
-Two apps install side by side, each following its own update channel:
+PyReconstruct comes as two builds that install side by side:
 
-- **PyReconstruct: Stable.** Stable builds tagged `vX.Y.Z`, for everyday work.
-- **PyReconstruct Dev: Nightly.** Early features with less testing, tagged
-  `vX.Y.Z.devYYYYMMDD` (for example `v1.24.0.dev20260927`). A new build is
-  scheduled daily when there are new commits.
+- **PyReconstruct** follows the **Stable** channel: builds tagged `vX.Y.Z`, for
+  everyday work.
+- **PyReconstruct Dev** follows the **Nightly** channel: early features with
+  less testing, tagged `vX.Y.Z.devYYYYMMDDHHMM`, with the date and time in UTC.
+  A new build is scheduled daily when there are new commits.
 
-The channel follows the app and cannot be changed in a series. Use
-the **Help** menu's download link to install the other app. Each app
-only offers updates from its own channel, so updating Dev keeps Stable in
-place. Nightlies skip the What's New popup; their release notes list the
-changes since the previous nightly.
+Each build only offers updates from its own channel, so updating Dev keeps
+Stable in place. No setting switches channels. To install the other build, use
+the download link in the **Help** menu.
 
 ### Checking for updates
 
-![The update rows of the Help menu: Check for updates..., Automatically check for updates, which is checked, and Download PyReconstruct Dev (nightly)....](assets/images/user-guide/02-help-menu-updates.png)
+![The update rows of the Help menu: Check for updates…, Automatically check for updates, which is checked, and Download PyReconstruct Dev (nightly)….](assets/images/user-guide/02-help-menu-updates.png)
 
-Choose **Help ▸ Check for updates…**. On an installed build, PyReconstruct checks
-GitHub Releases on the app's channel (off the main thread, so the UI stays
-responsive). If a newer build is found, an update dialog opens showing the new
-version, the download size, and a link to the release notes, with a
-**Download & Install** button. After verifying the download, PyReconstruct
-asks to save any unsaved work, closes, and opens the installer. Complete
-installation, then launch the app again. Canceling the close also cancels
-the installation.
+These steps are for updates that use the Windows or macOS installer. Eligible
+PyReconstruct Dev installs prepare the update for the next quit instead, as
+described below.
 
-For an all-users Windows install, an administrator must run the downloaded
-installer, choose **Install for all users**, and select the existing installation
-folder. A per-user install updates without administrator rights. On macOS, open
-the downloaded disk image and replace the existing copy in `/Applications` or
-`~/Applications`. If you cannot write to that folder, an administrator must
-complete the replacement. In builds after 1.25.0, the update dialog explains when
-an administrator is needed. Eligible PyReconstruct Dev installs instead stage
-the update for the next quit and offer **Restart Now**.
+1. Choose **Help ▸ Check for updates…**. PyReconstruct checks GitHub Releases on
+   its channel. A message tells you if you're already up to date, or if the
+   channel has no installer for your platform.
+2. If there's a newer build, an update dialog shows the new version, the
+   download size, and a link to the release notes. Click **Download & Install**.
+3. PyReconstruct verifies the download, asks you to save any unsaved work,
+   closes, and opens the installer. Canceling the close cancels the installer
+   too.
+4. Complete the installation, then start PyReconstruct again:
+    - Windows, installed for you only: no administrator rights are needed.
+    - Windows, installed for all users: an administrator must run the
+      downloaded installer, choose **Install for all users**, and select the
+      existing installation folder.
+    - macOS: open the downloaded disk image and replace the existing copy in
+      `/Applications` or `~/Applications`. If you can't write to that folder,
+      an administrator must do it.
 
-PyReconstruct Dev also shows the offered nightly and each skipped nightly in
-newest-first order under **Changes in &lt;version&gt;**. Each list includes its pull
-requests and **Full Changelog** link, followed by earlier Stable notes. Use
-**View release on GitHub** to open the offered release. Stable keeps the
-link-only update dialog and shows What's New once after an update.
-
-If you are already current, you'll see a brief "You're already up to date"
-message; if no installer exists for your platform on that channel, it tells you so.
+    The update dialog says when an administrator is needed.
 
 ![The update dialog offering 9.9.9, an example version that does not exist: You have 1.25.0, channel Stable, download 178.7 MB, a Release notes for 9.9.9 link, and Later and Download & Install buttons.](assets/images/user-guide/02-update-dialog.png)
 
 The picture shows an example offer. Version 9.9.9 does not exist.
 
+After a Stable update, PyReconstruct shows What's New once, unless you've turned
+off **Help ▸ Show What's new after each update**.
+
+PyReconstruct Dev's update dialog also lists the changes in the offered nightly
+and in the skipped nightlies that are still published. Eligible Dev installs
+stage the update for the next quit and offer **Restart Now**; if you cancel at
+the save prompt, the update stays staged for a later quit. Nightlies skip the
+What's New popup.
+
 ### Checking automatically on startup
 
-Under **Help ▸ Automatically check for updates** you can turn the startup
-check on or off. It is **on by default**. When enabled, an installed build does a quiet
-background check at most **once per day**; if an upgrade is available,
-a download icon appears on the right of the status bar. Hover over the icon
-to see **Update available** and the version. The notice stays across launches
-until you click it. Clicking opens the update just like
-**Help ▸ Check for updates…**. Turning the automatic check off also removes
-the notice.
+**Help ▸ Automatically check for updates** turns the startup check on or off. It
+is **on by default**. When it's on, an installed build normally checks for new
+updates in the background at most **once every 24 hours**. A Dev update you
+already chose can be prepared again at the next launch, even with automatic
+checking off. If there's a newer build, a download icon
+appears on the right of the status bar. Hover over it to see **Update
+available** and the version. The icon stays across launches until you click it,
+and a click opens the update just like **Help ▸ Check for updates…**. Turning
+the automatic check off also removes the icon.
 
 ![The update icon on the right of the status bar, with an example version shown on hover.](assets/images/user-guide/02-update-notice.png)
 
 ### Source / `pip` installs
 
-For a from-source install, **Help ▸ Check for updates…** instead reinstalls
-PyReconstruct from a chosen Git branch with `pip` and then restarts. A prompt
-asks for the branch, starting with your saved choice or `main`. The
-channel/installer machinery above applies only to packaged builds.
+A source install updates the way it was installed:
 
-The same reinstall is available from the command line: `PyReconstruct --update`
-(reinstall the current branch) or `PyReconstruct --switch <branch>` (change branch,
-then reinstall). If you installed editable (`pip install -e .`), a plain `git pull`
-is usually all you need. The working tree is what runs. A source install on `main`
-is the supported way to follow every commit now that the in-app Developer channel
-has been removed.
+- After the quick uv install, activate the environment and run
+  `uv pip install --upgrade git+https://github.com/dustenhubbard/PyReconstruct`.
+- In a uv checkout, run `git pull`, then `uv run PyReconstruct`, which re-syncs
+  `.venv` to the lockfile. With an editable install (`pip install -e .`),
+  `git pull` is usually all you need, since the working tree is what runs.
+- After the Linux source installer, **Help ▸ Check for updates…** checks its
+  release channel and shows the command that reinstalls it.
+- In an environment that has `pip` (a plain `venv`), **Help ▸ Check for
+  updates…** asks for a Git branch, starting with your saved choice or `main`,
+  then reinstalls PyReconstruct from it with `pip` and restarts.
+  `PyReconstruct --update` reinstalls the branch it detects, or `main` if it
+  finds none, and `PyReconstruct --switch <branch>` reinstalls from the branch
+  you name. The uv environments above have no `pip`, so all of this fails there
+  and PyReconstruct stays as it was. Update those with the uv commands above.
+
+A source install on `main` is the supported way to follow every commit.
 
 ---
 
@@ -271,81 +283,93 @@ through the stack.
 
 ### Key terms
 
-- **Series**. A complete project: an ordered set of sections plus series-wide
-  settings. You work on one series at a time. A series is stored as a single
-  `.jser` file (see below).
-- **Section**: one cross-section in the stack. Each section has an index, a
-  background **image**, a **magnification** (`mag`, in µm per image pixel), a
-  **thickness** (in µm), brightness/contrast, and its own set of traces.
+- **Series**: a complete project, made of an ordered set of sections plus
+  series-wide settings. You work on one series at a time. A series is stored as
+  a single `.jser` file ([The `.jser` file](#the-jser-file)).
+- **Section**: one cross-section in the stack. Each section has a number, a
+  background **image**, a **magnification** (`mag`, also called the calibration,
+  in µm per image pixel), a **thickness** (in µm), brightness/contrast, and its
+  own set of traces.
 - **Trace**: a single connected shape or curve drawn on one section. A trace can
-  be **closed** (an outline enclosing area, e.g. a cell cross-section) or **open**
-  (a curve with length but no enclosed area, e.g. a process or a measurement line).
+  be **closed** (an outline enclosing area, such as a cell cross-section) or
+  **open** (a curve with length but no enclosed area, such as a process or a
+  measurement line).
 - **Contour**: all traces with the same name **on a single section**.
-- **Object**: all traces with the same name **throughout the whole series**.
-  Objects are what you reconstruct in 3D and measure in the object list.
-- **Z-trace**: a single curve that runs **across sections** (its points carry a
-  section index), used to measure distances through the volume.
+- **Object**: all traces with the same name **anywhere in the series**. Objects
+  are what you reconstruct in 3D and measure in the
+  [Object list](#object-list). No separate step makes an object: traces that
+  share a name are one object.
+- **Z-trace**: a single curve that runs **across sections** (each point has a
+  section number), used to measure distances through the volume.
 - **Flag**: a labeled, optionally colored marker placed at a point on a section,
-  with comments and a resolved/unresolved state. Flags are useful for to-do notes,
+  with comments and a resolved/unresolved state. Use flags for to-do notes,
   questions, and review.
-- **Transform**. A section's affine transform, six numbers `a b c d e f`: `a b d
+- **Transform**: a section's affine transform, six numbers `a b c d e f`: `a b d
   e` give rotation/shear/scale and `c f` give x/y translation. The **same**
   transform is applied to the section's image *and* its traces, so traces stay
-  fixed to the image. Moving the alignment moves image and traces together.
-- **Alignment**: a named set of per-section transforms across the whole series. A
-  series can hold several alignments and you can switch between them. (See
-  [Alignment](#10-alignment).)
-- **Host / traveler**. An optional parent/child relationship between objects: an
-  object can be hosted by ("ride on") another object. Used to keep related
-  structures organized and to group them in the 3D scene.
+  fixed to the image.
+- **Alignment**: a named set of per-section transforms across the series. A
+  series can have several alignments and you can switch between them
+  ([Alignment](#10-alignment)).
+- **Host / inhabitant**: an optional parent/child relationship between objects.
+  One object (the inhabitant) can be hosted by another. Hosts keep related
+  structures organized and group them in the 3D scene.
 
 ### The `.jser` file
 
-A series is saved as a single `.jser` file. It is a JSON document with the
-series-level settings, the per-section data (including each section's image
-filename, magnification, and thickness), and the edit log. **The `.jser` does not
-contain the images themselves**: it stores image filenames, and the actual image
-files live in the series' image source directory. While a series is open,
-PyReconstruct unpacks it into a hidden working folder next to the `.jser` and
-repacks on save.
+A `.jser` file is a JSON document with the series-level settings, the
+per-section data (including each section's image filename, magnification, and
+thickness), and the edit history.
+
+**The `.jser` does not contain the images themselves.** It stores their
+filenames, and the image files stay in the series' image folder. If you move or
+share a series, take the images along
+([Opening an existing series](#opening-an-existing-series) says how
+PyReconstruct finds them again).
+
+While a series is open, PyReconstruct unpacks it into a hidden working folder
+next to the `.jser` and repacks it when you save. Your unsaved work is in that
+folder, so don't move or delete it.
 
 ### Images and Zarr
 
-Supported image formats for sections are **JPG/JPEG, PNG, TIF/TIFF, and BMP**.
+Section images can be **JPG/JPEG, PNG, TIF/TIFF, or BMP**.
 
 For large images, PyReconstruct can use multiscale **Zarr** image stores, which
-load only the parts of the image needed for the current view (rather than the
-whole image on every section change). You can convert a series' images to scaled
-Zarr from **Series ▸ Images ▸ Convert to scaled images** (see
-[Opening and creating a series](#4-opening-and-creating-a-series)).
+load only the parts of the image needed for the current view rather than the
+whole image on every section change. To convert a series' images, see
+[Image directory and Zarr conversion](#image-directory-and-zarr-conversion).
 
 ---
 
 ## 4. Opening and creating a series
 
-### On first launch
+### The welcome series
 
-With no file specified, PyReconstruct opens a **welcome series**, a small
-read-only demo you can use to explore the interface. The welcome series cannot be
-saved or backed up; create or open a real series to begin work. A **username** is
-resolved automatically and recorded against the edits you make. PyReconstruct no
-longer prompts for it on launch; change it anytime under **File ▸ Change
-username…**.
+When PyReconstruct starts with no file, it opens the **welcome series**, a small
+demo you can use to try the tools. Changes to it can't be saved or backed up,
+and PyReconstruct closes it without asking. Create or open a series of your own
+to keep your work.
+
+PyReconstruct records a **username** with the edits you make. It starts as your
+computer login name; change it anytime under **File ▸ Change username…**.
 
 ![The main window on first launch, showing the welcome series: a PyReconstruct logo image on the field, with the tool palette on the right and the trace palette at the bottom.](assets/images/user-guide/04-welcome-series.png)
 
 ### Opening an existing series
 
-**File ▸ Open series…** (`Ctrl+O`) opens a `.jser` file. Recently opened series
-are listed under **File ▸ Open recent series**, most recently opened first (by
-when you opened them, not by file date); the list holds ten entries, drops paths
-that no longer exist, and can be emptied with **Clear recents** at the bottom of
-that submenu. **File ▸ Close series** returns to the welcome series (it does not
-quit the app).
+**File ▸ Open series…** (`Cmd+O`) opens a `.jser` file.
+
+**File ▸ Open recent series** lists the last ten series you opened, newest
+first, without the one already open or paths that no longer exist. **Clear
+recents** empties the list.
+
+**File ▸ Close series** returns to the welcome series. It doesn't quit
+PyReconstruct.
 
 <figure class="clip" markdown>
 
-![Clip: over the welcome series, the pointer opens the File menu and clicks Open series..., and the shapes1 test series opens on section 0.](assets/images/user-guide/04-open-series-poster.png){ data-width="1280" data-height="720" }
+![Clip: over the welcome series, the pointer opens the File menu and clicks Open series…, and the shapes1 test series opens on section 0.](assets/images/user-guide/04-open-series-poster.png){ data-width="1280" data-height="720" }
 
 [▶ 6 s · loops](assets/videos/user-guide/04-open-series.mp4){ .clip-src }
 
@@ -354,37 +378,55 @@ quit the app).
 
 ![A small test series open on section 0: a star, a circle, a triangle, a diamond and a rectangle traced over a gray image.](assets/images/user-guide/04-series-open.png)
 
-If a series' image files can't be found when it opens, PyReconstruct asks whether
-you'd like to locate them and lets you pick the image folder (you can also do this
-later via **Series ▸ Images ▸ Find/change image directory**).
+If PyReconstruct can't find a series' images when it opens, it looks for the
+current section's image file next to the `.jser`. If that isn't there either,
+it asks "Images not found. Would you like to locate them?" Choose **Yes** to
+pick the image folder, or **No** to open without the images. You can pick the
+folder or Zarr later with **Series ▸ Images ▸ Find/change image directory**.
+
+A series with no series code asks for one when it opens
+([step 6 below](#creating-a-new-series-from-images)).
 
 #### Recovering an unsaved session
 
-If a series was left open or not saved cleanly
-(for example after a crash), reopening it detects the leftover working folder and
-offers to recover the unsaved session. If the same series appears to be open in
-another window (it was touched within the last few seconds), PyReconstruct shows
-**"Series In Use"** and declines to open a second copy.
+If PyReconstruct stops unexpectedly (a crash, for example) and leaves its
+working folder behind, it can recover the work recorded there. The next time you
+open that series, it asks "An unsaved version of this series has been found.
+Would you like to open it?" This is only for a crash: if you choose not to save
+when you close a series, the unsaved work is gone.
+
+- **Yes** opens the unsaved work. Check it, then save.
+- **No** deletes the unsaved work for good and opens the series as last saved.
+  If you aren't sure, click **Yes**.
+
+If the series is open in another PyReconstruct window, PyReconstruct shows
+**Series In Use** and doesn't open it, since two windows writing one series can
+corrupt it. Close it there first. Just after a crash, wait ten seconds and try
+again.
 
 ### Creating a new series from images
 
-**File ▸ New series ▸ From images…** (`Ctrl+N`) walks you through:
-
-1. **Select images**: choose the section image files (JPG/JPEG, PNG, TIF/TIFF,
-   BMP). The files are sorted alphanumerically, and that order becomes the section
-   order (section 0, 1, 2, …), so name your images so they sort correctly.
-2. **Series name**: used to name the series.
-3. **Image calibration (µm/px)**: microns per image pixel. Default **0.002**
-   (2 nm, the tSEM pixel size).
-4. **Section thickness (µm)**: default **0.05**. Thickness feeds the volume and
-   flat-area calculations in the object list.
-
-The new series opens fitted to the first image. A notice shows its image
-calibration and section thickness, so you can check them; you are then prompted
-to choose where to save the `.jser`. To change the calibration later, use
-**Series ▸ Calibration ▸ Manually set pixel mag…**.
+1. Choose **File ▸ New series ▸ From images…** (`Cmd+N`).
+2. Pick the section images. PyReconstruct sorts their filenames as text and
+   numbers the sections from 0 in that order. As text, `s10.tif` comes before
+   `s2.tif`, so use zero-padded names such as `s002.tif` and `s010.tif`.
+3. Type a name for the series.
+4. Enter your images' calibration in µm per pixel. The box starts at **0.002**
+   (2 nm per pixel).
+5. Enter your section thickness in µm. The box starts at **0.05**. Thickness
+   feeds the volume and flat-area calculations in the Object list.
+6. The series opens, and a **Series Code** box asks for a short code that
+   identifies this series whatever its file is called. PyReconstruct may suggest
+   one from the name. Keep it or type your own, then click **OK**; the box has
+   no Cancel. To change it later, use
+   **Series ▸ Series code ▸ Set series code…**.
+7. A notice shows the calibration and section thickness so you can check them.
+8. Choose where to save the `.jser`.
 
 ![The New Series prompt "Enter image calibration (µm/px)", with the default 0.002000, and Cancel and OK buttons.](assets/images/user-guide/04-new-series-calibration.png)
+
+To change the calibration later, use
+**Series ▸ Calibration ▸ Manually set pixel mag…**.
 
 ### Other ways to create a series
 
@@ -401,16 +443,19 @@ Also under **File ▸ New series**:
 
 Under **Series ▸ Images**:
 
-- **Find/change image directory** points the series at the folder containing its
-  images. The chosen directory is remembered with the series.
-- **Convert to scaled images** converts the series' images into a scaled
-  (`.zarr`) store for faster loading of large images. Choose an output path
-  that does not exist. PyReconstruct adds `.zarr` if the name does not end in
-  `zarr`, then checks the final path. If that path already exists,
-  PyReconstruct shows "The output path already exists" and leaves it unchanged
-  without starting conversion. Run **Convert to scaled images** again and
-  choose an unused path.
-- **Update image scales** adds or refreshes scale levels on an existing Zarr.
+- **Find/change image directory** sets the folder, or the Zarr, that the series
+  reads its images from. The choice is saved with the series.
+- **Convert to scaled images** writes the series' images into a new scaled
+  Zarr. Choose a name that isn't in use; PyReconstruct adds `.zarr` if the
+  name doesn't end in `zarr`. If that path already exists, PyReconstruct says
+  "The output path already exists" and converts nothing, so try again with
+  another name. The conversion runs in its own **Zarr converter** window; keep
+  it open until it says "Zarr processing done". The series still reads its
+  original images afterward. To switch, choose the new Zarr with
+  **Find/change image directory**.
+- **Update image scales** adds the missing smaller image scales to a Zarr with
+  `scale_N` folders. It leaves the existing ones as they are, and it can't
+  update the older layout with images at the top level.
 
 ### When a Zarr names its images differently
 
@@ -424,9 +469,9 @@ with one Zarr image by the number in its image name:
 
 - It uses the first or the last number in each name. Zero padding does not
   count, so `001` and `1` are the same number.
-- Each number must appear once on each side, and both sides must have the same
-  numbers. An extra image, a missing image or an offset (for example images
-  numbered 1 to 100 against 0 to 99) is refused.
+- Both sides must have the same numbers, each once. An extra image, a missing
+  image or an offset (for example images numbered 1 to 100 against 0 to 99) is
+  refused.
 - If the first and the last number both fit but pair the images differently,
   the match is refused, since which one is meant is not clear.
 - The pairing uses the number in the series' own image name, not the section
@@ -446,11 +491,12 @@ image number is not their section number are flagged and drawn first.
 - **Cancel** changes no names. The series still points at the chosen Zarr, so
   its images still do not show.
 
-Matching the names only reads the Zarr. Nothing in it is renamed, moved or
-written, so other series that use the same Zarr are not affected. If the Zarr
-has no scale levels yet, PyReconstruct may then ask whether to add them. That
-is a separate step: **Yes** writes the new scale levels into the Zarr, and
-**No** leaves it as it is.
+Matching the names renames, moves and writes nothing in the Zarr, so other
+series that use it are not affected. If the Zarr
+has a `scale_1` folder but no smaller image scales, PyReconstruct may then ask
+whether to add them. **Yes** writes those scales into the Zarr, and **No**
+leaves it as it is. A Zarr with its images at the top level is shown without
+this offer.
 
 ---
 
