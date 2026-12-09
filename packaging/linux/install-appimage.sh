@@ -338,7 +338,9 @@ else
   API_URL="$API/releases/latest"
 fi
 TMP_JSON="$WORK/releases.json"
-if ! fetch_api "$API_URL" >"$TMP_JSON"; then
+# An empty body counts as a failure too: some curl builds (Apple's 8.14.1)
+# exit 0 after an HTTP error when --retry is set, leaving nothing behind.
+if ! fetch_api "$API_URL" >"$TMP_JSON" || [ ! -s "$TMP_JSON" ]; then
   die "could not read the release list from $API_URL
 (offline, or GitHub's hourly limit for anonymous requests; wait, or set GITHUB_TOKEN, and re-run)"
 fi
