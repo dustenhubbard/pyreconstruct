@@ -801,6 +801,13 @@ touched more than one section, undo asks whether to revert all of them or only t
 current section. Three actions are genuinely not undoable and warn before running:
 deleting sections, reordering sections, and optimizing brightness/contrast.
 
+!!! note "Being tested in PyReconstruct Dev"
+    Typing a new name in a row's **Name** cell, **Combine into** and its three
+    choices, and **Keep the original traces under their old names** are being
+    tested in PyReconstruct Dev. They come to PyReconstruct Stable with its next
+    release. PyReconstruct Stable 1.26.0 keeps one trace under one of the row's
+    names and deletes the others.
+
 **Duplicates**: **Series ▸ Clean up ▸ Duplicates…** lists each structure traced
 more than once, whether its traces share a name or not, one row per structure.
 In a row's **Name** cell, pick one of the row's names or type a new one; a name
@@ -826,6 +833,8 @@ that object. **Combine into** sets what combining a row does:
 **Combine selected** and **Combine all** ask first, and one undo puts back
 everything a combine changed. A row that would delete or rename a trace of a
 locked object, or add a trace to one, is skipped, and PyReconstruct says which.
+
+![The Duplicates list with three rows: star traced twice on section 0, tri01 and triangle on section 1 with its Name cell empty, and square traced twice on section 2; below it, Combine into set to One trace, the most detailed.](assets/images/user-guide/08-duplicates.png)
 
 **Find a contour** on the current section with **Section ▸ Find contour…**
 (`Shift+F`); jump to an object's first contour anywhere in the series with
@@ -923,6 +932,11 @@ edit shape/radius, create a flag on a trace, and delete.
 
 ### Section list
 
+!!! note "Being tested in PyReconstruct Dev"
+    The **Comment**, **Alignment changed** and **Autoseg labels** columns are
+    being tested in PyReconstruct Dev. They come to PyReconstruct Stable with its
+    next release.
+
 Lists all sections. Columns: **Section** (number; calibration-grid sections are
 marked), **Thickness**, **Locked**, **Brightness**, **Contrast**, **Image Source**,
 and **Comment**, which is off until you turn it on in **List ▸ Set columns…**.
@@ -948,6 +962,8 @@ sequentially. Section thickness must be a positive, finite number. Invalid value
 leave the selected sections unchanged.
 
 ![The Section list docked to the left of the field, with a row for each section: thickness, locked, brightness and contrast.](assets/images/user-guide/09-section-list.png)
+
+![The Section list with the Comment, Alignment changed and Autoseg labels columns on: comments on sections 1 and 3, a change time on sections 1 to 3 and Unknown on 0 and 4, and Not in volume, Labeled or No labels on each section.](assets/images/user-guide/09-section-list-columns.png)
 
 ### Z-trace list
 
