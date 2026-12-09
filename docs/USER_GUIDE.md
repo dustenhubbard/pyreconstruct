@@ -457,39 +457,24 @@ is a separate step: **Yes** writes the new scale levels into the Zarr, and
 ## 5. The main window and navigation
 
 The main window shows the current section's image with its traces drawn on top
-(the **field**). Floating overlays sit on top of the field: the **tool palette**
-(the column of mode buttons, top-right by default), the **trace palette** (the row
-of preset traces, bottom-center), section-increment buttons, brightness/contrast
-sliders, and a scale bar. Each overlay group can be dragged to reposition it, and
-**View ▸ Palette ▸ Reset palette position** restores the defaults.
+(the **field**). Floating overlays sit on the field: the **tool palette** (the
+column of tool buttons, top right by default), the **trace palette** (the
+preset buttons, bottom center), the section buttons, the brightness/contrast
+sliders, and a scale bar. Drag any of them to move it
+([getting one back](#showing-and-hiding-interface-elements)).
 
 ![The main window with its parts labeled: the field, the tool palette at the top right, the brightness and contrast sliders, the section buttons at the bottom right, the trace palette at the bottom center, and the scale bar at the bottom left.](assets/images/user-guide/05-main-window-labeled.png)
 
-### Scale bar
-
-The scale bar's size is a maximum that also depends on the space available: when the other
-overlays need the room, PyReconstruct draws the bar shorter, and its label shows
-the length drawn. Zoomed far out, where no length leaves room for its whole label,
-the bar is hidden. A length typed with the bar's right-click **Set the scale bar
-length...** is drawn as typed when it fits. When it would cover the other
-overlays, for example in a smaller window or with a thicker bar, PyReconstruct
-draws it one decade shorter (3.2 µm becomes 0.32 µm), as a zoom does, and its
-label shows the length drawn. If no shorter length fits either, the bar is
-hidden. The typed length is kept and is drawn again when the room comes back.
-
 ### Moving between sections
 
-- **Page Up** / **Page Down**: next / previous section.
-- **Mouse wheel** over the field: scroll up for the next section, down for the
-  previous (works in any tool mode).
-- **Trackpad** over the field: swipe with two fingers to change sections.
-  macOS reverses the section direction by default. Change **Reverse trackpad
-  section scrolling** under **Series ▸ Options ▸ User/Series** to use the other
-  direction. The choice is saved on this computer and does not affect mouse
-  wheels or zoom.
-- **Go to section** (`Ctrl+G`): jump to a section number.
-- The section-increment buttons (▲/▼) in the corner do the same as PgUp/PgDown
-  (handy on tablets).
+- `Page Up` / `Page Down`: next / previous section.
+- Mouse wheel over the field: up for the next section, down for the previous,
+  in any tool.
+- Trackpad over the field: swipe with two fingers. If the sections go the
+  wrong way, change **Reverse trackpad section scrolling** under **Series ▸
+  Options… ▸ User/Series**. It's on by default on macOS, is saved on this
+  computer, and doesn't affect a mouse wheel or zooming.
+- **Section ▸ Go to section…** (`Cmd+G`): jump to a section number.
 
 <figure class="clip" markdown>
 
@@ -502,31 +487,45 @@ hidden. The typed length is kept and is drawn again when the room comes back.
 
 ### Panning and zooming (in any tool)
 
-- **Middle-click and drag**: pan the view.
-- **Ctrl + mouse wheel**: zoom about the cursor.
-- **Home**: fit the view to the image. **View ▸ View magnification…** sets an
-  exact zoom (useful for consistent figure scale).
-
-The dedicated **Pan/Zoom** tool (below) is an alternative when a middle mouse
-button isn't available.
+- **Zoom** about the pointer: hold `Cmd` while you turn the mouse wheel or
+  swipe with two fingers on a trackpad.
+- **Pan**: press the middle mouse button and drag. With no middle button, as
+  on a trackpad, use the [Pan/Zoom](#panzoom-z) tool.
+- `Home` fits the view to the image. **View ▸ View magnification…** sets an
+  exact zoom, for a consistent figure scale.
 
 ### Brightness and contrast
 
-Adjust the current section with the corner sliders, or with the keyboard:
-brightness `=` / `-`, contrast `]` / `[` (also under **Edit ▸ Brightness/contrast**).
-Named brightness/contrast profiles are available under **Series ▸ Brightness/contrast
-profiles…**.
+The sliders at the right change the current section, as do the keys: `=`
+and `-` raise and lower brightness, `]` and `[` contrast (also under **Edit ▸
+Brightness/contrast**). A series can keep several sets of these values,
+called profiles: see **Series ▸ Brightness/contrast profiles…**.
+
+### Scale bar
+
+PyReconstruct picks a scale bar length that fits the room the other overlays
+leave, and the label shows it. Zoomed far out, with no room for the label,
+the bar is hidden.
+
+To type a length, right-click the bar and choose **Set the scale bar
+length…**. If that length would cover the other overlays, PyReconstruct draws
+it shorter in steps of ten (3.2 µm becomes 0.32 µm, then 0.032 µm) until it
+fits, or hides the bar if none fits. The typed length is kept and is drawn
+again when the room comes back. **Size the scale bar automatically**, in the
+same menu, goes back to an automatic length.
 
 ### Showing and hiding interface elements
 
-Under **View** you can independently toggle **Trace palette**, **Section
-increment buttons**, **Brightness/contrast sliders**, and **Scale bar**.
+**View** has a checkbox for each of **Trace palette**, **Section increment
+buttons**, **Brightness/contrast sliders** and **Scale bar**, and **View ▸
+Palette ▸ Reset palette position** puts every overlay back where it started.
+
 **View ▸ Left handed** swaps the tracing-pencil cursor side.
 
 ### Theme
 
-**View ▸ Change theme** offers **Default** and **Dark**. (The theme can also be set
-under **Series ▸ Options**.)
+**View ▸ Change theme…** offers **Default** and **Dark**. Or set it under
+**Series ▸ Options… ▸ View**.
 
 ![The main window in the Dark theme: the menu bar, status bar and palette buttons turn dark gray.](assets/images/user-guide/05-dark-theme.png)
 
@@ -534,19 +533,16 @@ under **Series ▸ Options**.)
 
 ## 6. The tool palette
 
-The tool palette is the column of mode buttons (top-right by default). Click a
-button (or press its shortcut) to switch the active tool. **Right-clicking a
-tool button opens that tool's settings** (where it has any).
+Click a button in the tool palette, or press its key, to switch tools.
+Right-click the Pointer, Knife, Closed Trace, Open Trace, Grid or Flag button
+for that tool's settings.
 
-If you switch tools while holding a mouse button, release it and press again to
-use the new tool. An unfinished mouse pan or zoom is canceled, restoring the
-previous view. An unfinished z-trace remains available when you return to Ztool.
+In every tool except Pan/Zoom and Ztool, right-click the field to open the
+field menu ([Working with traces](#8-working-with-traces)). While a clicked
+line or a host link is under way, the right-click finishes the line or cancels
+the link instead, and a right-click on a flag opens that flag.
 
-In every tool except Pan/Zoom, **right-clicking the field** opens a context menu
-(for the selected traces, or for the field). The mouse wheel changes sections, and
-middle-click pans, regardless of the active tool.
-
-![The tool palette column, each button labeled with its tool and default shortcut: Pointer (P), Pan/Zoom (Z), Knife (K), Scissors (Shift+K), Closed Trace (C), Open Trace (O), Stamp (S), Grid (G), Flag (F), Host (Q), and Ztool, which has no shortcut.](assets/images/user-guide/06-tool-palette-labeled.png)
+![The tool palette column, each button labeled with its tool and default shortcut, as in the table below.](assets/images/user-guide/06-tool-palette-labeled.png)
 
 <!-- generated: tools (from PyReconstruct's source; to update, run: python3 scripts/docs_tables.py --write) -->
 The palette has eleven tools, top to bottom:
@@ -570,52 +566,52 @@ The palette has eleven tools, top to bottom:
 
 Selects and moves traces, z-trace points, and flags.
 
-- **Click** a trace to select/deselect it.
-- **Click and drag on empty space** to draw a selection region. By default this is
-  a freehand **lasso** that selects only fully-enclosed traces; right-click the
-  Pointer button to switch the region shape (**Rectangle**/**Lasso**) and whether
-  it selects **all touched** traces or **only completely encircled** ones.
-- **Click and drag a selected trace** to move all selected items together.
+- Click a trace to select or deselect it.
+- Click and drag on empty space to draw a selection region: by default a
+  freehand lasso that selects only the traces entirely inside it. Right-click
+  the Pointer button to switch between **Rectangle** and **Lasso**, or to have
+  the region select every trace it touches.
+- Click and drag a selected trace to move all selected items together.
 
 ![The Pointer settings dialog: Shape (Rectangle or Lasso), Select (All touched traces or Only completed encircled traces), and Display closest field item.](assets/images/user-guide/06-pointer-options.png)
 
 ### Pan/Zoom (`Z`)
 
-- **Drag** with the left button to pan.
-- **Drag up/down** with the right button to zoom.
-
-(Pan and zoom are also available in any tool via middle-click and Ctrl+wheel.)
+- Drag with the left button to pan.
+- Drag up or down with the right button to zoom.
 
 ### Knife (`K`)
 
-Slices a selected trace along a freehand line.
+Slices selected traces along a freehand line.
 
-- Select the trace(s) to cut first (they must share one object name and be all
-  open or all closed), then **drag** the knife across them.
-- Resulting pieces smaller than a threshold percentage of the original are
-  discarded. Right-click the Knife button to set **% original trace** (default
-  **1.0**) and to enable **Smooth cuts**.
-- A press of another mouse button part way through a cut is ignored, so a
-  drawing tablet's barrel button cannot cancel the stroke or open the field menu
-  over the object. Clear **Ignore the other mouse buttons** in the same
-  right-click dialog to get the older behavior, where the second press abandons
-  the cut and opens the menu.
-- A trace whose outline crosses itself cannot be cut. The knife says so and
-  leaves the object alone; smooth or redraw the trace and cut again.
+- Select the traces to cut first (they must share one object name and be all
+  open or all closed), then drag the Knife across them.
+- A piece smaller than 1% of the trace it came from is thrown away. To keep
+  small pieces, right-click the Knife button and lower **% original trace**
+  (default **1.0**). **Smooth cuts** is in the same dialog.
+- A closed trace whose outline crosses itself can't be cut: PyReconstruct says
+  so and cuts nothing. Redraw the crossing with the
+  [Scissors](#scissors-shiftk) tool, or for autosegmented traces try **Series ▸
+  Clean up ▸ Repair self-crossing traces…**.
+- A right-click part way through a cut is ignored, so a tablet pen's side
+  button set to right-click can't cancel the stroke. Clear **Ignore the other
+  mouse buttons** in the same dialog and that right-click abandons the cut and
+  opens the field menu.
 
 ![The Knife settings dialog: % original trace set to 1.0, Smooth cuts, and Ignore the other mouse buttons, which is checked.](assets/images/user-guide/06-knife-options.png)
 
 ### Scissors (`Shift+K`)
 
-Re-traces an existing trace. **Click a trace** and the tool reopens it as a live
-line starting at the clicked point, so you can re-draw it; **right-click** to
-finish. Useful for fixing part of a contour without redrawing the whole thing.
+Reopens a trace so you can redraw part of it. Click near the part to replace,
+and the trace becomes a line of points that ends at the nearest point. Press
+`Backspace` to remove points from that end, click to place new ones, and
+right-click to finish. On an open trace the click also removes the shorter
+side.
 
 ### Closed Trace (`C`) and Open Trace (`O`)
 
-Draw new traces with the current trace-palette preset's name and color. **Closed
-Trace** makes outlines that enclose area; **Open Trace** makes curves with length
-only.
+Draw new [closed or open](#key-terms) traces with the selected preset's name
+and color.
 
 <figure class="clip" markdown>
 
@@ -631,10 +627,10 @@ only.
 Right-click either button to choose the drawing **mode**:
 
 - **Scribble**: hold and drag to draw freehand; release to finish.
-- **Poly**: click to place each vertex; **right-click to finish**; **Backspace**
+- **Poly**: click to place each point; right-click to finish; `Backspace`
   removes the last point.
-- **Combo** (default): a click starts a poly/clicked line, however long the
-  button is held, if the pointer stays still; click-and-drag scribbles.
+- **Combo** (the default): a click with the pointer held still starts a
+  clicked line, however long the button is held; a press and drag scribbles.
 
 ![The Closed Trace settings dialog: Mode (Scribble, Poly or Combo), Closed Trace Shape (Trace, Rectangle or Ellipse), Automatically merge overlapping traces, and Apply rolling average while scribbling.](assets/images/user-guide/06-closed-trace-mode-dialog.png)
 
@@ -642,191 +638,227 @@ Right-click either button to choose the drawing **mode**:
 
 For **Closed Trace** you can also pick a fixed **shape** (freehand **Trace**,
 **Rectangle**, or **Ellipse**; drag to size). **Automatically merge overlapping
-traces** merges a new closed trace with the overlapping closed traces of the same
-name and sign. **Only merge selected traces** is checked by default, so only
-selected traces merge; clear it to include unselected traces. While the ROI box
-is on, only selected traces merge either way. You can also apply a
-rolling-average smooth while scribbling.
+traces** merges a new closed trace with the closed traces it overlaps, when
+they have the same name and are both positive or both negative. **Only merge
+selected traces** is checked by default, so only selected traces merge; clear
+it to include unselected traces. **Apply rolling average while scribbling**
+smooths a scribbled line when you release the mouse button.
 
-![A new closed trace, drawn freehand in orange beside the star with the Closed Trace tool.](assets/images/user-guide/06-closed-trace-drawn.png)
+![A new closed trace, drawn freehand in orange beside the star.](assets/images/user-guide/06-closed-trace-drawn.png)
 
 ### Stamp (`S`)
 
-Places a copy of the current trace-palette preset's shape at a fixed size.
+Places a copy of the selected preset's shape.
 
-- **Click** to drop one stamp centered on the cursor at the preset's radius.
-- **Click and drag** to set the radius for that stamp (diameter = drag distance).
+- Click to drop one stamp centered on the pointer, at the preset's stamp
+  radius.
+- Click and drag to set the size of that stamp (diameter = drag distance).
 
-The stamp shape and its radius come from the selected trace-palette button (set
-them by right-clicking that button; see [The trace palette](#7-the-trace-palette)).
+Right-click the preset to set its shape and radius ([Presets](#presets)).
 
 ### Grid (`G`)
 
-Replicates the current preset into a rectangular array, useful for stereology
-sampling. **Click** to place the grid. Right-click the Grid button to set the
-element size, spacing, and number of columns/rows. With **Sampling frame** enabled
-(the default), each cell is drawn as a counting frame (a red exclusion line and a
-green inclusion line) rather than a copy of the preset.
+Click to place a rectangular array of traces. Right-click the Grid button to
+set the **Element size**, the **Distance** between elements and the **Number**
+of elements, each in X and Y. With **Sampling frame** checked (the default),
+each element is a counting frame for stereology: a red exclusion line and a
+green inclusion line. Clear it and each element is a copy of the selected
+preset's shape, stretched to the element size.
 
 ![The Grid settings dialog: element size, distance and number in X and Y, and Sampling frame, which is checked.](assets/images/user-guide/06-grid-options.png)
 
 ### Flag (`F`)
 
-Drops a labeled marker (a `⚑` glyph) at the clicked point. **Click** to place a
-flag and fill in its name, color, and an optional comment. Right-click the Flag
-button to set the default name/color, the flag size, and which flags are shown:
-**All flags**, **Only unresolved flags** (the default), or **No flags**.
+Click to place a [flag](#key-terms), a `⚑` marker, and fill in its name, color
+and an optional comment. Right-click the Flag button to set the default name
+and color, the flag size, and which flags are shown: **All flags**, **Only
+unresolved flags** (the default), or **No flags**.
 
 ![The dialog a click with the Flag tool opens: Name (flag_1), Color, and an empty Comment box.](assets/images/user-guide/06-flag-new.png)
 
 ![The Flag settings dialog: Default name, Default color, Size of all flags, and Display (All flags, Only unresolved flags or No flags).](assets/images/user-guide/06-flag-options.png)
 
-Flags are selected and moved with the Pointer tool; **right-clicking a flag** opens
-its dialog, where you can edit its name/color, add comments, and mark it
-**Resolved**. All flags in the series are listed in the [Flag list](#9-data-lists).
+Select and move flags with the Pointer tool. Right-click a flag to open its
+dialog, where you can edit its name and color, add comments, and mark it
+**Resolved**. The [Flag list](#flag-list) lists the flags of the whole series.
 
 ### Host (`Q`)
 
-Sets host (parent) relationships between objects. **Click a first trace** (the
-object that will be hosted), then **click a second trace** (its host); a line is
-drawn between them while you choose. **Right-click** to cancel. Changing tools also
-cancels an unfinished host link. An object can't host itself, and two objects can't
-host each other. Hosts also appear as a column in the object list and can be set
-from the object list's context menu.
+Sets [host](#key-terms) relationships between objects. Click a first trace (the
+object that will be hosted), then click a second trace (its host); a line is
+drawn between them while you choose. Right-click, or change tools, to cancel an
+unfinished link. An object can't host itself, and two objects can't host each
+other. Hosts are also a column in the [Object list](#object-list) and can be
+set from its context menu.
 
 ### Z-trace tool
 
-Creates a [z-trace](#3-core-concepts), a curve through the stack. The palette
-names this tool **Ztool**. Select the tool, then **click** points (changing sections between clicks as needed with the
-mouse wheel); **right-click to finish**. The new z-trace takes the current
-preset's name and color. (This tool is selected from the palette; it has no default
-keyboard shortcut.)
+The **Ztool** button, the last in the palette, draws a
+[z-trace](#key-terms). It has no keyboard shortcut. Click to place a point,
+change sections with the mouse wheel, and click again. Right-click to finish;
+an unfinished z-trace is still there when you come back to Ztool from another
+tool. The z-trace takes the selected preset's name and color.
 
 ---
 
 ## 7. The trace palette
 
-The trace palette is the row of preset traces at the bottom of the window. The
-selected preset supplies the **name, color, tags, shape, and stamp radius** for new
-traces you draw, stamp, or grid. The selected preset's name is shown (in its color)
-near the palette.
+The trace palette is the block of preset buttons at the bottom of the window.
+The selected preset gives new traces their name, color, tags and fill, and
+the Stamp tool its shape and stamp radius. Its name is shown in its color
+above the palette.
 
 ![The trace palette: two rows of ten preset buttons, with the selected preset's name, circle1, above them in orange.](assets/images/user-guide/07-trace-palette.png)
 
 ### Presets
 
 - The default palette has **20 presets**, arranged as two rows of ten.
-- In **Series ▸ Options ▸ View**, set **Trace buttons per row** and **Tool
-  columns** to change their arrangement. PyReconstruct remembers both settings
-  for your user across series and restarts. Buttons wrap or shrink when needed
-  to fit the window, and the window does not get smaller than the size where
-  every palette button and control can still be clicked. If a long preset name
-  does not fit, the palette leaves out the middle and shows the start and end,
-  so a number at the end is still shown. Point at the name to see all of it.
-- Select a preset with the number keys: **`1` through `9`, `0`** for the first ten,
-  and **`Shift+1` through `Shift+9`, `Shift+0`** for the next ten, regardless of the
-  arrangement.
-- **Right-click a preset** (or press `Ctrl`+its number) to edit its attributes:
-  name, color, fill mode, tags, the trace **shape**, and the **stamp radius
-  (microns)** used by the Stamp and Grid tools.
+- Click a preset to select it, or use the number keys: `1` through `9` and `0`
+  for the first ten, `Shift+1` through `Shift+0` for the next ten, whatever
+  the layout.
+- Right-click a preset (or press `Cmd` and its number, with `Shift` for the
+  second ten) to edit its name, color, fill mode, tags, shape, and the
+  **Stamp radius (microns)** the Stamp tool uses.
+- To change the layout, set **Trace buttons per row** and **Tool columns** in
+  **Series ▸ Options… ▸ View**. PyReconstruct remembers both across series and
+  restarts. Buttons wrap or shrink to fit the window, and the window stops
+  shrinking while every button can still be clicked. A preset name too long
+  to fit is shown with its middle left out, so a number at the end stays
+  visible. Point at the name to see all of it.
 
 ![The dialog a right-click on a preset opens: Name, Color, Shape, Fill, Stamp radius (microns), Trace Tags and Object Groups.](assets/images/user-guide/07-trace-palette-edit.png)
 
 ### Buttons beside the palette
 
-The small buttons beside the palette let you bulk-increment numbered preset names
-(`+`/`−`, applied to all presets or only the active one), open **Modify all
-palettes**, and show help. Preset names containing a number pattern can also
-auto-increment as you place traces, which is handy for numbering a sequence of
-objects.
+The small buttons at the right of the palette number your presets:
+
+- **+** and **-** raise or lower a number in curly brackets in a preset's
+  name: `d{01}` draws traces named `d01` and, after **+**, `d02`.
+- The ring buttons set what **+** and **-** change: every preset (linked
+  rings, the default) or only the selected one (single ring).
+- **☰** opens [every palette for editing](#managing-palettes), and **?** shows
+  help.
+
+A number in angle brackets goes up with each trace you draw: `sp<01>` names
+its traces `sp01`, `sp02`, and so on.
 
 ### Managing palettes
 
-You can reset the palette (**Series ▸ Trace palette ▸ Reset current palette**) and
-export/import palettes as CSV (**Series ▸ Trace palette ▸ Export as CSV… / Import
-from CSV…**). **Edit ▸ Paste attributes to palette** (`Shift+G`) uses the first
-copied trace, or the first selected trace if the trace clipboard is empty.
-**Paste attributes to palette (+shape)** (`Cmd+Shift+G`, or `Ctrl+Shift+G` on
-Windows/Linux) also copies its shape.
+A series can have more than one palette. **Series ▸ Trace palette ▸ Edit all
+palettes…** (`Cmd+Shift+P`, or the **☰** button) opens them all, one tab each.
 
-Stamp radii must be finite, positive numbers in both palette editors. Renaming a
-palette preserves its buttons and selection.
+In the same menu, **Reset current palette** restores the default presets,
+**Export as CSV…** saves the current palette, and **Import from CSV…** adds a
+file as a new palette.
+
+**Edit ▸ Paste attributes to palette** (`Shift+G`) gives the selected preset
+the name, color and radius of the first copied trace, or of the first selected
+trace if the trace clipboard is empty. **Paste attributes to palette
+(+shape)** (`Cmd+Shift+G`) also copies its shape, tags and fill. Neither works
+in focus mode.
 
 #### Palette CSV format
 
-Palette CSV exports preserve tags containing spaces, commas, or quotes. The
-`TagsJSON` column stores a JSON list of tag strings, such as `["axon,1", "two words"]`.
-CSV imports also accept older files with space-separated tags in a `Tags` column.
-Each row needs six columns and equal numbers of finite X and Y coordinates.
-The points must not all be the same, so the shape has a stamp radius.
-The `Fill` column needs a style (`none`, `transparent`, or `solid`) and a condition
-(`none`, `selected`, `unselected`, or `always`), separated by a space.
-An invalid row cancels the import without changing any palette.
+The `TagsJSON` column stores tags as a JSON list, such as
+`["axon,1", "two words"]`. Imports also accept older files with space-separated
+tags in a `Tags` column. Each row needs six columns and equal numbers of finite
+X and Y coordinates, which must not all be the same point. The `Fill` column
+needs a style (`none`, `transparent`, or `solid`) and a condition (`none`,
+`selected`, `unselected`, or `always`), separated by a space. An invalid row
+cancels the import without changing any palette.
 
 ---
 
 ## 8. Working with traces
 
-Most trace editing is on the **field context menu** (right-click selected traces),
-with keyboard shortcuts for the common actions. Selected-trace actions affect *all*
-selected traces. Choose **Trace ▸ Edit attributes…** to edit selected traces,
-or **Ztrace ▸ Edit z-trace attributes…** to edit selected z-traces.
+Right-click the field to open the field menu. Its **Trace** submenu changes
+the selected traces on the current section, so **Trace ▸ Edit attributes…**
+(`Cmd+E`) renames only those traces, and they become a different object. To
+rename an object throughout the series, choose **Object ▸ Edit attributes of
+traces…** and leave its section range as it is, from the first section to the
+last. For z-traces, choose **Ztrace ▸ Edit z-trace attributes…**.
 
 ### Editing selected traces
 
-- **Edit attributes** (`Ctrl+E`): change name, color, tags, and fill mode.
+- **Edit attributes…** (`Cmd+E`): change name, color, tags and fill mode.
 - **Merge traces** (`Shift+M`): merge the exteriors of selected closed traces
-  with the same name and sign. A selection containing both positive and negative
-  traces is left unchanged.
-- **Hide** (`Shift+H`) / **Unhide all** (`Cmd+U`, or `Ctrl+U` on
-  Windows/Linux). **Unhide all** clears the hidden state of every trace on the
-  current section. **Toggle show all** (`A`) displays hidden traces temporarily
-  without changing their hidden state.
-- **Make negative / positive**. Negative traces subtract from (cut into) the area
-  of same-named traces, e.g. to carve a hole; this matters for area and 3D volume.
-- **Cut / Copy / Paste** (`Ctrl+X` / `Ctrl+C` / `Ctrl+V`) and **Paste attributes**
-  (`Ctrl+Shift+V`; the older `Ctrl+B` still works), which copies a trace's
-  name/color/tags onto selected traces.
+  with the same name and sign that overlap or touch. A selection containing
+  both positive and negative traces is left unchanged.
+- **Hide** (`Shift+H`): hide the selected traces. **View ▸ Unhide all traces**
+  (`Cmd+U`) in the field menu unhides every trace on the current section.
+- **Make negative** / **Make positive**: a negative trace cuts a hole in the
+  traces of the same name, which comes off the object's area and 3D volume.
+- **Cut**, **Copy** and **Paste** (`Cmd+X`, `Cmd+C`, `Cmd+V`). **Paste
+  attributes** (`Cmd+Shift+V`; the older `Cmd+B` still works) applies the
+  first copied trace's name, color, tags and fill mode to all selected traces.
 - **Delete** (`Delete` or `Backspace`): delete the selected traces.
 
 ![The field context menu, opened on a selected star: Trace, Object, Ztrace, View and Series alignment submenus, then Cut, Copy, Copy to sections, Delete from sections, Paste, Paste attributes, Select all traces, Deselect all traces, Invert selection and Delete.](assets/images/user-guide/08-field-context-menu.png)
 
 ### Field menu and view toggles
 
-On the field (right-click empty space, or use the shortcuts):
+Also in the field menu:
 
-- **Select all** (`Ctrl+A`) / **Deselect** (`Ctrl+D`).
-- The **View** submenu has toggles with keyboard shortcuts:
-  - **Toggle hide all** (`H`) and **Toggle show all** (`A`)
-    temporarily hide or show every trace regardless of individual hidden state
-    (the field border turns red when all are force-hidden, green when all are
-    force-shown). These differ from per-trace Hide/Unhide.
-  - **Toggle section blend** (`Space`) blends the current and last-viewed section
-    to compare them.
-  - **Toggle hide image** (`I`), **Toggle focus mode** (`X`).
+- **Select all traces** (`Cmd+A`) / **Deselect all traces** (`Cmd+D`).
+- The **View** submenu has toggles; most put a colored border on the field:
+    - **Toggle hide all** (`H`, red border) hides every trace, and **Toggle
+      show all** (`A`, green border) shows every trace, hidden ones too.
+      Neither changes which traces are hidden.
+    - **Toggle section blend** (`Space`, cyan border) blends the current and
+      last-viewed section to compare them.
+    - **Toggle hide image** (`I`, magenta border) hides the image.
+    - **Toggle focus mode** (`X`) turns [focus mode](#focus-mode) on and off.
 
-### Focus mode
+### Finding a contour
 
-In **Focus mode**, a **Ctrl-click** (`Cmd`-click on macOS) on a trace edits which
-object it belongs to: clicking a trace of the focused object splits that trace out
-into a new `<object>_split` contour, and clicking a trace of any *other* object
-incorporates it into the focused one. Both are undoable. **This was Shift-click
-before 1.21.0**, and Shift no longer performs the edit. Choose another modifier, or
-none, under **Help ▸ Shortcuts list**. Clicking a trace *without* a modifier does nothing in focus mode. The ordinary
-click-to-select is suppressed outright while focus mode is on, so an unmodified
-click neither selects another object's trace nor deselects one of the focused
-object's own.
-[Proofreading with focus mode](proofreading.md) goes through fixing split and
-merge errors in an autosegmented object, with pictures.
+**Section ▸ Find contour…** (`Shift+F`) finds a contour on the current
+section. **Series ▸ Find first object contour…** (`Cmd+F`) jumps to an
+object's first contour anywhere in the series.
 
 ### Undo and redo
 
-**Undo** (`Ctrl+Z`) / **Redo** (`Ctrl+Y`) cover actions on the field and actions
-taken through the lists, including series-wide edits such as renaming, recoloring,
-or changing the radius or shape of an object across every section. When an action
-touched more than one section, undo asks whether to revert all of them or only the
-current section. Three actions are genuinely not undoable and warn before running:
-deleting sections, reordering sections, and optimizing brightness/contrast.
+For an edit made on one section, **Undo** (`Cmd+Z`) and **Redo** (`Cmd+Y`)
+work on that section, newest first. Undo doesn't reach an edit made on another
+section, so go back to that section first.
+
+An edit across several sections, such as renaming an object through a list or
+the **Object** submenu, is one undo step. PyReconstruct may ask whether to undo
+it on **All sections** or **Only this section**; the second leaves the change
+on the other sections. It can also undo such a step without asking, on one
+section or throughout the series, even from a section the edit didn't touch. So
+look at what came back, and press `Cmd+Y` if you need to put it back.
+
+You can't undo deleting sections, reordering sections, or optimizing
+brightness/contrast, and each warns before running. Imported palettes and
+brightness/contrast profiles can't be undone either.
+
+### Focus mode
+
+To work on one object, press `P`, then `Cmd+D` to clear the selection. Click
+one of the object's traces and press `X` for focus mode.
+PyReconstruct switches to the Pointer tool, shows that object in yellow and
+every other trace in green, and selects the object's traces on each section
+you go to. Press `X` again to leave.
+
+In focus mode a plain click doesn't select or deselect a trace, and a
+`Cmd+click` changes which object a trace belongs to. Don't copy anything
+(`Cmd+C`) while focus mode is on, because the `Cmd+click` uses whatever was
+copied last. If you did, press `X` to leave focus mode, click one of the
+object's traces and press `X` again.
+
+- On one of the focused object's traces, the `Cmd+click` takes the trace out,
+  into an object named `<object>_split`.
+- On another object's trace, it selects the trace, or deselects it if it was
+  selected. Then it gives every selected trace the name, color, tags and fill
+  that focus mode copied when you turned it on. So a trace that wasn't selected
+  joins the focused object, and one that was selected keeps its name.
+
+Both edits can be undone. Before version 1.21.0 the click was a `Shift+click`;
+change the modifier, or clear it to turn the click off, under **Help ▸
+Shortcuts list**.
+
+[Proofreading with focus mode](proofreading.md) goes through fixing split and
+merge errors in an autosegmented object, with pictures.
 
 ### Duplicates
 
@@ -837,8 +869,10 @@ deleting sections, reordering sections, and optimizing brightness/contrast.
     release. PyReconstruct Stable 1.26.0 keeps one trace under one of the row's
     names and deletes the others.
 
-**Series ▸ Clean up ▸ Duplicates…** lists each structure traced
-more than once, whether its traces share a name or not, one row per structure.
+**Series ▸ Clean up ▸ Duplicates…** asks for an **Overlap threshold** (default
+0.95) and whether to **check locked traces** (default off), then lists the
+traces on one section whose outlines overlap that much, whether they share a
+name or not, one row per structure.
 In a row's **Name** cell, pick one of the row's names or type a new one; a name
 that is already an object elsewhere in the series takes the row's traces into
 that object. **Combine into** sets what combining a row does:
@@ -852,38 +886,34 @@ that object. **Combine into** sets what combining a row does:
   one name.
 - **One merged outline** joins the row's traces into one outline under the
   name, with the tags of every trace and the color of the most detailed one
-  under the name (or in the whole row, for a new name), and deletes the traces. A row is left as it is when it has an open trace,
-  mixes positive and negative traces, or does not merge into one outline that
-  matches the traces' combined area; PyReconstruct says which rows and why.
+  under the name (or in the whole row, for a new name), and deletes the
+  traces. A row is left as it is when it has an open trace, mixes positive
+  and negative traces, or does not merge into one outline that matches the
+  traces' combined area; PyReconstruct says which rows and why.
   Check **Keep the original traces under their old names** to add the outline
   and delete nothing. That needs a name new to the row, and the originals are
   listed again on the next scan.
 
-**Combine selected** and **Combine all** ask first, and one undo puts back
-everything a combine changed. A row that would delete or rename a trace of a
-locked object, or add a trace to one, is skipped, and PyReconstruct says which.
+**Combine selected** and **Combine all** ask first. Each combine is one undo
+step; if undo asks, choose **All sections** to put back everything the combine
+changed. A row that would delete or rename a trace of a locked object, or add
+a trace to one, is skipped, and PyReconstruct says which.
 
 ![The Duplicates list with three rows: star traced twice on section 0, tri01 and triangle on section 1 with its Name cell empty, and square traced twice on section 2; below it, Combine into set to One trace, the most detailed.](assets/images/user-guide/08-duplicates.png)
-
-### Finding a contour
-
-**Find a contour** on the current section with **Section ▸ Find contour…**
-(`Shift+F`); jump to an object's first contour anywhere in the series with
-**Series ▸ Find first object contour…** (`Ctrl+F`).
 
 ### Importing traces from another series
 
 To bring objects or traces from one series into another, open the series that
-should receive them and choose **Series ▸ Import series data ▸ From another
-series…**. Pick the other `.jser`. If the two series' average calibrations
-differ, PyReconstruct asks before it goes on.
+should receive them. Save it, then make a copy of its `.jser` file: undo takes
+back most of an import, but not all of it. Then choose **Series ▸ Import series
+data ▸ From another series…** and pick the other `.jser`. If the two series'
+average calibrations differ, PyReconstruct asks before it goes on.
 
 On the **Traces** tab, check **Import traces**, then choose what comes in:
 
 - **From section** and **to** limit the import to a range of sections. Both
-  ends are included, and both must be sections of the open series. They start
-  at the open series' first and last sections. Sections the other series does
-  not have are skipped.
+  ends are included, and both must be sections of the open series. Sections
+  the other series does not have are skipped.
 - **Object regex filters** limits the import to the objects you name. Pick a
   name from the list or type one. Each entry must match the whole object name,
   so `d01` brings in `d01` only, and `d01.*` brings in `d01`, `d01_spine` and so
@@ -893,7 +923,7 @@ On the **Traces** tab, check **Import traces**, then choose what comes in:
   pick, as they are grouped in the other series. With both filters set, an
   object must pass both.
 - **Import object attributes** also brings in object groups, hosts, user
-  columns and 3D settings from the other series.
+  columns and 3D settings.
 
 The other options decide what happens where two traces of the same object
 overlap on a section, one from each series. Hold the pointer on an option
@@ -909,22 +939,21 @@ with a `ˀ` for its tip.
   overlapping trace and flags each trace it deletes.
 - **Flag conflicts** flags the traces the import could not sort out, such as
   the pairs **Both series** keeps below the threshold.
-- **Check series histories** uses both series' logs to carry over deletions
+- **Check series histories** uses both series' histories to keep deletions
   and renames made in one series only. It can keep one series' version where
-  the overlap choices alone would keep both. Hold the pointer on it for how it
-  decides. If the two logs have no shared start, PyReconstruct says so and
-  asks whether to go on with a plain merge of both series.
+  the overlap choices alone would keep both; its tip says how it decides. If
+  the two histories have no shared start, PyReconstruct says so and asks
+  whether to go on with a plain merge of both series.
 
 The other tabs bring in z-traces, flags, object groups, alignments, palettes
 and brightness/contrast profiles from the same series in the same pass.
 
 Click **OK**. Each tab's import can be its own undo step, so a traces and
-flags import takes two undos (`Cmd+Z`, or `Ctrl+Z` on Windows/Linux), and the
-first takes back the flags. When undo asks, pick **All sections**, or the
-other sections keep the import. Some of what an import adds stays, such as
-imported tag sets, and undo does not take back imported palettes or
-brightness/contrast profiles. Keep a copy of the series if you may want all of
-it back.
+flags import takes two undos (`Cmd+Z`), and the first takes back the flags.
+When undo asks, pick **All sections**, or the other sections keep the import.
+Some of what an import adds stays, such as imported tag sets, and undo does
+not take back imported palettes or brightness/contrast profiles. To get the
+series back as it was before the import, open the copy you made.
 
 ---
 
