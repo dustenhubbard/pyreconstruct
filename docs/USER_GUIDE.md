@@ -1005,35 +1005,42 @@ series back as it was before the import, open the copy you made.
 
 ## 9. Data lists
 
-PyReconstruct provides five list/table windows, plus a series history window, under
-the **Lists** menu. Each list opens as a dockable panel (multiple instances are
-allowed), and several can be open at once.
+The **Lists** menu opens the lists below and the series history. A list docks to
+the left of the field; later lists become tabs beside it, and the same list can
+be open twice. **View ▸ Show/Hide lists** (`Cmd+Option+S`) hides the docked lists
+and brings them back.
 
 | List | Open with | Shows |
 |---|---|---|
-| **Object list** | `Ctrl+Shift+O` | every object in the series, with quantities and attributes |
+| **Object list** | `Cmd+Shift+O` | every object in the series, with quantities and attributes |
 | **Object list of selected traces** | (no shortcut) | the objects with a trace selected in the field, with the same columns |
-| **Trace list** | `Ctrl+Shift+T` | traces on the **current section** |
-| **Section list** | `Ctrl+Shift+S` | every section |
-| **Z-trace list** | `Ctrl+Alt+Z` | every z-trace |
-| **Flag list** | `Ctrl+Shift+F` | flags across the series |
-| **Series history** | (no shortcut) | the full edit log |
+| **Trace list** | `Cmd+Shift+T` | traces on the **current section** |
+| **Section list** | `Cmd+Shift+S` | every section |
+| **Z-trace list** | `Cmd+Option+Z` | every z-trace |
+| **Flag list** | `Cmd+Shift+F` | flags across the series |
+| **Series history** | (no shortcut) | the edit history still stored in the series |
 
 ### Features shared by the lists
 
-- **Set columns…** lets you choose which columns are shown and reorder them.
-- **Export…** writes the displayed columns/rows to CSV.
-- **Refresh** reloads from the series data (the object list also auto-refreshes as
-  you trace; the trace list tracks the current section and has no separate
-  Refresh).
-- **Filters**. Most lists filter by a **regex** on the name (where `#` is
-  shorthand for a digit), and by **group** and/or **tag** where applicable.
-- **Ctrl+C** copies selected cells. **Delete/Backspace** deletes the selected rows'
-  underlying data. Right-click a selection for that list's context menu.
-- Every list's context menu offers **Invert selection** (select the displayed rows
-  that aren't selected, and vice versa; it only ever acts on rows currently shown,
-  so an active filter is respected) and **Copy _entity_ values** (named for the list:
-  **Copy object values**, **Copy trace values**, etc.; the same as `Ctrl+C`).
+Each list has its own menu bar.
+
+- **List ▸ Set columns…** chooses the columns and their order (**Columns ▸ Set
+  columns…** in the Object list).
+- **List ▸ Export…** writes the rows and columns shown to CSV.
+- **List ▸ Refresh** reloads the list. The Object list also updates as you
+  trace.
+- Most lists have a **Filter** menu. A name filter is a regular expression that
+  must match the name from start to end, with `#` for one digit: `d##` shows
+  `d01` but not `d01sp01`, and `d##.*` shows both. Some lists also filter by
+  group or tag.
+- **`Delete` or `Backspace` deletes the selected objects, traces, sections,
+  z-traces or flags from the series, not only their rows.** In the Object list
+  that is every trace of the object, and PyReconstruct doesn't ask first. Undo
+  (`Cmd+Z`) brings it back. Deleting sections asks first and can't be undone.
+- `Cmd+C` copies the selected cells. Right-click a selection for the context
+  menu.
+- **Invert selection**, in every context menu, swaps selected and unselected
+  among the rows shown. Rows a filter hides are left alone.
 
 ![The Object list docked to the left of the field, with its List, Selection, Filter, Find, Groups and Columns menus, and one row per object.](assets/images/user-guide/09-object-list.png)
 
@@ -1048,46 +1055,53 @@ allowed), and several can be open at once.
 <figcaption markdown>**Lists ▸ Object list** docks the list beside the field. Its close button puts it away.</figcaption>
 </figure>
 
-Double-click an object to jump to its first occurrence; **Shift+double-click** adds
-it to the 3D scene. Columns include **Name**, **Start/End** (first/last section),
-**Count**, **Flat area**, **Volume**, **Radius**, **Host**/**Superhosts**,
-**Groups**, **Trace tags**, **Locked**, **Last user**, **Comment**, **Configuration**
-(open/closed/mixed), an optional **Curate** state, and any custom **categorical**
-columns you define.
+Double-click a row to go to the object's first section. By default the list
+shows **Name**, **Start** and **End** (first and last sections), **Host**,
+**Groups**, **Locked** (blocks trace additions, deletions and edits; visibility
+can still change, and the Trace list can ask to unlock first), **Last user**,
+**Comment** and **3D** (check the box to put the object in the 3D scene). Turn
+the rest on in
+**Columns ▸ Set columns…**:
+the measurements **Count** (number of traces), **Flat area**, **Volume** and
+**Radius** (average over the traces), and **Superhosts**, **Trace tags**,
+**Curate**, **Alignment** and **Configuration** (open, closed or mixed).
+**Columns ▸ Create categorical column…** adds your own.
 
-- **Flat area** = the summed closed-trace areas plus open-trace lengths × section
-  thickness ([how flat area is calculated](flat-area.md)); **Volume** = summed closed-trace areas × section thickness.
-- The context menu edits the object across the whole series: edit attributes, set
-  comments/hosts/groups/alignment, lock/unlock, create a copy, edit radius/shape,
-  smooth, split into individual objects, set curation, manage the object in 3D
-  (add/remove/export meshes/export quantitative data/edit 3D settings), create a
-  z-trace from it, view history, and delete.
-- **Filters**: regex, group, tag, curation, configuration, and host filters.
-  **Filter ▸ Selected traces only** limits the list to the objects with a trace
-  selected in the field, and the rows update when the selection changes.
-- **Find ▸ First / Last** jump to the object's first/last section.
-- The **Curate** columns can be toggled across all object lists with
-  **View ▸ Toggle curation in object lists** (`Ctrl+Shift+C`).
-- **Series ▸ Restore object curation status from log** recovers curation statuses
-  the series has lost. Every time you mark an object *Curated* or *Needs curation*
-  the series records it twice: on the object, and as an entry in the series log.
-  This action reads the log (including entries offloaded with **Series ▸ Log ▸
-  Offload log history…**), takes each object's most recent curation entry, and
-  writes that status back onto the object. It only fills gaps: an object already
-  marked *Curated* is left exactly as it is, and no status is ever cleared or
-  downgraded. A restored *Needs curation* keeps who it was assigned to, provided
-  the marking was made in a version that records the assignee in the log. Use it
-  if curation you know you did is no longer showing, for example after
-  recovering an unsaved session. It is one undoable step (`Ctrl+Z`).
+- **Flat area** adds the area of each closed trace and, for each open trace, its
+  length × its section's thickness ([how flat area is calculated](flat-area.md)).
+  **Volume** adds each closed trace's area × its section's thickness.
+- The context menu acts on the object on every section: **Edit attributes of
+  traces…**, **Object attributes** (comment, hosts, groups, alignment, lock),
+  **Operations** (copy, edit radius or shape, smooth, split into individual
+  objects, hide), **Set curation**, **3D**
+  ([3D reconstruction](#11-3d-reconstruction)), **Create ztrace**, **View
+  history** and **Delete**.
+- The **Filter** menu has regex, group, tag, curation, configuration and host
+  filters. **Filter ▸ Selected traces only** limits the list to the objects with
+  a trace selected in the field, and the rows change with the selection.
+- **Find ▸ Go to first contour** and **Go to last contour** go to the object's
+  first and last sections.
+- An object's curation status is blank, *Needs curation* or *Curated*; set it
+  with **Set curation**. **View ▸ Toggle curation in object lists**
+  (`Cmd+Shift+C`) shows or hides the curation columns (**CR**, **Status**,
+  **User**, **Date**) in every Object list.
+
+**Series ▸ Restore object curation status from log** brings back curation that
+no longer shows, for example after recovering an unsaved session. It gives each
+object the status of its newest curation entry in the history still stored in the
+series; it can't read entries moved out with **Series ▸ Log ▸ Offload log
+history…**. It only fills gaps: a *Curated* object stays as it is, and no status
+is cleared or lowered. One `Cmd+Z` undoes it.
 
 ### Trace list
 
-Lists traces on the current section (it follows you as you change sections).
-Columns include **Name**, **Index**, **Tags**, **Hidden**, **Closed**, **Length**,
-**Area**, **Radius**, optional **Centroid** and **Feret** diameters. **List ▸
-Export all traces in series…** writes every trace in the series to CSV. The context
-menu can edit/smooth/merge traces, set open/closed, make negative/positive, hide,
-edit shape/radius, create a flag on a trace, and delete.
+Lists the traces on the current section and follows you between sections.
+Double-click a trace to find it in the field. Columns: **Name**, **Tags**,
+**Hidden**, **Closed**, **Length**, **Area**, **Radius**, and, once turned on in
+**List ▸ Set columns…**, **Index**, **Centroid** and **Feret** diameters. **List
+▸ Export all traces in series…** writes every trace in the series to CSV. The
+context menu can edit/smooth/merge traces, set open/closed, make
+negative/positive, hide, edit shape/radius, create a flag on a trace, and delete.
 
 ![The Trace list docked to the left of the field, with a row for each trace on the current section.](assets/images/user-guide/09-trace-list.png)
 
@@ -1098,29 +1112,35 @@ edit shape/radius, create a flag on a trace, and delete.
     being tested in PyReconstruct Dev. They come to PyReconstruct Stable with its
     next release.
 
-Lists all sections. Columns: **Section** (number; calibration-grid sections are
-marked), **Thickness**, **Locked**, **Brightness**, **Contrast**, **Image Source**,
-and **Comment**, which is off until you turn it on in **List ▸ Set columns…**.
-Double-click a Comment cell to type a note for that section; double-clicking any
-other cell goes to the section. Comments save with the series, and a locked section
-can still have one. **Alignment changed**, also off until you turn it on, shows when
-the section's transform in the current alignment last changed, in your computer's
-time zone; the list's title names that alignment. A transform set before this column
-existed shows "Unknown". **Autoseg labels**, also off until you turn it on, says what
-the autoseg labels hold on each section: "Labeled", "No labels", "Not in volume" (the
-section has no slice in them), or "Unreadable". It reads the zarr and label group of the
-series' last **Series ▸ Import series data ▸ From neuroglancer zarr labels…**, the first group when
-you import several at once. **List ▸ Set autoseg labels…** picks another, and the
-choice saves with the series. The cells read "Checking..." while PyReconstruct reads
-the labels, which takes a few seconds over a network share. They are blank until labels
-are imported or picked, and read "Unreadable" when the zarr or its label group is no
-longer there. **List ▸ Refresh** reads the labels again.
-The context menu locks/unlocks sections, sets brightness/contrast (set, increment,
-match to the in-view section, or optimize), edits thickness, edits comments, edits the image source,
-inserts a section above/below, copies, and deletes. **Modify ▸ Edit all image
-sources…** bulk-renames image sources, and **Reorder sections** renumbers them
-sequentially. Section thickness must be a positive, finite number. Invalid values
-leave the selected sections unchanged.
+Lists every section. Double-click a row to go to that section. Columns:
+**Section** (number; calibration-grid sections are marked), **Thickness**,
+**Locked**, **Brightness**, **Contrast** and **Image Source**. Opening a saved
+series locks its sections ([Locking sections](#locking-sections)).
+
+Three more columns are off until you turn them on in **List ▸ Set columns…**:
+
+- **Comment** is a note for the section; double-click the cell to type one.
+  Comments save with the series, and a locked section can still have one.
+- **Alignment changed** shows when the section's transform in the current
+  alignment last changed, in your computer's time zone. The list's title shows
+  that alignment. A transform set before this column existed shows "Unknown".
+- **Autoseg labels** says what the autoseg labels have on each section:
+  "Labeled", "No labels", "Not in volume" (the section has no slice in them), or
+  "Unreadable" (the Zarr or its label group is no longer there). It reads the
+  Zarr and label group of the series' last **Series ▸ Import series data ▸ From
+  neuroglancer zarr labels…**, the first group when you import several at once.
+  **List ▸ Set autoseg labels…** picks another, and the choice saves with the
+  series. The cells are blank until labels are imported or picked, and read
+  "Checking..." while PyReconstruct reads them, which can take longer over a
+  network share. **List ▸ Refresh** reads them again.
+
+The context menu locks and unlocks sections, sets brightness and contrast (set,
+increment, match the section in view, or optimize), edits thickness, comment and
+image source, inserts a section above or below, copies the selected values, and
+deletes sections. **Modify ▸ Edit all image sources…** bulk-renames image
+sources, and **Modify ▸ Reorder sections** renumbers the sections in order.
+Deleting sections, **Reorder sections** and **Optimize…** can't be undone, and
+PyReconstruct warns first.
 
 ![The Section list docked to the left of the field, with a row for each section: thickness, locked, brightness and contrast.](assets/images/user-guide/09-section-list.png)
 
@@ -1137,163 +1157,181 @@ z-trace in 3D and in groups, changes its alignment, and deletes.
 ### Flag list
 
 Lists flags across the series; resolved flags are hidden by default. Columns:
-**Section**, **Color**, **Flag** (name), **Resolved**, **Last Comment**.
-Double-click jumps to the flag. The context menu opens the flag to view/edit and
-add comments, marks flags resolved/unresolved, filters by color, copies, deletes,
-or deletes all flags with a given name. Filters include showing resolved flags, a
-name regex, a color filter, and a comment-text filter.
+**Section**, **Color**, **Flag** (name), **Last Comment** and, once turned on in
+**List ▸ Set columns…**, **Resolved**. Double-click jumps to the flag. The
+context menu opens the flag to view/edit and add comments, marks flags
+resolved/unresolved, filters by color, copies, deletes, or deletes all flags with
+a given name. The **Filter** menu has **Display resolved flags**, a name regex, a
+color filter and a comment filter.
 
 ![The Flag list docked to the left of the field, with one flag: section 0, red, flag_1.](assets/images/user-guide/09-flag-list.png)
 
 ### Series history
 
 **Lists ▸ Series history** opens a read-only **History** window (Date, Time, User,
-Object, Sections, Event), newest first. The object list's **View history** shows
+Object, Sections, Event), newest first. The Object list's **View history** shows
 the same window filtered to the selected objects. Long histories can be trimmed
-with **Series ▸ Log ▸ Offload log history…**, which exports older entries to an
-external CSV. If an offload fails, the series keeps its original history. Retry
-the offload after resolving the error.
+with **Series ▸ Log ▸ Offload log history…**, which moves older entries to an
+external CSV. If an offload fails, the series keeps its original history; fix
+the error and retry.
 
-Older versions could write a history row PyReconstruct cannot read back, when a
-name had a line break or a comma in it. From a source install,
-`PyReconstruct --check-history path/to/series.jser` lists those rows with the line
-and text of each. Give it a folder to check every .jser in it and its subfolders.
-It only reads the files and changes nothing.
+From a source install, `PyReconstruct --check-history path/to/series.jser` lists
+unreadable history rows. Give it a folder to check `.jser` files in its
+subfolders too, excluding hidden files and folders. It changes nothing.
 
 ---
 
 ## 10. Alignment
 
-An **alignment** is a named set of per-section transforms. The currently active
-alignment determines how each section's image and traces are positioned. Switching
-alignments never changes the underlying images or trace coordinates, only how they
-are displayed.
+The active [alignment](#key-terms) positions each section's image and traces,
+and measurements use it unless an object has an alignment of its own. Switching
+alignments leaves the image files and the stored trace coordinates as they are.
 
 Every series includes a special **`no-alignment`** entry (the identity transform).
 It can't be edited, renamed, or deleted, and you can't edit transforms while it is
-active. Switch to a real alignment first.
+active. Switch to another alignment first.
+
+### Locking sections
+
+Opening a saved series locks every section. Recovering an unsaved session keeps
+that session's locks. Before you change a section's transform, unlock it:
+
+- **Alignments ▸ Unlock current section** (`Cmd+Shift+U`) unlocks the current
+  section.
+- In the [Section list](#section-list), clear the **Locked** box, or select rows
+  (`Cmd+A` selects all), right-click and choose **Unlock sections**. **Lock
+  sections** locks them again.
+
+A lock blocks changes to the section's transform through typed numbers,
+keyboard nudges, **Estimate affine transform**, **Align by correlation** or
+propagation. Keyboard nudges of the section and **Estimate affine transform** do
+nothing and show no message. It also blocks the Section
+list's thickness and image-source edits and deletion, and **Edit all image
+sources…** and **Reorder sections** need every section unlocked. It doesn't block
+brightness, contrast or comment changes, or **Alignments ▸ Import alignments**,
+which writes its alignment on every section.
 
 ### Switching and managing alignments
 
-- **Switch** the current alignment from the field's right-click menu (**Series
-  alignment** submenu), which lists every alignment as a checkable item.
-- **Alignments ▸ Edit alignments…** (`Ctrl+Shift+A`) opens the alignment dialog,
-  where you can create a **New** alignment (created as a copy of the current one),
-  **Rename**, or **Remove** alignments. Objects can also carry a per-object
-  alignment override (**Object attributes ▸ Change object alignment…** in the
-  object list's context menu). Measurements and open lists update after alignment
-  edits, including translation, rotation, and changes that preserve area.
+- To switch, click **Alignment:** in the status bar and pick one, or right-click
+  the field and pick one in the **Series alignment** submenu.
+- **Alignments ▸ Edit alignments…** (`Cmd+Shift+A`) opens the alignment dialog.
+  Pick an alignment and click **OK** to switch to it. **New…** copies the current
+  alignment under a name you give; **Rename…** and **Remove** act on the one you
+  picked. Nothing changes until you click **OK**.
+- An object can have an alignment of its own: right-click it in the Object list
+  and choose **Object attributes ▸ Change object alignment…**.
 
 ![The alignment dialog: a list of the alignments, default and no-alignment, with Remove, Rename and New buttons.](assets/images/user-guide/10-edit-alignments.png)
 
 ### Adjusting a section's transform
 
-- **Alignments ▸ Edit transformation** (`Ctrl+T`): enter the six transform numbers
-  `a b c d e f` directly. (Blocked on locked sections and while in `no-alignment`.)
+Before the first manual or assisted transform adjustment to an existing
+alignment in an open series, **Preserve Profile** asks whether to work in a
+copy. **Yes** asks for a name and switches to a copy, so the original stays as
+it was. **No** changes the current alignment and first keeps a copy, named like
+`default (backup)`. **Cancel** changes nothing. Switching to another existing
+alignment can bring the question back.
+
+- **Alignments ▸ Edit transformation…** (`Cmd+T`): type the six transform numbers
+  `a b c d e f`. On a locked section and in `no-alignment`, PyReconstruct refuses
+  and says why.
+- **Keyboard nudges**:
+    - Arrow keys shift the section by the **Fine step**, `Cmd+arrow` by the
+      **Finest step**, `Shift+arrow` by the **Coarse step** (set in **Series ▸
+      Options… ▸ User/Series**). With traces or z-traces selected, the arrow keys
+      move those instead, so press `Cmd+D` first.
+    - `Cmd+Shift+Left` / `Cmd+Shift+Right` rotate the section about the pointer.
+    - `F1` and `F2` scale the section in X and Y, `F3` and `F4` shear it; `Shift`
+      reverses. Rotating, scaling and shearing change the section even when
+      traces are selected.
 
 ![The Edit section transform prompt, with the identity transform 1 0 0 0 1 0.](assets/images/user-guide/10-edit-transformation.png)
 
-- **Keyboard nudges** (when no traces are selected, these move the section's
-  transform; otherwise they move the selected traces):
-  - Arrow keys: translate (medium step); `Ctrl`+arrows = small, `Shift`+arrows =
-    big. Step sizes are set in **Series ▸ Options**.
-  - `Ctrl+Shift+Left` / `Ctrl+Shift+Right`: rotate about the cursor.
-  - `F1`–`F4` (with `Shift` to reverse): scale and shear in X/Y.
-
 ### Assisted alignment
 
-- **Estimate affine transform** aligns the current section to the comparison ("B")
-  section from matched traces. Select **3 or more** traces of the same name on both
-  sections (the same number on each); PyReconstruct computes the affine transform
-  that best maps one set of centroids onto the other. The trace centers must not
-  all lie on one straight line on either section. If the landmarks cannot produce
-  a usable affine transform, PyReconstruct shows a notice and keeps the current
-  transform.
-- **Align by correlation** (`Cmd+\`, or `Ctrl+\` on Windows/Linux) registers
-  the current image to the last-viewed comparison ("B") section by image
-  cross-correlation, using a translation-only adjustment. Visit the reference
-  section, then the section you want to align.
-  Pixels at or below the dark cutoff and at or above the bright cutoff are ignored,
-  including black image borders. Set the cutoffs in **Series ▸ Options ▸ User/Series**.
-  The defaults are 5 and 250 on a 0 to 255 intensity scale. Display brightness and
-  contrast do not affect alignment. When no reliable match is found, the section
-  stays where it is and a message says why: too little usable tissue in view, the
-  two sections do not look alike, or more than one position matches about equally
-  well. The message lists what to try for that cause.
-- **Propagate transform** records a transform adjustment and applies it across many
-  sections: **Start propagation recording**, make your adjustment, then **Propagate
-  to start** / **Propagate to end** (or simply navigate; while recording, moving to
-  a new unlocked section applies the recorded change). A red dot is shown on the
-  field while recording. Locked sections are skipped.
+These two commands line the current section up with the *comparison section*,
+the one you viewed just before it. So visit the section that's in the right
+place, then the one to align.
+
+- **Alignments ▸ Estimate affine transform** uses traces that mark the same
+  landmarks on both sections. On the comparison section, select 3 or more traces
+  of one name, one at a time. Go to the section to align, select the matching
+  traces in the same order, and choose the command. PyReconstruct computes the
+  affine transform that best maps one set of trace centers onto the other. The
+  centers must not all lie on one straight line on either section. If the traces
+  can't give a usable transform, PyReconstruct says so and keeps the current
+  transform. With no comparison section, or on a locked section, the command does
+  nothing and shows no message.
+- **Alignments ▸ Align by correlation** (`Cmd+\`) shifts the current section
+  until the part of its image in view lines up with the comparison section. It
+  doesn't rotate or scale. It ignores pixels at or below the dark cutoff and at
+  or above the bright cutoff, including black image borders. Set the cutoffs in
+  **Series ▸ Options… ▸ User/Series**; the defaults are 5 and 250 on a 0 to 255
+  scale. Display brightness and contrast don't affect it. When no reliable match
+  is found, the section stays where it is and a message says why and what to
+  try.
 
 ### Align by correlation, then propagate across a range
 
-The correlation shift can be propagated across a range of sections. You can
-start recording before the alignment or include changes already made on the
-current section:
+When a section and every section after it are off by the same shift, fix the
+first and propagate the fix.
 
-1. Visit the reference section, then the section you want to align.
-2. Press `Cmd+\` (`Ctrl+\` on Windows/Linux) for **Align by correlation**.
-3. Choose **Alignments ▸ Propagate transform ▸ Start propagation recording**
-   before leaving this section. Recording includes the transform changes already
-   made here. If you undid those changes, there is no change to include.
-4. Either navigate through the sections (each unlocked section you visit receives
-   the recorded shift) or use **Propagate to start** / **Propagate to end** to apply
-   it across a bulk range at once.
-5. Choose **Alignments ▸ Propagate transform ▸ End propagation recording**.
+1. Unlock the sections to change ([Locking sections](#locking-sections));
+   propagation skips locked ones.
+2. Visit the last section that's in the right place, then the next one.
+3. Press `Cmd+\` for **Align by correlation**. Answer **Preserve Profile** if it
+   appears, then check the alignment before continuing. If PyReconstruct reports
+   no reliable match, adjust the view and try again.
+4. Choose **Alignments ▸ Propagate transform ▸ Start propagation recording**
+   before leaving this section. A red dot shows on the field while recording.
+   The recording includes the change you just made here, unless you undid it.
+5. In **Alignments ▸ Propagate transform**, choose **Propagate to end** for the
+   unlocked sections after this one, or **Propagate to start** for those before
+   it. If some sections are locked, PyReconstruct asks whether to continue
+   without them. For a shorter range, visit
+   the sections yourself: each unlocked section gets the change once.
+6. Choose **Alignments ▸ Propagate transform ▸ End propagation recording**.
 
-Starting recording first also works. Further transform changes made while
-recording are added to the recorded change. Locked sections are skipped during
-propagation.
+Starting recording first also works: every transform change made while recording
+is added, whether a correlation, a nudge or a typed transform.
 
 ### Importing transforms
 
 **Alignments ▸ Import alignments**:
 
-- **Another series (.jser)**: choose a series, then choose which of its alignments
-  to bring over and what to call each one here. Each name starts out the same as
-  it is in the other series; type over it to import under a different name.
-  Importing under a name this series already uses replaces that alignment on every
-  section, and PyReconstruct names the alignments at risk and asks before it does.
+- **From another series (.jser)…**: choose a series, then which of its alignments
+  to bring over and what to call each one here (each starts with its own name).
+  Importing under a name this series already uses replaces that alignment on
+  every section, and PyReconstruct lists the alignments at risk and asks first.
   Differing calibrations are flagged first, and transforms are rescaled to this
   series' pixel size. Sections missing from the other series get an identity
   transform.
-- **.txt file**. One line per section: `section a b c d e f` (the integer section
-  number followed by the six transform numbers). Every section number must exist in
-  the series; the translation terms are interpreted in pixels and scaled by the
-  section magnification. Blank lines are skipped, and any other line that does not
-  fit stops the import with a message that names it. All six transform numbers
-  must be finite, and each transform must be invertible. Invalid transforms stop
-  the import with a message that names the line, before any section transforms
-  change. A file with no transforms stops it too.
-- **SWiFT project**: import transforms from an AlignEM-SWiFT project; you choose
-  the scale to import. The number of transforms must match the number of sections.
+- **From .txt file…**: one line per section, `section a b c d e f` (the integer
+  section number followed by the six transform numbers). Every section number
+  must exist in the series; the translation terms are interpreted in pixels and
+  scaled by the section magnification. Blank lines are skipped. Any other line
+  that doesn't fit, a number that isn't finite or a transform that can't be
+  inverted stops the import with a message that gives the line, before any
+  section's transform changes. A file with no transforms stops it too.
+- **From SWiFT project…**: transforms from an AlignEM-SWiFT project, at the
+  scale you choose. The number of transforms must match the number of sections.
   They go to the sections in order, so the series does not have to start at
   section 0. With `Includes cal grid` checked, the section marked as the cal grid
   gets the identity transform and the SWiFT stack goes to the other sections. If
   no section or more than one is marked, the first section gets it, and the
-  message after the import says so. A file that is not a SWiFT project, or has no
-  transforms at the chosen scale, stops the import with a message.
+  message after the import says so.
 
 Text and SWiFT imports use an alignment named after the file with the date
 appended, and the series switches to that alignment after import. If the name
-already exists, PyReconstruct asks whether to replace its transforms. Choose
-**Yes** to replace them or **No** to keep the existing transforms and current
-alignment. Files with the same name in different folders use the same alignment
-name when imported on the same date.
+already exists, PyReconstruct asks whether to replace its transforms; **No**
+keeps the existing transforms and the current alignment. Files with the same
+name in different folders get the same alignment name when imported on the same
+date.
 
-The same alignment import is also one tab of **Series ▸ Import series data ▸ From
-another series…**, which is where to go when you want alignments *and* traces,
-flags, or palettes in a single pass.
-
-### Locking sections
-
-A locked section's transform can't be changed by any means (manual edit, nudges,
-estimate/correlate, or propagation), and locked sections are protected from
-brightness/contrast changes, thickness edits, image-source edits, and deletion.
-Lock/unlock from the **Section list** (the **Locked** column or its
-context menu); unlock the current section quickly with **Alignments ▸ Unlock
-current section** (`Ctrl+Shift+U`).
+Alignments are also one tab of **Series ▸ Import series data ▸ From another
+series…**, which brings in traces, flags or palettes in the same pass
+([Importing traces from another series](#importing-traces-from-another-series)).
 
 ---
 
@@ -1301,12 +1339,12 @@ current section** (`Ctrl+Shift+U`).
 
 ### Generating a 3D object
 
-From the **Object list**, select one or more objects and choose **3D ▸ Add to
-scene** from the context menu (or **Shift+double-click** an object). The first time,
-this opens the 3D scene window; if a scene is already open, the objects are added
-to it. Meshes are built on a background thread (you'll see a "Generating 3D…"
-progress indicator). Z-traces can also be added to the scene (as tubes) from the
-z-trace list.
+Open the Object list, select one or more objects, right-click and choose **3D ▸
+Add to scene**. Checking an object's box in the **3D** column or a
+`Shift+double-click` on its row does the same. The first time, this opens the 3D
+scene window; after that, objects are added to the open scene. Meshes are built
+in the background while the status bar shows "Generating 3D…". Z-traces are
+added, as tubes, from the Z-trace list's context menu.
 
 <figure class="clip walkthrough" markdown>
 
@@ -1314,14 +1352,29 @@ z-trace list.
 
 [▶ 16 s · loops](assets/videos/user-guide/11-add-to-scene.mp4){ .clip-src }
 
-<figcaption markdown>**Lists ▸ Object list**, click the first object, **Shift**-click the last, right-click the selection, then **3D ▸ Add to scene**. The series is a made-up one: d01 a dendrite, d01sp01 its spine, ax01 an axon, ast01 astroglia.</figcaption>
+<figcaption markdown>**Lists ▸ Object list**, click the first object, `Shift+click` the last, right-click the selection, then **3D ▸ Add to scene**. The series is a made-up one: d01 a dendrite, d01sp01 its spine, ax01 an axon, ast01 astroglia.</figcaption>
 </figure>
 
 ![The 3D scene window with four objects as surfaces, a star, a triangle, a rectangle and a circle, and a gray one-micron scale cube.](assets/images/user-guide/11-3d-scene.png)
 
+### Navigating the 3D scene
+
+- `Left-drag` rotates, `Middle-drag` pans and `Right-drag` zooms. `Cmd+drag`
+  also rotates.
+- `Double-click` an object to jump the 2D field to that point on its section.
+  This works for objects from the open series, not ones added from another.
+- Click meshes to select them. With objects selected: arrow keys translate in X/Y,
+  `Cmd+Up` and `Cmd+Down` translate in Z, `Shift+arrow`, `Cmd+Shift+Up` and
+  `Cmd+Shift+Down` rotate. `Delete` or `Backspace` removes them from the scene,
+  not from the series; `[` / `]` step their opacity.
+- Set the camera along an axis with `X` / `Y` / `Z`, fit everything with `Home`
+  ("Focus on all"), and center on the selection with `F`.
+- Press `?` in the scene to open its shortcut help.
+
 ### 3D model types
 
-Each object has a **3D type** (set in **Edit 3D settings…** from the object list):
+Each object has a **3D Type**. To set it, right-click the object in the Object
+list and choose **3D ▸ Edit 3D settings…**:
 
 - **Surface** (default): a smoothed surface reconstructed from the object's traces
   (negative traces are subtracted, e.g. to hollow out a structure).
@@ -1329,77 +1382,70 @@ Each object has a **3D type** (set in **Edit 3D settings…** from the object li
   point-like or stamped objects).
 - **Contours**: each trace rendered as a thin slab, showing the raw cross-sections.
 
-Z-traces render as tubes. **Edit 3D settings…** also sets per-object **opacity**.
+The same dialog sets the object's **Opacity**, from 0 to 1.
 
 ### 3D quality settings
 
-3D quality is controlled in **Scene ▸ 3D settings** in the scene window or
-**Series ▸ Options ▸ View** in the main window. Both open the same controls: an
-**XY Resolution** slider (less detail/faster ↔ more detail/slower), the **3D
-smoothing** method (Humphrey is recommended; the others are Mutable Diffusion
-Laplacian, Taubin, and None), the **smoothing iterations**, the **screenshot
-resolution (dpi)**, and **Auto-refresh edited objects**. Changing XY resolution,
-smoothing, or smoothing iterations rebuilds the open scene meshes, including
-meshes from other series, while keeping their colors, opacity, and positions.
-Screenshot resolution affects the next screenshot. Auto-refresh controls whether
-returning to the scene rebuilds meshes after trace edits.
+**Scene ▸ 3D settings…** in the scene window and **Series ▸ Options… ▸ View** in
+the main window open the same controls:
 
-### Navigating the 3D scene
+- The **XY Resolution** slider goes from less detail (faster) to more detail
+  (slower).
+- **3D smoothing** is Humphrey (recommended), Mutable Diffusion Laplacian,
+  Taubin or None, with a number of **Smoothing iterations**.
+- **Screenshot resolution (dpi)** applies from the next screenshot on.
+- **Auto-refresh edited objects** ([Scene window menus](#scene-window-menus)).
 
-- **Left-drag** rotates; **middle-drag** pans; **right-drag** zooms. (`Ctrl`-drag
-  also rotates.)
-- **Double-click** an object to jump the 2D field to that point on the corresponding
-  section.
-- Click meshes to select them. With objects selected: arrow keys translate in X/Y,
-  `Ctrl`+Up/Down translates in Z, `Shift`+arrows and `Ctrl+Shift`+Up/Down rotate.
-  `Delete`/`Backspace` removes selected objects from the scene; `[` / `]` step their
-  opacity.
-- Set the camera along an axis with **X** / **Y** / **Z**, fit everything with
-  **Home** ("Focus on all"), and center on the selection with **F**.
-- Press **`?`** in the scene for its full shortcut list.
+Changing the resolution, the smoothing or its iterations rebuilds the open
+scene's meshes, those from other series included, and keeps their colors, opacity
+and positions.
 
 ### Scene window menus
 
-The 3D window has its own menu bar:
+The scene window has its own menu bar:
 
-- **Scale cube**: toggle a reference cube with the **C** key (or **Scale Cube ▸
-  Display in scene**). To move it, select it (left-click) and use the arrow keys
-  (X/Y) and `Ctrl`+Up/Down (Z). Edit its **edge length (µm)**, color, opacity, and
-  outline width via **Edit ▸ Edit attributes…** (`Ctrl+E`). It's a physical
-  measuring reference.
-- **Scene ▸ Reload selected** rebuilds only selected objects and z-traces.
-  Press **Cmd+Shift+R** (**Ctrl+Shift+R** on Windows/Linux) with the scene window
-  focused. Unselected meshes and scale cubes are unchanged.
+- **Scale cube**: toggle a reference cube with the `C` key (or **Scale Cube ▸
+  Display in scene**). Click it to select it, and move it like any object. Edit
+  its **edge length (µm)**, color, opacity, and outline width via **Edit ▸ Edit
+  attributes…** (`Cmd+E`).
+- **Scene ▸ Refresh edited objects** (`Cmd+R`) rebuilds the objects whose traces
+  you've edited. With **Scene ▸ Auto-refresh edited objects** on (the default),
+  returning to the scene window does it for you. **Scene ▸ Reload selected**
+  (`Cmd+Shift+R`) rebuilds only the selected objects and z-traces. Both keys
+  work in the scene window.
 - **Scene ▸ View ▸ Orthographic** is on in every new scene, so an object keeps
   the same size at any depth. Turn it off for perspective, where nearer objects
   look larger.
 - **Scene ▸ Change background** sets the background color.
-- **Scene ▸ Organize scene…** (`Ctrl+Shift+H`) lines objects up side by side, by
+- **Scene ▸ Organize scene…** (`Cmd+Shift+H`) lines objects up side by side, by
   host group or individually.
 - **Scene ▸ Set translate/rotate step…** sets the movement increments (default
   0.1 µm and 10°).
-- **File ▸ Save scene… / Load scene…** save the scene (objects, colors, camera) to
-  a JSON file and reload it later (also **Series ▸ 3D ▸ Load 3D scene…** from the
-  main window). **Add to scene** can also pull objects from another series. The
-  saved camera includes the projection and the orthographic zoom. A scene saved
-  by an older version, without a projection, reopens in perspective.
+- **File ▸ Save scene…** saves the scene (objects, colors, camera) to a JSON
+  file; **File ▸ Load scene…**, or **Series ▸ 3D ▸ Load 3D scene…** in the main
+  window, opens it again. **File ▸ Add to scene** adds the objects of a saved
+  scene, or objects from another series, to the open scene. The saved camera
+  includes the projection and the orthographic zoom. A scene saved by an older
+  version, without a projection, reopens in perspective.
 
 ### Saving images and exporting meshes
 
 - **Scene ▸ Save scene screenshot…** saves a rendered image (PNG, JPG, TIF, or BMP)
   at the configured DPI.
-- **Scene ▸ Export scene…** exports the whole scene as a single Wavefront `.obj`
-  (with a `.mtl` material file). If either file already exists, PyReconstruct
-  asks once before it replaces both; **Cancel** writes nothing.
-- From the **Object list ▸ 3D ▸ Export meshes**, export individual objects as
-  **Wavefront (.obj)**, **OFF (.off)**, **Stanford PLY (.ply)**, **STL (.stl)**, or
-  **Collada (.dae)**. (Surface and Spheres objects export; contour and tube types do
-  not. Collada export additionally requires the optional `pycollada` package; if it
-  is missing, the Collada item is disabled and labeled **(not installed)**.)
-- **Object list ▸ 3D ▸ Export quantitative data** writes per-object surface area
-  and volume to CSV, preserving the measured precision for small quantities.
-  (Note these depend on the meshing settings; verify mesh quality
-  before relying on the numbers.)
+- **Scene ▸ Export scene…** exports everything in the scene as one Wavefront
+  `.obj` (with a `.mtl` material file). If either file already exists,
+  PyReconstruct asks once before it replaces both; **Cancel** writes nothing.
+- To export single objects, right-click them in the Object list and choose **3D
+  ▸ Export meshes** and a format: **Wavefront (.obj)**, **Object File Format
+  (.off)**, **Stanford PLY (.ply)**, **Stl (.stl)** or **Collada (.dae)**.
+  Surface and Spheres objects export; Contours objects and z-trace tubes don't.
+  Collada needs the `pycollada` package, which the installers don't include;
+  without it the item is disabled and reads **Collada (.dae) (not installed)**.
+- **3D ▸ Export quantitative data**, in the same menu, writes each object's
+  surface area and volume to CSV. A Surface object is measured on its mesh, so
+  check the mesh and the 3D quality settings first; a Spheres object is measured
+  from its trace radii. Contours objects are skipped, and PyReconstruct lists any
+  object it couldn't measure.
 
 ---
 
