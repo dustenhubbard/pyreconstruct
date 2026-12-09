@@ -258,6 +258,21 @@ def test_rate_limited_api_is_a_clear_error(env):
     assert p.returncode == 1 and "GITHUB_TOKEN" in p.stderr
 
 
+def test_api_error_is_caught_when_curl_exits_zero(env, tmp_path):
+    # Apple's curl 8.14.1 exits 0 after an HTTP error when --retry is set; the
+    # empty response must still read as a failed lookup, not "no AppImage".
+    real = shutil.which("curl")
+    if not real:  # pragma: no cover
+        pytest.skip("needs curl")
+    wrap = tmp_path / "fakebin" / "curl"
+    wrap.write_text(f'#!/bin/sh\n"{real}" "$@"\nexit 0\n')
+    wrap.chmod(wrap.stat().st_mode | stat.S_IEXEC)
+    with FakeGitHub([stable_release("v1.24.0")]) as gh:
+        gh.fail_api = True
+        p = run(env, gh, check=False)
+    assert p.returncode == 1 and "error: could not read the release list" in p.stderr
+
+
 # ---- verification -------------------------------------------------------------
 def test_checksum_mismatch_installs_nothing_and_keeps_the_old_build(env):
     with FakeGitHub([stable_release("v1.24.0")]) as gh:
