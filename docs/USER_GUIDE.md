@@ -1332,66 +1332,94 @@ The 3D window has its own menu bar:
 
 ### Saving
 
-**File ▸ Save** (`Ctrl+S`) writes the series back to its `.jser`. **File ▸ Save
-as…** writes a copy to a new location. PyReconstruct does **not** auto-save on a
-timer, so save regularly. (If you close with unsaved changes, you are prompted to
-save. If a session ends uncleanly, reopening offers to recover it; see
-[Opening and creating a series](#4-opening-and-creating-a-series).)
+**File ▸ Save** (`Cmd+S`) writes the series to its `.jser` file. PyReconstruct
+does **not** save on a timer, so save often. It asks before you close a series
+with unsaved changes, and after a crash it offers to recover the session when
+you open the series again
+([Recovering an unsaved session](#recovering-an-unsaved-session)).
+
+**File ▸ Save as…** saves the series to a new `.jser` file and goes on working
+in that file. The old file stays as it was at your last save. For a spare
+copy, make a backup instead.
+
+!!! note "Being tested in PyReconstruct Dev"
+    **Fast local copy for large series** (**Series ▸ Options… ▸ Files**) is
+    being tested in PyReconstruct Dev, and is off unless you turn it on. With
+    it on, **Save** can write to a copy on your computer and leave the `.jser`
+    as it was. The `.jser` and its auto-backup are written when you close the
+    series or choose **File ▸ Export series ▸ To .jser now**, so do one of
+    those before you share the `.jser`.
 
 ### Backups
 
-A backup is a complete copy of the series saved as an ordinary `.jser` into a
-folder you choose, with a filename you configure. There are two ways to make one:
+A backup saves the series as an ordinary `.jser` file in a folder you choose,
+under a name you set up. It doesn't contain the images, so back those up
+separately. There are two ways to make one:
 
-- **File ▸ Backup ▸ Backup now…** (`Ctrl+Shift+B`) saves the current data and writes
-  a backup, optionally with a comment appended to the filename.
-- **Automatic backups**: enable **Auto-backup (create backup on every save)** in
-  the backup settings, and a backup is written every time you Save or Save As.
+- **File ▸ Backup ▸ Backup now…** (`Cmd+Shift+B`) writes a backup of the series
+  as it is now, unsaved changes included, optionally with a comment in the file
+  name. It doesn't save the series' own `.jser`. Use **File ▸ Save** for that.
+- With auto-backup on (below), PyReconstruct writes a backup each time
+  **Save** or **Save as…** writes the `.jser`.
 
 #### Backup settings
 
-**File ▸ Backup ▸ Settings…** configures the **Backup Folder** and the filename
-template. The template is assembled from optional parts joined by a delimiter: a
-prefix, the series code, the series name, the date and time (with customizable
-strftime patterns), the username, and a suffix. A live preview shows the
-resulting filename, and
-name collisions get a numeric suffix (`-01`, `-02`, …).
+Backups need a folder, so set one before your first backup.
 
-Under **My Defaults (all series)**, set a shared backup folder and auto-backup
-choice. **Use my defaults for this series** applies them to the current series;
-clear it to set that series' own folder and auto-backup choice under **This
-Series**. A series with no backup settings uses your defaults. A series with an
-existing backup folder or auto-backup enabled keeps its own settings until you
-choose otherwise. The naming template is shared across all series. These
-settings are also available under **Series ▸ Options ▸ Backup**.
-
-When backups go in a subfolder named by the series code (the checkbox in **File ▸
-Backup ▸ Settings…**, or `{series}` in the folder), codes that differ only by `/`,
-`\` or `_` share one subfolder, because each of those becomes `_` in the folder name.
-On a case-insensitive filesystem, codes that differ only in upper and lower case
-also share one subfolder. Each backup file still gets its own name, so none is overwritten.
+1. Choose **File ▸ Backup ▸ Settings…** (or **Series ▸ Options… ▸ Backup**).
+2. Under **My Defaults (all series)**, pick the **Backup Folder**, on separate
+   storage from your working `.jser` if you can.
+3. To back up on every save, check **Auto-backup (create backup on every
+   save)** there too. Do this for active projects. Then click **OK**.
 
 ![The Backup Settings dialog: This Series, My Defaults (all series) with the backup folder and auto-backup, and Backup Naming with the example backup file name.](assets/images/user-guide/12-backup-settings.png)
 
+Every series uses these defaults unless you clear **Use my defaults for this
+series** and set its own folder and auto-backup under **This Series**. A series
+that already had a backup folder or auto-backup of its own keeps them until you
+check that box. The settings are stored on your computer, not in the `.jser`,
+so set them again on another computer.
+
+#### Backup file names
+
+Under **Backup Naming**, check the parts of the name: **Prefix**, **Series**
+(the series code), **Filename** (the series name), **Date**, **Time**, **User**
+and **Suffix**, joined in that order by the **Delimiter**. The `?` beside
+**Date** and **Time** shows their codes. **Example Backup File Name** shows the
+result. In the saved file name, `/`, `\` and `:` become `_`, and a name already
+taken gets a numeric suffix (`-01`, `-02`, …). The naming is shared across all
+series.
+
+#### If the backup folder is missing
+
+If the backup folder is missing when a backup is due (for example a
+disconnected network drive), PyReconstruct asks you to set it. The save itself
+still goes through. If you don't set a valid folder, no backup is made and
+auto-backup is turned off for that series, and it stays off when the folder is
+back. To turn it on again, open the backup settings, set the folder and check
+**Auto-backup (create backup on every save)** under **This Series**, or check
+**Use my defaults for this series** if your defaults have auto-backup on.
+
 #### Restoring a backup
 
-Because backups are just `.jser` files, **restore a backup by opening it** with
-**File ▸ Open series…**. If the configured backup folder is missing at save time (for
-example a disconnected network drive), PyReconstruct prompts you to set it, or
-disables auto-backup until you do.
-
-> **Tip.** Keep your backup folder on separate storage from your working `.jser`,
-> and turn on auto-backup for active projects.
+To restore a backup, open it with **File ▸ Open series…**, then use **File ▸
+Save as…** to save it where you keep the series. Otherwise your next save
+overwrites the backup.
 
 ---
 
 ## 13. Keyboard shortcuts
 
-These are the defaults, in the groups and words of **Help ▸ Shortcuts list** (`?`),
-where you can rebind them. A key with `Cmd` or `Option` is written for macOS first;
-on Windows and Linux it is `Ctrl` or `Alt`, shown after it.
+These are the defaults, in the groups and words of **Help ▸ Shortcuts list**
+(`?`). `Cmd` and `Option` are the macOS keys, and the Windows and Linux keys
+follow in parentheses. In the Trace Palette table's Key column, `#` is a number
+key. In a palette name, `{#}` means a number in braces, such as `{01}`.
 
-![The Shortcuts list: each action with its shortcut in a box that can be edited or cleared, and Reset Defaults, Cancel and OK buttons.](assets/images/user-guide/13-shortcuts-list.png)
+To change a shortcut, click its box in the list, press the new keys and click
+**OK**. Shortcuts shown as plain text, such as `Page Up`, `Page Down`, the
+arrow keys and `?`, are fixed.
+
+![The Shortcuts list: editable boxes for the shortcuts that can be changed, plain text for the fixed ones, and Reset Defaults, Cancel and OK buttons.](assets/images/user-guide/13-shortcuts-list.png)
 
 <!-- generated: shortcuts (from PyReconstruct's source; to update, run: python3 scripts/docs_tables.py --write) -->
 ### General
@@ -1535,23 +1563,27 @@ on Windows and Linux it is `Ctrl` or `Alt`, shown after it.
 
 ## 14. Getting help
 
+To find a command, press `Cmd+K` and type part of its name in the search box at
+the top of the **Help** menu. Click a result to run it.
+
 **Help ▸ Online resources** links to:
 
 - this [PyReconstruct user guide](https://pyreconstruct.org/USER_GUIDE/),
 - the [Harris lab wiki](https://pyreconstruct.org/harrislabwiki/) and its
   [PyReconstruct guide](https://cloud.wikis.utexas.edu/wiki/spaces/khlab/pages/53543200/PyReconstruct+user+guide),
-- this distribution's [source code](https://github.com/dustenhubbard/PyReconstruct),
+- PyReconstruct's [source code](https://github.com/dustenhubbard/PyReconstruct),
 - the [Kristen Harris Lab website](https://synapseweb.clm.utexas.edu/harrislab) and
   the [Atlas of Ultrastructural Neurocytology](https://synapseweb.clm.utexas.edu/atlas).
 
-Found a bug, have a feature idea, or want to improve the docs? Please open an issue
-on this distribution's
-**[GitHub Issues](https://github.com/dustenhubbard/PyReconstruct/issues)**. The
-in-app **Help ▸ Diagnostics ▸ Report a bug...** and **Help ▸ Diagnostics ▸ Request a feature...** items open the
-same place with your version and OS already filled in. If you file another way,
-**Help ▸ Diagnostics ▸ Copy diagnostic report** gathers that in one paste, or click the
-version/commit shown at the top of the **Help** menu to copy the commit to your
-clipboard. **Help ▸ Diagnostics ▸ Email developers** writes to the same team.
+Found a bug, have a feature idea, or want to improve the docs? Please open an
+issue on
+**[GitHub Issues](https://github.com/dustenhubbard/PyReconstruct/issues)**.
+**Help ▸ Diagnostics ▸ Report a bug…** and **Help ▸ Diagnostics ▸ Request a
+feature…** open the form there with your version and OS already filled in.
+
+If you report another way, choose **Help ▸ Diagnostics ▸ Copy diagnostic
+report…**, click **Copy report to clipboard** and paste the report in.
+**Help ▸ Diagnostics ▸ Email developers** starts an email to the developers.
 
 ---
 
@@ -1560,8 +1592,8 @@ clipboard. **Help ▸ Diagnostics ▸ Email developers** writes to the same team
 PyReconstruct was created by Michael A. Chirillo, Julian N. Falco, Michael D.
 Musslewhite, Larry F. Lindsey, and Kristen M. Harris (Kristen Harris Lab,
 Department of Neuroscience, Center for Learning and Memory, **The University of
-Texas at Austin**) and introduced in *PNAS* (2025). The upstream project lives at
-[SynapseWeb/PyReconstruct](https://github.com/SynapseWeb/PyReconstruct); it succeeds
+Texas at Austin**) and introduced in *PNAS* (2025). The upstream project is at
+[SynapseWeb/PyReconstruct](https://github.com/SynapseWeb/PyReconstruct). It succeeds
 the original **Reconstruct** by John C. Fiala.
 
 This distribution is independently developed and maintained by **Dusten Hubbard**
