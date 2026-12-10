@@ -51,14 +51,16 @@ def test_guide_tables_are_fresh():
     )
 
 
-def test_a_stale_row_is_caught():
-    """Guards the check itself: a wrong key in the committed table is stale."""
+@pytest.mark.parametrize("wrong", [
+    "| Merge selected traces | `Ctrl+M` | `Shift+M` |",
+    "| Merge selected traces | `Shift+M` | `Ctrl+M` |",
+])
+def test_a_stale_row_is_caught(wrong):
+    """Guards the check itself: a wrong key in either key column is stale."""
     text = _guide()
-    row = "| `Shift+M` | Merge selected traces |"
+    row = "| Merge selected traces | `Shift+M` | `Shift+M` |"
     assert row in text
-    assert dt.stale_parts(text.replace(row, "| `Ctrl+M` | Merge selected traces |")) == [
-        "shortcuts"
-    ]
+    assert dt.stale_parts(text.replace(row, wrong)) == ["shortcuts"]
 
 
 def test_a_stale_tool_heading_is_caught():
@@ -103,6 +105,19 @@ def test_held_roi_mode_never_appears(monkeypatch):
 ])
 def test_key_text(stored, shown):
     assert dt.key_text(stored) == shown
+
+
+@pytest.mark.parametrize("stored, mac, other", [
+    ("Shift+M", "`Shift+M`", "`Shift+M`"),
+    ("P", "`P`", "`P`"),
+    ("Ctrl+Shift+V", "`Cmd+Shift+V`", "`Ctrl+Shift+V`"),
+    ("Ctrl+Alt+R", "`Cmd+Option+R`", "`Ctrl+Alt+R`"),
+    ("Ctrl+\\", "`Cmd+\\`", "`Ctrl+\\`"),
+    ("Ctrl+#, Ctrl+Shift+#", "`Cmd+#, Cmd+Shift+#`", "`Ctrl+#, Ctrl+Shift+#`"),
+    ("", "(none)", "(none)"),
+])
+def test_key_cells(stored, mac, other):
+    assert dt.key_cells(stored) == (mac, other)
 
 
 def test_macos_names_match_the_app(monkeypatch):
@@ -175,7 +190,7 @@ def _rendered_tool_rows(root=dt.ROOT) -> list:
 
 
 def _live_shortcut_tables(window) -> list:
-    """(heading, [(key cell, action)]) as the live shortcuts dialog lays them out."""
+    """(heading, [(action, macOS key, Windows/Linux key)]) from the live dialog."""
     from PySide6.QtWidgets import QKeySequenceEdit, QLabel, QScrollArea
 
     from PyReconstruct.modules.gui.dialog import ShortcutsDialog
@@ -201,11 +216,11 @@ def _live_shortcut_tables(window) -> list:
             elif widget.text():
                 stored = widget.text()
             else:  # the continuation line of the row above
-                key, prev = rows[-1]
-                rows[-1] = (key, f"{prev.rstrip('.')}. {desc.rstrip('.')}.")
+                prev, *cells = rows[-1]
+                rows[-1] = (f"{prev.rstrip('.')}. {desc.rstrip('.')}.", *cells)
                 continue
             if stored:
-                rows.append((dt.key_text(stored), desc))
+                rows.append((desc, *dt.key_cells(stored)))
     finally:
         dialog.deleteLater()
     return [(heading, rows) for heading, rows in groups if rows]
@@ -266,7 +281,7 @@ def test_shortcut_tables_match_the_live_dialog(main_window):
 @pytest.mark.gui
 def test_each_live_action_key_is_in_the_tables(main_window):
     """Each keyed action of the window shows its own key, held ROI mode aside."""
-    cells = {row[0] for _, rows in _md_tables(dt.render_shortcuts()) for row in rows}
+    cells = {row[1:] for _, rows in _md_tables(dt.render_shortcuts()) for row in rows}
     hidden = set(ACTION_KEYS)
     missing = {}
     for name, act in _live_actions(main_window).items():
@@ -275,10 +290,9 @@ def test_each_live_action_key_is_in_the_tables(main_window):
             continue
         if name in STATIC_ROWS:
             want_key, cell = STATIC_ROWS[name]
-            ok = stored == want_key and cell in cells
+            ok = stored == want_key and (cell, cell) in cells
         else:
-            cell = dt.key_text(stored)
-            ok = cell in cells and stored == default_settings.get(name)
+            ok = dt.key_cells(stored) in cells and stored == default_settings.get(name)
         if not ok:
             missing[name] = stored
     assert not missing, f"live keys the guide does not show: {missing}"
