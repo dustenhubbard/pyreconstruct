@@ -2,7 +2,7 @@
 
 An autosegmented series comes with mistakes in it, and proofreading means going
 through one object, section by section, and fixing them. Do it in **focus
-mode**. It highlights the object you're working on, and a `Cmd`-click moves a
+mode**. It highlights the object you're working on, and a `Cmd+click` moves a
 trace into that object or out of it.
 
 An object is every trace with the same name, so moving a trace into an object
@@ -83,7 +83,7 @@ z-traces and flags aren't drawn. To select other traces, press `Cmd+D` and drag
 around them ([Change many traces at once](#change-many-traces-at-once)).
 
 Don't copy anything (`Cmd+C`) while focus mode is on. After a copy, a
-`Cmd`-click on a green trace and **Paste attributes** give traces the name of
+`Cmd+click` on a green trace and **Paste attributes** give traces the name of
 what you copied, not your object's.
 
 The Object list's **Start** and **End** columns show the object's first and
@@ -103,7 +103,7 @@ side a different name.
    even when the pointer is inside another trace, so make sure it isn't your
    object's name or the name of something inside the piece, like a vesicle
    inside a bouton.
-3. `Cmd`-click the trace. It turns yellow and takes the name, color, tags and
+3. `Cmd+click` the trace. It turns yellow and takes the name, color, tags and
    fill of the focused object. The piece now belongs to the object, so the
    error is fixed on this section.
 4. To make one outline of the two, press `Shift+M`. It only joins closed traces
@@ -117,10 +117,10 @@ side a different name.
 
 [▶ 7 s · loops](assets/videos/proofreading/02-fix-split-error.mp4){ .clip-src }
 
-<figcaption markdown>**`Cmd`-click the green trace, then press `Shift+M`.**</figcaption>
+<figcaption markdown>**`Cmd+click` the green trace, then press `Shift+M`.**</figcaption>
 </figure>
 
-The `Cmd`-click changes only the section you're on, so do this on each section
+The `Cmd+click` changes only the section you're on, so do this on each section
 where the piece shows up.
 
 ## Fix a merge error
@@ -139,10 +139,10 @@ dendrite.
 4. Check the cut before you click anything. **Selected Traces**, at the top
    left of the field, shows `d02` for one trace and `d02 * 2` for two. When a
    cut makes two pieces of one trace, the count goes up by one. If it didn't go
-   up, don't `Cmd`-click, because the click would move all of the trace out to
+   up, don't `Cmd+click`, because the click would move all of the trace out to
    `d02_split`. Press `K` and cut again, or see
    [A small piece disappears after a cut](#a-small-piece-disappears-after-a-cut).
-5. `Cmd`-click the piece that doesn't belong. It turns green and goes to a new
+5. `Cmd+click` the piece that doesn't belong. It turns green and goes to a new
    object, named for the focused object with `_split` at the end.
 
 <figure class="clip" markdown>
@@ -151,18 +151,18 @@ dendrite.
 
 [▶ 10 s · loops](assets/videos/proofreading/03-fix-merge-error.mp4){ .clip-src }
 
-<figcaption markdown>**Press `K` and drag across the trace, press `P`, then `Cmd`-click the piece that doesn't belong.** After the cut, the count at the top left goes from `d02 * 2` to `d02 * 3`. The piece is now its own object, `d02_split`.</figcaption>
+<figcaption markdown>**Press `K` and drag across the trace, press `P`, then `Cmd+click` the piece that doesn't belong.** After the cut, the count at the top left goes from `d02 * 2` to `d02 * 3`. The piece is now its own object, `d02_split`.</figcaption>
 </figure>
 
 To take a trace out of the object when none of it belongs, skip the cut and
-`Cmd`-click the trace.
+`Cmd+click` the trace.
 
 Every piece you take out of `d02` gets the same name, `d02_split`, whichever
 section it's on. If all the pieces are one structure, rename `d02_split` in the
 Object list (right-click it and choose **Edit attributes of traces…**).
 
 If a piece belongs to an object that already exists, press `X`, click a trace
-of that object, press `X` again and `Cmd`-click the piece. That leaves you in
+of that object, press `X` again and `Cmd+click` the piece. That leaves you in
 focus mode on the other object, so go back to `d02` the same way.
 
 ## Change many traces at once
@@ -189,7 +189,7 @@ select them together than to click each one.
 <figcaption markdown>**Press `Cmd+D`, drag a loop around the traces, then press `Cmd+Shift+V`.**</figcaption>
 </figure>
 
-Don't `Cmd`-click a green trace you selected with a drag. The click deselects
+Don't `Cmd+click` a green trace you selected with a drag. The click deselects
 that trace and leaves its name alone. Use **Paste attributes**.
 
 To drag a rectangle instead, or to take every trace the loop touches,
@@ -201,7 +201,7 @@ press `Delete`. It deletes everything that's selected, so don't skip the
 
 ## If something goes wrong
 
-`Cmd+Z` undoes a `Cmd`-click in either direction, and a cut, a merge or a paste
+`Cmd+Z` undoes a `Cmd+click` in either direction, and a cut, a merge or a paste
 too. It takes back your changes on the section you're on, newest first, so
 press it once at a time and look at what came back.
 
@@ -248,7 +248,7 @@ press `K` and cut again.
 
 ### A trace gets the wrong name
 
-If you copied other traces (`Cmd+C`) while focus mode was on, a `Cmd`-click on
+If you copied other traces (`Cmd+C`) while focus mode was on, a `Cmd+click` on
 a green trace and **Paste attributes** give the copied name. Undo it, press `X`
 to leave focus mode, press `P`, click one of your object's traces and press `X`
 again.
@@ -256,7 +256,7 @@ again.
 ### Nothing is yellow after a rename
 
 You renamed the focused object while focus mode was on. Focus mode keeps the
-old name, so nothing is yellow, and the next `Cmd`-click brings the old name
+old name, so nothing is yellow, and the next `Cmd+click` brings the old name
 back. Press `X` to leave focus mode, then
 [turn it on again](#turn-on-focus-mode). Next time, press `X` before you
 rename.
@@ -267,7 +267,7 @@ rename.
 | --- | --- |
 | `Cmd+Shift+O` | Object list |
 | `X` | Focus mode on or off |
-| `Cmd`-click | In focus mode, add a trace to the focused object or move one out of it |
+| `Cmd+click` | In focus mode, add a trace to the focused object or move one out of it |
 | `Shift+M` | Merge selected traces |
 | `K` | Knife tool |
 | `P` | Pointer tool |
@@ -280,4 +280,4 @@ rename.
 
 These are the defaults. You can change all of them except `Page Up` and
 `Page Down` under **Help ▸ Shortcuts list**, along with the key you hold for
-the focus mode click. Before version 1.21.0 that click was a `Shift`-click.
+the focus mode click. Before version 1.21.0 that click was a `Shift+click`.

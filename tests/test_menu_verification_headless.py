@@ -583,7 +583,7 @@ def test_an_export_format_with_no_backing_library_is_disabled(main_window):
     paths = menu_leaf_paths(export_menu)
 
     assert paths["Collada (.dae) (not installed)"].isEnabled() is False
-    assert paths["Stl (.stl)"].isEnabled() is True
+    assert paths["STL (.stl)"].isEnabled() is True
 
 
 # --- FIRING: a real key press -------------------------------------------------
