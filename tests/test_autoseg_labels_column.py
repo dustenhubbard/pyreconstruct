@@ -447,7 +447,7 @@ class _HeldScans:
 @pytest_gui
 def test_the_column_is_off_until_turned_on(section_table):
     columns = [list(c) for c in section_table.series.getOption("section_columns")]
-    assert columns[-1] == ["Autoseg labels", False]
+    assert columns[-2] == ["Autoseg labels", False]
     assert "Autoseg labels" not in section_table.horizontal_headers
 
 

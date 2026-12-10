@@ -675,7 +675,7 @@ def _spliceMeta(index):
 
 
 def _fillSeriesData(store : HybridStore, series):
-    from .section import Section
+    from .section import Section, skipReason
     from .flag import Flag
     from .series_data import ObjectData, TraceColumns
 
@@ -714,6 +714,7 @@ def _fillSeriesData(store : HybridStore, series):
             "tforms": tforms.copy(),
             "comment": h.get("comment", ""),
             "tform_changed": dict(h.get("tform_changed") or {}),
+            "autoseg_skipped": skipReason(h),
         }
         arrays = {
             f: np.frombuffer(blob, dtype=dtype)
