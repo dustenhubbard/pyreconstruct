@@ -158,6 +158,9 @@ jobs:
           echo "UV_PYTHON_PREFERENCE=only-managed" >> "$GITHUB_ENV"
           echo "PIP_CACHE_DIR=$RUNNER_TOOL_CACHE/pip-cache" >> "$GITHUB_ENV"
           echo "PYINSTALLER_CONFIG_DIR=$RUNNER_TEMP/pyinstaller" >> "$GITHUB_ENV"
+          # This Mac has a user. make_dmg.sh must not stop a disk image
+          # helper that may serve an image the user has open.
+          echo "PYRECON_KEEP_DISK_HELPERS=1" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         if: matrix.runner
@@ -172,11 +175,12 @@ jobs:
         # never sees what an earlier build installed. Python's own `venv`
         # makes it, not `uv venv --seed`: it starts with the pip and
         # setuptools that 3.11.9 carries, as setup-python's Python does, where
-        # uv would put the newest setuptools in the frozen app.
+        # uv would put the newest setuptools in the frozen app. `--no-bin`
+        # stops uv from linking a `python3.11` into the user's own bin folder.
         if: matrix.runner
         shell: bash
         run: |
-          uv python install 3.11.9
+          uv python install --no-bin 3.11.9
           "$(uv python find 3.11.9)" -m venv "$RUNNER_TEMP/build-venv"
           echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/build-venv" >> "$GITHUB_ENV"
