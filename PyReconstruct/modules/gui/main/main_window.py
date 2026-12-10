@@ -3412,21 +3412,22 @@ class MainWindow(QMainWindow):
                 raise
             return fp
         else:
-            notify(
-                "Backup folder not found.\n" +
-                "Backup file not saved."
-            )
             # Turn auto-backup off for this series alone, so it stops asking
             # on every save. The defaults other series use stay as they are,
             # and a series on the defaults with auto-backup already off has
             # nothing to turn off, so it stays on them.
-            if (
-                not self.series.usesBackupDefaults()
-                or self.series.autobackupOn()
-            ):
+            was_on = self.series.autobackupOn()
+            if not self.series.usesBackupDefaults() or was_on:
                 self.series.setBackupUsesDefaults(False)
                 self.series.setOption("backup_dir", "")
                 self.series.setOption("autobackup", False)
+            message = "Backup folder not found.\nBackup file not saved."
+            if was_on:
+                message += (
+                    "\n\nAuto-backup is now off for this series. To turn it "
+                    "on again, use File ▸ Backup ▸ Settings..."
+                )
+            notify(message)
     
     def _refuseNulBackup(self, part : str, from_saved : bool):
         """Tell that no backup was made because its path holds a NUL character.
