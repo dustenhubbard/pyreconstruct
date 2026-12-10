@@ -20,6 +20,7 @@ from PyReconstruct.modules.gui.utils import (
     notifyConfirm,
     getProgbar,
     shortcut_text,
+    bc_profile_label,
 )
 
 from PyReconstruct.modules.backend.func.state_manager import (
@@ -183,9 +184,11 @@ class FieldWidgetData(FieldWidgetObject):
             return True
 
         label = "alignment" if alignment else "brightness/contrast"
+        # a brightness/contrast "default" is shown, and copies are named, as "original"
+        shown = current if alignment else bc_profile_label(current)
         answer = QMessageBox.question(
             self, "Preserve Profile",
-            f'Create a new {label} profile before adjusting "{current}"?\n\n'
+            f'Create a new {label} profile before adjusting "{shown}"?\n\n'
             "If you continue with the current profile, PyReconstruct saves a backup first.",
             QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
             QMessageBox.Yes,
@@ -197,10 +200,10 @@ class FieldWidgetData(FieldWidgetObject):
             return False
 
         suffix = "copy" if answer == QMessageBox.Yes else "backup"
-        name = f"{current} ({suffix})"
+        name = f"{shown} ({suffix})"
         index = 2
         while name in profiles:
-            name = f"{current} ({suffix} {index})"
+            name = f"{shown} ({suffix} {index})"
             index += 1
         if answer == QMessageBox.Yes:
             name, confirmed = QInputDialog.getText(

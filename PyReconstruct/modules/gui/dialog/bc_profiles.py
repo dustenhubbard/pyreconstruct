@@ -11,7 +11,11 @@ from PySide6.QtWidgets import (
     QTableWidgetItem
 )
 
-from PyReconstruct.modules.gui.utils import notify
+from PySide6.QtCore import Qt
+
+from PyReconstruct.modules.gui.utils import (
+    notify, bc_profile_label, ordered_bc_profiles, BC_BASE_PROFILE, BC_BASE_LABEL,
+)
 
 class ProfileList(QTableWidget):
 
@@ -35,12 +39,15 @@ class ProfileList(QTableWidget):
         while self.rowCount():
             self.removeRow(0)
         # create the rows
+        # shown by its label ("default" is "original"), acted on by its key
         r = 0
-        for i, a in enumerate(sorted(self.pdict.keys())):
-            if self.pdict[a] is not None:
-                self.insertRow(r)
-                self.setItem(r, 0, QTableWidgetItem(str(a)))
-                r += 1
+        listed = [a for a in self.pdict if self.pdict[a] is not None]
+        for a in ordered_bc_profiles(listed):
+            self.insertRow(r)
+            item = QTableWidgetItem(bc_profile_label(str(a)))
+            item.setData(Qt.UserRole, a)
+            self.setItem(r, 0, item)
+            r += 1
         self.resizeColumnsToContents()
     
     def getSelectedProfiles(self) -> list[str]:
@@ -53,8 +60,18 @@ class ProfileList(QTableWidget):
         profiles = []
         for i in selected_indexes:
             r = i.row()
-            profiles.append(self.item(r, 0).text())
+            profiles.append(self.item(r, 0).data(Qt.UserRole))
         return profiles
+
+    def nameTaken(self, name : str) -> bool:
+        """True if a new or renamed profile cannot take this name.
+
+        "original" is the label of the "default" profile, so neither name is
+        free, even though only one of them is a key.
+        """
+        if name in (BC_BASE_PROFILE, BC_BASE_LABEL):
+            return True
+        return name in self.pdict and self.pdict[name] is not None
     
     def addProfile(self, profile : str):
         """Add an profile to the list.
@@ -73,7 +90,7 @@ class ProfileList(QTableWidget):
             Params:
                 profile(str): the name of the profile to remove
         """
-        if profile not in self.pdict or profile == "default":
+        if profile not in self.pdict or profile == BC_BASE_PROFILE:
             return
         self.pdict[profile] = None
         self.createTable()
@@ -87,7 +104,7 @@ class ProfileList(QTableWidget):
         """
         if (profile not in self.pdict or 
             (new_name in self.pdict and self.pdict[profile] is not None) or 
-            profile == "default"):
+            profile == BC_BASE_PROFILE):
             return
         self.pdict[new_name] = self.pdict[profile]
         self.pdict[profile] = None
@@ -143,16 +160,16 @@ class BCProfilesDialog(QDialog):
         new_profile, confirmed = QInputDialog.getText(self, "New Profile", "New profile name:")
         if not confirmed:
             return
-        if (new_profile in self.table.pdict and self.table.pdict[new_profile] is not None):
-            notify("This profile already exists")
+        if self.table.nameTaken(new_profile):
+            notify("This profile already exists.")
             return
         self.table.addProfile(new_profile)
     
     def removeProfiles(self):
         """Remove selected profiles from the list."""
         profiles = self.table.getSelectedProfiles()
-        if "default" in profiles:
-            notify("Cannot remove default setting.")
+        if BC_BASE_PROFILE in profiles:
+            notify(f"Cannot remove the {BC_BASE_LABEL} profile.")
             return
         
         for a in profiles:
@@ -167,14 +184,14 @@ class BCProfilesDialog(QDialog):
         elif len(profiles) == 0:
             return
         a = profiles[0]
-        if a == "default":
-            notify("Cannot rename default setting.")
+        if a == BC_BASE_PROFILE:
+            notify(f"Cannot rename the {BC_BASE_LABEL} profile.")
             return
         
         new_name, confirmed = QInputDialog.getText(self, "Rename Profile", "New profile name:")
         if not confirmed:
             return
-        if new_name in self.table.pdict:
+        if new_name in self.table.pdict or self.table.nameTaken(new_name):
             notify("This profile already exists.")
             return
         

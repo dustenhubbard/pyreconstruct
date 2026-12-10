@@ -1314,3 +1314,29 @@ def undo_chord() -> str:
     """
     import sys
     return "Cmd+Z" if sys.platform == "darwin" else "Ctrl+Z"
+
+
+# Files store the baseline brightness/contrast profile as "default"; the app
+# calls it "original", so the files stay readable by older and upstream builds.
+BC_BASE_PROFILE = "default"
+BC_BASE_LABEL = "original"
+BC_UNIFORM_PROFILE = "uniform"
+
+
+def bc_profile_label(name : str) -> str:
+    """The name a brightness/contrast profile is shown by.
+
+        Params:
+            name (str): the profile's key in the series
+    """
+    return BC_BASE_LABEL if name == BC_BASE_PROFILE else name
+
+
+def ordered_bc_profiles(names) -> list:
+    """Profile keys in the order they are listed: uniform, original, the rest.
+
+        Params:
+            names (iterable): the profile keys
+    """
+    first = [n for n in (BC_UNIFORM_PROFILE, BC_BASE_PROFILE) if n in names]
+    return first + sorted(n for n in names if n not in first)

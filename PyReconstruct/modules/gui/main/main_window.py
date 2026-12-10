@@ -3917,7 +3917,7 @@ class MainWindow(QMainWindow):
     #: section popup's own lift.
     PILL_MENU_GAP = 2
 
-    def statusQuickSwitch(self, segment, names, current, switch, manage=None):
+    def statusQuickSwitch(self, segment, names, current, switch, manage=None, label=str):
         """Pop a list of names up over a status-bar segment.
 
         `popup()` rather than `exec()`: `exec()` spins a nested modal event
@@ -3939,6 +3939,7 @@ class MainWindow(QMainWindow):
                     from the names, that opens the matching management dialog
                     (the pills offer a road to CREATING a profile or
                     alignment, not only switching)
+                label (callable): the text shown for a name
             Returns:
                 (QMenu): the menu that was popped up
         """
@@ -3952,7 +3953,7 @@ class MainWindow(QMainWindow):
         current_act = None
         for name in names:
             # display middle-elided, act on the full value
-            act = menu.addAction(fm.elidedText(str(name), Qt.ElideMiddle, 360))
+            act = menu.addAction(fm.elidedText(label(name), Qt.ElideMiddle, 360))
             act.setCheckable(True)
             act.setChecked(name == current)
             if name == current:
@@ -4072,10 +4073,11 @@ class MainWindow(QMainWindow):
         """Offer the series' brightness/contrast profiles over its segment."""
         return self.statusQuickSwitch(
             self.status_readout.bc_profile_segment,
-            sorted(self.field.section.bc_profiles.keys()),
+            ordered_bc_profiles(self.field.section.bc_profiles.keys()),
             self.series.bc_profile,
             self.switchBCProfileFromStatusBar,
             manage=("New or edit profiles...", self.changeBCProfiles),
+            label=bc_profile_label,
         )
 
     def switchBCProfileFromStatusBar(self, profile : str):
@@ -5822,6 +5824,52 @@ class MainWindow(QMainWindow):
         )
         self.field.reload()
         self.field.table_manager.updateSections(sections)
+
+    def makeUniformBC(self, reference_sections : list):
+        """Fill the uniform brightness/contrast profile from reference sections.
+
+        Every section is matched to the mean and spread the reference
+        sections show in the original profile, in a profile named "uniform",
+        and the series switches to it. The images are not changed. The
+        current profile is saved with the series, so it opens with uniform
+        until someone switches.
+
+            Params:
+                reference_sections (list): the reference section numbers
+        """
+        if not reference_sections:
+            return
+        refs = sorted(reference_sections)
+        listed = ", ".join(str(n) for n in refs[:10])
+        if len(refs) > 10:
+            listed += f" and {len(refs) - 10} more"
+        replaces = BC_UNIFORM_PROFILE in self.field.section.bc_profiles
+        text = (
+            f'Match the brightness and contrast of every section to the selected '
+            f'reference sections ({listed}), as they look in the {BC_BASE_LABEL} '
+            f'profile? The result goes in a profile named "{BC_UNIFORM_PROFILE}", '
+            f'and the images are not changed.'
+        )
+        if replaces:
+            text += f'\n\nThis replaces the values in the current "{BC_UNIFORM_PROFILE}" profile.'
+        text += "\n\nThis can't be undone."
+        if not notifyConfirm(text):
+            return
+
+        # makeUniformProfile loads each section from disk and saves it, and the
+        # reload below puts those copies in the field, so anything drawn since
+        # the last save has to reach disk first
+        self.saveAllData()
+        if makeUniformProfile(self.series, refs) is None:
+            notify(
+                "None of the selected sections has an image to measure, "
+                "so nothing was changed."
+            )
+            return
+        self.field.reload()
+        self.field.table_manager.updateSections(self.series.sections.keys())
+        self.mouse_palette.updateBC()
+        self.field.updateStatusBar()
     
     def resetShortcuts(self, shortcuts_dict : dict = None, chosen=None):
         """Reset the shortcuts for the window.
