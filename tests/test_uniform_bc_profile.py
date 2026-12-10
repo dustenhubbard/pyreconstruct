@@ -152,6 +152,40 @@ def test_a_second_run_replaces_the_uniform_values(imaged_series):
     assert sorted(series.bc_profiles) == ["default", "uniform"]
 
 
+def _with_black(pixels, fraction):
+    """The image with its left part set to 0, as where a crop has no image."""
+    out = pixels.copy()
+    out[:, : int(out.shape[1] * fraction)] = 0
+    return out
+
+
+def test_black_where_there_is_no_image_is_left_out(imaged_series):
+    """A section that is mostly black is matched on its tissue alone.
+
+    Found by the click test on JHHZS, whose images are 97% black outside the
+    crops: counting the black set the target spread by how empty each image
+    was, and section 140 came out harsher (11/44) instead of closer.
+    """
+    series, snums, place = imaged_series
+    ref, other = snums[0], snums[1]
+    ref_pixels = _with_black(_image(120, 35, seed=3), 0.9)
+    other_pixels = _with_black(_image(80, 20, seed=4), 0.4)
+    place(ref, ref_pixels)
+    place(other, other_pixels)
+
+    target = makeUniformProfile(series, [ref])
+
+    # the tissue alone: the part of each image that is not black
+    ref_tissue = ref_pixels[ref_pixels > 0]
+    assert target == pytest.approx((ref_tissue.mean(), ref_tissue.std()))
+    b, c = series.loadSection(other).bc_profiles["uniform"]
+    drawn = applyContrastAndBrightness(other_pixels[other_pixels > 0], b, c)
+    mean, std = drawn.mean(), drawn.std()
+    detail = f"{b}/{c}: tissue {mean:.1f}/{std:.1f}, target {target[0]:.1f}/{target[1]:.1f}"
+    assert abs(mean - target[0]) < MEAN_TOLERANCE, detail
+    assert abs(std - target[1]) < STD_TOLERANCE, detail
+
+
 def test_references_with_no_image_change_nothing(imaged_series):
     series, snums, place = imaged_series
     section = series.loadSection(snums[0])

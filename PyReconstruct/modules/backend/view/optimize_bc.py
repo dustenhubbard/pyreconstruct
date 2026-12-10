@@ -63,7 +63,7 @@ def applyContrastAndBrightness(levels, brightness : int, contrast : int):
     return curve[pixels.astype(np.intp)].astype(np.float64)
 
 
-def adjustPixelsToStats(image, desired_mean, desired_std):
+def adjustPixelsToStats(image, desired_mean, desired_std, ignore_black=False):
     """Find the brightness and contrast that render an image closest to a mean and standard deviation.
 
     Every whole-number pair from -100 to 100 is scored on the image's histogram
@@ -73,6 +73,8 @@ def adjustPixelsToStats(image, desired_mean, desired_std):
         image (array): image as numpy array
         desired_mean (float): The target mean for the adjusted pixels.
         desired_std (float): The target standard deviation for the adjusted pixels.
+        ignore_black (bool): leave level-0 pixels out of the statistics, for
+            images whose black is where there is no image, not tissue
 
     Returns:
         brightness (int): The brightness setting (-100 to 100), None when the
@@ -94,7 +96,9 @@ def adjustPixelsToStats(image, desired_mean, desired_std):
         counts = np.bincount(pixels.astype(np.intp).ravel(), minlength=256)
     if image.size == 0 or counts[0] == image.size:
         return None, None
-    weights = counts / image.size
+    if ignore_black:
+        counts[0] = 0
+    weights = counts / counts.sum()
 
     def score(curves):
         # a plain weighted sum, not a matrix product: on a busy machine the
@@ -162,13 +166,14 @@ def sectionImage(section : Section, lowest_res=True):
     return image
 
 
-def renderedStats(image, brightness : int, contrast : int):
+def renderedStats(image, brightness : int, contrast : int, ignore_black=False):
     """Return the mean and standard deviation of an image as drawn at a setting.
 
         Params:
             image (array): 8-bit gray levels
             brightness (int): the brightness setting (-100 to 100)
             contrast (int): the contrast setting (-100 to 100)
+            ignore_black (bool): leave level-0 pixels out, as adjustPixelsToStats does
         Returns:
             (float, float): the mean and standard deviation, or None for an
                 empty or all-black image (adjustPixelsToStats skips those too)
@@ -179,7 +184,9 @@ def renderedStats(image, brightness : int, contrast : int):
         counts += np.bincount(flat[start:start + _CHUNK], minlength=256)
     if flat.size == 0 or counts[0] == flat.size:
         return None
-    weights = counts / flat.size
+    if ignore_black:
+        counts[0] = 0
+    weights = counts / counts.sum()
     curve = applyContrastAndBrightness(np.arange(256), brightness, contrast)
     mean = float((curve * weights).sum())
     var = float((curve * curve * weights).sum()) - mean ** 2
@@ -255,7 +262,10 @@ def uniformTarget(series : Series, reference_nums, base=BASE_PROFILE):
 
     Each reference section's whole image is measured as it is drawn with that
     section's values in the base profile, and the means and standard
-    deviations are averaged, one vote per section.
+    deviations are averaged, one vote per section. Level-0 pixels are left
+    out: black is where a section has no image (outside a crop, past the
+    edge of a montage), and counting it made the target depend on how much
+    of each image is empty.
 
         Params:
             series (Series): the series
@@ -274,7 +284,7 @@ def uniformTarget(series : Series, reference_nums, base=BASE_PROFILE):
         if image is None:
             continue
         b, c = section.bc_profiles.get(base, (0, 0))
-        measured = renderedStats(image, b, c)
+        measured = renderedStats(image, b, c, ignore_black=True)
         if measured is not None:
             stats.append(measured)
     if not stats:
@@ -289,8 +299,9 @@ def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, ba
     The profile is made from the base profile's values when the series does
     not have it yet, so a section with no image keeps its base values. Every
     other section is optimized to the references' mean and spread
-    (uniformTarget) in that profile. The series is left showing the profile.
-    The images themselves are not changed.
+    (uniformTarget) in that profile, its black pixels left out as they are
+    there. The series is left showing the profile. The images themselves are
+    not changed.
 
         Params:
             series (Series): the series
@@ -310,5 +321,12 @@ def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, ba
         mapping[name] = base if base in profiles else series.bc_profile
         series.modifyBCProfiles(mapping)
     series.bc_profile = name
-    optimizeSeriesBC(series, target[0], target[1])
+    for snum, section in series.enumerateSections():
+        image = sectionImage(section)
+        if image is None:
+            continue
+        b, c = adjustPixelsToStats(image, target[0], target[1], ignore_black=True)
+        if b is not None:
+            section.brightness, section.contrast = b, c
+            section.save()
     return target
