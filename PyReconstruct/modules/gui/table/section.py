@@ -192,6 +192,9 @@ class SectionTableWidget(DataTable):
             ))
         elif item_type == "Autoseg labels":
             items.append(QTableWidgetItem(self.autosegLabelsText(snum)))
+        elif item_type == "Autoseg skipped":
+            # written by the pipeline that made the series; read only
+            items.append(QTableWidgetItem(section_data.get("autoseg_skipped", "")))
         return items
 
     def updateTitle(self):

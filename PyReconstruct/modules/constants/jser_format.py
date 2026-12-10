@@ -358,6 +358,7 @@ SECTION_KEYS = (
 OPTIONAL_SECTION_KEYS = (
     "comment",
     "tform_changed",
+    "autoseg_skipped",
 )
 
 #: The schema this build's writer emits, stamped into the series object as

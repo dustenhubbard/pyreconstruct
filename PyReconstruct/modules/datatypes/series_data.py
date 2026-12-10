@@ -525,6 +525,7 @@ class SeriesData():
                 "tforms": section.tforms.copy(),
                 "comment": section.comment,
                 "tform_changed": dict(section.tform_changed or {}),
+                "autoseg_skipped": section.autoseg_skipped,
             }
             
             self.data["sections"][section.n] = d
@@ -541,6 +542,7 @@ class SeriesData():
             d["tforms"] = section.tforms.copy()
             d["comment"] = section.comment
             d["tform_changed"] = dict(section.tform_changed or {})
+            d["autoseg_skipped"] = section.autoseg_skipped
         
         if update_traces:
             

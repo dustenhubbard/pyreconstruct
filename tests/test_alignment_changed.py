@@ -75,7 +75,7 @@ def _stamps(series, snum) -> dict:
 # --------------------------------------------------------------------------
 
 def test_the_key_is_optional_and_never_back_filled():
-    assert OPTIONAL_SECTION_KEYS == ("comment", "tform_changed")
+    assert OPTIONAL_SECTION_KEYS == ("comment", "tform_changed", "autoseg_skipped")
     assert "tform_changed" not in SECTION_KEYS
     assert "tform_changed" not in Section.getEmptyDict()
 
@@ -653,7 +653,7 @@ def _cell(widget, snum) -> str:
 @pytest_gui
 def test_the_column_is_off_until_turned_on(section_table):
     columns = [list(c) for c in section_table.series.getOption("section_columns")]
-    assert columns[-2] == ["Alignment changed", False]
+    assert columns[-3] == ["Alignment changed", False]
     assert "Alignment changed" not in section_table.horizontal_headers
 
 

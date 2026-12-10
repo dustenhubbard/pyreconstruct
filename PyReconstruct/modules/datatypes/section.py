@@ -631,6 +631,18 @@ def tracesWithoutCounterpart(donor : Contour, keeper : Contour) -> list:
     ]
 
 
+def skipReason(section_data : dict) -> str:
+    """A section's `autoseg_skipped` reason, or "" for none.
+
+    The key is written by the pipeline that made the series, not by this app.
+    Anything but text is read as its JSON text, so a save keeps it.
+    """
+    value = section_data.get("autoseg_skipped")
+    if value is None or value == "":
+        return ""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
 def transformStampNow() -> str:
     """Now, in UTC, to the minute: the format of a `tform_changed` stamp."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
@@ -687,6 +699,9 @@ class Section():
     ## keeps, so a change to the stamps alone still counts as a modification.
     tform_changed = None
     tform_changed_copy = None
+    ## Why an autosegmentation skipped this section, as the pipeline that
+    ## made the series wrote it; "" when it did not. The app only reads it.
+    autoseg_skipped = ""
 
     def __init__(self, n : int, series):
         """Load the section file.
@@ -789,6 +804,7 @@ class Section():
         ## Optional: written only when non-empty (OPTIONAL_SECTION_KEYS)
         self.comment = section_data.get("comment", "")
         self.tform_changed = dict(section_data.get("tform_changed") or {})
+        self.autoseg_skipped = skipReason(section_data)
 
         ## Modify temp_hide based on group visibility
         self.setGroupVisibility(series.groups_visibility)
@@ -1538,6 +1554,8 @@ class Section():
         }
         if stamps:
             d["tform_changed"] = stamps
+        if self.autoseg_skipped:
+            d["autoseg_skipped"] = self.autoseg_skipped
 
         return d
     

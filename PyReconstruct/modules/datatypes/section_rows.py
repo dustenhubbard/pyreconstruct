@@ -33,7 +33,7 @@ from PyReconstruct.modules.constants import fast_loads
 
 from .columnar_store import coordinatesFromRow
 from .flag import Flag
-from .section import Section, TransformsDict
+from .section import Section, TransformsDict, skipReason
 from .trace import normalizeObjectName
 from .trace_id import canonicalJSON, firstDerivedID, sectionFileDigest
 from .transform import Transform
@@ -72,6 +72,7 @@ class SectionRows():
         self.calgrid = section_data["calgrid"]
         self.comment = section_data.get("comment", "")
         self.tform_changed = dict(section_data.get("tform_changed") or {})
+        self.autoseg_skipped = skipReason(section_data)
         ## From a worker process of a large series' open (readFileRows):
         ## (name -> each row's closed flag, alignment -> name -> each row's
         ## geometry with that alignment's transform), or None. Its rows' x

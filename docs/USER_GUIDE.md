@@ -1108,8 +1108,8 @@ negative/positive, hide, edit shape/radius, create a flag on a trace, and delete
 ### Section list
 
 !!! note "Being tested in PyReconstruct Dev"
-    The **Comment**, **Alignment changed** and **Autoseg labels** columns are
-    being tested in PyReconstruct Dev. They come to PyReconstruct Stable with its
+    The **Comment**, **Alignment changed**, **Autoseg labels** and **Autoseg
+    skipped** columns are being tested in PyReconstruct Dev. They come to PyReconstruct Stable with its
     next release.
 
 Lists every section. Double-click a row to go to that section. Columns:
@@ -1117,7 +1117,7 @@ Lists every section. Double-click a row to go to that section. Columns:
 **Locked**, **Brightness**, **Contrast** and **Image Source**. Opening a saved
 series locks its sections ([Locking sections](#locking-sections)).
 
-Three more columns are off until you turn them on in **List ▸ Set columns…**:
+Four more columns are off until you turn them on in **List ▸ Set columns…**:
 
 - **Comment** is a note for the section; double-click the cell to type one.
   Comments save with the series, and a locked section can still have one.
@@ -1133,6 +1133,9 @@ Three more columns are off until you turn them on in **List ▸ Set columns…**
   series. The cells are blank until labels are imported or picked, and read
   "Checking..." while PyReconstruct reads them, which can take longer over a
   network share. **List ▸ Refresh** reads them again.
+- **Autoseg skipped** shows why an autosegmentation skipped the section, for a
+  series whose autosegmentation pipeline records it. It is blank for every other
+  section, and you can't edit it.
 
 The context menu locks and unlocks sections, sets brightness and contrast (set,
 increment, match the section in view, or optimize), edits thickness, comment and
