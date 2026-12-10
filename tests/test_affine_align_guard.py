@@ -37,7 +37,8 @@ def _make_stub(a_n, b_n):
         selected_traces=_make_traces(b_n), tform=_Tform()
     )
     stub = types.SimpleNamespace(
-        section=section, b_section=b_section, changeTform_calls=[]
+        section=section, b_section=b_section, changeTform_calls=[],
+        series=types.SimpleNamespace(alignment="default", getOption=lambda name: ""),
     )
     stub.changeTform = lambda tform: stub.changeTform_calls.append(tform)
     return stub

@@ -44,8 +44,10 @@ def _corr_stub(tform_list, *, mag, scaling, locked=False, b_layer=True):
         ),
         series=types.SimpleNamespace(
             window=(0, 0, 1, 1),
+            alignment="default",
             getOption=lambda name: {"correlation_dark_cutoff": 5,
-                                    "correlation_bright_cutoff": 250}[name],
+                                    "correlation_bright_cutoff": 250,
+                                    "unlocksection_act": "Ctrl+Shift+U"}[name],
         ),
         pixmap_dim=(4, 4),
         scaling=scaling,
@@ -110,7 +112,8 @@ def _record_stub(base_tform):
         section=section,
         section_layer=types.SimpleNamespace(section=section),
         series=types.SimpleNamespace(
-            addLog=lambda *a, **k: None, logTransformChange=lambda *a, **k: None
+            addLog=lambda *a, **k: None, logTransformChange=lambda *a, **k: None,
+            alignment="default",
         ),
         propagate_tform=True,
         stored_tform=Transform.identity(),
@@ -202,6 +205,8 @@ def _prop_stub(monkeypatch, base_tforms, current_section, locked=()):
         b_section=None,
         section_layer=types.SimpleNamespace(section=cur),
         series=types.SimpleNamespace(
+            alignment="default",
+            getOption=lambda name: "Ctrl+Shift+U",
             sections=sections,
             current_section=current_section,
             loadSection=lambda snum: sections[snum],

@@ -19,6 +19,7 @@ from PyReconstruct.modules.gui.utils import (
     notifyLocked, 
     notifyConfirm,
     getProgbar,
+    shortcut_text,
 )
 
 from PyReconstruct.modules.backend.func.state_manager import (
@@ -51,6 +52,25 @@ NO_MATCH_HELP = {
     ),
 }
 NO_MATCH_FOOTER = "\n\nDisplay brightness and contrast do not change this result."
+
+
+def tformRefusal(series, section) -> str:
+    """Why the section's transform cannot change now, or "" when it can."""
+    if series.alignment == "no-alignment":
+        keys = shortcut_text(series.getOption("changealignment_act") or "")
+        return (
+            'Cannot edit section transform in alignment:\n\n"no-alignment"\n\n'
+            "Change to another alignment by opening the alignment panel"
+            + (f" ({keys})." if keys else ".")
+        )
+    if section.align_locked:
+        keys = shortcut_text(series.getOption("unlocksection_act") or "")
+        return (
+            "Unlock the section to adjust its transformation.\n\n"
+            "(You can do this in the section list"
+            + (f" or you can unlock the current section with {keys})" if keys else ")")
+        )
+    return ""
 
 
 class FieldWidgetData(FieldWidgetObject):
@@ -221,11 +241,17 @@ class FieldWidgetData(FieldWidgetObject):
         return True
 
     def changeTform(self, new_tform):
-        # check for section locked status
-        if self.section.align_locked:
-            return
         if new_tform.equals(self.section.tform):
             return
+        refusal = tformRefusal(self.series, self.section)
+        if refusal:
+            # nudges repeat while a key is held: say it once per section
+            shown = (refusal, self.series.alignment, self.section.n)
+            if shown != getattr(self, "last_tform_refusal", None):
+                self.last_tform_refusal = shown
+                notify(refusal)
+            return
+        self.last_tform_refusal = None
         if not self.prepareProfileAdjustment("alignment"):
             return
 
@@ -509,7 +535,11 @@ class FieldWidgetData(FieldWidgetObject):
     def affineAlign(self):
         """Modify the linear transformation using points from the selected trace.
         """
-        if not self.b_section or self.section.align_locked:
+        if not self.b_section:
+            return
+        refusal = tformRefusal(self.series, self.section)
+        if refusal:
+            notify(refusal)
             return
         
         # gather traces
@@ -559,12 +589,11 @@ class FieldWidgetData(FieldWidgetObject):
     def corrAlign(self):
         """Align intact image regions, leaving weak matches unchanged."""
 
-        if not self.b_section_layer or self.section.align_locked:
-            if self.section.align_locked:
-                notify(
-                    "Make sure to unlock section before "
-                    "preforming alignment by correlation."
-                )
+        if not self.b_section_layer:
+            return
+        refusal = tformRefusal(self.series, self.section)
+        if refusal:
+            notify(refusal)
             return
 
         window = self.series.window

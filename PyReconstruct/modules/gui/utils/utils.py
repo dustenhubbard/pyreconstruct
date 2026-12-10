@@ -1291,6 +1291,20 @@ def ask_yes_no(prompt="Please enter y/[n]: "):
             print("Please enter 'y' or 'n'.")
 
 
+def shortcut_text(stored : str) -> str:
+    """A stored shortcut written as the user's platform names its keys.
+
+    Qt stores Ctrl+, Alt+ and Meta+; on macOS those keys are Command, Option
+    and Control, so "Ctrl+Shift+A" reads "Cmd+Shift+A" there.
+    """
+    import re
+    import sys
+    if sys.platform != "darwin":
+        return stored
+    names = {"Ctrl": "Cmd", "Alt": "Option", "Meta": "Control"}
+    return re.sub(r"\b(Ctrl|Alt|Meta)\b", lambda m: names[m.group(1)], stored)
+
+
 def undo_chord() -> str:
     """The platform's undo keys, for user-facing text.
 
