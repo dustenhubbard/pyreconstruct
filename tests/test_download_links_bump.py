@@ -55,9 +55,7 @@ def test_the_job_edits_and_commits_every_file():
         assert use in step, use
 
 
-def test_the_pr_body_is_first_person():
-    # PRs here are written in the first person; the old body ("this points
-    # the download links ... at it") had to be rewritten by hand each time.
+def test_the_pr_body_names_the_version_and_the_three_files():
     body = re.search(r'--body "(.+)"$', _bump_step(), re.M).group(1)
     assert body == (
         "I've pointed the download links in the README, the User Guide, "
