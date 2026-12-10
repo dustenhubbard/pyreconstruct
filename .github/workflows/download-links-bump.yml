@@ -122,5 +122,5 @@ jobs:
           else
             gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
               --title "docs: point the download links at v${VERSION}" \
-              --body "The v${VERSION} release is published; this points the download links in the README, the User Guide, and the website at it."
+              --body "I've pointed the download links in the README, the User Guide, and the website at v${VERSION}."
           fi
