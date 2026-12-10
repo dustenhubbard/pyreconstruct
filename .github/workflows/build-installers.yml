@@ -161,6 +161,8 @@ jobs:
           # This Mac has a user. make_dmg.sh must not stop a disk image
           # helper that may serve an image the user has open.
           echo "PYRECON_KEEP_DISK_HELPERS=1" >> "$GITHUB_ENV"
+          # Sign 4 at a time, not 8, so the Mac keeps room for its user.
+          echo "PYRECON_SIGN_JOBS=4" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
         if: matrix.runner
