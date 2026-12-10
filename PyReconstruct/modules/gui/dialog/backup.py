@@ -171,6 +171,9 @@ class BackupDialog(QDialog):
         # create the widgets for each field
         for k, v in widget_info:
             r = QHBoxLayout()
+            # the macOS check box reaches past its text, so the box's tight
+            # spacing would run its label into the value beside it
+            r.setSpacing(10)
             cb = QCheckBox(content)
             opt_heading = "Series" if k == "name" else k.title()
             cb.setText(opt_heading)
@@ -290,16 +293,21 @@ class BackupDialog(QDialog):
 
     def updateWidgets(self):
         """Update the display widgets."""
-        l = []
-        dl = self.delimiter_le.text()
-        for name, (cb, w) in self.widgets.items():
-            if cb.isChecked() and w.text():
-                if name in ("date", "time"):
-                    text = self.now.strftime(w.text())
-                else:
-                    text = w.text()
-                l.append(text.replace(" ", dl))
-        self.save_name_lbl.setText(dl.join(l) + ".jser")
+        # the parts Series.getBackupPath uses, in its order: an empty prefix
+        # or suffix is left out, every other checked part is kept
+        parts = []
+        for name in ("prefix", "series", "filename", "date", "time", "user", "suffix"):
+            if name not in self.widgets:
+                continue  # called while the widgets are still being made
+            cb, w = self.widgets[name]
+            if not cb.isChecked():
+                continue
+            if name in ("date", "time"):
+                parts.append(self.now.strftime(w.text()))
+            elif w.text() or name not in ("prefix", "suffix"):
+                parts.append(w.text())
+        name = Series.backupFileName(parts, self.delimiter_le.text())
+        self.save_name_lbl.setText(name + ".jser")
 
     def accept(self, close=True):
         """Overwritten from parent class.

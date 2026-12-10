@@ -1510,9 +1510,8 @@ Under **Backup Naming**, check the parts of the name: **Prefix**, **Series**
 (the series code), **Filename** (the series name), **Date**, **Time**, **User**
 and **Suffix**, joined in that order by the **Delimiter**. The `?` beside
 **Date** and **Time** shows their codes. **Example Backup File Name** shows the
-result. In the saved file name, `/`, `\` and `:` become `_`, and a name already
-taken gets a numeric suffix (`-01`, `-02`, …). The naming is shared across all
-series.
+name the backup gets. A name already taken gets a numeric suffix (`-01`, `-02`,
+…). The naming is shared across all series.
 
 #### If the backup folder is missing
 

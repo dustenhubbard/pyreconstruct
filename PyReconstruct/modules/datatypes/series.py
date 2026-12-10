@@ -7465,6 +7465,26 @@ class Series():
                     pass
         return folder
 
+    @staticmethod
+    def backupFileName(parts : list, delimiter : str) -> str:
+        """The backup file name, without ".jser", made from its name parts.
+
+        Backup Settings shows its example with this too, so the example is the
+        name the backup gets.
+
+            Params:
+                parts (list): the name parts, in order
+                delimiter (str): the text between parts and in place of spaces
+        """
+        fname = delimiter.join(s.strip() for s in parts)
+        fname = delimiter.join(fname.split())
+        # Every part is text from a series file or a settings field, so a
+        # separator would put the file in another folder, and an absolute
+        # code would make os.path.join drop the backup folder. ":" goes
+        # too: on Windows "C:" starts a drive and any other colon writes an
+        # alternate data stream.
+        return fname.replace("/", "_").replace("\\", "_").replace(":", "_")
+
     def getBackupPath(self, comment : str = "", check_existing : bool = True):
         """Get the file path for a backup file for this series.
         
@@ -7507,16 +7527,9 @@ class Series():
         if comment:
             fname_list.append(comment)
         
-        dl = self.getOption("backup_delimiter")
-        fname_list = [s.strip() for s in fname_list]
-        fname = dl.join(fname_list)
-        fname = dl.join(fname.split())
-        # Every part is text from a series file or a settings field, so a
-        # separator would put the file in another folder, and an absolute
-        # code would make os.path.join drop the backup folder. ":" goes
-        # too: on Windows "C:" starts a drive and any other colon writes an
-        # alternate data stream.
-        fname = fname.replace("/", "_").replace("\\", "_").replace(":", "_")
+        fname = Series.backupFileName(
+            fname_list, self.getOption("backup_delimiter")
+        )
 
         folder = self.backupFolder()
         fp = os.path.join(folder, fname)
