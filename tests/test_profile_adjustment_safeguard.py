@@ -312,7 +312,11 @@ def test_profile_copy_keeps_unsaved_traces_in_both_held_sections(
     assert len(field.b_section.contours[trace.name]) == 1
 
 
-def test_no_change_or_locked_alignment_does_not_prompt(main_window, main_window_dialogs):
+def test_no_change_or_locked_alignment_does_not_prompt(main_window, main_window_dialogs, monkeypatch):
+    from PyReconstruct.modules.gui.main import field_widget_4_data as fw
+
+    notices = []
+    monkeypatch.setattr(fw, "notify", lambda msg, *a, **k: notices.append(msg))
     field = main_window.field
     before_bc = set(field.section.bc_profiles)
     before_alignments = set(field.section.tforms)
@@ -320,9 +324,12 @@ def test_no_change_or_locked_alignment_does_not_prompt(main_window, main_window_
     field.setBrightness(field.section.brightness)
     field.setContrast(field.section.contrast)
     field.changeTform(field.section.tform.copy())
+    assert notices == []
     field.section.align_locked = True
     field.translateTform(5, 7)
 
+    # the locked section is named, and no profile question is asked
+    assert len(notices) == 1 and notices[0].startswith("Unlock the section")
     assert main_window_dialogs.message_boxes == []
     assert set(field.section.bc_profiles) == before_bc
     assert set(field.section.tforms) == before_alignments

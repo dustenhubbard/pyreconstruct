@@ -1248,6 +1248,8 @@ alignment can bring the question back.
     - `F1` and `F2` scale the section in X and Y, `F3` and `F4` shear it; `Shift`
       reverses. Rotating, scaling and shearing change the section even when
       traces are selected.
+    - On a locked section and in `no-alignment`, a nudge changes nothing and
+      says why once, not on every key press.
 
 ![The Edit section transform prompt, with the identity transform 1 0 0 0 1 0.](assets/images/user-guide/10-edit-transformation.png)
 
@@ -1264,8 +1266,8 @@ place, then the one to align.
   affine transform that best maps one set of trace centers onto the other. The
   centers must not all lie on one straight line on either section. If the traces
   can't give a usable transform, PyReconstruct says so and keeps the current
-  transform. With no comparison section, or on a locked section, the command does
-  nothing and shows no message.
+  transform. With no comparison section the command does nothing. On a locked
+  section or in `no-alignment`, it changes nothing and says why.
 - **Alignments ▸ Align by correlation** (`Cmd+\`) shifts the current section
   until the part of its image in view lines up with the comparison section. It
   doesn't rotate or scale. It ignores pixels at or below the dark cutoff and at

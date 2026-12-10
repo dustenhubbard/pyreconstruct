@@ -262,6 +262,9 @@ class FieldWidgetBase:
         self.propagated_sections = set()
         # (section number, transform before the latest change to it)
         self.tform_before_change = None
+        # the last refusal to change a transform that was shown, so that a
+        # held arrow key does not show it again on every press
+        self.last_tform_refusal = None
 
         ## Clear copy/paste clipboard
         self.clipboard = []

@@ -40,6 +40,7 @@ from . import mac_menubar
 from PyReconstruct.modules.gui.utils import appearance
 from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
+from .field_widget_4_data import tformRefusal
 from PyReconstruct.modules.constants import removeSeriesFiles
 from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 from PyReconstruct.modules.constants.settings_domain import (
@@ -3798,21 +3799,10 @@ class MainWindow(QMainWindow):
     def changeTform(self, new_tform_list : list = None):
         """Open dialog to edit section transform."""        
 
-        ## Ensure not in no-alignment
-        if self.series.alignment == "no-alignment":
-            notify(
-                "Cannot edit section transform in alignment:\n\n\"no-alignment\"\n\n"
-                "Change to another alignment by opening the alignment panel (ctrl + shift + A)."
-            )
-            return
-
-        ## Check section lock status
-        if self.field.section.align_locked:
-            notify(
-                "Unlock the section to adjust its transformation.\n\n"
-                "(You can do this in the section list or "
-                "you can unlock the current section with ctrl + shift + U)"
-            )
+        # no-alignment, or a locked section
+        refusal = tformRefusal(self.series, self.field.section)
+        if refusal:
+            notify(refusal)
             return
         
         if new_tform_list is None:

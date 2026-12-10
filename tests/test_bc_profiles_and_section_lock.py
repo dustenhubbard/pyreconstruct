@@ -393,10 +393,15 @@ def test_the_exemption_did_not_widen_to_the_transform(monkeypatch):
         section=section,
         section_layer=types.SimpleNamespace(section=section),
         propagate_tform=False,
-        series=types.SimpleNamespace(addLog=lambda *a: pytest.fail("logged")),
+        series=types.SimpleNamespace(
+            addLog=lambda *a: pytest.fail("logged"),
+            alignment="default",
+            getOption=lambda name: "Ctrl+Shift+U",
+        ),
         generateView=lambda: pytest.fail("regenerated the view"),
         saveState=lambda: pytest.fail("saved state"),
     )
+    monkeypatch.setattr(fw, "notify", lambda *a, **k: None)
 
     fw.FieldWidgetData.changeTform(stub, Transform([1, 0, 9, 0, 1, 9]))
 
