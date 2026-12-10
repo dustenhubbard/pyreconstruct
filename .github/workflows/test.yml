@@ -577,12 +577,12 @@ jobs:
   # step: PySide6's Windows and macOS wheels carry what they need.
   #
   # The macOS leg runs on the project's own Apple Silicon Mac, a self-hosted
-  # runner with the label `mac-builder`. GitHub's free Apple Silicon runners
-  # canceled this leg for lack of a machine in 33 of 60 runs in early December
-  # 2026. To go back to GitHub's runner, delete the `runner:` line under
-  # `include`. The check is named `updater-apply (macos-15)` either way, so
-  # nothing that reads the name changes with the machine. On the project's Mac
-  # the macOS version is the one that Mac runs; the "Set up job" log shows it.
+  # runner with the label `mac-builder`. On GitHub's free Apple Silicon
+  # runners this leg could not get a machine in 25 of the 60 runs counted on
+  # December 9, 2026. To go back to GitHub's runner, delete the `runner:` line
+  # under `include`. The check is named `updater-apply (macos-15)` either way,
+  # so nothing that reads the name changes with the machine. On the project's
+  # Mac the macOS version is the one that Mac runs, not macOS 15.
   #
   # That Mac is not thrown away after a job, and other work shares its home
   # folder. So this leg does not upload a cache (uv's files stay on the disk
