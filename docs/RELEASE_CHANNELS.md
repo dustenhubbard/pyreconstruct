@@ -17,9 +17,10 @@ Nightly also excludes the retired rolling release tagged `prerelease`.
 Neither feed offers a release from the other channel. If no pre-release is
 published, Dev reports that no Nightly update is available.
 
-Selection follows GitHub's release order: `pick_release` takes the first
-release matching the channel. It then compares that release's version with
-the installed version using PEP 440 ordering:
+For Stable, `pick_release` takes the first matching release in GitHub's
+feed. For Nightly, it selects the highest tag version among published
+pre-releases, not the first one listed. It then compares the selected
+version with the installed version using PEP 440 ordering:
 
 ```text
 1.24.0 < 1.25.0.dev202610151111 < 1.25.0
@@ -56,8 +57,9 @@ gh workflow run nightly.yml --repo dustenhubbard/pyreconstruct --ref main
 ```
 
 An optional `version` input sets a different base version, such as a planned
-major release. A rerun on the same UTC date skips if that day's tag already
-exists. A day without new commits also skips.
+major release. A run skips if its exact minute-stamped tag already exists,
+or if `main` has no commits since the newest stable or published nightly.
+Later runs on the same UTC date can create another nightly.
 
 Under the default draft policy, a successful nightly publishes immediately
 as a GitHub pre-release and never becomes Latest. Its release body opens
@@ -75,9 +77,10 @@ in-app What's New popup. `Help` > `What's new` in PyReconstruct Dev shows the ne
 stable section at or below the nightly's base version, with a line above it
 that links the nightly's own release page as the live changelog.
 
-A failed build leaves its tag in place. If `main` has not changed, the next
-scheduled run skips too. Recover by rerunning the installer workflow on the
-existing tag, replacing the example below with the failed tag:
+A failed build leaves its tag in place. An unpublished tag does not suppress
+later runs: the next scheduled run can retry those commits under a new tag.
+To rebuild the existing tag, rerun the installer workflow, replacing the
+example below with the failed tag:
 
 ```bash
 gh workflow run build-installers.yml --repo dustenhubbard/pyreconstruct \
@@ -132,14 +135,15 @@ becomes public:
 
 Under `auto`, inspect the stable draft before publishing:
 
-1. Confirm all 17 assets. Seven are release files: Windows Setup, the
-   Windows update payload (`-update-windows-x86_64.tar.xz` and its
-   `.tree.json`), both macOS architectures, the Linux installer tarball, and
-   the AppImage. Each has a `.sha256` file. The other three are
+1. Confirm all 21 assets when every installer and update file is available.
+   Nine are release files: Windows Setup, the Windows update archive
+   (`-update-windows-x86_64.tar.xz`) and its `.tree.json`, both macOS disk
+   images and their update `.tree.json` files, the Linux installer tarball,
+   and the AppImage. Each has a `.sha256` file. The other three are
    `update-manifest.json`, `SHA256SUMS`, and `SHA256SUMS.minisig`. The build
-   leaves out an AppImage that failed its distribution tests, and a Windows
-   update payload that failed its swap test, so a shorter list names the
-   test to check.
+   leaves out an AppImage that failed its distribution tests, a Windows
+   update payload that failed its swap test, and a macOS update tree that
+   did not build, so a shorter list names the step to check.
 2. Check the notes against the matching `WHATS_NEW.md` section and confirm
    the compare link.
 3. Publish the draft as Latest.
