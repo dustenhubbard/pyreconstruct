@@ -115,7 +115,12 @@ for attempt in 1 2 3 4 5; do
     [ "$status" -eq 2 ] && exit 1
     [ "$attempt" -eq 5 ] && { echo "error: dmgbuild failed after 5 attempts" >&2; exit 1; }
     echo "dmgbuild failed (attempt $attempt; likely 'Resource busy'). Cleaning up and retrying." >&2
-    killall diskimages-helper 2>/dev/null || true   # release a stale helper holding the image
+    # A stale helper can hold the image. On a Mac with a user, a helper may
+    # serve an image the user has open: PYRECON_KEEP_DISK_HELPERS leaves
+    # them all running, and the retry only waits.
+    if [ -z "${PYRECON_KEEP_DISK_HELPERS:-}" ]; then
+        killall diskimages-helper 2>/dev/null || true
+    fi
     sleep $((attempt * 5))
 done
 

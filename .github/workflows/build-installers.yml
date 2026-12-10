@@ -62,6 +62,9 @@ permissions:
 
 jobs:
   build:
+    # Written out so the name stays `build (macos-15, macOS, arm64)` whatever
+    # machine the leg runs on; the default name would add the runner label.
+    name: build (${{ matrix.os }}, ${{ matrix.plat }}, ${{ matrix.arch }})
     concurrency:
       # Cancel a superseded in-flight build; ref-scoped so tags keep separate
       # lanes. The group MUST also include the matrix leg: job-level concurrency
@@ -90,9 +93,20 @@ jobs:
           # purely additive: if that leg is unavailable or fails, fail-fast:false
           # plus the release jobs' failure-tolerant gate still ship the arm64 and
           # Windows installers.
-          - { os: macos-15,       plat: macOS,   arch: arm64 }
+          #
+          # The arm64 leg runs on the project's own Apple Silicon Mac, a
+          # self-hosted runner with the label `mac-builder`: GitHub's free
+          # Apple Silicon runners cancel it when no machine is free (the
+          # 2026-12-08 nightly waited 15 minutes for one, was canceled, and
+          # needed a second attempt). To go back to GitHub's runner, delete
+          # `, runner: mac-builder` from the line below. That Mac is not
+          # thrown away after a job, so the steps marked "self-hosted" below
+          # give each build a fresh Python environment and keep its caches
+          # inside the runner's own folders, and the last step removes the
+          # signing keychain.
+          - { os: macos-15,       plat: macOS,   arch: arm64, runner: mac-builder }
           - { os: macos-15-intel, plat: macOS,   arch: x86_64 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     # The signing secrets live in the `release` environment, which accepts only
     # v* tags (stable tags and the nightly's vX.Y.Z.devYYYYMMDDHHMM). Any other ref,
     # such as a manual dispatch on a branch, runs with no environment, gets no
@@ -122,6 +136,11 @@ jobs:
           echo "flavor: $(cat packaging/FLAVOR 2>/dev/null || echo stable)"
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        # Not on the self-hosted Mac: on macOS this action installs Python for
+        # the whole machine (`sudo installer` into /Library/Frameworks), and
+        # every later `pip install` would land in that one Python and stay
+        # there for the next build to freeze.
+        if: ${{ !matrix.runner }}
         with:
           python-version: "3.11"
           # Cache pip's wheel cache between runs, keyed on the dependency
@@ -129,6 +148,43 @@ jobs:
           # install time and it only changes when pyproject.toml does.
           cache: "pip"
           cache-dependency-path: pyproject.toml
+
+      - name: Keep build caches inside the runner's folders (self-hosted)
+        if: matrix.runner
+        shell: bash
+        run: |
+          echo "UV_CACHE_DIR=$RUNNER_TOOL_CACHE/uv-cache" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_INSTALL_DIR=$RUNNER_TOOL_CACHE/uv-python" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_PREFERENCE=only-managed" >> "$GITHUB_ENV"
+          echo "PIP_CACHE_DIR=$RUNNER_TOOL_CACHE/pip-cache" >> "$GITHUB_ENV"
+          echo "PYINSTALLER_CONFIG_DIR=$RUNNER_TEMP/pyinstaller" >> "$GITHUB_ENV"
+          # This Mac has a user. make_dmg.sh must not stop a disk image
+          # helper that may serve an image the user has open.
+          echo "PYRECON_KEEP_DISK_HELPERS=1" >> "$GITHUB_ENV"
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0
+        if: matrix.runner
+        with:
+          enable-cache: false
+
+      - name: Python 3.11 in a fresh environment (self-hosted)
+        # 3.11.9 is the Python that setup-python gives the GitHub-hosted macOS
+        # legs (the last 3.11 with a python.org installer), so both Mac apps
+        # freeze the same Python version. The environment lives in the
+        # runner's temp folder, which is emptied for every job, so a build
+        # never sees what an earlier build installed. Python's own `venv`
+        # makes it, not `uv venv --seed`: it starts with the pip and
+        # setuptools that 3.11.9 carries, as setup-python's Python does, where
+        # uv would put the newest setuptools in the frozen app. `--no-bin`
+        # stops uv from linking a `python3.11` into the user's own bin folder.
+        if: matrix.runner
+        shell: bash
+        run: |
+          uv python install --no-bin 3.11.9
+          "$(uv python find 3.11.9)" -m venv "$RUNNER_TEMP/build-venv"
+          echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/build-venv" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/build-venv/bin/python" -VV
 
       - name: Fetch macOS wheels that run on macOS 12
         if: runner.os == 'macOS'
@@ -310,7 +366,9 @@ jobs:
       - name: Import the Developer ID certificate (macOS)
         # Signing runs only where the five signing secrets exist, so a fork
         # without them still builds the unsigned app. The certificate goes into
-        # a throwaway keychain that dies with the runner.
+        # a throwaway keychain. On a GitHub-hosted runner it dies with the
+        # runner; the last step of this job deletes it, which matters on the
+        # self-hosted Mac. The delete below clears one left by a job that died.
         id: macsign
         if: runner.os == 'macOS'
         env:
@@ -323,6 +381,7 @@ jobs:
             exit 0
           fi
           KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
           KEYCHAIN_PW="$(openssl rand -base64 24)"
           echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/devid.p12"
           curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
@@ -492,6 +551,22 @@ jobs:
           name: installer-${{ matrix.plat }}-${{ matrix.arch }}
           path: dist-assets/*
           if-no-files-found: error
+
+      - name: Remove the signing keychain (macOS)
+        # `delete-keychain` deletes the file and takes it off the user's
+        # keychain search list, which the import step added it to. A
+        # GitHub-hosted runner is thrown away anyway; the self-hosted Mac is
+        # not, and its search list belongs to the person who uses it.
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          if [ -e "$KEYCHAIN" ]; then
+            security delete-keychain "$KEYCHAIN"
+            echo "removed the signing keychain"
+          else
+            echo "no signing keychain to remove"
+          fi
 
   build-linux:
     # The frozen Linux app, packaged as an AppImage. It is built inside an

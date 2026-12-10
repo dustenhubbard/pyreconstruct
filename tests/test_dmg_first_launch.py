@@ -184,6 +184,39 @@ def test_dmg_build_fails_when_the_app_cannot_be_listed(tmp_path, python):
 
 
 
+@pytest.mark.parametrize("keep,stopped", [("", 4), ("1", 0)])
+def test_a_dmg_retry_leaves_disk_image_helpers_running_when_asked(tmp_path, keep, stopped):
+    # Every attempt fails, so the build retries four times. Each retry stops
+    # the disk image helpers, unless PYRECON_KEEP_DISK_HELPERS is set: on a
+    # Mac with a user, a helper may serve an image the user has open.
+    packaging = tmp_path / "packaging"
+    shutil.copytree(ROOT / "packaging" / "macos", packaging / "macos")
+    (tmp_path / "dist" / "PyReconstruct.app").mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    codesign = bin_dir / "codesign"
+    codesign.write_text("#!/bin/sh\n"
+                        "echo 'Authority=Developer ID Application: Test (ABCDE12345)' >&2\n")
+    calls = tmp_path / "killall-calls.txt"
+    for name, body in (("broken-python", "exit 1"), ("sleep", ""),
+                       ("killall", f'echo "$@" >> {shlex.quote(str(calls))}')):
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+    for tool in bin_dir.iterdir():
+        tool.chmod(0o755)
+    _fake_dmgbuild(bin_dir)
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+               PYTHON=str(bin_dir / "broken-python"),
+               PYR_PUBLIC="1.24.0", ARCH="arm64", TMPDIR=str(tmp_path),
+               PYRECON_KEEP_DISK_HELPERS=keep)
+    result = subprocess.run(["bash", "packaging/macos/make_dmg.sh"], cwd=tmp_path,
+                            env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "failed after 5 attempts" in result.stderr
+    assert len((tmp_path / "dmgbuild-calls.txt").read_text().splitlines()) == 5
+    stops = calls.read_text().splitlines() if calls.exists() else []
+    assert stops == ["diskimages-helper"] * stopped
+
+
 def test_dmg_build_stops_when_the_app_in_the_image_fails_strict_verify(tmp_path):
     # The app passes codesign --verify --deep --strict and its copy in the
     # image does not: the build fails at once, since a retry builds the same image.
