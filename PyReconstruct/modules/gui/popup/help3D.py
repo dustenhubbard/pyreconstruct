@@ -1,5 +1,18 @@
+import sys
+
 from PySide6.QtWidgets import QDockWidget, QTableWidgetItem, QAbstractItemView, QTableWidget, QWidget
 from PySide6.QtCore import Qt
+
+
+def keyText(key : str) -> str:
+    """A key in the table as the platform names it.
+
+    The Ctrl+ keys are Qt shortcuts, and on macOS Qt reads Ctrl as Command.
+    "Ctrl-click" is left as it is: it names a mouse action, not a shortcut.
+    """
+    if sys.platform == "darwin":
+        return key.replace("Ctrl+", "Cmd+")
+    return key
 
 class Help3DWidget(QDockWidget):
 
@@ -37,7 +50,7 @@ class Help3DWidget(QDockWidget):
             self.table.setItem(r, 0, i)
         else:
             k, d = key_desc
-            self.table.setItem(r, 0, QTableWidgetItem(k))
+            self.table.setItem(r, 0, QTableWidgetItem(keyText(k)))
             if type(d) is str:
                 self.table.setItem(r, 1, QTableWidgetItem(d))
             elif isinstance(d, QWidget):
@@ -95,9 +108,12 @@ help_3D = [
     None,
     ("C", "toggle scale cube"),
     ("Ctrl+Shift+H", "organize objects in the scene"),
+    ("Ctrl+R", "refresh edited objects"),
     ("Ctrl+Shift+R", "reload the selected items"),
     None,
     ("Ctrl+E", "edit attributes of selected objects"),
+    ("Ctrl+Z", "undo"),
+    ("Ctrl+Y", "redo"),
     ("[", "decrease opacity of selected object(s)"),
     ("]", "increase opacity of selected object(s)"),
     None,

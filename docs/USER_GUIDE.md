@@ -1442,7 +1442,7 @@ The scene window has its own menu bar:
   PyReconstruct asks once before it replaces both; **Cancel** writes nothing.
 - To export single objects, right-click them in the Object list and choose **3D
   ▸ Export meshes** and a format: **Wavefront (.obj)**, **Object File Format
-  (.off)**, **Stanford PLY (.ply)**, **Stl (.stl)** or **Collada (.dae)**.
+  (.off)**, **Stanford PLY (.ply)**, **STL (.stl)** or **Collada (.dae)**.
   Surface and Spheres objects export; Contours objects and z-trace tubes don't.
   Collada needs the `pycollada` package, which the installers don't include;
   without it the item is disabled and reads **Collada (.dae) (not installed)**.
@@ -1537,8 +1537,7 @@ overwrites the backup.
 
 These are the defaults, in the groups and words of **Help ▸ Shortcuts list**
 (`?`). Each table gives the macOS keys in one column and the Windows and Linux
-keys in the next. In the Trace Palette table's key columns, `#` is a number
-key. In a preset name, `{#}` means a number in braces, such as `{01}`.
+keys in the next.
 
 To change a shortcut, click its box in the list, press the new keys and click
 **OK**. Shortcuts shown as plain text, such as `Page Up`, `Page Down`, the
@@ -1566,8 +1565,8 @@ arrow keys and `?`, are fixed.
 |---|---|---|
 | Focus mode | `X` | `X` |
 | Hold and click in focus mode to split or incorporate a trace | `Cmd` | `Ctrl` |
-| Hide trace layer | `H` | `H` |
-| Show all traces (ignore hidden) | `A` | `A` |
+| Toggle hide all (hide the trace layer) | `H` | `H` |
+| Toggle show all (show hidden traces too) | `A` | `A` |
 | Hide image | `I` | `I` |
 | Decrease brightness | `-` | `-` |
 | Increase brightness | `=` | `=` |
@@ -1591,9 +1590,6 @@ arrow keys and `?`, are fixed.
 | Unhide all hidden traces on current section | `Cmd+U` | `Ctrl+U` |
 | Set palette button's name, color and radius from first copied (else selected) trace | `Shift+G` | `Shift+G` |
 | Set current palette button's attributes and shape from first copied (else selected) trace | `Cmd+Shift+G` | `Ctrl+Shift+G` |
-| Unlock current section | `Cmd+Shift+U` | `Ctrl+Shift+U` |
-| Modify transform on current section | `Cmd+T` | `Ctrl+T` |
-| Align by correlation | `Cmd+\` | `Ctrl+\` |
 | Set host(s) for selected trace(s) | `Cmd+Shift+H` | `Ctrl+Shift+H` |
 
 ### Edit
@@ -1625,7 +1621,7 @@ arrow keys and `?`, are fixed.
 |---|---|---|
 | Open a series file | `Cmd+O` | `Ctrl+O` |
 | Save | `Cmd+S` | `Ctrl+S` |
-| Backup series | `Cmd+Shift+B` | `Ctrl+Shift+B` |
+| Backup now | `Cmd+Shift+B` | `Ctrl+Shift+B` |
 | New series | `Cmd+N` | `Ctrl+N` |
 | Restart | `Cmd+Option+R` | `Ctrl+Alt+R` |
 | Quit | `Cmd+Q` | `Ctrl+Q` |
@@ -1641,25 +1637,33 @@ arrow keys and `?`, are fixed.
 | Open Z-trace List | `Cmd+Option+Z` | `Ctrl+Alt+Z` |
 | Open Section List | `Cmd+Shift+S` | `Ctrl+Shift+S` |
 | Open Flag List | `Cmd+Shift+F` | `Ctrl+Shift+F` |
+
+### Alignment
+
+| Action | macOS | Windows/Linux |
+|---|---|---|
+| Unlock current section | `Cmd+Shift+U` | `Ctrl+Shift+U` |
+| Modify transform on current section | `Cmd+T` | `Ctrl+T` |
+| Align by correlation | `Cmd+\` | `Ctrl+\` |
 | Switch/modify alignments | `Cmd+Shift+A` | `Ctrl+Shift+A` |
 
 ### Trace Palette
 
 | Action | macOS | Windows/Linux |
 |---|---|---|
-| Select a trace on the palette | `#, Shift+#` | `#, Shift+#` |
-| Edit attributes of a single trace on the palette | `Cmd+#, Cmd+Shift+#` | `Ctrl+#, Ctrl+Shift+#` |
+| Select a trace on the palette (Shift for presets 11 to 20) | `0-9, Shift+0-9` | `0-9, Shift+0-9` |
+| Edit attributes of a single trace on the palette (Shift for presets 11 to 20) | `Cmd+0-9, Cmd+Shift+0-9` | `Ctrl+0-9, Ctrl+Shift+0-9` |
 | Switch/modify palettes | `Cmd+Shift+P` | `Ctrl+Shift+P` |
-| Increment palette {#} up | `Cmd+]` | `Ctrl+]` |
-| Increment palette {#} down | `Cmd+[` | `Ctrl+[` |
+| Increment palette buttons up (numbers in braces in preset names, such as {01} to {02}) | `Cmd+]` | `Ctrl+]` |
+| Increment palette buttons down (numbers in braces in preset names, such as {02} to {01}) | `Cmd+[` | `Ctrl+[` |
 
 ### Movements
 
 | Action | macOS | Windows/Linux |
 |---|---|---|
-| Translate selected traces or image (when no trace selected) | `Left/Right/Up/Down` | `Left/Right/Up/Down` |
-| Translate traces or image by small step | `Cmd+Left/Right/Up/Down` | `Ctrl+Left/Right/Up/Down` |
-| Translate trace or image by large step | `Shift+Left/Right/Up/Down` | `Shift+Left/Right/Up/Down` |
+| Translate selected traces, or the image when no trace is selected | `Left/Right/Up/Down` | `Left/Right/Up/Down` |
+| Translate selected traces, or the image, by a small step | `Cmd+Left/Right/Up/Down` | `Ctrl+Left/Right/Up/Down` |
+| Translate selected traces, or the image, by a large step | `Shift+Left/Right/Up/Down` | `Shift+Left/Right/Up/Down` |
 | Rotate the section (image and traces) around the cursor | `Cmd+Shift+Left/Right` | `Ctrl+Shift+Left/Right` |
 | Scale image in X and Y | `F1, Shift+F1, F2, Shift+F2` | `F1, Shift+F1, F2, Shift+F2` |
 | Shear image in X and Y | `F3, Shift+F3, F4, Shift+F4` | `F3, Shift+F3, F4, Shift+F4` |

@@ -263,7 +263,7 @@ def get_context_menu_list_obj(self, list_ops=None, is_in_field=True):
                         ("export3D_obj_act", "Wavefront (.obj)", "", lambda : self.exportAs3D("obj")),
                         ("export3D_off_act", "Object File Format (.off)", "", lambda : self.exportAs3D("off")),
                         ("export3D_ply_act", "Stanford PLY (.ply)", "", lambda : self.exportAs3D("ply")),
-                        ("export3D_stl_act", "Stl (.stl)", "", lambda : self.exportAs3D("stl")),
+                        ("export3D_stl_act", "STL (.stl)", "", lambda : self.exportAs3D("stl")),
                         ("export3D_dae_act", collada_menu_label(), "", lambda : self.exportAs3D("dae")),
                     ]
 
