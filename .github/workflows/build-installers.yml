@@ -169,11 +169,15 @@ jobs:
         # legs (the last 3.11 with a python.org installer), so both Mac apps
         # freeze the same Python version. The environment lives in the
         # runner's temp folder, which is emptied for every job, so a build
-        # never sees what an earlier build installed.
+        # never sees what an earlier build installed. Python's own `venv`
+        # makes it, not `uv venv --seed`: it starts with the pip and
+        # setuptools that 3.11.9 carries, as setup-python's Python does, where
+        # uv would put the newest setuptools in the frozen app.
         if: matrix.runner
         shell: bash
         run: |
-          uv venv --seed --python 3.11.9 "$RUNNER_TEMP/build-venv"
+          uv python install 3.11.9
+          "$(uv python find 3.11.9)" -m venv "$RUNNER_TEMP/build-venv"
           echo "$RUNNER_TEMP/build-venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/build-venv" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/build-venv/bin/python" -VV
