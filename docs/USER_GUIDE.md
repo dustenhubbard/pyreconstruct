@@ -1650,8 +1650,8 @@ arrow keys and `?`, are fixed.
 
 | Action | macOS | Windows/Linux |
 |---|---|---|
-| Select a trace on the palette (Shift for presets 11 to 20) | `1-9, 0, Shift+1-9, Shift+0` | `1-9, 0, Shift+1-9, Shift+0` |
-| Edit attributes of a single trace on the palette (Shift for presets 11 to 20) | `Cmd+1-9, Cmd+0, Cmd+Shift+1-9, Cmd+Shift+0` | `Ctrl+1-9, Ctrl+0, Ctrl+Shift+1-9, Ctrl+Shift+0` |
+| Select a trace on the palette (Shift for presets 11 to 20) | `0-9, Shift+0-9` | `0-9, Shift+0-9` |
+| Edit attributes of a single trace on the palette (Shift for presets 11 to 20) | `Cmd+0-9, Cmd+Shift+0-9` | `Ctrl+0-9, Ctrl+Shift+0-9` |
 | Switch/modify palettes | `Cmd+Shift+P` | `Ctrl+Shift+P` |
 | Increment palette buttons up (numbers in braces in preset names, such as {01} to {02}) | `Cmd+]` | `Ctrl+]` |
 | Increment palette buttons down (numbers in braces in preset names, such as {02} to {01}) | `Cmd+[` | `Ctrl+[` |
