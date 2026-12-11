@@ -236,7 +236,10 @@ def optimizeSeriesBC(series : Series, desired_mean=128, desired_std=60, section_
 def _imageSource(section : Section):
     """Return where to read a section's whole image: (path, True) for its coarsest zarr scale,
     (path, False) for an image file, None when it has no image."""
-    scales = section.zarr_scales  # None unless the images are in a zarr
+    try:
+        scales = section.zarr_scales  # None unless the images are in a zarr
+    except OSError:  # the zarr folder is missing
+        return None
     if scales is not None:
         if not scales:
             return None

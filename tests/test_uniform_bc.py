@@ -106,3 +106,30 @@ def test_other_sections_keep_their_values(series):
     assert tuple(blank.bc_profiles["default"]) == (5, -3)
     assert tuple(series.loadSection(0).bc_profiles["default"]) == (0, 0)
     assert series.bc_profile == "default"
+
+
+def test_the_profile_is_written_inside_a_series_step(series, monkeypatch):
+    """A save part-way would write sections that disagree about which profiles exist."""
+    from PyReconstruct.modules.datatypes.section import Section
+
+    series, _ = series
+    running = []
+    save = Section.save
+
+    def recording_save(self, *args, **kwargs):
+        running.append(series.seriesStepRunning())
+        return save(self, *args, **kwargs)
+
+    monkeypatch.setattr(Section, "save", recording_save)
+    uniformSeriesBC(series)
+
+    assert running and all(running)
+
+
+def test_a_missing_zarr_folder_changes_nothing(series, tmp_path):
+    """zarr_scales raises when the folder is gone; the sections have no image to read."""
+    series, _ = series
+    series.src_dir = str(tmp_path / "gone.zarr")
+
+    assert uniformSeriesBC(series) is None
+    assert series.bc_profiles == {"default"}
