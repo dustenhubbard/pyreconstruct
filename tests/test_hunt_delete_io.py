@@ -116,3 +116,25 @@ def test_delete_finishes_when_the_series_file_cannot_be_written(
     assert all(
         point[2] != 2 for trace in series.ztraces.values() for point in trace.points
     )
+
+
+def test_interrupt_right_after_a_removal_puts_the_file_back(small_series, monkeypatch):
+    series = small_series
+    hidden = Path(series.hidden_dir)
+    before = {name: (hidden / name).read_bytes() for name in ("s.2", "s.3")}
+    original = os.remove
+    calls = []
+
+    def remove_then_interrupt(path, *args, **kwargs):
+        original(path, *args, **kwargs)
+        calls.append(Path(path).name)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "remove", remove_then_interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        series.deleteSections([3, 2])
+    monkeypatch.undo()
+    assert calls == ["s.3", "s.2"]
+    assert {name: (hidden / name).read_bytes() for name in before} == before
+    assert sorted(series.sections) == [0, 1, 2, 3, 4]

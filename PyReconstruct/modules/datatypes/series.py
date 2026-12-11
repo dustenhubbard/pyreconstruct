@@ -6683,12 +6683,22 @@ class Series():
         z-traces match the sections that are there. A failure here does not
         undo the change that succeeded: save() has already shown "Save failed",
         and the next Save writes the series file again.
+
+        A delete can take the current section with it. The file then names the
+        first section left, the one the Section list moves to next, while
+        current_section itself stays as it was until the caller moves the field
+        off the deleted section.
         """
+        current = self.current_section
+        if current not in self.sections:
+            self.current_section = min(self.sections)
         try:
             self.save()
         except OSError:
             pass
-    
+        finally:
+            self.current_section = current
+
     def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True):
         """Create a new section.
         
@@ -7936,14 +7946,18 @@ class Series():
         for snum, fp in paths.items():
             with open(fp, "rb") as f:
                 kept[snum] = f.read()
-        removed = []
+        tried = []
         try:
             for snum in snums:
+                # noted before the removal, so an interrupt right after it
+                # still puts the file back
+                tried.append(snum)
                 os.remove(paths[snum])
-                removed.append(snum)
         except BaseException as exc:
             lost = []
-            for snum in removed:
+            for snum in tried:
+                if os.path.lexists(paths[snum]):
+                    continue  # never removed
                 try:
                     _atomicWrite(paths[snum], kept[snum])
                 except OSError:

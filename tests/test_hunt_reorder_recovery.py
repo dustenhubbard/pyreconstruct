@@ -63,3 +63,25 @@ def test_recovery_after_renumbering_matches_the_section_files(
     finally:
         recovered.close()
         series.close()
+
+
+def test_recovery_after_deleting_the_current_section_opens_a_section_that_exists(
+    series_jser, tmp_path
+):
+    series = reopen(series_jser)
+    try:
+        series.current_section = 2
+        series.saveJser()
+        series.deleteSections([2])
+        # the caller still sees the deleted section, so it moves the field off it
+        assert series.current_section == 2
+        recovered = recover_copy(series_jser, tmp_path)
+    except BaseException:
+        series.close()
+        raise
+    try:
+        assert sorted(recovered.sections) == [0, 1, 3, 4]
+        assert recovered.current_section == 0
+    finally:
+        recovered.close()
+        series.close()
