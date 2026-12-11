@@ -6609,9 +6609,31 @@ class Series():
             for old_snum, new_snum in d.items()
         ]
         moves = staged + [(temp, temp[:-len(".temp")]) for _, temp in staged]
+        # Nothing moves unless every file is where the index says and no
+        # temporary name is taken: a file under a temporary name can be the
+        # only copy of a section, left by a reorder that could not undo.
+        missing = [src for src, _ in staged if not os.path.lexists(src)]
+        if missing:
+            raise FileNotFoundError(
+                "Reorder sections changed no files; these section files are "
+                f"missing: {', '.join(os.path.basename(f) for f in missing)}"
+            )
+        taken = [temp for _, temp in staged if os.path.lexists(temp)]
+        if taken:
+            raise FileExistsError(
+                "Reorder sections changed no files; these names are already in "
+                f"the series folder: {', '.join(os.path.basename(f) for f in taken)}"
+            )
         done = []
         try:
             for src, dst in moves:
+                # never rename over a file (a rename replaces it on macOS
+                # and Linux); the rollback below puts the done ones back
+                if os.path.lexists(dst):
+                    raise FileExistsError(
+                        f"Reorder sections stopped: {os.path.basename(dst)} "
+                        "is already in the series folder"
+                    )
                 os.rename(src, dst)
                 done.append((src, dst))
         except BaseException as exc:

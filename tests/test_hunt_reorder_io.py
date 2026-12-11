@@ -100,7 +100,19 @@ def test_reorder_map_that_skips_a_section_changes_no_files(small_series):
     assert after == files
 
 
-def test_reorder_whose_undo_also_fails_keeps_every_section(small_series, monkeypatch):
+def section_bytes(directory, name):
+    """The bytes of every section file, under a number or a temporary name."""
+    pattern = re.compile(rf"{re.escape(name)}\.\d+(\.temp)?")
+    return sorted(
+        path.read_bytes() for path in directory.iterdir()
+        if pattern.fullmatch(path.name)
+    )
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_reorder_whose_undo_also_fails_keeps_every_section(
+    small_series, monkeypatch, retry
+):
     # The 8th rename (second move to a final name) fails, then so does the
     # 9th, the first undo. The undo of an earlier move would land on the name
     # the stranded file still holds; it must leave that file alone.
@@ -125,12 +137,26 @@ def test_reorder_whose_undo_also_fails_keeps_every_section(small_series, monkeyp
         patch.setattr(os, "rename", failing)
         with pytest.raises(OSError, match="injected section I/O failure") as info:
             series.reorderSections()
-    section_file = re.compile(rf"{re.escape(series.name)}\.\d+(\.temp)?")
-    left = sorted(
-        path.read_bytes() for path in directory.iterdir()
-        if section_file.fullmatch(path.name)
-    )
-    assert left == contents
+    assert section_bytes(directory, series.name) == contents
     assert "could not put these section files back" in "".join(
         getattr(info.value, "__notes__", [])
     )
+    if retry:
+        # a second try with nothing failing must refuse before it moves a
+        # file, not rename over the copy left under a temporary name
+        with pytest.raises(OSError, match="changed no files"):
+            series.reorderSections()
+        assert section_bytes(directory, series.name) == contents
+
+
+def test_reorder_refuses_a_leftover_temporary_file(small_series):
+    series = small_series
+    series.deleteSections([1])
+    directory = Path(series.hidden_dir)
+    leftover = directory / f"{series.name}.1.temp"
+    leftover.write_bytes(b"only copy")
+    before = section_bytes(directory, series.name)
+    with pytest.raises(FileExistsError, match="changed no files"):
+        series.reorderSections()
+    assert section_bytes(directory, series.name) == before
+    assert sorted(series.sections) == [0, 2, 3, 4]
