@@ -236,7 +236,7 @@ def test_three_profiles_with_original_names_show_three_names(
 
     # the import dialog lists the source series' profiles by the same rule,
     # naming them by the source's keys, not the open series' keys: with the
-    # open series' keys, "default" would show as "original (4)"
+    # open series' keys, "original" would show as "original (4)"
     source_jser = series_jser.with_name("source.jser")
     shutil.copy(series_jser, source_jser)
     source = Series.openJser(str(source_jser))
