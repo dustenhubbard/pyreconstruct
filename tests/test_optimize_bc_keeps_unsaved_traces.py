@@ -1,10 +1,12 @@
 """`Optimize...` keeps unsaved traces.
 
-`MainWindow.optimizeBC` hands the sections to `optimizeSeriesBC`, which loads
+`MainWindow.optimizeBC` hands the sections to `uniformSeriesBC`, which loads
 each one from disk, sets its brightness and contrast, and saves it, and then
 calls `field.reload()`, which swaps the disk copies of the current and
 flickered sections into the field. It never saved the field first, so traces
-drawn since the last save vanished from both sections.
+drawn since the last save vanished from both sections. The fixture series has
+no images, so `confirmed` stands in a run that loads and saves every section
+the same way.
 """
 import pytest
 
@@ -16,12 +18,16 @@ SQUARE = [(100, 300), (200, 300), (200, 200), (100, 200)]
 
 
 @pytest.fixture
-def confirmed(monkeypatch):
-    monkeypatch.setattr(
-        mw.QuickDialog, "get",
-        staticmethod(lambda *a, **k: ([128, 60.0, [(None, True)]], True)),
-    )
-    monkeypatch.setattr(mw, "noUndoWarning", lambda *a, **k: True)
+def confirmed(monkeypatch, main_window_dialogs):
+    main_window_dialogs.confirm_accepted = True
+
+    def uniform(series, profile, sections, **kwargs):
+        for snum, section in series.enumerateSections(writes_after=True):
+            section.bc_profiles[profile] = (1, 1)
+            section.save()
+        return []
+
+    monkeypatch.setattr(mw, "uniformSeriesBC", uniform)
 
 
 def _draw(field):

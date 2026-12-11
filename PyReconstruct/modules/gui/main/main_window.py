@@ -5789,66 +5789,25 @@ class MainWindow(QMainWindow):
             self.applyTheme(self.series.getOption("theme"))
     
     def optimizeBC(self, sections : list = None):
-        """Optimize the brightness and contrast of the series.
-        
+        """Match the brightness and contrast of sections to their median look.
+
+        The sections are matched in a profile named "uniform", and the series
+        switches to it. The images are not changed. The current profile is
+        saved with the series, so it opens with uniform until someone
+        switches. One undo step takes it back.
+
             Params:
-                sections (list): the list of section numbers
+                sections (list): the section numbers (None for every section)
         """
-        structure = [
-            ["Mean (0-255):", ("int", 128, range(256))],
-            ["Standard Devation:", ("float", 60)],
-            [("radio", ("Use full image", True), ("Use current window view only", False))],
-        ]
-        response, confirmed = QuickDialog.get(self, structure, "Optimize Images")
-        if not confirmed:
-            return
-        
-        mean = response[0]
-        std = response[1]
-        full_image = response[2][0][1]
-        
-        if not noUndoWarning():
-            return
-        
         if sections is None:
             sections = list(self.series.sections.keys())
-
-        if not sections or not self.field.prepareProfileAdjustment("bc"):
+        if not sections:
             return
-
-        # optimizeSeriesBC loads each section from disk and saves it, and the
-        # reload below puts those copies in the field, so anything drawn
-        # since the last save has to reach disk first
-        self.saveAllData()
-
-        optimizeSeriesBC(
-            self.series, 
-            mean,
-            std,
-            sections,
-            None if full_image else self.series.window.copy()
-        )
-        self.field.reload()
-        self.field.table_manager.updateSections(sections)
-
-    def makeUniformBC(self, reference_sections : list):
-        """Fill the uniform brightness/contrast profile from reference sections.
-
-        Every section is matched to the mean and spread the reference
-        sections show in the original profile, in a profile named "uniform",
-        and the series switches to it. The images are not changed. The
-        current profile is saved with the series, so it opens with uniform
-        until someone switches. One undo step takes it back.
-
-            Params:
-                reference_sections (list): the reference section numbers
-        """
-        if not reference_sections:
-            return
-        refs = sorted(reference_sections)
-        listed = ", ".join(str(n) for n in refs[:10])
-        if len(refs) > 10:
-            listed += f" and {len(refs) - 10} more"
+        chosen = sorted(sections)
+        if len(chosen) == len(self.series.sections):
+            which = "every section"
+        else:
+            which = f"the {len(chosen)} selected sections"
         # any section, not the one on screen: sections can disagree about
         # their other profiles
         replaces = any(
@@ -5856,9 +5815,8 @@ class MainWindow(QMainWindow):
             for data in self.series.data["sections"].values()
         )
         text = (
-            f'Match the brightness and contrast of every section to the selected '
-            f'reference sections ({listed}), as they look in the {BC_BASE_LABEL} '
-            f'profile? The result goes in a profile named "{BC_UNIFORM_PROFILE}", '
+            f'Match the brightness and contrast of {which} to their median look? '
+            f'The result goes in a profile named "{BC_UNIFORM_PROFILE}", '
             f'and the images are not changed.'
         )
         if replaces:
@@ -5866,23 +5824,36 @@ class MainWindow(QMainWindow):
         if not notifyConfirm(text):
             return
 
-        # makeUniformProfile loads each section from disk and saves it, and the
+        # uniformSeriesBC loads each section from disk and saves it, and the
         # reload below puts those copies in the field, so anything drawn since
         # the last save has to reach disk first
         self.saveAllData()
-        target = makeUniformProfile(
-            self.series, refs, series_states=self.field.series_states
+        kept = uniformSeriesBC(
+            self.series,
+            BC_UNIFORM_PROFILE,
+            chosen,
+            series_states=self.field.series_states,
+            switch=True,
         )
-        if target is None:
+        if kept is None:
             notify(
-                "None of the selected sections has an image to measure, "
-                "so nothing was changed."
+                "None of the selected sections has an image to match (they are "
+                "blank or have no image to read), so nothing was changed."
             )
             return
         self.field.reload()
         self.field.table_manager.updateSections(self.series.sections.keys())
         self.mouse_palette.updateBC()
         self.field.updateStatusBar()
+        kept = [n for n in kept if n in chosen]
+        if kept:
+            listed = ", ".join(str(n) for n in kept[:10])
+            if len(kept) > 10:
+                listed += f" and {len(kept) - 10} more"
+            notify(
+                f"These sections kept their values, because they are blank or "
+                f"have no image to read: {listed}."
+            )
     
     def resetShortcuts(self, shortcuts_dict : dict = None, chosen=None):
         """Reset the shortcuts for the window.

@@ -1216,8 +1216,7 @@ class SeriesState():
         FieldState is captured for every per-section undo, and
         brightness/contrast is the one piece of section data the app does not
         treat as undoable: FieldWidget.setBrightness and setContrast change it
-        without calling saveState(), and MainWindow.optimizeBC gates itself
-        behind noUndoWarning(). Storing bc_profiles in FieldState would
+        without calling saveState(). Storing bc_profiles in FieldState would
         therefore make an unrelated undo (say, of a trace drawn after the
         slider was moved) silently roll the user's brightness back, which is a
         worse bug than the one being fixed. Recording only for the actions that

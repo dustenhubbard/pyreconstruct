@@ -1,4 +1,5 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import cv2
@@ -63,7 +64,7 @@ def applyContrastAndBrightness(levels, brightness : int, contrast : int):
     return curve[pixels.astype(np.intp)].astype(np.float64)
 
 
-def adjustPixelsToStats(image, desired_mean, desired_std, ignore_black=False):
+def adjustPixelsToStats(image, desired_mean, desired_std):
     """Find the brightness and contrast that render an image closest to a mean and standard deviation.
 
     Every whole-number pair from -100 to 100 is scored on the image's histogram
@@ -73,8 +74,6 @@ def adjustPixelsToStats(image, desired_mean, desired_std, ignore_black=False):
         image (array): image as numpy array
         desired_mean (float): The target mean for the adjusted pixels.
         desired_std (float): The target standard deviation for the adjusted pixels.
-        ignore_black (bool): leave level-0 pixels out of the statistics, for
-            images whose black is where there is no image, not tissue
 
     Returns:
         brightness (int): The brightness setting (-100 to 100), None when the
@@ -82,6 +81,14 @@ def adjustPixelsToStats(image, desired_mean, desired_std, ignore_black=False):
         contrast (int): The contrast setting (-100 to 100), 0 for a flat image,
             None along with brightness.
     """
+    counts = _levelCounts(image)
+    if counts.sum() == 0 or counts[0] == counts.sum():
+        return None, None
+    return _closestSetting(counts, desired_mean, desired_std)
+
+
+def _levelCounts(image):
+    """Return how many pixels of an image sit at each of the 256 levels."""
     image = np.asarray(image)
     if image.dtype == np.uint8:
         # count the levels straight from the image, a slice at a time:
@@ -91,13 +98,13 @@ def adjustPixelsToStats(image, desired_mean, desired_std, ignore_black=False):
         counts = np.zeros(256, dtype=np.intp)
         for start in range(0, flat.size, _CHUNK):
             counts += np.bincount(flat[start:start + _CHUNK], minlength=256)
-    else:
-        pixels = np.clip(np.rint(image.astype(np.float64)), 0, 255)
-        counts = np.bincount(pixels.astype(np.intp).ravel(), minlength=256)
-    if image.size == 0 or counts[0] == image.size:
-        return None, None
-    if ignore_black:
-        counts[0] = 0
+        return counts
+    pixels = np.clip(np.rint(image.astype(np.float64)), 0, 255)
+    return np.bincount(pixels.astype(np.intp).ravel(), minlength=256)
+
+
+def _closestSetting(counts, desired_mean, desired_std):
+    """Return the whole-number brightness and contrast that render these level counts closest to a mean and std."""
     weights = counts / counts.sum()
 
     def score(curves):
@@ -124,6 +131,21 @@ def adjustPixelsToStats(image, desired_mean, desired_std, ignore_black=False):
 
     return best[1], best[2]
 
+
+def _displayLevels(image):
+    """Return a zarr image at the levels Qt displays: 16-bit gray at 8 bits, other images as they are."""
+    if image.dtype.kind == "u" and image.dtype.itemsize == 2:
+        image = np.ascontiguousarray(image, dtype=np.uint16)
+        height, width = image.shape
+        gray = QImage(
+            image.data, width, height, image.strides[0],
+            QImage.Format.Format_Grayscale16,
+        ).convertToFormat(QImage.Format.Format_Grayscale8)
+        image = np.frombuffer(
+            gray.constBits(), np.uint8, gray.sizeInBytes()
+        ).reshape(height, gray.bytesPerLine())[:, :width].copy()
+    return image
+
 def sectionImage(section : Section, lowest_res=True):
     """Return a section's whole image as 8-bit gray levels, or None without one.
 
@@ -147,50 +169,12 @@ def sectionImage(section : Section, lowest_res=True):
                 section.series.src_dir,
                 section.zarrPath(scale)
             )
-            image = zarr.open(fp, "r")[:]
-            if image.dtype.kind == "u" and image.dtype.itemsize == 2:
-                # Qt displays 16-bit gray at 8 bits; score those same levels.
-                image = np.ascontiguousarray(image, dtype=np.uint16)
-                height, width = image.shape
-                gray = QImage(
-                    image.data, width, height, image.strides[0],
-                    QImage.Format.Format_Grayscale16,
-                ).convertToFormat(QImage.Format.Format_Grayscale8)
-                image = np.frombuffer(
-                    gray.constBits(), np.uint8, gray.sizeInBytes()
-                ).reshape(height, gray.bytesPerLine())[:, :width].copy()
+            image = _displayLevels(zarr.open(fp, "r")[:])
         cv2.resize(image, (1024, 1024))
     except:
         print(f"Image at {fp} is corrupt. Skipping...")
         return None
     return image
-
-
-def renderedStats(image, brightness : int, contrast : int, ignore_black=False):
-    """Return the mean and standard deviation of an image as drawn at a setting.
-
-        Params:
-            image (array): 8-bit gray levels
-            brightness (int): the brightness setting (-100 to 100)
-            contrast (int): the contrast setting (-100 to 100)
-            ignore_black (bool): leave level-0 pixels out, as adjustPixelsToStats does
-        Returns:
-            (float, float): the mean and standard deviation, or None for an
-                empty or all-black image (adjustPixelsToStats skips those too)
-    """
-    flat = np.asarray(image, dtype=np.uint8).ravel()
-    counts = np.zeros(256, dtype=np.intp)
-    for start in range(0, flat.size, _CHUNK):
-        counts += np.bincount(flat[start:start + _CHUNK], minlength=256)
-    if flat.size == 0 or counts[0] == flat.size:
-        return None
-    if ignore_black:
-        counts[0] = 0
-    weights = counts / counts.sum()
-    curve = applyContrastAndBrightness(np.arange(256), brightness, contrast)
-    mean = float((curve * weights).sum())
-    var = float((curve * curve * weights).sum()) - mean ** 2
-    return mean, float(np.sqrt(max(var, 0)))
 
 
 def optimizeSectionBC(section : Section, desired_mean=128, desired_std=60, window=None, lowest_res=True):
@@ -247,88 +231,124 @@ def optimizeSeriesBC(series : Series, desired_mean=128, desired_std=60, section_
         if section_nums is None or snum in section_nums:
             optimizeSectionBC(section, desired_mean, desired_std, window)
             section.save()
-    
-        
 
 
-
-# The profile key that files store for the baseline, shown as "original".
-BASE_PROFILE = "default"
-UNIFORM_PROFILE = "uniform"
-
-
-def uniformTarget(series : Series, reference_nums, base=BASE_PROFILE):
-    """Return the mean and spread the reference sections show under a profile.
-
-    Each reference section's whole image is measured as it is drawn with that
-    section's values in the base profile, and the means and standard
-    deviations are averaged, one vote per section. Level-0 pixels are left
-    out: black is where a section has no image (outside a crop, past the
-    edge of a montage), and counting it made the target depend on how much
-    of each image is empty.
-
-        Params:
-            series (Series): the series
-            reference_nums (list): the reference section numbers
-            base (str): the profile whose values the references are seen with
-        Returns:
-            (float, float): the target mean and standard deviation, or None
-                when no reference section has an image
-    """
-    stats = []
-    for snum in reference_nums:
-        if snum not in series.sections:
-            continue
-        section = series.loadSection(snum)
-        image = sectionImage(section)
-        if image is None:
-            continue
-        b, c = section.bc_profiles.get(base, (0, 0))
-        measured = renderedStats(image, b, c, ignore_black=True)
-        if measured is not None:
-            stats.append(measured)
-    if not stats:
+def _imageSource(section : Section):
+    """Return where to read a section's whole image: (path, True) for its coarsest zarr scale,
+    (path, False) for an image file, None when it has no image."""
+    try:
+        scales = section.zarr_scales  # None unless the images are in a zarr
+    except OSError:  # the zarr folder is missing
         return None
-    means, stds = zip(*stats)
-    return float(np.mean(means)), float(np.mean(stds))
+    if scales is not None:
+        if not scales:
+            return None
+        return os.path.join(section.series.src_dir, section.zarrPath(max(scales))), True
+    fp = section.src_fp
+    return (fp, False) if os.path.isfile(fp) else None
 
 
-def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, base=BASE_PROFILE, series_states=None):
-    """Fill a profile so every section is drawn like the reference sections.
+def _levelsWithoutBlack(source):
+    """Return the level counts of a whole image with black left out (canvas outside the scan), None if unreadable."""
+    path, in_zarr = source
+    try:
+        if in_zarr:
+            image = _displayLevels(zarr.open(path, "r")[:])
+        else:
+            # EM contrast lives in structures wider than 8 pixels, so 1/8 size keeps the spread
+            image = cv2.imread(path, cv2.IMREAD_REDUCED_GRAYSCALE_8)
+    except Exception:
+        image = None
+    if image is None:
+        print(f"Image at {path} is corrupt. Skipping...")
+        return None
+    counts = _levelCounts(image)
+    counts[0] = 0
+    return counts
 
-    Every section with an image is optimized to the references' mean and
-    spread (uniformTarget) in that profile, its black pixels left out as they
-    are there. A section with no image, or an all-black one, gets its base
-    values. A run replaces the profile's values on every section. Each section
-    is handled on its own, so sections that disagree about their other
-    profiles are left as they are. The series is left showing the profile.
-    The images themselves are not changed.
+
+def uniformSeriesBC(series : Series, profile="uniform", section_nums=None, log_event=True, series_states=None, switch=False):
+    """Write a brightness/contrast profile that renders every section at the series median.
+
+    Each section's image gives the mean and standard deviation of its non-black
+    pixels, and their medians over the sections are the target. Each section
+    gets the whole-number brightness and contrast that render it closest to
+    them, found as in adjustPixelsToStats. Every section gets the profile, so
+    the series can switch to it. Each section is written on its own, so
+    sections that disagree about their other profiles keep them.
+
+    A blank section, whose 5th to 95th percentile range is under a quarter of
+    the median range (a near-white or near-black image), is left out of the
+    medians. It keeps the values of the displayed profile, and so does a
+    section outside section_nums or without a readable image.
 
     With series_states it is one undo step: every section's profiles are
-    recorded first, so Edit > Undo takes the whole run back, profile pointer
-    included, and an older undo cannot reach past it to erase the result.
+    recorded first, so Edit > Undo takes the whole run back, the displayed
+    profile included, and an older undo cannot reach past it to erase it.
 
         Params:
             series (Series): the series
-            reference_nums (list): the reference section numbers
-            name (str): the profile to fill
-            base (str): the profile the references are measured in
+            profile (str): the profile to write, made if missing, replaced if present
+            section_nums (list): the sections to match (None for every section)
+            log_event (bool): True if the event should be logged
             series_states (SeriesStates): the series undo states from the GUI
+            switch (bool): True to display the profile afterwards
         Returns:
-            (float, float): the target mean and standard deviation, or None,
-                changing nothing, when no reference section has an image
+            (list): the section numbers that kept their values, or None,
+                changing nothing, when no section had an image to match
+                (none readable, or all of them blank)
     """
-    target = uniformTarget(series, reference_nums, base)
-    if target is None:
-        return None
+    sources = {}
+    for snum, section in series.enumerateSections(
+        message="Finding section images...", section_numbers=section_nums
+    ):
+        source = _imageSource(section)
+        if source is not None:
+            sources[snum] = source
+    # the progress updates below run the event loop, where a save, close or
+    # open of the series could start; the series step makes those wait
+    with series.seriesStep("in the middle of matching brightness/contrast across sections"):
+        # the reads and the scoring report progress per section, so the window
+        # keeps drawing and shows how far it got
+        reporter = series._progressReporterFactory()(text="Matching section images...", cancel=False)
+        try:
+            # a TIFF decodes at full size before it shrinks, so 4 reads at a time bound the memory
+            found = {}
+            with ThreadPoolExecutor(4) as pool:
+                futures = {snum: pool.submit(_levelsWithoutBlack, src) for snum, src in sources.items()}
+                for i, (snum, future) in enumerate(futures.items()):
+                    found[snum] = future.result()
+                    reporter.set_progress((i + 1) / len(futures) * 50)
+            counts = {snum: c for snum, c in found.items() if c is not None and c.sum()}
+
+            levels = np.arange(256)
+            stats = {}
+            for snum, c in counts.items():
+                w = c / c.sum()
+                mean = (w * levels).sum()
+                std = np.sqrt(max((w * levels ** 2).sum() - mean ** 2, 0))
+                cdf = np.cumsum(w)
+                stats[snum] = mean, std, np.searchsorted(cdf, 0.95) - np.searchsorted(cdf, 0.05)
+            spread = np.median([r for _, _, r in stats.values()]) if stats else 0
+            # a flat image (no range at all) is blank even when the median range is 0
+            matched = {snum: st for snum, st in stats.items() if st[2] > 0 and st[2] >= spread / 4}
+            if not matched:
+                return None
+            target_mean = np.median([m for m, _, _ in matched.values()])
+            target_std = np.median([s for _, s, _ in matched.values()])
+            settings = {}
+            for i, snum in enumerate(matched):
+                settings[snum] = _closestSetting(counts[snum], target_mean, target_std)
+                reporter.set_progress(50 + (i + 1) / len(matched) * 50)
+        finally:
+            reporter.finish()
+
     # breakable=False and the series step: as in Series.modifyBCProfiles,
     # every section gains the profile in one all-or-nothing pass, and a .jser
     # save part-way would write sections that disagree about which exist
-    with series.seriesStep(
-        "in the middle of making the uniform brightness/contrast profile"
-    ):
+    with series.seriesStep("in the middle of matching brightness/contrast across sections"):
         for snum, section in series.enumerateSections(
-            message="Making the uniform profile...",
+            message="Writing brightness/contrast profile...",
             series_states=series_states,
             breakable=False,
             writes_after=True,
@@ -336,21 +356,13 @@ def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, ba
             profiles = dict(section.bc_profiles)
             if series_states is not None:
                 series_states.recordBCProfiles(snum, profiles)
-            values = tuple(profiles.get(base, (0, 0)))
-            image = sectionImage(section)
-            if image is not None:
-                b, c = adjustPixelsToStats(
-                    image, target[0], target[1], ignore_black=True
-                )
-                if b is not None:
-                    values = (b, c)
-            profiles[name] = values
+            profiles[profile] = settings.get(snum, (section.brightness, section.contrast))
             section.bc_profiles = profiles
             section.save()
-    series.bc_profile = name
-    listed = ", ".join(str(n) for n in sorted(reference_nums))
-    series.addLog(
-        None, None,
-        f"Make brightness/contrast profile {name} from sections {listed}",
-    )
-    return target
+    if switch:
+        series.bc_profile = profile
+    if log_event:
+        series.addLog(None, None, f"Create brightness/contrast profile {profile} matched across sections")
+    series.save()
+
+    return sorted(set(series.sections) - set(settings))

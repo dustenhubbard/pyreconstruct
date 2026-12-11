@@ -118,7 +118,6 @@ class SectionTableWidget(DataTable):
                     ("incbc_act", "Increment values...", "", lambda : self.setBC(inc=True)),
                     ("matchbc_act", "Match section in view", "", self.matchBC),
                     ("optimizebc_act", "Optimize...", "", self.optimizeBC),
-                    ("uniformbc_act", "Make uniform profile...", "", self.makeUniformBC),
                 ]
             },
             ("thickness_act", "Edit thickness...", "", self.editThickness),
@@ -500,7 +499,7 @@ class SectionTableWidget(DataTable):
         self.setBC(section_numbers, b, c)
     
     def optimizeBC(self):
-        """Optimize the brightness/contrast of the selected sections.
+        """Match the brightness/contrast of the selected sections in the uniform profile.
 
         Not lock-gated, for the reason given on ``setBC``.
         """
@@ -510,17 +509,6 @@ class SectionTableWidget(DataTable):
 
         self.mainwindow.optimizeBC(section_numbers)
 
-    def makeUniformBC(self):
-        """Make the uniform profile, with the selected sections as references.
-
-        Not lock-gated, for the reason given on ``setBC``.
-        """
-        section_numbers = self.getSelected()
-        if not section_numbers:
-            return
-
-        self.mainwindow.makeUniformBC(section_numbers)
-    
     def editThickness(self, log_event=True):
         """Modify the section thickness for a set of sections."""
         section_numbers = self.getSelected()
