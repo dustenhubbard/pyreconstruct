@@ -82,6 +82,13 @@ def get_args ():
     )
 
     parser.add_argument(
+        "--bc_profile",
+        type=str,
+        default=None,
+        help="draw the images with this brightness/contrast profile (default: as stored, without brightness or contrast)",
+    )
+
+    parser.add_argument(
         "--labels_only",
         action="store_true",
         help="Export only labels",

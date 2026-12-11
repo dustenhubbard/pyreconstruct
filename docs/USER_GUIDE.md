@@ -560,6 +560,11 @@ changed, and the original profile keeps its values. A series opens with the
 profile it was saved with, so it opens with uniform until you switch. Running
 it again replaces the uniform values. **Edit ▸ Undo** takes back the whole run.
 
+**File ▸ Export series ▸ To Neuroglancer (Zarr)…** writes the images without
+brightness or contrast. To write them as the field shows them in the current
+profile, for example to train or run a model on images that look alike, check
+**Apply brightness/contrast** in its dialog. The export saves the series first.
+
 ### Scale bar
 
 PyReconstruct picks a scale bar length that fits the room the other overlays

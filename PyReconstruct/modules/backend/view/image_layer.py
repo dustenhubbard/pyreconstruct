@@ -239,17 +239,15 @@ class ImageLayer():
                 get_crop_only (bool): returns only the direct crop from the image (only for use with brightness/contrast functions)
                 rows (tuple): draw only rows start to end (end exclusive) of
                     the pixmap_dim image, with the same pixels the whole
-                    image has there; brightness and contrast are not drawn
+                    image has there, brightness and contrast included
             Returns:
                 image_layer (QImage): the image layer
         """
-        if rows is not None and bc:
-            raise ValueError("rows draws no brightness or contrast; pass bc=False")
-
         # set attrs
         self.series.window = window
         self.pixmap_dim = pixmap_dim
         pmw, pmh = tuple(self.pixmap_dim)
+        banded = rows is not None
         rows = (0, pmh) if rows is None else tuple(rows)
         out_h = rows[1] - rows[0]
 
@@ -296,7 +294,9 @@ class ImageLayer():
 
         # step 12: draw brightness and contrast
         # create the brightness/contrast polygon (draws as a polygon over the image)
-        if bc:
+        if bc and banded:
+            self._drawBandBC(image_layer)
+        elif bc:
             self.bc_poly = QPolygon()
             for x, y in self.base_corners:
                 x, y = (x * mag, y * mag)
@@ -308,6 +308,36 @@ class ImageLayer():
 
         return image_layer
     
+    def _drawBandBC(self, image_layer : QImage):
+        """Draw brightness and contrast on a band of rows, over the image only.
+
+        Qt fills the slanted edge of a polygon a pixel differently in a band
+        than in the whole image, so a band is drawn whole and then kept only
+        where its pixels read the image (self.sampled). Every pixel is
+        decided on its own, so the bands of an export join without a seam.
+
+            Params:
+                image_layer (QImage): the band _sampleWindow drew
+        """
+        if self.sampled is None:
+            return
+        plain = image_layer.copy()
+        w, h = image_layer.width(), image_layer.height()
+        # past every edge: Qt leaves out a polygon's top row and left column
+        self.bc_poly = QPolygon(
+            [QPoint(-1, -1), QPoint(w + 1, -1), QPoint(w + 1, h + 1), QPoint(-1, h + 1)]
+        )
+        self._drawBrightness(image_layer)
+        self._drawContrast(image_layer)
+        drawn, kept = _words(image_layer), _words(plain)
+        if isinstance(self.sampled, tuple):
+            y0, y1, x0, x1 = self.sampled
+            inside = np.zeros((h, w), bool)
+            inside[y0:y1, x0:x1] = True
+        else:
+            inside = self.sampled
+        drawn[~inside] = kept[~inside]
+
     def _sampleWindow(self, pmw : int, pmh : int, tform : Transform, mag : float, scale_level : int, rows : tuple = None) -> QImage:
         """Draw the image by reading the source pixel under each screen pixel's center.
 
@@ -344,6 +374,9 @@ class ImageLayer():
         # each screen row maps through pmh and its own index alone, so the
         # rows of a band are the same pixels the whole image has there
         image_layer = _blank(pmw, r1 - r0)
+        # which pixels of image_layer read the image: None for none, a
+        # (y0, y1, x0, x1) box, or a mask for a rotation or shear
+        self.sampled = None
         px = np.arange(pmw)
         py = np.arange(r0, r1)
 
@@ -360,6 +393,7 @@ class ImageLayer():
                 return image_layer
             x0, x1 = int(in_x[0]), int(in_x[-1]) + 1
             y0, y1 = int(in_y[0]), int(in_y[-1]) + 1
+            self.sampled = (y0, y1, x0, x1)
             cols = cols[x0:x1]
             rows = rows[y0:y1]
             if self.is_zarr_file:
@@ -395,6 +429,7 @@ class ImageLayer():
             inside = (cols.view(np.uint64) < lw) & (rows.view(np.uint64) < lh)
             if not inside.any():
                 return image_layer
+            self.sampled = inside
             if self.is_zarr_file:
                 c0, c1 = int(cols[inside].min()), int(cols[inside].max()) + 1
                 r0, r1 = int(rows[inside].min()), int(rows[inside].max()) + 1
@@ -489,8 +524,7 @@ class ImageLayer():
                 pixmap_dim (tuple): the w and h of the 2D array
                 window (list): the x, y, w, and h of the field window
                 rows (tuple): only rows start to end (end exclusive) of the
-                    array, the same pixels as those rows of the whole array;
-                    needs bc=False
+                    array, the same pixels as those rows of the whole array
             Returns:
                 (numpy.ndarray) the image as a numpy array
         """
@@ -524,6 +558,13 @@ def _zarrPixels(array : np.ndarray) -> tuple:
     else:
         raise ValueError(f"Unsupported Zarr image dtype {array.dtype}; use uint8 or uint16.")
     return np.ascontiguousarray(array, dtype=dtype), fmt
+
+
+def _words(image : QImage) -> np.ndarray:
+    """A writable (h, w) view of a 32-bit QImage's pixels."""
+    h, w = image.height(), image.width()
+    words = np.frombuffer(image.bits(), np.uint32)
+    return words.reshape(h, image.bytesPerLine() // 4)[:, :w]
 
 
 def _blank(w : int, h : int) -> QImage:

@@ -33,7 +33,8 @@ def test_group_names_with_spaces_survive_into_the_command(main_window, monkeypat
     monkeypatch.setattr(mw, "modules_available", lambda *a, **k: True)
     # the wizard's answers: sections, padding, the group, export-all
     main_window_dialogs.responses.append((
-        [0, 5, 50, ["dendrite 1"], [("Export all tissue", False)]], True
+        [0, 5, 50, ["dendrite 1"], [("Export all tissue", False)],
+         [("Apply brightness/contrast (original)", False)]], True
     ))
     main_window_dialogs.file_responses.append(str(tmp_path / "out.zarr"))
 

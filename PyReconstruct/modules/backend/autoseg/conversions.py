@@ -527,7 +527,8 @@ def seriesToZarr(series : Series,
                  data_fp: str = None,
                  output_dir: str = None,
                  other_attrs: dict = None,
-                 chunk_size: tuple = EXPORT_CHUNKS):
+                 chunk_size: tuple = EXPORT_CHUNKS,
+                 bc: bool = False):
     """Convert a series of images into a neuroglancer-compatible zarr.
 
     Each block of sections as deep as a chunk is written once, after all of
@@ -542,6 +543,8 @@ def seriesToZarr(series : Series,
             output_dir (str): directory to store zarr
             other_attrs (dict): other infoformation to store in .zattrs
             chunk_size (tuple): the (z, y, x) chunks of raw
+            bc (bool): draw each section with the brightness and contrast of
+                the series' current profile, as the field shows it
 
         Returns:
             the filepath for the zarr (None if a section failed)
@@ -623,6 +626,8 @@ def seriesToZarr(series : Series,
     raw.attrs["sections"] = sections
     raw.attrs["true_mag"] = mag
     raw.attrs["alignment"] = alignment
+    if bc:
+        raw.attrs["bc_profile"] = series.bc_profile
 
     ## Save other info to root .zattrs
     if other_attrs:
@@ -641,7 +646,8 @@ def seriesToZarr(series : Series,
             series,
             i,
             window,
-            pixmap_dim
+            pixmap_dim,
+            bc
         )
         
     if not threadpool.startAll("Converting series to zarr..."):
@@ -936,7 +942,8 @@ def exportSection(blocks : SectionBlocks,
                   series : Series,
                   z : int,
                   window : list,
-                  pixmap_dim : tuple):
+                  pixmap_dim : tuple,
+                  bc : bool = False):
     """Export the raw data for a single section.
 
     The section is drawn a band of rows at a time into its block, which is
@@ -949,6 +956,7 @@ def exportSection(blocks : SectionBlocks,
             z (int): the z-level of the section in the zarr
             window (list): the frame for the raw export
             pixmap_dim (tuple): the w and h in pixels for the arr output
+            bc (bool): draw the section's brightness and contrast
     """
     try:
         plane = blocks.plane(z)  # may wait for a held block to be written
@@ -961,7 +969,7 @@ def exportSection(blocks : SectionBlocks,
             plane[r0:r1] = slayer.generateImageArray(
                 pixmap_dim,
                 window,
-                bc=False,
+                bc=bc,
                 rows=(r0, r1)
             )
         del slayer, section, plane  # not held while the block is written

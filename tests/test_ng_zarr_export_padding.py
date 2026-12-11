@@ -28,7 +28,8 @@ def test_padding_reaches_the_script(
     sections = sorted(main_window.series.sections)
     groups = main_window.series.object_groups.getGroupList()[:1]
     main_window_dialogs.responses.append((
-        [sections[1], sections[-1], 200, groups, [("Export all tissue", max_tissue)]],
+        [sections[1], sections[-1], 200, groups, [("Export all tissue", max_tissue)],
+         [("Apply brightness/contrast (original)", False)]],
         True,
     ))
     main_window_dialogs.file_responses.append(str(tmp_path / "out.zarr"))

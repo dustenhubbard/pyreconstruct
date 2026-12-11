@@ -1,0 +1,213 @@
+"""Neuroglancer zarr export can apply the displayed brightness/contrast (fork #1332).
+
+The export drew every section without brightness or contrast. With
+`--bc_profile` (the "Apply brightness/contrast" box in the export dialog)
+each section is drawn with that profile's values, the same pixels the field
+shows, band by band. It is off by default.
+"""
+
+import runpy
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+cv2 = pytest.importorskip("cv2")
+zarr = pytest.importorskip("zarr")
+
+from PyReconstruct.modules.backend import autoseg, imports  # noqa: E402
+from PyReconstruct.modules.backend.autoseg import conversions  # noqa: E402
+from PyReconstruct.modules.backend.view import SectionLayer  # noqa: E402
+from PyReconstruct.modules.datatypes import Series, Transform  # noqa: E402
+
+MAG = 0.01
+WINDOW = [0.0, 0.0, 3.0, 2.5]
+PIXMAP_DIM = (300, 250)
+## brightness and contrast in the "bright" profile; section 2 is rotated
+BRIGHT = {0: (30, 40), 1: (-25, -30), 2: (10, 0), 3: (-50, 75), 4: (0, 0)}
+SECTIONS = sorted(BRIGHT)
+
+
+class _InlinePool:
+    def __init__(self):
+        self.jobs = []
+
+    def createWorker(self, fn, *args, **kwargs):
+        self.jobs.append((fn, args))
+
+    def startAll(self, *args, **kwargs):
+        for fn, args in self.jobs:
+            fn(*args)
+        return True
+
+
+@pytest.fixture
+def bc_series(tmp_path, qapp):
+    images = []
+    for i in SECTIONS:
+        rng = np.random.default_rng(i)
+        image = rng.integers(20, 230, (260, 310), np.uint8)
+        image[:, :40] = 0  # black inside the image, which brightness lifts
+        fp = tmp_path / f"img{i}.png"
+        cv2.imwrite(str(fp), image)
+        images.append(str(fp))
+    series = Series.new(images, "bc", MAG, 0.05)
+    series.modifyBCProfiles({"default": "default", "bright": "default"}, log_event=False)
+    for snum, values in BRIGHT.items():
+        section = series.loadSection(snum)
+        section.bc_profiles["bright"] = values
+        if snum == 2:
+            section.tform = Transform([0.98, -0.17, 0.3, 0.17, 0.98, -0.2])
+        section.save()
+    series.save()
+    yield series
+    series.close()
+
+
+def _drawn(series, window, dim, bc):
+    return [
+        SectionLayer(series.loadSection(snum), series).generateImageArray(dim, window, bc=bc)
+        for snum in SECTIONS
+    ]
+
+
+def _footprint(series, snum, window, dim):
+    """The pixels that read the image, and those beside its border."""
+    layer = SectionLayer(series.loadSection(snum), series)
+    layer.generateImageArray(dim, window, bc=False)
+    inside = np.zeros((dim[1], dim[0]), bool)
+    if isinstance(layer.sampled, tuple):
+        y0, y1, x0, x1 = layer.sampled
+        inside[y0:y1, x0:x1] = True
+    elif layer.sampled is not None:
+        inside = layer.sampled
+    ## one pixel either side of the image's border
+    padded = np.pad(inside, 1)
+    near = [padded[:-2, 1:-1], padded[2:, 1:-1], padded[1:-1, :-2], padded[1:-1, 2:]]
+    grown = inside | np.logical_or.reduce(near)
+    shrunk = inside & np.logical_and.reduce(near)
+    return inside, grown & ~shrunk
+
+
+def test_export_draws_each_section_as_the_field_shows_it(bc_series, tmp_path, monkeypatch):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    monkeypatch.setattr(conversions, "_EXPORT_BAND_ROWS", 37)  # bands meet inside the image
+    bc_series.bc_profile = "bright"
+
+    fp = conversions.seriesToZarr(
+        bc_series, SECTIONS, MAG, WINDOW, data_fp=str(tmp_path / "bc.zarr"), bc=True,
+    )
+
+    raw = zarr.open(fp, "r")["raw"]
+    assert raw.attrs["bc_profile"] == "bright"
+    shown = _drawn(bc_series, WINDOW, PIXMAP_DIM, bc=True)
+    plain = _drawn(bc_series, WINDOW, PIXMAP_DIM, bc=False)
+    h = PIXMAP_DIM[1]
+    for z, snum in enumerate(SECTIONS):
+        ## the bands join without a seam: the same pixels as one band
+        layer = SectionLayer(bc_series.loadSection(snum), bc_series)
+        one_band = layer.generateImageArray(PIXMAP_DIM, WINDOW, bc=True, rows=(0, h))
+        np.testing.assert_array_equal(raw[z], one_band)
+        ## the field's pixels, but for the image's outermost pixels, which
+        ## the field's polygon can leave out and the export never does
+        inside, edge = _footprint(bc_series, snum, WINDOW, PIXMAP_DIM)
+        np.testing.assert_array_equal(raw[z][~edge], shown[z][~edge])
+        ## nothing is drawn outside the image
+        np.testing.assert_array_equal(raw[z][~inside], plain[z][~inside])
+        if BRIGHT[snum] != (0, 0):
+            assert not np.array_equal(raw[z], plain[z])
+
+
+def test_export_without_the_option_draws_no_brightness_or_contrast(
+    bc_series, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    monkeypatch.setattr(conversions, "_EXPORT_BAND_ROWS", 37)
+    bc_series.bc_profile = "bright"
+
+    fp = conversions.seriesToZarr(
+        bc_series, SECTIONS, MAG, WINDOW, data_fp=str(tmp_path / "plain.zarr"),
+    )
+
+    raw = zarr.open(fp, "r")["raw"]
+    assert "bc_profile" not in raw.attrs
+    for z, arr in enumerate(_drawn(bc_series, WINDOW, PIXMAP_DIM, bc=False)):
+        np.testing.assert_array_equal(raw[z], arr)
+
+
+def _run_converter(monkeypatch, jser, out, *args):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    monkeypatch.setattr(imports, "modules_available", lambda *a, **k: True)
+    monkeypatch.setattr(autoseg, "rechunk", lambda *a, **k: True)
+    monkeypatch.setattr(sys, "argv", [
+        "create_ng_zarr.py", str(jser), "-s", "0", "-e", str(SECTIONS[-1]),
+        "-m", str(MAG), "-o", str(out), *args,
+    ])
+    runpy.run_module(
+        "PyReconstruct.assets.scripts.create_ng_zarr.create_ng_zarr",
+        run_name="__main__",
+    )
+
+
+def test_the_converter_applies_the_named_profile(bc_series, tmp_path, monkeypatch):
+    jser = tmp_path / "bc.jser"
+    bc_series.saveJser(str(jser))
+    out = tmp_path / "out.zarr"
+
+    _run_converter(monkeypatch, jser, out, "--max_tissue", "--bc_profile=bright")
+
+    raw = zarr.open(str(out), "r")["raw"]
+    assert raw.attrs["bc_profile"] == "bright"
+    dim = (raw.shape[2], raw.shape[1])
+    bc_series.bc_profile = "bright"
+    for z, snum in enumerate(SECTIONS):
+        layer = SectionLayer(bc_series.loadSection(snum), bc_series)
+        drawn = layer.generateImageArray(dim, raw.attrs["window"], bc=True, rows=(0, dim[1]))
+        np.testing.assert_array_equal(raw[z], drawn)
+
+
+def test_the_converter_refuses_a_profile_the_series_lacks(bc_series, tmp_path, monkeypatch):
+    jser = tmp_path / "bc.jser"
+    bc_series.saveJser(str(jser))
+    out = tmp_path / "none.zarr"
+
+    with pytest.raises(SystemExit, match="no brightness/contrast profile 'gone'"):
+        _run_converter(monkeypatch, jser, out, "--max_tissue", "--bc_profile=gone")
+    assert not out.exists()
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("apply_bc", [False, True])
+def test_the_export_dialog_offers_the_current_profile_off_by_default(
+    main_window, main_window_dialogs, monkeypatch, tmp_path, apply_bc
+):
+    from PyReconstruct.assets.scripts.create_ng_zarr import parser
+    from PyReconstruct.modules.gui.dialog import QuickDialog
+    from PyReconstruct.modules.gui.main import main_window as mw
+
+    launched = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: launched.append(cmd) or None)
+    monkeypatch.setattr(mw, "modules_available", lambda *a, **k: True)
+    structures = []
+    recorded = QuickDialog.get
+    monkeypatch.setattr(QuickDialog, "get", staticmethod(
+        lambda *a, **k: structures.append(a[1]) or recorded(*a, **k)
+    ))
+
+    sections = sorted(main_window.series.sections)
+    label = "Apply brightness/contrast (original)"
+    main_window_dialogs.responses.append((
+        [sections[1], sections[-1], 50, [], [("Export all tissue", True)],
+         [(label, apply_bc)]],
+        True,
+    ))
+    main_window_dialogs.file_responses.append(str(tmp_path / "out.zarr"))
+
+    main_window.exportToZarr()
+
+    assert structures[0][-1] == [("check", (label, False))]
+    assert len(launched) == 1
+    cmd = launched[0]
+    monkeypatch.setattr("sys.argv", ["create_ng_zarr.py", *cmd[cmd.index("create_ng_zarr") + 1:]])
+    assert parser.get_args().bc_profile == ("default" if apply_bc else None)
