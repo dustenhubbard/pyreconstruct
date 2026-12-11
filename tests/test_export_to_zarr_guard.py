@@ -28,7 +28,11 @@ def _stub(sections):
         series=types.SimpleNamespace(
             sections=sections,
             object_groups=types.SimpleNamespace(getGroupList=lambda: []),
-        )
+            bc_profile="default",
+        ),
+        field=types.SimpleNamespace(
+            section=types.SimpleNamespace(bc_profiles={"default": (0, 0)})
+        ),
     )
 
 

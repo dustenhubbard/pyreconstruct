@@ -58,6 +58,14 @@ print_flush("Gathering args...")
 
 groups = flatten_list(args.groups) if args.groups else None
 
+## --bc_profile draws the images as the field shows them in that profile
+bc_profile = args.bc_profile
+if bc_profile is not None:
+    if bc_profile not in series.bc_profiles:
+        series.close()
+        sys.exit(f"Conversion failed: the series has no brightness/contrast profile {bc_profile!r}.")
+    series.bc_profile = bc_profile
+
 all_sections = sorted(
     list(series.sections.keys())
 )
@@ -179,7 +187,8 @@ if not labels_only:
         zarr_mag,
         window=window,
         data_fp=output_zarr,
-        other_attrs=additional_attrs
+        other_attrs=additional_attrs,
+        bc=bc_profile is not None,
     )
 
     if zarr_fp is None:

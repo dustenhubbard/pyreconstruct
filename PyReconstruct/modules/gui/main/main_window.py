@@ -4376,13 +4376,16 @@ class MainWindow(QMainWindow):
         
         # default to the second section when there is one, else the only section
         default_start = all_sections[1] if len(all_sections) > 1 else all_sections[0]
+        bc_profile = self.series.bc_profile
+        bc_shown = bc_profile_label(bc_profile, self.field.section.bc_profiles)
         structure = [
             ["From section", ("int", default_start),
              "to section", ("int", all_sections[-1]), " "],
             ["Group padding (px):", ("int", 50)],
             ["Groups:"],
             [("multicombo", self.series.object_groups.getGroupList(), None)],
-            [("check", ("Export all tissue", True))]
+            [("check", ("Export all tissue", True))],
+            [("check", (f"Apply brightness/contrast ({bc_shown})", False))],
         ]
         
         response, confirmed = QuickDialog.get(self, structure, "Create Neuroglancer Zarr", spacing=10)
@@ -4395,6 +4398,7 @@ class MainWindow(QMainWindow):
         # zarr silently omitted it (found 2026-08-28)
         groups = list(response[3])
         max_tissue = response[4][0][1]
+        apply_bc = response[5][0][1]
 
         ## Ask for save location
 
@@ -4409,6 +4413,11 @@ class MainWindow(QMainWindow):
         )
         
         if not output: return
+
+        # the converter reads the saved series file, so it sees the
+        # profile, traces and alignment the field shows only once saved
+        if self.saveToJser() == "cancel":
+            return
 
         if max_tissue:
 
@@ -4443,6 +4452,10 @@ class MainWindow(QMainWindow):
             "create_ng_zarr",
             self.series.jser_fp
         ]
+
+        if apply_bc:
+            # one literal argument: a profile name can hold spaces or start with -
+            convert_cmd.append(f"--bc_profile={bc_profile}")
 
         for argname, arg in args.items():
             if arg or arg == 0:
