@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 
 from PyReconstruct.modules.gui.utils import (
-    notify, bc_profile_label, ordered_bc_profiles, BC_BASE_PROFILE, BC_BASE_LABEL,
+    notify, bc_profile_label, ordered_bc_profiles, bc_profile_name_taken,
+    BC_BASE_PROFILE, BC_BASE_LABEL,
 )
 
 class ProfileList(QTableWidget):
@@ -67,11 +68,10 @@ class ProfileList(QTableWidget):
         """True if a new or renamed profile cannot take this name.
 
         "original" is the label of the "default" profile, so neither name is
-        free, even though only one of them is a key.
+        free, even though only one of them is a key (bc_profile_name_taken).
         """
-        if name in (BC_BASE_PROFILE, BC_BASE_LABEL):
-            return True
-        return name in self.pdict and self.pdict[name] is not None
+        listed = [a for a in self.pdict if self.pdict[a] is not None]
+        return bc_profile_name_taken(name, listed)
     
     def addProfile(self, profile : str):
         """Add an profile to the list.

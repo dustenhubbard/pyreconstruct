@@ -293,21 +293,27 @@ def uniformTarget(series : Series, reference_nums, base=BASE_PROFILE):
     return float(np.mean(means)), float(np.mean(stds))
 
 
-def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, base=BASE_PROFILE):
+def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, base=BASE_PROFILE, series_states=None):
     """Fill a profile so every section is drawn like the reference sections.
 
-    The profile is made from the base profile's values when the series does
-    not have it yet, so a section with no image keeps its base values. Every
-    other section is optimized to the references' mean and spread
-    (uniformTarget) in that profile, its black pixels left out as they are
-    there. The series is left showing the profile. The images themselves are
-    not changed.
+    Every section with an image is optimized to the references' mean and
+    spread (uniformTarget) in that profile, its black pixels left out as they
+    are there. A section with no image, or an all-black one, gets its base
+    values. A run replaces the profile's values on every section. Each section
+    is handled on its own, so sections that disagree about their other
+    profiles are left as they are. The series is left showing the profile.
+    The images themselves are not changed.
+
+    With series_states it is one undo step: every section's profiles are
+    recorded first, so Edit > Undo takes the whole run back, profile pointer
+    included, and an older undo cannot reach past it to erase the result.
 
         Params:
             series (Series): the series
             reference_nums (list): the reference section numbers
             name (str): the profile to fill
             base (str): the profile the references are measured in
+            series_states (SeriesStates): the series undo states from the GUI
         Returns:
             (float, float): the target mean and standard deviation, or None,
                 changing nothing, when no reference section has an image
@@ -315,18 +321,36 @@ def makeUniformProfile(series : Series, reference_nums, name=UNIFORM_PROFILE, ba
     target = uniformTarget(series, reference_nums, base)
     if target is None:
         return None
-    profiles = series.bc_profiles
-    if name not in profiles:
-        mapping = {p: p for p in profiles}
-        mapping[name] = base if base in profiles else series.bc_profile
-        series.modifyBCProfiles(mapping)
-    series.bc_profile = name
-    for snum, section in series.enumerateSections():
-        image = sectionImage(section)
-        if image is None:
-            continue
-        b, c = adjustPixelsToStats(image, target[0], target[1], ignore_black=True)
-        if b is not None:
-            section.brightness, section.contrast = b, c
+    # breakable=False and the series step: as in Series.modifyBCProfiles,
+    # every section gains the profile in one all-or-nothing pass, and a .jser
+    # save part-way would write sections that disagree about which exist
+    with series.seriesStep(
+        "in the middle of making the uniform brightness/contrast profile"
+    ):
+        for snum, section in series.enumerateSections(
+            message="Making the uniform profile...",
+            series_states=series_states,
+            breakable=False,
+            writes_after=True,
+        ):
+            profiles = dict(section.bc_profiles)
+            if series_states is not None:
+                series_states.recordBCProfiles(snum, profiles)
+            values = tuple(profiles.get(base, (0, 0)))
+            image = sectionImage(section)
+            if image is not None:
+                b, c = adjustPixelsToStats(
+                    image, target[0], target[1], ignore_black=True
+                )
+                if b is not None:
+                    values = (b, c)
+            profiles[name] = values
+            section.bc_profiles = profiles
             section.save()
+    series.bc_profile = name
+    listed = ", ".join(str(n) for n in sorted(reference_nums))
+    series.addLog(
+        None, None,
+        f"Make brightness/contrast profile {name} from sections {listed}",
+    )
     return target

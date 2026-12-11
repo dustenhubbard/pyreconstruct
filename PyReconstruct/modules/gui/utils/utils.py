@@ -1326,10 +1326,35 @@ BC_UNIFORM_PROFILE = "uniform"
 def bc_profile_label(name : str) -> str:
     """The name a brightness/contrast profile is shown by.
 
+    "default" is shown as "original". A profile someone named "original"
+    before that is shown as "original (2)", the way the app numbers a second
+    backup, so the two never share a row.
+
         Params:
             name (str): the profile's key in the series
     """
-    return BC_BASE_LABEL if name == BC_BASE_PROFILE else name
+    if name == BC_BASE_PROFILE:
+        return BC_BASE_LABEL
+    if name == BC_BASE_LABEL:
+        return f"{BC_BASE_LABEL} (2)"
+    return name
+
+
+def bc_profile_name_taken(name : str, keys) -> bool:
+    """True if a new, renamed or imported profile cannot take this name.
+
+    A name is taken when it is a key or is shown as one ("original",
+    and "original (2)" while a profile is named "original"), so no two
+    profiles are ever listed under the same name.
+
+        Params:
+            name (str): the proposed key
+            keys (iterable): the profile keys the series has
+    """
+    keys = set(keys)
+    if name in (BC_BASE_PROFILE, BC_BASE_LABEL) or name in keys:
+        return True
+    return name in {bc_profile_label(k) for k in keys}
 
 
 def ordered_bc_profiles(names) -> list:

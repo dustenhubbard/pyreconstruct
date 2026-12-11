@@ -557,7 +557,7 @@ in the original profile and matches every section to them in a profile named
 **uniform**, then switches to it. The images are not changed, and the original
 profile keeps its values. A series opens with the profile it was saved with,
 so it opens with uniform until you switch. Running it again replaces the
-uniform values, and it can't be undone.
+uniform values. **Edit ▸ Undo** takes back the whole run.
 
 ### Scale bar
 
@@ -1154,8 +1154,8 @@ increment, match the section in view, optimize, or make the uniform profile),
 edits thickness, comment and image source, inserts a section above or below,
 copies the selected values, and deletes sections. **Modify ▸ Edit all image sources…** bulk-renames image
 sources, and **Modify ▸ Reorder sections** renumbers the sections in order.
-Deleting sections, **Reorder sections**, **Optimize…** and **Make uniform
-profile…** can't be undone, and PyReconstruct warns first.
+Deleting sections, **Reorder sections** and **Optimize…** can't be undone, and
+PyReconstruct warns first.
 
 ![The Section list docked to the left of the field, with a row for each section: thickness, locked, brightness and contrast.](assets/images/user-guide/09-section-list.png)
 

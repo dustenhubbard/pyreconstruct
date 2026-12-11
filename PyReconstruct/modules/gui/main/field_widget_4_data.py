@@ -21,6 +21,7 @@ from PyReconstruct.modules.gui.utils import (
     getProgbar,
     shortcut_text,
     bc_profile_label,
+    bc_profile_name_taken,
 )
 
 from PyReconstruct.modules.backend.func.state_manager import (
@@ -212,7 +213,12 @@ class FieldWidgetData(FieldWidgetObject):
             if not confirmed or self.series is not series:
                 return False
             name = name.strip()
-            if not name or name in profiles:
+            # a brightness/contrast name may not be one the lists show
+            # ("original" is the "default" profile)
+            taken = name in profiles or (
+                not alignment and bc_profile_name_taken(name, profiles)
+            )
+            if not name or taken:
                 QMessageBox.information(self, "New Profile", "Enter a new, nonempty profile name.")
                 return False
 

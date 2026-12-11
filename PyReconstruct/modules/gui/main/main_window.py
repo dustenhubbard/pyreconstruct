@@ -5832,7 +5832,7 @@ class MainWindow(QMainWindow):
         sections show in the original profile, in a profile named "uniform",
         and the series switches to it. The images are not changed. The
         current profile is saved with the series, so it opens with uniform
-        until someone switches.
+        until someone switches. One undo step takes it back.
 
             Params:
                 reference_sections (list): the reference section numbers
@@ -5843,7 +5843,12 @@ class MainWindow(QMainWindow):
         listed = ", ".join(str(n) for n in refs[:10])
         if len(refs) > 10:
             listed += f" and {len(refs) - 10} more"
-        replaces = BC_UNIFORM_PROFILE in self.field.section.bc_profiles
+        # any section, not the one on screen: sections can disagree about
+        # their other profiles
+        replaces = any(
+            BC_UNIFORM_PROFILE in data["bc_profiles"]
+            for data in self.series.data["sections"].values()
+        )
         text = (
             f'Match the brightness and contrast of every section to the selected '
             f'reference sections ({listed}), as they look in the {BC_BASE_LABEL} '
@@ -5852,7 +5857,6 @@ class MainWindow(QMainWindow):
         )
         if replaces:
             text += f'\n\nThis replaces the values in the current "{BC_UNIFORM_PROFILE}" profile.'
-        text += "\n\nThis can't be undone."
         if not notifyConfirm(text):
             return
 
@@ -5860,7 +5864,10 @@ class MainWindow(QMainWindow):
         # reload below puts those copies in the field, so anything drawn since
         # the last save has to reach disk first
         self.saveAllData()
-        if makeUniformProfile(self.series, refs) is None:
+        target = makeUniformProfile(
+            self.series, refs, series_states=self.field.series_states
+        )
+        if target is None:
             notify(
                 "None of the selected sections has an image to measure, "
                 "so nothing was changed."
