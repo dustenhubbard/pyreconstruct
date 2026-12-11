@@ -105,7 +105,7 @@ class TableManager():
         if not self.autosegLabelsShown():
             self.autoseg_labels.idle()
     
-    def newTable(self, table_type : str, section=None, selected_only=False):
+    def newTable(self, table_type : str, section=None, selected_only=False, filters=None):
         """Create a new object list widget.
 
             Params:
@@ -113,6 +113,8 @@ class TableManager():
                 section (Section): the section for a trace list
                 selected_only (bool): True to open an object list with the
                     selected traces filter on
+                filters (dict): the filters to open the list with, as the
+                    list's filterState gave them (a saved layout)
         """
         # opening a list while the lists are collapsed reveals them first, so
         # the new list can tab onto a visible anchor and is actually seen
@@ -136,6 +138,8 @@ class TableManager():
         kwargs = {}
         if selected_only and table_type == "object":
             kwargs["selected_names"] = self.selectedObjectNames()
+        if filters and table_type_classes[table_type].FILTER_ATTRS:
+            kwargs["filters"] = filters
 
         new_table = table_type_classes[table_type](*args, **kwargs)
         self.tables[table_type].append(new_table)
@@ -367,7 +371,8 @@ class TableManager():
 
         Collapsed lists count as open (the collapse is part of the layout);
         a closed list is simply absent. Geometry only matters for floating
-        lists; docked ones rejoin the tab group on restore.
+        lists; docked ones rejoin the tab group on restore. Each list's
+        filters are kept too, so it reopens showing the same rows.
         """
         entries = []
         for ttype, tables in self.tables.items():
@@ -375,11 +380,17 @@ class TableManager():
                 if not t.isVisible() and t not in self._collapsed:
                     continue
                 g = t.geometry()
-                entries.append({
+                entry = {
                     "type": ttype,
                     "floating": bool(t.isFloating()),
                     "geometry": [g.x(), g.y(), g.width(), g.height()],
-                })
+                }
+                filters = t.filterState()
+                if getattr(t, "selected_only", False):
+                    filters["selected_only"] = True
+                if filters:
+                    entry["filters"] = filters
+                entries.append(entry)
         return {"open": entries, "collapsed": self.listsCollapsed()}
 
     def restoreLayout(self, layout, section=None):
@@ -389,11 +400,26 @@ class TableManager():
         default size is suppressed so a deliberately tiny list stays tiny.
         Unknown types (a future flavor's layout) are skipped, never an error.
         """
-        for entry in (layout or {}).get("open", []):
+        if not isinstance(layout, dict):
+            return
+        entries = layout.get("open", [])
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
             ttype = entry.get("type")
             if ttype not in self.tables:
                 continue
-            self.newTable(ttype, section=section if ttype == "trace" else None)
+            filters = entry.get("filters")
+            if not isinstance(filters, dict):
+                filters = None
+            self.newTable(
+                ttype,
+                section=section if ttype == "trace" else None,
+                # the selected traces filter is a mode; its names come
+                # from the field's selection now
+                selected_only=bool(filters and filters.get("selected_only") is True),
+                filters=filters,
+            )
             table = self.tables[ttype][-1]
             if entry.get("floating"):
                 table._float_size_applied = True
@@ -401,7 +427,7 @@ class TableManager():
                 geometry = entry.get("geometry")
                 if geometry and len(geometry) == 4:
                     table.setGeometry(*geometry)
-        if (layout or {}).get("collapsed"):
+        if layout.get("collapsed"):
             self.collapseLists()
 
     def refreshColumnWidths(self):

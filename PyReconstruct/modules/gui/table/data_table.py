@@ -1,4 +1,5 @@
 import csv
+import re
 
 from PySide6.QtWidgets import (
     QMainWindow, 
@@ -51,6 +52,87 @@ class _ListBody(QMainWindow):
         return hint
 
 
+
+_UNUSABLE = object()
+
+
+def _compiles(patterns) -> bool:
+    """True if there is at least one pattern and every one compiles."""
+    if not patterns:
+        return False
+    try:
+        for pattern in patterns:
+            re.compile(pattern)
+    except (re.error, OverflowError, RecursionError):
+        return False
+    return True
+
+
+def _filterValue(default, saved):
+    """A saved filter value in the form of its default, or _UNUSABLE.
+
+        Params:
+            default: the filter's value as the list starts (its type and,
+                for a dict with fixed keys, its keys)
+            saved: the value the list layout saved
+        Returns:
+            the value to set, or _UNUSABLE to keep the default
+    """
+    if isinstance(default, bool):
+        return saved if isinstance(saved, bool) else _UNUSABLE
+    if isinstance(default, (set, frozenset)):
+        if not isinstance(saved, list) or not all(isinstance(v, str) for v in saved):
+            return _UNUSABLE
+        return set(saved)
+    if isinstance(default, dict):
+        if not isinstance(saved, dict):
+            return _UNUSABLE
+        if default:
+            # fixed keys (configuration, curation status): take the saved
+            # check for each, and nothing else
+            return {
+                k: saved[k] if isinstance(saved.get(k), bool) else v
+                for k, v in default.items()
+            }
+        # open keys (categorical column filters): name -> chosen options
+        if not all(
+            isinstance(k, str) and isinstance(v, list)
+            and all(isinstance(o, str) for o in v)
+            for k, v in saved.items()
+        ):
+            return _UNUSABLE
+        return {k: list(v) for k, v in saved.items() if v}
+    if isinstance(default, str):
+        return saved if isinstance(saved, str) else _UNUSABLE
+    return _UNUSABLE
+
+
+def _nullableValue(kind, saved):
+    """A saved value for a filter that is off (None) by default, or _UNUSABLE.
+
+        Params:
+            kind (str): "text" for a string filter, "rgb" for an (r, g, b)
+                color filter, each channel 0 to 255
+            saved: the value the list layout saved
+        Returns:
+            the value to set, or _UNUSABLE to keep the filter off
+    """
+    if saved is None:
+        return None
+    if kind == "text":
+        return saved if isinstance(saved, str) else _UNUSABLE
+    if kind == "rgb":
+        if (
+            isinstance(saved, list) and len(saved) == 3
+            and all(
+                isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 255
+                for c in saved
+            )
+        ):
+            return tuple(saved)
+    return _UNUSABLE
+
+
 class DataTable(QDockWidget):
 
     # A newly floated list gets at least this size. Docked lists can be
@@ -85,6 +167,60 @@ class DataTable(QDockWidget):
     # leaves, so the readers below see None (rebuild it) rather than raising
     # AttributeError mid-transition (found 2026-08-27).
     _dock_button = None
+
+    # The attributes that hold this list's filters, saved with the series'
+    # list layout so a reopened list keeps them (filterState). Each list
+    # names its own; a list with none saves nothing.
+    FILTER_ATTRS = ()
+    # filter attribute : the values it may take, for a filter that is one
+    # of a few words (the Trace list's hidden filter)
+    FILTER_CHOICES = {}
+    # filter attribute : "text" or "rgb", for a filter that is None (off) by
+    # default, so its default cannot say what form a saved value takes (the
+    # Flag list's comment and color filters)
+    FILTER_NULLABLE = {}
+
+    def filterState(self) -> dict:
+        """This list's filters as a JSON-friendly dict, for the list layout."""
+        state = {}
+        for attr in self.FILTER_ATTRS:
+            value = getattr(self, attr)
+            if isinstance(value, (set, frozenset)):
+                value = sorted(value, key=str)
+            elif isinstance(value, tuple):
+                value = list(value)
+            elif isinstance(value, dict):
+                value = {
+                    k: sorted(v, key=str) if isinstance(v, (set, list)) else v
+                    for k, v in value.items()
+                }
+            state[attr] = value
+        return state
+
+    def applyFilterState(self, state) -> None:
+        """Set the filters a filterState dict saved.
+
+        Called by a list before it builds its menus and rows, so both show
+        the filters. A value that does not fit the filter it names (a layout
+        from another version, a damaged setting) leaves that filter at its
+        default: a reopened list never fails to open over a filter.
+        """
+        if not isinstance(state, dict):
+            return
+        for attr in self.FILTER_ATTRS:
+            if attr not in state:
+                continue
+            if attr in self.FILTER_NULLABLE:
+                value = _nullableValue(self.FILTER_NULLABLE[attr], state[attr])
+            else:
+                value = _filterValue(getattr(self, attr), state[attr])
+            if value is _UNUSABLE:
+                continue
+            if attr in self.FILTER_CHOICES and value not in self.FILTER_CHOICES[attr]:
+                continue
+            if attr == "re_filters" and not _compiles(value):
+                continue
+            setattr(self, attr, value)
 
     def __init__(self, data_name : str, series : Series, mainwindow : QWidget, manager):
         """Create the object table dock widget.

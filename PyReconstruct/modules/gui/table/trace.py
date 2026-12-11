@@ -28,7 +28,10 @@ from PyReconstruct.modules.gui.dialog import (
 
 class TraceTableWidget(DataTable):
 
-    def __init__(self, series : Series, section : Section, mainwindow : QWidget, manager):
+    FILTER_ATTRS = ("re_filters", "tag_filters", "group_filters", "hide_filter")
+    FILTER_CHOICES = {"hide_filter": ("all", "hidden", "unhidden")}
+
+    def __init__(self, series : Series, section : Section, mainwindow : QWidget, manager, filters=None):
         """Create the trace table dock widget.
         
             Params:
@@ -36,6 +39,7 @@ class TraceTableWidget(DataTable):
                 contourdict (dict): contains all trace info for the table
                 mainwindow (QWidget): the main window the dock is connected to
                 manager: the trace table manager
+                filters (dict): the filters to open with (filterState)
         """
         self.section = section
 
@@ -43,6 +47,7 @@ class TraceTableWidget(DataTable):
         self.tag_filters = set()
         self.group_filters = set()
         self.hide_filter = "all"
+        self.applyFilterState(filters)
 
         self.temp_selected = None  # indicates items that were checked--this overrides selected items in the table ONCE
 

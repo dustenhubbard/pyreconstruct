@@ -26,7 +26,10 @@ from PyReconstruct.modules.gui.dialog import (
 
 class FlagTableWidget(DataTable):
 
-    def __init__(self, series : Series, mainwindow : QWidget, manager):
+    FILTER_ATTRS = ("show_resolved", "re_filters", "color_filter", "comment_filter")
+    FILTER_NULLABLE = {"color_filter": "rgb", "comment_filter": "text"}
+
+    def __init__(self, series : Series, mainwindow : QWidget, manager, filters=None):
         """Create the object table dock widget.
         
             Params:
@@ -39,6 +42,7 @@ class FlagTableWidget(DataTable):
         self.re_filters = set([".*"])
         self.color_filter = None
         self.comment_filter = None
+        self.applyFilterState(filters)
 
         # initialize the widget
         self.displayed_flags = []
