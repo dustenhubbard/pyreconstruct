@@ -887,8 +887,8 @@ on the other sections. It can also undo such a step without asking, on one
 section or throughout the series, even from a section the edit didn't touch. So
 look at what came back, and press `Cmd+Y` if you need to put it back.
 
-You can't undo deleting sections, reordering sections, or optimizing
-brightness/contrast, and each warns before running. Imported palettes and
+You can't undo deleting sections or reordering sections, and each warns
+before running. Imported palettes and
 brightness/contrast profiles can't be undone either.
 
 ### Focus mode
