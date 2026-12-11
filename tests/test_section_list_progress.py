@@ -80,6 +80,8 @@ class _Stub:
                 pass
 
         class _Field:
+            series_states = None
+
             def prepareProfileAdjustment(self, kind):
                 return True
 

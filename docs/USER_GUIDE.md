@@ -549,6 +549,10 @@ called profiles: see **Series ▸ Brightness/contrast profiles…**. The values
 a series starts with are the **original** profile, which can't be renamed or
 removed.
 
+To set several sections at once, select them in the Section list, right-click
+and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
+it was acquired. **Edit ▸ Undo** takes back the change on every section.
+
 Sections can differ in brightness and contrast even at the same values. To
 give them the same look, select the sections in the Section list (or all of
 them), right-click and choose **Brightness/contrast ▸ Optimize…**.
