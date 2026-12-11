@@ -146,7 +146,8 @@ def test_a_single_flat_section_is_blank_and_changes_nothing(series, tmp_path):
 
 def test_reads_and_scoring_report_progress(series):
     """Found in review: nothing reported progress between the reads and the writes,
-    so the window could not draw while the images were matched."""
+    so the window could not draw while the images were matched. The updates run
+    inside the series step, as the writes do."""
     from PyReconstruct.modules.backend.progress import NullProgressReporter
 
     series, pixels = series
@@ -154,12 +155,14 @@ def test_reads_and_scoring_report_progress(series):
 
     class Recording(NullProgressReporter):
         def set_progress(self, percent):
-            reports.append((self.text, percent))
+            reports.append((self.text, percent, series.seriesStepRunning()))
 
     series.setProgressReporter(Recording)
     uniformSeriesBC(series)
 
-    matching = [p for text, p in reports if text == "Matching section images..."]
+    matching = [p for text, p, _ in reports if text == "Matching section images..."]
+    # each update runs the event loop, so a save or close there must wait
+    assert all(step for text, _, step in reports if text == "Matching section images...")
     readable = len(pixels)  # every section but the one with no image file
     matched = readable - 1  # less the blank one
     # one report per read and per scored section, then finish() fills the bar
