@@ -545,7 +545,19 @@ sliders, and a scale bar. Drag any of them to move it
 The sliders at the right change the current section, as do the keys: `=`
 and `-` raise and lower brightness, `]` and `[` contrast (also under **Edit ▸
 Brightness/contrast**). A series can keep several sets of these values,
-called profiles: see **Series ▸ Brightness/contrast profiles…**.
+called profiles: see **Series ▸ Brightness/contrast profiles…**. The values
+a series starts with are the **original** profile, which can't be renamed or
+removed.
+
+Sections can differ in brightness and contrast even at the same values. To
+give every section the same look, select one or more sections that look right
+in the Section list, right-click and choose **Brightness/contrast ▸ Make
+uniform profile…**. PyReconstruct measures how those reference sections look
+in the original profile and matches every section to them in a profile named
+**uniform**, then switches to it. The images are not changed, and the original
+profile keeps its values. A series opens with the profile it was saved with,
+so it opens with uniform until you switch. Running it again replaces the
+uniform values. **Edit ▸ Undo** takes back the whole run.
 
 ### Scale bar
 
@@ -1138,9 +1150,9 @@ Four more columns are off until you turn them on in **List ▸ Set columns…**:
   section, and you can't edit it.
 
 The context menu locks and unlocks sections, sets brightness and contrast (set,
-increment, match the section in view, or optimize), edits thickness, comment and
-image source, inserts a section above or below, copies the selected values, and
-deletes sections. **Modify ▸ Edit all image sources…** bulk-renames image
+increment, match the section in view, optimize, or make the uniform profile),
+edits thickness, comment and image source, inserts a section above or below,
+copies the selected values, and deletes sections. **Modify ▸ Edit all image sources…** bulk-renames image
 sources, and **Modify ▸ Reorder sections** renumbers the sections in order.
 Deleting sections, **Reorder sections** and **Optimize…** can't be undone, and
 PyReconstruct warns first.

@@ -196,8 +196,8 @@ def test_an_existing_backup_is_never_overwritten(main_window, main_window_dialog
     field.setBrightness(57)
     main_window.saveAllData()
 
-    assert snapshot(series, "default (backup)") == before
-    assert tuple(field.section.bc_profiles["default (backup 2)"]) == (34, 0)
+    assert snapshot(series, "original (backup)") == before
+    assert tuple(field.section.bc_profiles["original (backup 2)"]) == (34, 0)
 
 
 def test_bulk_bc_adjustment_preserves_each_sections_values(main_window, main_window_dialogs):
@@ -212,9 +212,9 @@ def test_bulk_bc_adjustment_preserves_each_sections_values(main_window, main_win
 
     table.setBC([series.current_section, other], b=45, c=10)
 
-    assert tuple(series.loadSection(other).bc_profiles["default (backup)"]) == (17, -31)
+    assert tuple(series.loadSection(other).bc_profiles["original (backup)"]) == (17, -31)
     assert tuple(series.loadSection(other).bc_profiles["default"]) == (45, 10)
-    assert tuple(field.section.bc_profiles["default (backup)"]) == (0, 0)
+    assert tuple(field.section.bc_profiles["original (backup)"]) == (0, 0)
 
 
 def test_optimization_safeguards_profile_before_backend_runs(
@@ -229,7 +229,7 @@ def test_optimization_safeguards_profile_before_backend_runs(
     called = []
 
     def optimize(series, *args):
-        assert snapshot(series, "default (backup)") == before
+        assert snapshot(series, "original (backup)") == before
         called.append(True)
 
     monkeypatch.setattr(mw, "optimizeSeriesBC", optimize)

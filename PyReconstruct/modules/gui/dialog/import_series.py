@@ -21,7 +21,9 @@ from .helper import (
     defaultTickInterval,
 )
 from .quick_dialog import getLayout
-from PyReconstruct.modules.gui.utils import notify, notifyConfirm
+from PyReconstruct.modules.gui.utils import (
+    notify, notifyConfirm, bc_profile_label, ordered_bc_profiles, bc_profile_name_taken,
+)
 from PyReconstruct.modules.datatypes import Series
 
 
@@ -209,9 +211,11 @@ class ImportSeriesDialog(QDialog):
             "brightness/contrast profiles",
             MultiImportAs(
                 self, 
-                other.bc_profiles, 
+                ordered_bc_profiles(other.bc_profiles),
                 series.bc_profiles, 
-                "brightness/contrast profile"
+                "brightness/contrast profile",
+                label=bc_profile_label,
+                name_taken=bc_profile_name_taken,
             )
         ))
 
@@ -639,7 +643,7 @@ def collidingImportNames(entries, existing) -> list:
 
 class ImportAs(QWidget):
 
-    def __init__(self, parent=None, combo_items=[], default_to_source=False):
+    def __init__(self, parent=None, combo_items=[], default_to_source=False, label=str):
         """Create the import __ as __ widget.
 
             Params:
@@ -647,12 +651,15 @@ class ImportAs(QWidget):
                 combo_items (list): the names available to import
                 default_to_source (bool): True if the target name should
                     prefill with (and follow) the selected source name
+                label (callable): the text shown for a name; the response
+                    still gives the name itself
         """
         super().__init__(parent)
 
-        # set up the inputs
+        # set up the inputs: shown by label, answered by name
         self.input_1 = QComboBox(self)
-        self.input_1.addItems(combo_items)
+        for item in combo_items:
+            self.input_1.addItem(label(item), item)
         self.input_2 = QLineEdit("", self)
 
         if default_to_source:
@@ -684,8 +691,9 @@ class ImportAs(QWidget):
 
     def getResponse(self):
         """Get the user response."""
+        name = self.input_1.currentData()
         return (
-            self.input_1.currentText(),
+            self.input_1.currentText() if name is None else name,
             self.input_2.text()
         )
 
@@ -700,6 +708,8 @@ class MultiImportAs(QWidget):
         name : str,
         allow_overwrite : bool = False,
         default_to_source : bool = False,
+        label=str,
+        name_taken=None,
     ):
         """Create the multi line edit widget.
 
@@ -713,6 +723,10 @@ class MultiImportAs(QWidget):
                     name outright, which is the historical behavior.
                 default_to_source (bool): True if each row's target name
                     should prefill from its source name
+                label (callable): the text a source name is shown by
+                name_taken (callable): `name_taken(name, self_items)`, True
+                    for a target name that may not be used even though no
+                    item has it (a name the lists show for another one)
         """
         super().__init__(parent)
 
@@ -723,10 +737,12 @@ class MultiImportAs(QWidget):
         self.name = name
         self.allow_overwrite = allow_overwrite
         self.default_to_source = default_to_source
+        self.label = label
+        self.name_taken = name_taken
 
         # create the inputs
         self.inputs = []
-        w = ImportAs(self, self.other_items, self.default_to_source)
+        w = ImportAs(self, self.other_items, self.default_to_source, self.label)
         self.input_layout.addWidget(w)
         self.inputs.append(w)
         vbl.addLayout(self.input_layout)
@@ -746,7 +762,7 @@ class MultiImportAs(QWidget):
     
     def add(self):
         """Add a line edit row to the field."""
-        w = ImportAs(self, self.other_items, self.default_to_source)
+        w = ImportAs(self, self.other_items, self.default_to_source, self.label)
         self.input_layout.addWidget(w)
         self.inputs.append(w)
     
@@ -777,7 +793,12 @@ class MultiImportAs(QWidget):
             if not new_name:
                 notify("Please enter a valid name.")
                 return False
-            if new_name in self.self_items and not self.allow_overwrite:
+            reserved = (
+                self.name_taken is not None
+                and new_name not in self.self_items
+                and self.name_taken(new_name, self.self_items)
+            )
+            if (new_name in self.self_items and not self.allow_overwrite) or reserved:
                 notify(f"{self.name.capitalize()} name already exists in current series.")
                 return False
             if new_name in new_names:

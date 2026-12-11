@@ -8,7 +8,7 @@ from PyReconstruct.modules.constants.settings_domain import user_action
 from PyReconstruct.modules.datatypes import Trace, Ztrace
 from PyReconstruct.modules.calc import pixmapPointToField, distance
 from PyReconstruct.modules.gui.dialog import QuickDialog
-from PyReconstruct.modules.gui.utils import notify
+from PyReconstruct.modules.gui.utils import notify, bc_profile_label
 
 from .field_widget_5_mouse import (
     CLOSEDTRACE, 
@@ -240,7 +240,7 @@ class FieldWidgetView(FieldWidgetPaint):
         alignment = "Alignment: " + self.series.alignment
 
         # display the brightness/contrast setting
-        bc_profile = "B/C Profile: " + self.series.bc_profile
+        bc_profile = "B/C Profile: " + bc_profile_label(self.series.bc_profile)
 
         # display mouse position in the field
         x, y = pixmapPointToField(
