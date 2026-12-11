@@ -138,3 +138,127 @@ def test_the_option_is_registered_series_scoped(real_series):
     window's capture/restore can store through the ordinary option path."""
     value = real_series.getOption("list_layout")
     assert value in ({}, None) or isinstance(value, dict)
+
+
+# --- filters (fork #1344): a reopened list keeps its filters -----------------
+
+
+def _reopen(qapp, dock_mainwindow, manager):
+    """Capture, store as JSON (as the setting does), restore in a new manager."""
+    import json
+
+    layout = json.loads(json.dumps(manager.captureLayout()))
+    fresh = _manager(dock_mainwindow)
+    fresh.restoreLayout(layout, dock_mainwindow.section)
+    settle(qapp)
+    return fresh, layout
+
+
+def test_object_list_filters_come_back_with_the_same_rows(qapp, dock_mainwindow):
+    manager = _manager(dock_mainwindow)
+    obj = open_list(manager, "object", qapp)
+    names = sorted(dock_mainwindow.series.data["objects"])
+    assert len(names) > 2
+    all_rows = obj.table.model().rowCount()
+    obj.re_filters = {f"^{names[0]}$", f"^{names[1]}$"}
+    obj.config_filters = {"closed": True, "open": True, "mixed": False}
+    obj.cr_status_filter = {"Blank": True, "Needs curation": False, "Curated": True}
+    obj.direct_hosts_only = True
+    manager.recreateTable(obj)
+    rows = obj.table.model().rowCount()
+    assert 0 < rows < all_rows
+    title = obj.windowTitle()
+    assert "regex" in title
+
+    fresh, layout = _reopen(qapp, dock_mainwindow, manager)
+    back = fresh.tables["object"][0]
+    for attr in type(back).FILTER_ATTRS:
+        assert getattr(back, attr) == getattr(obj, attr), attr
+    assert back.table.model().rowCount() == rows
+    assert back.windowTitle() == title
+
+
+def test_object_list_column_tag_group_and_host_filters_come_back(qapp, dock_mainwindow):
+    manager = _manager(dock_mainwindow)
+    obj = open_list(manager, "object", qapp)
+    obj.user_col_filters = {"col": ["a", "b"]}
+    obj.tag_filters = {"spine", "head"}
+    obj.group_filters = {"g1"}
+    obj.cr_user_filters = {"someone"}
+    obj.host_filters = {"d001"}
+    manager.recreateTable(obj)
+
+    fresh, _layout = _reopen(qapp, dock_mainwindow, manager)
+    back = fresh.tables["object"][0]
+    assert back.user_col_filters == {"col": ["a", "b"]}
+    assert back.tag_filters == {"spine", "head"}
+    assert back.group_filters == {"g1"}
+    assert back.cr_user_filters == {"someone"}
+    assert back.host_filters == {"d001"}
+    assert back.windowTitle() == obj.windowTitle()
+
+
+def test_selected_traces_mode_comes_back_on(qapp, dock_mainwindow):
+    manager = _manager(dock_mainwindow)
+    manager.newTable("object", selected_only=True)
+    settle(qapp)
+    fresh, layout = _reopen(qapp, dock_mainwindow, manager)
+    assert layout["open"][0]["filters"]["selected_only"] is True
+    back = fresh.tables["object"][0]
+    assert back.selected_only
+    assert "selected traces" in back.windowTitle()
+
+
+def test_trace_ztrace_and_flag_filters_come_back(qapp, dock_mainwindow):
+    manager = _manager(dock_mainwindow)
+    trace = open_list(manager, "trace", qapp)
+    trace.re_filters = {"d[0-9]+"}
+    trace.group_filters = {"g1"}
+    trace.hide_filter = "hidden"
+    ztrace = open_list(manager, "ztrace", qapp)
+    ztrace.re_filters = {"z.*"}
+    flag = open_list(manager, "flag", qapp)
+    flag.show_resolved = True
+    flag.color_filter = (255, 0, 0)
+    flag.comment_filter = "check"
+
+    fresh, _layout = _reopen(qapp, dock_mainwindow, manager)
+    t = fresh.tables["trace"][0]
+    assert (t.re_filters, t.group_filters, t.hide_filter) == ({"d[0-9]+"}, {"g1"}, "hidden")
+    assert fresh.tables["ztrace"][0].re_filters == {"z.*"}
+    f = fresh.tables["flag"][0]
+    assert (f.show_resolved, f.color_filter, f.comment_filter) == (True, (255, 0, 0), "check")
+
+
+def test_unusable_saved_filters_leave_defaults_and_the_list_opens(qapp, dock_mainwindow):
+    manager = _manager(dock_mainwindow)
+    layout = {"open": [
+        {"type": "object", "floating": False, "filters": {
+            "re_filters": ["(unclosed"], "tag_filters": "spine",
+            "config_filters": {"closed": "yes", "open": False, "extra": True},
+            "user_col_filters": {"col": "a"}, "direct_hosts_only": 1,
+        }},
+        {"type": "trace", "floating": False, "filters": {"hide_filter": "sideways"}},
+        {"type": "flag", "floating": False, "filters": {"color_filter": [1, 2]}},
+        {"type": "section", "floating": False, "filters": {"re_filters": ["x"]}},
+        {"type": "ztrace", "floating": False, "filters": "not a dict"},
+    ]}
+    manager.restoreLayout(layout, dock_mainwindow.section)     # must not raise
+    settle(qapp)
+    obj = manager.tables["object"][0]
+    assert obj.re_filters == {".*"}
+    assert obj.tag_filters == set()
+    assert obj.config_filters == {"closed": True, "open": False, "mixed": True}
+    assert obj.user_col_filters == {}
+    assert obj.direct_hosts_only is False
+    assert manager.tables["trace"][0].hide_filter == "all"
+    assert manager.tables["flag"][0].color_filter is None
+    assert len(manager.tables["section"]) == 1
+    assert manager.tables["ztrace"][0].re_filters == {".*"}
+
+
+def test_unfiltered_lists_save_no_filters(qapp, dock_mainwindow):
+    manager = _manager(dock_mainwindow)
+    open_list(manager, "section", qapp)
+    layout = manager.captureLayout()
+    assert "filters" not in layout["open"][0]

@@ -21,7 +21,9 @@ from PyReconstruct.modules.gui.dialog import (
 
 class ZtraceTableWidget(DataTable):
 
-    def __init__(self, series : Series, mainwindow : QWidget, manager):
+    FILTER_ATTRS = ("re_filters", "group_filters")
+
+    def __init__(self, series : Series, mainwindow : QWidget, manager, filters=None):
         """Create the object table dock widget.
         
             Params:
@@ -31,6 +33,7 @@ class ZtraceTableWidget(DataTable):
         """
         self.re_filters = set([".*"])
         self.group_filters = set()
+        self.applyFilterState(filters)
 
         super().__init__("ztrace", series, mainwindow, manager)
         self.static_columns = ["Name"]

@@ -1030,7 +1030,8 @@ series back as it was before the import, open the copy you made.
 The **Lists** menu opens the lists below and the series history. A list docks to
 the left of the field; later lists become tabs beside it, and the same list can
 be open twice. **View ▸ Show/Hide lists** (`Cmd+Option+S`) hides the docked lists
-and brings them back.
+and brings them back. A series reopens with the lists it had open when it
+closed, each with the filters it had.
 
 | List | Open with | Shows |
 |---|---|---|

@@ -50,8 +50,16 @@ def invert_object_rows(row_names : list, selected : set):
 
 
 class ObjectTableWidget(DataTable):
+
+    # the selected traces filter is saved too, as a mode: its names follow
+    # the field's selection (TableManager.newTable fills them in)
+    FILTER_ATTRS = (
+        "re_filters", "tag_filters", "group_filters", "config_filters",
+        "cr_status_filter", "cr_user_filters", "user_col_filters",
+        "host_filters", "direct_hosts_only",
+    )
     
-    def __init__(self, series : Series, mainwindow : QWidget, manager, hidden=False, selected_names=None):
+    def __init__(self, series : Series, mainwindow : QWidget, manager, hidden=False, selected_names=None, filters=None):
         """Create the object table dock widget.
         
             Params:
@@ -60,6 +68,7 @@ class ObjectTableWidget(DataTable):
                 manager: the object table manager
                 selected_names (set): when given, open with the selected
                     traces filter on, showing these object names
+                filters (dict): the filters to open with (filterState)
         """
         # set the filter defaults
         self.re_filters = set([".*"])
@@ -79,6 +88,7 @@ class ObjectTableWidget(DataTable):
         self.user_col_filters = {}
         self.host_filters = set()
         self.direct_hosts_only = False
+        self.applyFilterState(filters)
         # the selected traces filter: show only the objects with a trace
         # selected in the field (fork #438); the manager keeps the names
         # current as the selection changes
