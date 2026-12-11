@@ -6564,6 +6564,25 @@ class Series():
         if not d:
             d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.sections))))
 
+        # Check the whole map before any file moves. A map that skips a
+        # section would drop it from the index, and two sections sent to one
+        # number would rename one file over the other.
+        if set(d) != set(self.sections):
+            raise ValueError(
+                f"reorder map must name every section: {sorted(self.sections)}"
+            )
+        if len(set(d.values())) != len(d):
+            raise ValueError("reorder map sends two sections to one number")
+
+        # Remap the z-trace points first, so nothing can raise once files
+        # move. A point on a section the series no longer has (an older
+        # release could save one after a failed delete) is dropped, as
+        # deleteSections drops the points on the sections it removes.
+        ztrace_points = {
+            name: [(pt[0], pt[1], d[pt[2]]) for pt in ztrace.points if pt[2] in d]
+            for name, ztrace in self.ztraces.items()
+        }
+
         # a stub names its section's number: filled before it is renamed
         for old_snum, new_snum in d.items():
             if old_snum != new_snum:
@@ -6572,30 +6591,38 @@ class Series():
         from .section_read_ahead import READ_AHEAD
         READ_AHEAD.stop()
 
-        # rename the section files, each from the name the series has for it
+        # Rename the section files, each from the name the series has for it
         # (after a Save As that could not move its folder all the way back,
-        # some files still carry the other series name)
-        for old_snum, new_snum in d.items():
-            os.rename(
+        # some files still carry the other series name), to a temporary name,
+        # then to its new number. If a rename fails, the ones already done are
+        # undone in reverse order, so every file is back under its old name and
+        # the index, z-traces and current section still match the files.
+        staged = [
+            (
                 os.path.join(self.hidden_dir, self.sections[old_snum]),
-                os.path.join(self.hidden_dir, f"{self.name}.{new_snum}.temp")
+                os.path.join(self.hidden_dir, f"{self.name}.{new_snum}.temp"),
             )
-        # remove temp ext
-        for f in os.listdir(self.hidden_dir):
-            if f.endswith(".temp"):
-                updated_f = f[:-len(".temp")]
-                os.rename(
-                    os.path.join(self.hidden_dir, f),
-                    os.path.join(self.hidden_dir, updated_f)
-                )
-        
+            for old_snum, new_snum in d.items()
+        ]
+        moves = staged + [(temp, temp[:-len(".temp")]) for _, temp in staged]
+        done = []
+        try:
+            for src, dst in moves:
+                os.rename(src, dst)
+                done.append((src, dst))
+        except BaseException:
+            for src, dst in reversed(done):
+                try:
+                    os.rename(dst, src)
+                except OSError:
+                    # keep undoing the rest; the first error is the one raised
+                    pass
+            raise
+
         # update the ztraces
-        for ztrace in self.ztraces.values():
-            pts = []
-            for pt in ztrace.points:
-                pts.append((pt[0], pt[1], d[pt[2]]))
-            ztrace.points = pts
-                
+        for name, pts in ztrace_points.items():
+            self.ztraces[name].points = pts
+
         # create the new sections dict
         self.sections = {}
         for snum in sorted(d.values()):
