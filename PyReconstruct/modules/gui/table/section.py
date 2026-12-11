@@ -711,7 +711,8 @@ class SectionTableWidget(DataTable):
         
         self.mainwindow.saveAllData()
         
-        self.series.deleteSections(section_numbers)
+        # saved below, once the field is off the deleted sections
+        self.series.deleteSections(section_numbers, save=False)
 
         # clear the states
         self.mainwindow.field.clearStates()
@@ -726,6 +727,8 @@ class SectionTableWidget(DataTable):
         if field.b_section is not None and field.b_section.n in section_numbers:
             field.b_section = None
             field.b_section_layer = None
+
+        self.series.saveAfterRenumbering()
         
         # refresh the data in all tables
         self.manager.recreateTables(refresh_data=True)
@@ -814,9 +817,12 @@ class SectionTableWidget(DataTable):
         self.mainwindow.saveAllData()
 
         d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.series.sections))))
-        self.series.reorderSections(d)
+        # saved below, once the field has the new numbers: an interrupt while
+        # saving must not leave the field writing its sections under old ones
+        self.series.reorderSections(d, save=False)
         self.series.addLog(None, None, "Reorder sections")
         self.reloadRenumberedField(d)
+        self.series.saveAfterRenumbering()
         
         # refresh all table data
         self.manager.recreateTables(refresh_data=True)
@@ -853,10 +859,12 @@ class SectionTableWidget(DataTable):
             index,
             src,
             mag,
-            thickness
+            thickness,
+            save=False,
         )
         self.series.addLog(None, index, "Insert section")
         self.reloadRenumberedField(renumbered)
+        self.series.saveAfterRenumbering()
 
         # refresh the data for all tables
         self.manager.recreateTables(refresh_data=True)

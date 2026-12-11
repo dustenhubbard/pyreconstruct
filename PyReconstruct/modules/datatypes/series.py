@@ -6552,12 +6552,17 @@ class Series():
                 self.setAttr(name, "curation_by", self.user)
                 self.addLog(name, None, "Mark as curated")
     
-    def reorderSections(self, d : dict = None, log_event=True):
+    def reorderSections(self, d : dict = None, log_event=True, save=True):
         """Reorder the sections.
         
             Params:
                 d (dict): old_snum : new_snum for every section
                 log_event (bool): True if event should be logged
+                save (bool): write the series file afterward. A caller with
+                    more to update after the renumbering (Insert section, the
+                    Section list's field) passes False and calls
+                    saveAfterRenumbering() once it is done, so an interrupt
+                    while saving cannot stop that update halfway.
             Returns:
                 (dict): the old_snum : new_snum map that was applied
         """
@@ -6672,9 +6677,35 @@ class Series():
         if log_event:
             self.addLog(None, None, "Reorder sections")
 
+        if save:
+            self.saveAfterRenumbering()
         return d
-    
-    def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True):
+
+    def saveAfterRenumbering(self):
+        """Write the series file after the section files changed.
+
+        The working folder is what a crash leaves to recover: its section files
+        changed at once, so the series file is written now too, and its
+        z-traces match the sections that are there. A failure here does not
+        undo the change that succeeded: save() has already shown "Save failed",
+        and the next Save writes the series file again.
+
+        A delete can take the current section with it. The file then names the
+        first section left, the one the Section list moves to next, while
+        current_section itself stays as it was until the caller moves the field
+        off the deleted section.
+        """
+        current = self.current_section
+        if current not in self.sections:
+            self.current_section = min(self.sections)
+        try:
+            self.save()
+        except OSError:
+            pass
+        finally:
+            self.current_section = current
+
+    def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True, save=True):
         """Create a new section.
         
             Params:
@@ -6683,6 +6714,8 @@ class Series():
                 mag (float): the mag of the new section
                 thickness (float): the thickness of the new section
                 log_event (bool): True if event should be logged
+                save (bool): write the series file afterward (see
+                    reorderSections)
             Returns:
                 (dict): the old_snum : new_snum map for the sections that were
                     already in the series
@@ -6721,7 +6754,9 @@ class Series():
             else:
                 reorder = dict((n, n) for n in self.sections)
             reorder[max_snum] = index
-            self.reorderSections(reorder, log_event=False)
+            # saved below, once the insert is done: an interrupt while saving
+            # must not look like a failed reorder and undo the renumbering
+            self.reorderSections(reorder, log_event=False, save=False)
         except BaseException:
             # A failed reorder put the existing files back (or its error names
             # the ones it could not). Take the new section out of the index and
@@ -6741,6 +6776,8 @@ class Series():
         if log_event:
             self.addLog(None, None, "Insert section")
 
+        if save:
+            self.saveAfterRenumbering()
         del reorder[max_snum]
         return reorder
     
@@ -7868,7 +7905,7 @@ class Series():
             if col_name not in self.user_columns:
                 self.user_columns[col_name] = opts
     
-    def deleteSections(self, section_numbers : list, log_event=True):
+    def deleteSections(self, section_numbers : list, log_event=True, save=True):
         """Delete sections in the series.
 
             Params:
@@ -7877,6 +7914,8 @@ class Series():
                     KeyError, and asking for every section raises ValueError,
                     both before anything is deleted.
                 log_event (bool): True if the deletions should be logged
+                save (bool): write the series file afterward (see
+                    reorderSections)
         """
         # Normalize and validate the whole request before deleting anything.
         #
@@ -7911,10 +7950,40 @@ class Series():
         from .section_read_ahead import READ_AHEAD
         READ_AHEAD.stop()
 
+        # Read every file first. If a removal fails, the files already removed
+        # are written back from these bytes (a stub's own bytes, for a stub),
+        # and the index, object ids, log and z-traces are not touched: they
+        # change only once every file is gone.
+        wdir = self.getwdir()
+        paths = {snum: os.path.join(wdir, self.sections[snum]) for snum in snums}
+        kept = {}
+        for snum, fp in paths.items():
+            with open(fp, "rb") as f:
+                kept[snum] = f.read()
+        tried = []
+        try:
+            for snum in snums:
+                # noted before the removal, so an interrupt right after it
+                # still puts the file back
+                tried.append(snum)
+                os.remove(paths[snum])
+        except BaseException as exc:
+            lost = []
+            for snum in tried:
+                if os.path.lexists(paths[snum]):
+                    continue  # never removed
+                try:
+                    _atomicWrite(paths[snum], kept[snum])
+                except OSError:
+                    lost.append(os.path.basename(paths[snum]))
+            if lost:
+                exc.add_note(
+                    "Delete sections could not put these section files back: "
+                    + ", ".join(lost)
+                )
+            raise
+
         for snum in snums:
-            # delete the file
-            filename = self.sections[snum]
-            os.remove(os.path.join(self.getwdir(), filename))
             if snum in self._lazy:
                 lazy_sections.forget(self, snum)  # it was a stub
             # delete link to file
@@ -7932,7 +8001,10 @@ class Series():
                 if pt[2] not in deleted:
                     pts.append(pt)
             ztrace.points = pts
-    
+
+        if save:
+            self.saveAfterRenumbering()
+
     def splitObjectNames(self, name : str) -> list:
         """The object names `splitObject` would write its traces into.
 
