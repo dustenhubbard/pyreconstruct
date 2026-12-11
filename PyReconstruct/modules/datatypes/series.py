@@ -6552,12 +6552,14 @@ class Series():
                 self.setAttr(name, "curation_by", self.user)
                 self.addLog(name, None, "Mark as curated")
     
-    def reorderSections(self, d : dict = None, log_event=True):
+    def reorderSections(self, d : dict = None, log_event=True, save=True):
         """Reorder the sections.
         
             Params:
                 d (dict): old_snum : new_snum for every section
                 log_event (bool): True if event should be logged
+                save (bool): write the series file afterward; a caller that
+                    goes on to change more saves once it is done
             Returns:
                 (dict): the old_snum : new_snum map that was applied
         """
@@ -6672,7 +6674,8 @@ class Series():
         if log_event:
             self.addLog(None, None, "Reorder sections")
 
-        self._saveAfterRenumbering()
+        if save:
+            self._saveAfterRenumbering()
         return d
 
     def _saveAfterRenumbering(self):
@@ -6746,7 +6749,9 @@ class Series():
             else:
                 reorder = dict((n, n) for n in self.sections)
             reorder[max_snum] = index
-            self.reorderSections(reorder, log_event=False)
+            # saved below, once the insert is done: an interrupt while saving
+            # must not look like a failed reorder and undo the renumbering
+            self.reorderSections(reorder, log_event=False, save=False)
         except BaseException:
             # A failed reorder put the existing files back (or its error names
             # the ones it could not). Take the new section out of the index and
@@ -6766,6 +6771,7 @@ class Series():
         if log_event:
             self.addLog(None, None, "Insert section")
 
+        self._saveAfterRenumbering()
         del reorder[max_snum]
         return reorder
     

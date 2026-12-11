@@ -85,3 +85,30 @@ def test_recovery_after_deleting_the_current_section_opens_a_section_that_exists
     finally:
         recovered.close()
         series.close()
+
+
+def test_interrupt_while_saving_after_an_insert_keeps_every_section(
+    series_jser, monkeypatch
+):
+    series = reopen(series_jser)
+    try:
+        sources = sorted(series.data["sections"][n]["src"] for n in series.sections)
+
+        def interrupted_save():
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(series, "save", interrupted_save)
+        with pytest.raises(KeyboardInterrupt):
+            series.insertSection(2, "new-image", 0.00254, 0.05)
+        monkeypatch.undo()
+        assert sorted(series.sections) == [0, 1, 2, 3, 4, 5]
+        series.saveJser()
+    finally:
+        series.close()
+    reopened = reopen(series_jser)
+    try:
+        kept = [reopened.data["sections"][n]["src"] for n in sorted(reopened.sections)]
+        assert sorted(src for src in kept if src != "new-image") == sources
+        assert kept[2] == "new-image"
+    finally:
+        reopened.close()
