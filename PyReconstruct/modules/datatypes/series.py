@@ -6558,8 +6558,11 @@ class Series():
             Params:
                 d (dict): old_snum : new_snum for every section
                 log_event (bool): True if event should be logged
-                save (bool): write the series file afterward; a caller that
-                    goes on to change more saves once it is done
+                save (bool): write the series file afterward. A caller with
+                    more to update after the renumbering (Insert section, the
+                    Section list's field) passes False and calls
+                    saveAfterRenumbering() once it is done, so an interrupt
+                    while saving cannot stop that update halfway.
             Returns:
                 (dict): the old_snum : new_snum map that was applied
         """
@@ -6675,10 +6678,10 @@ class Series():
             self.addLog(None, None, "Reorder sections")
 
         if save:
-            self._saveAfterRenumbering()
+            self.saveAfterRenumbering()
         return d
 
-    def _saveAfterRenumbering(self):
+    def saveAfterRenumbering(self):
         """Write the series file after the section files changed.
 
         The working folder is what a crash leaves to recover: its section files
@@ -6702,7 +6705,7 @@ class Series():
         finally:
             self.current_section = current
 
-    def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True):
+    def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True, save=True):
         """Create a new section.
         
             Params:
@@ -6711,6 +6714,8 @@ class Series():
                 mag (float): the mag of the new section
                 thickness (float): the thickness of the new section
                 log_event (bool): True if event should be logged
+                save (bool): write the series file afterward (see
+                    reorderSections)
             Returns:
                 (dict): the old_snum : new_snum map for the sections that were
                     already in the series
@@ -6771,7 +6776,8 @@ class Series():
         if log_event:
             self.addLog(None, None, "Insert section")
 
-        self._saveAfterRenumbering()
+        if save:
+            self.saveAfterRenumbering()
         del reorder[max_snum]
         return reorder
     
@@ -7899,7 +7905,7 @@ class Series():
             if col_name not in self.user_columns:
                 self.user_columns[col_name] = opts
     
-    def deleteSections(self, section_numbers : list, log_event=True):
+    def deleteSections(self, section_numbers : list, log_event=True, save=True):
         """Delete sections in the series.
 
             Params:
@@ -7908,6 +7914,8 @@ class Series():
                     KeyError, and asking for every section raises ValueError,
                     both before anything is deleted.
                 log_event (bool): True if the deletions should be logged
+                save (bool): write the series file afterward (see
+                    reorderSections)
         """
         # Normalize and validate the whole request before deleting anything.
         #
@@ -7994,7 +8002,8 @@ class Series():
                     pts.append(pt)
             ztrace.points = pts
 
-        self._saveAfterRenumbering()
+        if save:
+            self.saveAfterRenumbering()
 
     def splitObjectNames(self, name : str) -> list:
         """The object names `splitObject` would write its traces into.
