@@ -6596,7 +6596,11 @@ class Series():
         # some files still carry the other series name), to a temporary name,
         # then to its new number. If a rename fails, the ones already done are
         # undone in reverse order, so every file is back under its old name and
-        # the index, z-traces and current section still match the files.
+        # the index, z-traces and current section still match the files. An
+        # undo never renames over a file that is there: if an earlier undo
+        # failed, its file still holds that name, and renaming over it would
+        # destroy a section. Such files stay under the name they have, and the
+        # error says which.
         staged = [
             (
                 os.path.join(self.hidden_dir, self.sections[old_snum]),
@@ -6610,13 +6614,23 @@ class Series():
             for src, dst in moves:
                 os.rename(src, dst)
                 done.append((src, dst))
-        except BaseException:
+        except BaseException as exc:
+            stranded = []
             for src, dst in reversed(done):
+                if os.path.lexists(src):
+                    stranded.append(dst)
+                    continue
                 try:
                     os.rename(dst, src)
                 except OSError:
                     # keep undoing the rest; the first error is the one raised
-                    pass
+                    if os.path.lexists(dst):
+                        stranded.append(dst)
+            if stranded:
+                exc.add_note(
+                    "Reorder sections could not put these section files back: "
+                    + ", ".join(sorted(os.path.basename(f) for f in stranded))
+                )
             raise
 
         # update the ztraces

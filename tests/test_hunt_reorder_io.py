@@ -1,5 +1,6 @@
 import errno
 import os
+import re
 from pathlib import Path
 import shutil
 import pytest
@@ -97,3 +98,39 @@ def test_reorder_map_that_skips_a_section_changes_no_files(small_series):
         for name in series.sections.values()
     }
     assert after == files
+
+
+def test_reorder_whose_undo_also_fails_keeps_every_section(small_series, monkeypatch):
+    # The 8th rename (second move to a final name) fails, then so does the
+    # 9th, the first undo. The undo of an earlier move would land on the name
+    # the stranded file still holds; it must leave that file alone.
+    series = small_series
+    series.deleteSections([1])
+    series.saveJser()
+    directory = Path(series.hidden_dir)
+    contents = sorted(
+        (directory / name).read_bytes() for name in series.sections.values()
+    )
+    original = os.rename
+    calls = []
+
+    def failing(src, *args, **kwargs):
+        if Path(src).parent == directory:
+            calls.append(Path(src).name)
+            if len(calls) in (8, 9):
+                raise OSError(errno.EIO, "injected section I/O failure", src)
+        return original(src, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", failing)
+        with pytest.raises(OSError, match="injected section I/O failure") as info:
+            series.reorderSections()
+    section_file = re.compile(rf"{re.escape(series.name)}\.\d+(\.temp)?")
+    left = sorted(
+        path.read_bytes() for path in directory.iterdir()
+        if section_file.fullmatch(path.name)
+    )
+    assert left == contents
+    assert "could not put these section files back" in "".join(
+        getattr(info.value, "__notes__", [])
+    )
