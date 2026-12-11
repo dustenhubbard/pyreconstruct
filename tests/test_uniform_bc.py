@@ -133,3 +133,35 @@ def test_a_missing_zarr_folder_changes_nothing(series, tmp_path):
 
     assert uniformSeriesBC(series) is None
     assert series.bc_profiles == {"default"}
+
+
+def test_a_single_flat_section_is_blank_and_changes_nothing(series, tmp_path):
+    """Found in review: with one flat section the median range was 0, so it matched itself."""
+    series, _ = series
+    cv2.imwrite(str(tmp_path / "img0.png"), np.full((512, 512), 250, np.uint8))
+
+    assert uniformSeriesBC(series, section_nums=[0]) is None
+    assert series.bc_profiles == {"default"}
+
+
+def test_reads_and_scoring_report_progress(series):
+    """Found in review: nothing reported progress between the reads and the writes,
+    so the window could not draw while the images were matched."""
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+
+    series, pixels = series
+    reports = []
+
+    class Recording(NullProgressReporter):
+        def set_progress(self, percent):
+            reports.append((self.text, percent))
+
+    series.setProgressReporter(Recording)
+    uniformSeriesBC(series)
+
+    matching = [p for text, p in reports if text == "Matching section images..."]
+    readable = len(pixels)  # every section but the one with no image file
+    matched = readable - 1  # less the blank one
+    # one report per read and per scored section, then finish() fills the bar
+    assert len(matching) == readable + matched + 1
+    assert matching == sorted(matching) and matching[-1] == pytest.approx(100)

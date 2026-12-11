@@ -296,6 +296,7 @@ def uniformSeriesBC(series : Series, profile="uniform", section_nums=None, log_e
         Returns:
             (list): the section numbers that kept their values, or None,
                 changing nothing, when no section had an image to match
+                (none readable, or all of them blank)
     """
     sources = {}
     for snum, section in series.enumerateSections(
@@ -304,26 +305,40 @@ def uniformSeriesBC(series : Series, profile="uniform", section_nums=None, log_e
         source = _imageSource(section)
         if source is not None:
             sources[snum] = source
-    # a TIFF decodes at full size before it shrinks, so 4 reads at a time bound the memory
-    with ThreadPoolExecutor(4) as pool:
-        found = dict(zip(sources, pool.map(_levelsWithoutBlack, sources.values())))
-    counts = {snum: c for snum, c in found.items() if c is not None and c.sum()}
+    # the reads and the scoring report progress per section, so the window
+    # keeps drawing and shows how far it got
+    reporter = series._progressReporterFactory()(text="Matching section images...", cancel=False)
+    try:
+        # a TIFF decodes at full size before it shrinks, so 4 reads at a time bound the memory
+        found = {}
+        with ThreadPoolExecutor(4) as pool:
+            futures = {snum: pool.submit(_levelsWithoutBlack, src) for snum, src in sources.items()}
+            for i, (snum, future) in enumerate(futures.items()):
+                found[snum] = future.result()
+                reporter.set_progress((i + 1) / len(futures) * 50)
+        counts = {snum: c for snum, c in found.items() if c is not None and c.sum()}
 
-    levels = np.arange(256)
-    stats = {}
-    for snum, c in counts.items():
-        w = c / c.sum()
-        mean = (w * levels).sum()
-        std = np.sqrt(max((w * levels ** 2).sum() - mean ** 2, 0))
-        cdf = np.cumsum(w)
-        stats[snum] = mean, std, np.searchsorted(cdf, 0.95) - np.searchsorted(cdf, 0.05)
-    if not stats:
-        return None
-    spread = np.median([r for _, _, r in stats.values()])
-    matched = {snum: st for snum, st in stats.items() if st[2] >= spread / 4}
-    target_mean = np.median([m for m, _, _ in matched.values()])
-    target_std = np.median([s for _, s, _ in matched.values()])
-    settings = {snum: _closestSetting(counts[snum], target_mean, target_std) for snum in matched}
+        levels = np.arange(256)
+        stats = {}
+        for snum, c in counts.items():
+            w = c / c.sum()
+            mean = (w * levels).sum()
+            std = np.sqrt(max((w * levels ** 2).sum() - mean ** 2, 0))
+            cdf = np.cumsum(w)
+            stats[snum] = mean, std, np.searchsorted(cdf, 0.95) - np.searchsorted(cdf, 0.05)
+        spread = np.median([r for _, _, r in stats.values()]) if stats else 0
+        # a flat image (no range at all) is blank even when the median range is 0
+        matched = {snum: st for snum, st in stats.items() if st[2] > 0 and st[2] >= spread / 4}
+        if not matched:
+            return None
+        target_mean = np.median([m for m, _, _ in matched.values()])
+        target_std = np.median([s for _, s, _ in matched.values()])
+        settings = {}
+        for i, snum in enumerate(matched):
+            settings[snum] = _closestSetting(counts[snum], target_mean, target_std)
+            reporter.set_progress(50 + (i + 1) / len(matched) * 50)
+    finally:
+        reporter.finish()
 
     # breakable=False and the series step: as in Series.modifyBCProfiles,
     # every section gains the profile in one all-or-nothing pass, and a .jser

@@ -5831,8 +5831,8 @@ class MainWindow(QMainWindow):
         )
         if kept is None:
             notify(
-                "None of the selected sections has an image to measure, "
-                "so nothing was changed."
+                "None of the selected sections has an image to match (they are "
+                "blank or have no image to read), so nothing was changed."
             )
             return
         self.field.reload()
