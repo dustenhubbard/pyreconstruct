@@ -97,6 +97,10 @@ from PyReconstruct.modules.gui.utils import (
     get_screen_info,
     get_welcome_setup,
     get_center_pixel,
+    bc_profile_label,
+    ordered_bc_profiles,
+    BC_BASE_LABEL,
+    BC_UNIFORM_PROFILE,
     getProgbar
 )
 
@@ -138,7 +142,8 @@ from PyReconstruct.modules.backend.func.import_swift_transforms import (
 )
 
 from PyReconstruct.modules.backend.view import (
-    optimizeSeriesBC
+    optimizeSeriesBC,
+    makeUniformProfile,
 )
 
 from PyReconstruct.modules.backend.autoseg import (

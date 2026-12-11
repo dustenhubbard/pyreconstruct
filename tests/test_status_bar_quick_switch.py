@@ -194,15 +194,18 @@ def second_bc_profile(main_window):
 def test_clicking_the_bc_segment_lists_the_profiles(
     qtbot, main_window, second_bc_profile
 ):
-    expected = sorted(main_window.field.section.bc_profiles.keys())
-    assert second_bc_profile in expected
+    # "default" is listed first and shown as "original" (the key files keep)
+    keys = set(main_window.field.section.bc_profiles.keys())
+    assert keys == {"default", second_bc_profile}
+    expected = ["original", second_bc_profile]
 
     click(qtbot, main_window.status_readout.bc_profile_segment)
 
     menu = popup_of(main_window.status_readout.bc_profile_segment)
     assert menu is not None and menu.isVisible()
     assert entry_texts(menu) == expected + ["", "New or edit profiles..."]
-    assert checked_texts(menu) == [main_window.series.bc_profile]
+    assert main_window.series.bc_profile == "default"
+    assert checked_texts(menu) == ["original"]
 
 
 def test_choosing_a_bc_profile_switches_it_and_updates_the_readout(
