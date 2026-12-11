@@ -216,8 +216,12 @@ def test_original_takes_the_next_free_number_beside_original_2():
     assert not bc_profile_name_taken("original (4)", keys)
 
 
-def test_three_profiles_with_original_names_show_three_names(qapp, real_series):
+def test_three_profiles_with_original_names_show_three_names(
+    qapp, real_series, series_jser
+):
+    import shutil
     from PySide6.QtCore import Qt
+    from PyReconstruct.modules.datatypes import Series
     from PyReconstruct.modules.gui.dialog.bc_profiles import BCProfilesDialog
     from PyReconstruct.modules.gui.dialog import import_series
 
@@ -230,12 +234,24 @@ def test_three_profiles_with_original_names_show_three_names(qapp, real_series):
     assert rows == {"original": "default", "original (3)": "original",
                     "original (2)": "original (2)"}
 
-    # the import dialog lists the other series' profiles by the same rule
-    real_series.modifyBCProfiles({k: "default" for k in keys}, log_event=False)
-    importer = import_series.ImportSeriesDialog(None, real_series, real_series)
-    combo = importer.import_widgets["brightness/contrast profiles"].inputs[0].input_1
-    names = [combo.itemText(i) for i in range(combo.count())]
-    assert names == ["original", "original (3)", "original (2)"]
+    # the import dialog lists the source series' profiles by the same rule,
+    # naming them by the source's keys, not the open series' keys: with the
+    # open series' keys, "original" would show as "original (4)"
+    source_jser = series_jser.with_name("source.jser")
+    shutil.copy(series_jser, source_jser)
+    source = Series.openJser(str(source_jser))
+    try:
+        source.modifyBCProfiles({k: "default" for k in keys}, log_event=False)
+        real_series.modifyBCProfiles(
+            {k: "default" for k in keys + ["original (3)"]}, log_event=False
+        )
+        importer = import_series.ImportSeriesDialog(None, real_series, source)
+        widget = importer.import_widgets["brightness/contrast profiles"]
+        combo = widget.inputs[0].input_1
+        names = [combo.itemText(i) for i in range(combo.count())]
+        assert names == ["original", "original (3)", "original (2)"]
+    finally:
+        source.close()
 
 
 def test_profiles_dialog_never_lists_two_profiles_under_one_name(qapp):
