@@ -918,6 +918,29 @@ def test_menu_items_and_paths_ending_in_dots_take_the_code_style(qapp):
         dlg.deleteLater()
 
 
+USER_GUIDE_NOTES = """## [1.21.0] — 2026-07-20
+
+- Read it in Help ▸ PyReconstruct user guide on macOS.
+- Read it in Help ▸ Online resources ▸ PyReconstruct user guide elsewhere.
+"""
+
+
+def test_a_path_to_the_user_guide_is_styled_whole(qapp):
+    """The user guide's label has lowercase words after "PyReconstruct", so
+    without its MENU_LABELS entry a path to it stopped at "PyReconstruct"."""
+    from PyReconstruct.modules.gui.dialog.whats_new import WhatsNewDialog
+    content = F.whats_new_content("1.21.0", last_seen="1.20.1", text=USER_GUIDE_NOTES)
+    dlg = WhatsNewDialog(None, "1.21.0", content=content,
+                         settings=FakeSettings(), url="https://example.test")
+    try:
+        assert [_shown(t) for t, _ in _code_runs(dlg)] == [
+            "Help ▸ PyReconstruct user guide",
+            "Help ▸ Online resources ▸ PyReconstruct user guide",
+        ]
+    finally:
+        dlg.deleteLater()
+
+
 def test_a_pipeline_breaks_after_the_pipe_without_a_leading_blank(qapp):
     """The space after "|" in inline code is the run's one break: at every
     width that fits the line up to the pipe but not the whole command, the
