@@ -463,8 +463,9 @@ class SectionTableWidget(DataTable):
         # at a time, so across a whole series it is slow enough to need saying so.
         # Changing brightness/contrast trips none of the trackers that give a
         # section its own undo state, so the series state carries each
-        # section's profiles from before the change (as in uniformSeriesBC),
-        # and breakable=False keeps it one step.
+        # section's values from before the change, and breakable=False keeps
+        # it one step. Only the current profile's values: undo puts back that
+        # profile alone, and a later slider edit in another profile stays.
         series_states = self.mainwindow.field.series_states
         for snum, section in self.series.enumerateSections(
             show_progress=len(section_numbers) > 1,
@@ -474,7 +475,10 @@ class SectionTableWidget(DataTable):
             section_numbers=section_numbers,
         ):
             if series_states is not None:
-                series_states.recordBCProfiles(snum, section.bc_profiles)
+                series_states.recordBCValues(
+                    snum, self.series.bc_profile,
+                    (section.brightness, section.contrast),
+                )
             if b is not None:
                 if inc:
                     section.brightness += b

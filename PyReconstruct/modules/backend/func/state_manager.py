@@ -1116,6 +1116,11 @@ class SeriesState():
         # does not live in FieldState alongside tforms and flags: see
         # recordBCProfiles.
         self.bc_profiles = {}
+        # section number : (profile name, the section's (brightness, contrast)
+        # in that profile before this state's action). Populated by an action
+        # that changes the values in one profile and leaves the others alone
+        # (the Section list's brightness/contrast actions): see recordBCValues.
+        self.bc_values = {}
         # Button values a custom column edit changed (recordPaletteChanges);
         # empty for every other kind of series state.
         self.palette_changes = []
@@ -1249,6 +1254,38 @@ class SeriesState():
         section.bc_profiles = stored
         return True
     
+    def recordBCValues(self, snum : int, profile : str, values):
+        """Store a section's brightness and contrast in one profile as they were before the action.
+
+        For an action that changes the values in one profile only. Undoing it
+        puts back that profile alone, so a later slider edit in another
+        profile, which makes no undo state (see recordBCProfiles), stays.
+
+            Params:
+                snum (int): the section number
+                profile (str): the profile the action changes
+                values (tuple): (brightness, contrast) in that profile
+        """
+        if snum not in self.bc_values:
+            self.bc_values[snum] = (profile, tuple(values))
+
+    def swapBCValues(self, section : Section) -> bool:
+        """Exchange a section's values in the recorded profile with the stored ones.
+
+            Params:
+                section (Section): the section to restore
+            Returns:
+                (bool): True if this state had values stored for the section
+        """
+        if section.n not in self.bc_values:
+            return False
+        profile, stored = self.bc_values[section.n]
+        profiles = dict(section.bc_profiles)
+        self.bc_values[section.n] = (profile, tuple(profiles[profile]))
+        profiles[profile] = stored
+        section.bc_profiles = profiles
+        return True
+
     # STATIC METHOD
     def getSeriesAttributes(series : Series):
         """Reset the stored series attributes.
@@ -1494,6 +1531,20 @@ class SeriesStates():
         if self.undos:
             self.undos[-1].recordBCProfiles(snum, bc_profiles)
 
+    def recordBCValues(self, snum : int, profile : str, values):
+        """Store a section's values in one profile on the newest series state (SeriesState.recordBCValues).
+
+        Called by the Section list's brightness/contrast actions, from inside
+        their enumerateSections loop, before the section is modified.
+
+            Params:
+                snum (int): the section number
+                profile (str): the profile the action changes
+                values (tuple): (brightness, contrast) in that profile
+        """
+        if self.undos:
+            self.undos[-1].recordBCValues(snum, profile, values)
+
     def recordMag(self, snum : int, mag : float):
         """Store a section's mag on the newest series state (SeriesState.recordMag).
 
@@ -1720,7 +1771,11 @@ class SeriesStates():
         # this series state (undo_lens), or the action rewrote its
         # brightness/contrast profiles, which SeriesIterator cannot detect and
         # so records here instead (bc_profiles).
-        sections = set(state.undo_lens.keys()) | set(state.bc_profiles.keys())
+        sections = (
+            set(state.undo_lens.keys())
+            | set(state.bc_profiles.keys())
+            | set(state.bc_values.keys())
+        )
         if sections:
             # the series attributes are put back only after this loop, so a
             # .jser save at one of its progress updates would write the
@@ -1740,6 +1795,7 @@ class SeriesStates():
                         else:
                             states.undoState(section, self.series)
                     state.swapBCProfiles(section)
+                    state.swapBCValues(section)
                     section.save()
         
         # undo/redo the series attributes
