@@ -4,8 +4,9 @@ Background. `noUndoWarning()` (`PyReconstruct/modules/gui/utils/utils.py`) is th
 single source of that message. It was once shown on nearly every list action;
 `7e013e29` ("Fully implement series undo/redo for list actions and imports")
 gave those actions real undo states and deleted the warning from them at the
-same time. Three call sites survived that cleanup, and all three are still
-correct. The user-facing manual, however, was never updated, so it still tells
+same time. Three call sites survived that cleanup; Optimize lost its warning
+when it became one undo step that writes the uniform profile, and the other
+two are still correct. The user-facing manual, however, was never updated, so it still tells
 users that editing object attributes and object radii cannot be undone and that
 Undo does not reach the lists at all. Those claims are false.
 
@@ -17,9 +18,9 @@ What these tests hold in place:
 2. That the two surviving list callers really are gated on the warning: declining
    it must abort. If the warning were dropped from either, declining would let
    the destructive action run and these tests would catch it.
-3. That `optimizeBC` is gated the same way. Driven unbound against a stub,
-   because the warning lives on `MainWindow` and the real widget cannot be built
-   headless.
+3. That `optimizeBC` asks first and hands its run the series undo states, so
+   Edit > Undo takes it back. Driven unbound against a stub, because it lives
+   on `MainWindow` and the real widget cannot be built headless.
 4. That the three object edits the wishlist names (attributes, radius, shape) do
    record series undo states. This is the factual basis for the doc change: the
    manual's claim is not merely out of date in tone, it is measurably wrong.
@@ -42,17 +43,14 @@ MANUAL = REPO_ROOT / "manual" / "readme.md"
 FIXTURE = REPO_ROOT / "dev" / "assets" / "checker" / "files" / "shapes1.jser"
 
 # The call sites the audit found, and the reason each one is right to keep.
+# MainWindow.optimizeBC was one until it wrote the uniform profile through
+# uniformSeriesBC with series_states, as one undo step (section 3 below).
 #
-#   MainWindow.optimizeBC      writes new brightness/contrast onto every
-#                              selected section and saves it. No series_states
-#                              is threaded through optimizeSeriesBC, so nothing
-#                              is recorded.
 #   deleteSections             os.remove()s the section files, then calls
 #                              field.clearStates(), which throws the undo stack
 #                              away outright.
 #   reorderSections            renumbers every section, then clearStates() too.
 EXPECTED_CALL_SITES = {
-    ("PyReconstruct/modules/gui/main/main_window.py", "MainWindow.optimizeBC"),
     ("PyReconstruct/modules/gui/table/section.py",
      "SectionTableWidget.deleteSections"),
     ("PyReconstruct/modules/gui/table/section.py",
@@ -179,56 +177,53 @@ class _OptimizeBCStub:
     def __init__(self, section_numbers):
         self.series = types.SimpleNamespace(
             sections={n: f"s{n}" for n in section_numbers},
-            window=[0, 0, 10, 10],
+            data={"sections": {n: {"bc_profiles": {"default": (0, 0)}} for n in section_numbers}},
         )
         self.field = types.SimpleNamespace(
-            prepareProfileAdjustment=lambda kind: True,
+            series_states="the series states",
             reload=lambda: None,
+            updateStatusBar=lambda: None,
             table_manager=types.SimpleNamespace(
                 updateSections=lambda *a, **k: None
             ),
         )
+        self.mouse_palette = types.SimpleNamespace(updateBC=lambda: None)
 
     def saveAllData(self):
         pass
 
 
-def _patch_optimize_bc(monkeypatch, *, accept_warning, dialog_confirmed=True):
-    """Neutralise optimizeBC's three collaborators and record the real work."""
+def _patch_optimize_bc(monkeypatch, *, confirm):
+    """Neutralise optimizeBC's dialogs and record the real work."""
     from PyReconstruct.modules.gui.main import main_window as mw
 
     calls = []
-    monkeypatch.setattr(
-        mw.QuickDialog, "get",
-        staticmethod(
-            lambda *a, **k: ([128, 60.0, [(None, True)]], dialog_confirmed)
-        ),
-    )
-    monkeypatch.setattr(mw, "noUndoWarning", lambda *a, **k: accept_warning)
-    monkeypatch.setattr(
-        mw, "optimizeSeriesBC",
-        lambda *a, **k: calls.append(a),
-    )
+    monkeypatch.setattr(mw, "notifyConfirm", lambda *a, **k: confirm)
+    monkeypatch.setattr(mw, "notify", lambda *a, **k: None)
+
+    def uniform(*a, **k):
+        calls.append((a, k))
+        return []
+
+    monkeypatch.setattr(mw, "uniformSeriesBC", uniform)
     return mw, calls
 
 
-def test_optimize_bc_runs_when_the_warning_is_accepted(monkeypatch):
-    mw, calls = _patch_optimize_bc(monkeypatch, accept_warning=True)
+def test_optimize_bc_runs_as_one_undo_step_when_confirmed(monkeypatch):
+    mw, calls = _patch_optimize_bc(monkeypatch, confirm=True)
     stub = _OptimizeBCStub([1, 2, 3])
 
     mw.MainWindow.optimizeBC(stub, [1, 2])
 
     assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert kwargs["series_states"] == "the series states"
+    assert kwargs["switch"] is True
 
 
-def test_optimize_bc_is_aborted_when_the_warning_is_declined(monkeypatch):
-    """Declining must stop it before any section is rewritten.
-
-    Brightness and contrast are written straight onto the section and saved,
-    with no series_states anywhere in optimizeSeriesBC, so there is nothing to
-    undo afterwards. The warning is the only thing standing in front of it.
-    """
-    mw, calls = _patch_optimize_bc(monkeypatch, accept_warning=False)
+def test_optimize_bc_is_aborted_when_the_question_is_declined(monkeypatch):
+    """Declining must stop it before any section is rewritten."""
+    mw, calls = _patch_optimize_bc(monkeypatch, confirm=False)
     stub = _OptimizeBCStub([1, 2, 3])
 
     mw.MainWindow.optimizeBC(stub, [1, 2])

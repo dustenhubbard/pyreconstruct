@@ -143,7 +143,7 @@ from PyReconstruct.modules.backend.func.import_swift_transforms import (
 
 from PyReconstruct.modules.backend.view import (
     optimizeSeriesBC,
-    makeUniformProfile,
+    uniformSeriesBC,
 )
 
 from PyReconstruct.modules.backend.autoseg import (

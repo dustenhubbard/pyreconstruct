@@ -217,24 +217,27 @@ def test_bulk_bc_adjustment_preserves_each_sections_values(main_window, main_win
     assert tuple(field.section.bc_profiles["original (backup)"]) == (0, 0)
 
 
-def test_optimization_safeguards_profile_before_backend_runs(
+def test_optimization_writes_uniform_and_leaves_the_current_profile(
     main_window, main_window_dialogs, monkeypatch,
 ):
+    """Optimize writes its own profile, so there is nothing to preserve first."""
     from PyReconstruct.modules.gui.main import main_window as mw
 
-    main_window_dialogs.message_box_response = QMessageBox.No
-    before = snapshot(main_window.series, main_window.series.bc_profile)
-    monkeypatch.setattr(mw.QuickDialog, "get", lambda *a, **k: ([128, 60, [(None, True)]], True))
-    monkeypatch.setattr(mw, "noUndoWarning", lambda: True)
+    series = main_window.series
+    current = series.bc_profile
+    before = snapshot(series, current)
     called = []
 
-    def optimize(series, *args):
-        assert snapshot(series, "original (backup)") == before
-        called.append(True)
+    def uniform(series, profile, sections, **kwargs):
+        assert snapshot(series, current) == before
+        called.append(profile)
+        return []
 
-    monkeypatch.setattr(mw, "optimizeSeriesBC", optimize)
+    monkeypatch.setattr(mw, "uniformSeriesBC", uniform)
     main_window.optimizeBC()
-    assert called == [True]
+    assert called == ["uniform"]
+    assert snapshot(series, current) == before
+    assert main_window_dialogs.message_boxes == []
 
 
 def test_alignment_undo_keeps_backup_until_copy_is_undone(main_window, main_window_dialogs):

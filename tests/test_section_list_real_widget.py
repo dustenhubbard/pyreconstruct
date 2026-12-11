@@ -335,7 +335,6 @@ CONTEXT_MENU_ACTIONS = [
     ("incbc_act", "Increment values..."),
     ("matchbc_act", "Match section in view"),
     ("optimizebc_act", "Optimize..."),
-    ("uniformbc_act", "Make uniform profile..."),
     ("thickness_act", "Edit thickness..."),
     ("editsrc_act", "Edit image source..."),
     ("insertabove_act", "Above"),
