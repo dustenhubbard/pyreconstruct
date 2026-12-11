@@ -6692,25 +6692,51 @@ class Series():
 
         # create the new section object
         max_snum = max(self.sections.keys()) + 1
-        Section.new(
-            self.name,
-            max_snum,
-            src,
-            mag,
-            thickness,
-            self.hidden_dir
-        )
-        self.sections[max_snum] = f"{self.name}.{max_snum}"
-
-        # reorder the sections
-        if index in self.sections:
-            reorder = dict(
-                (n, n + 1 if n >= index else n) for n in self.sections
+        new_name = f"{self.name}.{max_snum}"
+        new_fp = os.path.join(self.hidden_dir, new_name)
+        if os.path.lexists(new_fp):
+            raise FileExistsError(
+                f"Insert section changed no files; {new_name} is already in "
+                "the series folder"
             )
-        else:
-            reorder = dict((n, n) for n in self.sections)
-        reorder[max_snum] = index
-        self.reorderSections(reorder, log_event=False)
+        provisional = None
+        try:
+            Section.new(
+                self.name,
+                max_snum,
+                src,
+                mag,
+                thickness,
+                self.hidden_dir
+            )
+            with open(new_fp, "rb") as f:
+                provisional = f.read()
+            self.sections[max_snum] = new_name
+
+            # reorder the sections
+            if index in self.sections:
+                reorder = dict(
+                    (n, n + 1 if n >= index else n) for n in self.sections
+                )
+            else:
+                reorder = dict((n, n) for n in self.sections)
+            reorder[max_snum] = index
+            self.reorderSections(reorder, log_event=False)
+        except BaseException:
+            # A failed reorder put the existing files back (or its error names
+            # the ones it could not). Take the new section out of the index and
+            # the folder, so a later Save does not keep it. The file is removed
+            # only if it still holds the new section: after an undo that failed,
+            # that name can hold one of the existing sections.
+            self.sections.pop(max_snum, None)
+            try:
+                with open(new_fp, "rb") as f:
+                    mine = provisional is None or f.read() == provisional
+                if mine:
+                    os.remove(new_fp)
+            except OSError:
+                pass
+            raise
 
         if log_event:
             self.addLog(None, None, "Insert section")
