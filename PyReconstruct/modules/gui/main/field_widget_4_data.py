@@ -186,7 +186,7 @@ class FieldWidgetData(FieldWidgetObject):
 
         label = "alignment" if alignment else "brightness/contrast"
         # a brightness/contrast "default" is shown, and copies are named, as "original"
-        shown = current if alignment else bc_profile_label(current)
+        shown = current if alignment else bc_profile_label(current, profiles)
         answer = QMessageBox.question(
             self, "Preserve Profile",
             f'Create a new {label} profile before adjusting "{shown}"?\n\n'

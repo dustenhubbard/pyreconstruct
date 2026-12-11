@@ -214,7 +214,7 @@ class ImportSeriesDialog(QDialog):
                 ordered_bc_profiles(other.bc_profiles),
                 series.bc_profiles, 
                 "brightness/contrast profile",
-                label=bc_profile_label,
+                label=lambda name: bc_profile_label(name, other.bc_profiles),
                 name_taken=bc_profile_name_taken,
             )
         ))

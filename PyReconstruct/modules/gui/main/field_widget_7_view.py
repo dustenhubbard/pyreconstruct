@@ -240,7 +240,9 @@ class FieldWidgetView(FieldWidgetPaint):
         alignment = "Alignment: " + self.series.alignment
 
         # display the brightness/contrast setting
-        bc_profile = "B/C Profile: " + bc_profile_label(self.series.bc_profile)
+        bc_profile = "B/C Profile: " + bc_profile_label(
+            self.series.bc_profile, self.section.bc_profiles
+        )
 
         # display mouse position in the field
         x, y = pixmapPointToField(

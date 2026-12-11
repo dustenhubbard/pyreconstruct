@@ -4077,13 +4077,14 @@ class MainWindow(QMainWindow):
 
     def quickSwitchBCProfile(self):
         """Offer the series' brightness/contrast profiles over its segment."""
+        profiles = list(self.field.section.bc_profiles)
         return self.statusQuickSwitch(
             self.status_readout.bc_profile_segment,
-            ordered_bc_profiles(self.field.section.bc_profiles.keys()),
+            ordered_bc_profiles(profiles),
             self.series.bc_profile,
             self.switchBCProfileFromStatusBar,
             manage=("New or edit profiles...", self.changeBCProfiles),
-            label=bc_profile_label,
+            label=lambda name: bc_profile_label(name, profiles),
         )
 
     def switchBCProfileFromStatusBar(self, profile : str):

@@ -45,7 +45,7 @@ class ProfileList(QTableWidget):
         listed = [a for a in self.pdict if self.pdict[a] is not None]
         for a in ordered_bc_profiles(listed):
             self.insertRow(r)
-            item = QTableWidgetItem(bc_profile_label(str(a)))
+            item = QTableWidgetItem(bc_profile_label(str(a), listed))
             item.setData(Qt.UserRole, a)
             self.setItem(r, 0, item)
             r += 1

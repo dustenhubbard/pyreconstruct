@@ -205,6 +205,39 @@ def test_a_profile_already_named_original_gets_its_own_label():
     assert not bc_profile_name_taken("mine", ["default"])
 
 
+def test_original_takes_the_next_free_number_beside_original_2():
+    from PyReconstruct.modules.gui.utils import bc_profile_name_taken
+
+    keys = ["default", "original", "original (2)"]
+    shown = [bc_profile_label(k, keys) for k in keys]
+    assert shown == ["original", "original (3)", "original (2)"]
+    assert bc_profile_label("original", keys + ["original (3)"]) == "original (4)"
+    assert bc_profile_name_taken("original (3)", keys)
+    assert not bc_profile_name_taken("original (4)", keys)
+
+
+def test_three_profiles_with_original_names_show_three_names(qapp, real_series):
+    from PySide6.QtCore import Qt
+    from PyReconstruct.modules.gui.dialog.bc_profiles import BCProfilesDialog
+    from PyReconstruct.modules.gui.dialog import import_series
+
+    keys = ["default", "original", "original (2)"]
+    dialog = BCProfilesDialog(None, keys, "default")
+    rows = {
+        dialog.table.item(r, 0).text(): dialog.table.item(r, 0).data(Qt.UserRole)
+        for r in range(dialog.table.rowCount())
+    }
+    assert rows == {"original": "default", "original (3)": "original",
+                    "original (2)": "original (2)"}
+
+    # the import dialog lists the other series' profiles by the same rule
+    real_series.modifyBCProfiles({k: "default" for k in keys}, log_event=False)
+    importer = import_series.ImportSeriesDialog(None, real_series, real_series)
+    combo = importer.import_widgets["brightness/contrast profiles"].inputs[0].input_1
+    names = [combo.itemText(i) for i in range(combo.count())]
+    assert names == ["original", "original (3)", "original (2)"]
+
+
 def test_profiles_dialog_never_lists_two_profiles_under_one_name(qapp):
     from PyReconstruct.modules.gui.dialog.bc_profiles import BCProfilesDialog
 

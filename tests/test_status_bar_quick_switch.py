@@ -265,6 +265,30 @@ def test_a_second_click_does_not_leave_the_first_menu_behind(qtbot, main_window)
     assert popup_of(segment) is not None
 
 
+def test_profiles_named_original_get_different_names_in_the_pill(main_window):
+    # an old file can hold "original" and "original (2)" beside "default"
+    main_window.series.modifyBCProfiles(
+        {"default": "default", "original": "default", "original (2)": "default"},
+        log_event=False,
+    )
+    main_window.field.reload()
+    main_window.switchBCProfileFromStatusBar("original")
+
+    menu = main_window.quickSwitchBCProfile()
+    try:
+        assert entry_texts(menu) == [
+            "original", "original (3)", "original (2)",
+            "", "New or edit profiles...",
+        ]
+        assert checked_texts(menu) == ["original (3)"]
+    finally:
+        menu.hide()
+    assert (
+        main_window.status_readout.bc_profile_segment.text()
+        == "B/C Profile: original (3)"
+    )
+
+
 def test_pill_menus_offer_the_management_dialog(qapp, main_window):
     """The pills must offer a road to CREATING a profile or alignment, not
     only switching (since 2026-08-25): a separated final row opens
