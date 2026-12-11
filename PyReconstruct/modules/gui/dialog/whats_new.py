@@ -340,6 +340,7 @@ MENU_LABELS = (
     "Import alignments", "Online resources", "Show What's new after each update",
     "Object list of selected traces", "Delete from sections...",
     "Copy to sections...", "Edit attributes of traces...",
+    "PyReconstruct user guide",
     # the Help menu toggle's name before 1.23, and the View toggle's before
     # 1.24; older notes still say them
     "Show what's new after updates", "Show/hide lists",
