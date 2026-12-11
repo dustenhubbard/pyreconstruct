@@ -1,0 +1,65 @@
+from pathlib import Path
+import shutil
+import pytest
+
+from PyReconstruct.modules.backend.progress import NullProgressReporter
+from PyReconstruct.modules.datatypes import Series
+
+
+FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
+
+
+@pytest.fixture
+def series_jser(tmp_path):
+    path = tmp_path / "s.jser"
+    shutil.copyfile(FIXTURE, path)
+    return path
+
+def reopen(path):
+    series = Series.openJser(str(path), progress=NullProgressReporter)
+    series.setProgressReporter(NullProgressReporter)
+    return series
+
+def ztrace_points(series):
+    return {
+        name: [tuple(point) for point in trace.points]
+        for name, trace in series.ztraces.items()
+    }
+
+def recover_copy(series_jser, tmp_path):
+    """Open a copy of the saved file and working folder without clean close."""
+    recovery = tmp_path / "recovery"
+    recovery.mkdir()
+    target = recovery / series_jser.name
+    shutil.copy2(series_jser, target)
+    folder = series_jser.parent / f".{series_jser.stem}"
+    shutil.copytree(folder, recovery / folder.name)
+    recovered = reopen(target)
+    assert recovered.leave_open
+    return recovered
+
+@pytest.mark.parametrize("operation", ["reorder", "insert"])
+def test_recovery_after_renumbering_matches_the_section_files(
+    series_jser, tmp_path, operation
+):
+    series = reopen(series_jser)
+    try:
+        if operation == "reorder":
+            series.deleteSections([1])
+            series.saveJser()
+            series.reorderSections()
+        else:
+            series.saveJser()
+            series.insertSection(2, "new-image", 0.00254, 0.05)
+        expected = ztrace_points(series)
+        sections = sorted(series.sections)
+        recovered = recover_copy(series_jser, tmp_path)
+    except BaseException:
+        series.close()
+        raise
+    try:
+        assert sorted(recovered.sections) == sections
+        assert ztrace_points(recovered) == expected
+    finally:
+        recovered.close()
+        series.close()

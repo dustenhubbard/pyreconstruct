@@ -6672,7 +6672,22 @@ class Series():
         if log_event:
             self.addLog(None, None, "Reorder sections")
 
+        self._saveAfterRenumbering()
         return d
+
+    def _saveAfterRenumbering(self):
+        """Write the series file after the section files changed.
+
+        The working folder is what a crash leaves to recover: its section files
+        changed at once, so the series file is written now too, and its
+        z-traces match the sections that are there. A failure here does not
+        undo the change that succeeded: save() has already shown "Save failed",
+        and the next Save writes the series file again.
+        """
+        try:
+            self.save()
+        except OSError:
+            pass
     
     def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True):
         """Create a new section.
@@ -7911,10 +7926,36 @@ class Series():
         from .section_read_ahead import READ_AHEAD
         READ_AHEAD.stop()
 
+        # Read every file first. If a removal fails, the files already removed
+        # are written back from these bytes (a stub's own bytes, for a stub),
+        # and the index, object ids, log and z-traces are not touched: they
+        # change only once every file is gone.
+        wdir = self.getwdir()
+        paths = {snum: os.path.join(wdir, self.sections[snum]) for snum in snums}
+        kept = {}
+        for snum, fp in paths.items():
+            with open(fp, "rb") as f:
+                kept[snum] = f.read()
+        removed = []
+        try:
+            for snum in snums:
+                os.remove(paths[snum])
+                removed.append(snum)
+        except BaseException as exc:
+            lost = []
+            for snum in removed:
+                try:
+                    _atomicWrite(paths[snum], kept[snum])
+                except OSError:
+                    lost.append(os.path.basename(paths[snum]))
+            if lost:
+                exc.add_note(
+                    "Delete sections could not put these section files back: "
+                    + ", ".join(lost)
+                )
+            raise
+
         for snum in snums:
-            # delete the file
-            filename = self.sections[snum]
-            os.remove(os.path.join(self.getwdir(), filename))
             if snum in self._lazy:
                 lazy_sections.forget(self, snum)  # it was a stub
             # delete link to file
@@ -7932,7 +7973,9 @@ class Series():
                 if pt[2] not in deleted:
                     pts.append(pt)
             ztrace.points = pts
-    
+
+        self._saveAfterRenumbering()
+
     def splitObjectNames(self, name : str) -> list:
         """The object names `splitObject` would write its traces into.
 
