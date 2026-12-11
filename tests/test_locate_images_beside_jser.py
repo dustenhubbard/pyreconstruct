@@ -75,7 +75,7 @@ class _FieldStub:
 class _MainWindowStub:
     def __init__(self, jser_fp, src_dir=""):
         self.series = _SeriesStub(jser_fp, src_dir)
-        self.section = types.SimpleNamespace(src="shapes_0.tif")
+        self.section = types.SimpleNamespace(src="shapes_0.tif", zarr_key="shapes_0.tif")
         self.field = _FieldStub(self.series, self.section)
         self.modified_calls = []
         self.seriesTransition = contextlib.nullcontext

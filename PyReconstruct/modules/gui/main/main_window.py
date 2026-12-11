@@ -1005,20 +1005,26 @@ class MainWindow(QMainWindow):
         """Attempt to recover missing images from the jser's own directory.
 
         A moved or shared series usually travels with its images, so the
-        directory holding the jser is tried before prompting the user.
+        directory holding the jser is tried before prompting the user: first
+        the image file itself, then a zarr there (a folder whose name ends in
+        "zarr") that holds the section's image. A zarr is used only when it
+        is the one zarr there that does; with two or more, which one the
+        series means is the user's choice.
 
             Returns:
                 (bool) True if the images were located and loaded
         """
         jser_dir = os.path.dirname(self.series.jser_fp)
+        section = self.field.section
         # probe for the image file, but hand changeSrcDir its DIRECTORY
-        candidate = os.path.join(
-            jser_dir,
-            os.path.basename(self.field.section.src)
-        )
-        if not os.path.isfile(candidate):
+        candidate = os.path.join(jser_dir, os.path.basename(section.src))
+        if os.path.isfile(candidate):
+            self.changeSrcDir(jser_dir)
+            return bool(self.field.section_layer.image_found)
+        zarrs = zarrsHoldingImage(jser_dir, section.zarr_key)
+        if len(zarrs) != 1:
             return False
-        self.changeSrcDir(jser_dir)
+        self.changeSrcDir(zarrs[0])
         return bool(self.field.section_layer.image_found)
 
     @_seriesTransition
@@ -6702,3 +6708,50 @@ QComboBox {padding-right: 40px}
 
 ## Removed following as it overrides background color of qtablewidgetitems
 ## QTableWidget:item:alternate {background-color: #222C36;}  
+
+
+
+def zarrsHoldingImage(folder : str, key) -> list:
+    """The zarrs directly in ``folder`` that hold the image ``key``, sorted.
+
+    A zarr is a folder whose name ends in "zarr", the test the image layer
+    applies to the series image folder. It holds the image when the image
+    layer would find it there: an array at the root of a flat zarr, or one
+    under any scale_N (the rule of Section.zarr_scales). A folder that
+    cannot be listed holds nothing.
+
+        Params:
+            folder (str): the folder to look in
+            key (str): the image name as zarr stores it (Section.zarr_key);
+                None or blank finds nothing
+        Returns:
+            (list) the full paths of the zarrs that hold the image
+    """
+    if not key:
+        return []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        zarr_dir = os.path.join(folder, name)
+        if not name.endswith("zarr") or not os.path.isdir(zarr_dir):
+            continue
+        try:
+            if os.path.isfile(os.path.join(zarr_dir, key, ".zarray")):
+                holds = not zarrHasScaleLevels(zarr_dir)
+            else:
+                holds = False
+            holds = holds or any(
+                level.startswith("scale_") and
+                level.split("_")[1].isnumeric() and
+                os.path.isfile(os.path.join(zarr_dir, level, key, ".zarray"))
+                for level in os.listdir(zarr_dir)
+            )
+        except OSError:
+            continue
+        if holds:
+            found.append(zarr_dir)
+    return found
+
