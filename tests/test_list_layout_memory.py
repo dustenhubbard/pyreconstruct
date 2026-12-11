@@ -262,3 +262,44 @@ def test_unfiltered_lists_save_no_filters(qapp, dock_mainwindow):
     open_list(manager, "section", qapp)
     layout = manager.captureLayout()
     assert "filters" not in layout["open"][0]
+
+
+@pytest.mark.parametrize("attribute,value", [
+    ("comment_filter", [1, 2, 3]),
+    ("comment_filter", 7),
+    ("color_filter", "red"),
+    ("color_filter", [-1, 256, 999]),
+    ("color_filter", [True, 0, 0]),
+])
+def test_a_flag_filter_of_the_wrong_kind_stays_off(qapp, dock_mainwindow, attribute, value):
+    manager = _manager(dock_mainwindow)
+    manager.restoreLayout({"open": [{"type": "flag", "filters": {attribute: value}}]})
+    assert getattr(manager.tables["flag"][0], attribute) is None
+
+
+def test_a_flag_list_with_a_commented_flag_opens_over_a_bad_comment_filter(qapp, dock_mainwindow):
+    from PyReconstruct.modules.datatypes import Flag
+
+    manager = _manager(dock_mainwindow)
+    flag = Flag("review", 0, 0, manager.section.n, (255, 0, 0))
+    flag.addComment("review", "check this")
+    dock_mainwindow.series.data["sections"][manager.section.n]["flags"] = [flag]
+    manager.restoreLayout({"open": [{"type": "flag", "filters": {
+        "comment_filter": [1, 2, 3], "color_filter": [255, 0, 0],
+    }}]})
+    back = manager.tables["flag"][0]
+    assert (back.comment_filter, back.color_filter) == (None, (255, 0, 0))
+    assert back.table.model().rowCount() == 1
+
+
+@pytest.mark.parametrize("layout,lists", [
+    (None, 0),
+    ("object", 0),
+    ({"open": "object"}, 0),
+    ({"open": ["object", 3, None]}, 0),
+    ({"open": ["object", {"type": "object"}]}, 1),
+])
+def test_a_damaged_layout_opens_what_it_can(qapp, dock_mainwindow, layout, lists):
+    manager = _manager(dock_mainwindow)
+    manager.restoreLayout(layout, dock_mainwindow.section)       # must not raise
+    assert len(manager.tables["object"]) == lists

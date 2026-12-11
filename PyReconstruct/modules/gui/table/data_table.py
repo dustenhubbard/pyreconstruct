@@ -104,16 +104,32 @@ def _filterValue(default, saved):
         return {k: list(v) for k, v in saved.items() if v}
     if isinstance(default, str):
         return saved if isinstance(saved, str) else _UNUSABLE
-    if default is None:
-        # the Flag list's color (r, g, b) and comment filters
-        if saved is None or isinstance(saved, str):
-            return saved
+    return _UNUSABLE
+
+
+def _nullableValue(kind, saved):
+    """A saved value for a filter that is off (None) by default, or _UNUSABLE.
+
+        Params:
+            kind (str): "text" for a string filter, "rgb" for an (r, g, b)
+                color filter, each channel 0 to 255
+            saved: the value the list layout saved
+        Returns:
+            the value to set, or _UNUSABLE to keep the filter off
+    """
+    if saved is None:
+        return None
+    if kind == "text":
+        return saved if isinstance(saved, str) else _UNUSABLE
+    if kind == "rgb":
         if (
             isinstance(saved, list) and len(saved) == 3
-            and all(isinstance(c, int) and not isinstance(c, bool) for c in saved)
+            and all(
+                isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 255
+                for c in saved
+            )
         ):
             return tuple(saved)
-        return _UNUSABLE
     return _UNUSABLE
 
 
@@ -159,6 +175,10 @@ class DataTable(QDockWidget):
     # filter attribute : the values it may take, for a filter that is one
     # of a few words (the Trace list's hidden filter)
     FILTER_CHOICES = {}
+    # filter attribute : "text" or "rgb", for a filter that is None (off) by
+    # default, so its default cannot say what form a saved value takes (the
+    # Flag list's comment and color filters)
+    FILTER_NULLABLE = {}
 
     def filterState(self) -> dict:
         """This list's filters as a JSON-friendly dict, for the list layout."""
@@ -190,7 +210,10 @@ class DataTable(QDockWidget):
         for attr in self.FILTER_ATTRS:
             if attr not in state:
                 continue
-            value = _filterValue(getattr(self, attr), state[attr])
+            if attr in self.FILTER_NULLABLE:
+                value = _nullableValue(self.FILTER_NULLABLE[attr], state[attr])
+            else:
+                value = _filterValue(getattr(self, attr), state[attr])
             if value is _UNUSABLE:
                 continue
             if attr in self.FILTER_CHOICES and value not in self.FILTER_CHOICES[attr]:

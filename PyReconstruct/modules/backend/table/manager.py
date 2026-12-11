@@ -400,7 +400,12 @@ class TableManager():
         default size is suppressed so a deliberately tiny list stays tiny.
         Unknown types (a future flavor's layout) are skipped, never an error.
         """
-        for entry in (layout or {}).get("open", []):
+        if not isinstance(layout, dict):
+            return
+        entries = layout.get("open", [])
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
             ttype = entry.get("type")
             if ttype not in self.tables:
                 continue
@@ -422,7 +427,7 @@ class TableManager():
                 geometry = entry.get("geometry")
                 if geometry and len(geometry) == 4:
                     table.setGeometry(*geometry)
-        if (layout or {}).get("collapsed"):
+        if layout.get("collapsed"):
             self.collapseLists()
 
     def refreshColumnWidths(self):
