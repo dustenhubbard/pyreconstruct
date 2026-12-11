@@ -329,6 +329,7 @@ def _table_stub(monkeypatch, locked_sections=(), selected=(1, 2)):
             field=types.SimpleNamespace(
                 prepareProfileAdjustment=lambda kind: True,
                 reload=lambda: None,
+                series_states=None,
                 section=types.SimpleNamespace(brightness=41, contrast=42),
             ),
             optimizeBC=lambda nums: optimize_calls.append(list(nums)),

@@ -422,6 +422,8 @@ class StubField:
         self.b_section = None
         self.b_section_layer = None
         self.reload_count = 0
+        # the GUI undo stack; None, as when nothing records undo
+        self.series_states = None
 
     def reload(self, clear_states=False):
         self.reload_count += 1

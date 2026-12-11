@@ -115,6 +115,7 @@ class SectionTableWidget(DataTable):
                 "opts":
                 [
                     ("setbc_act", "Set values...", "", self.setBC),
+                    ("resetbc_act", "Reset to 0, 0", "", self.resetBC),
                     ("incbc_act", "Increment values...", "", lambda : self.setBC(inc=True)),
                     ("matchbc_act", "Match section in view", "", self.matchBC),
                     ("optimizebc_act", "Optimize...", "", self.optimizeBC),
@@ -433,6 +434,8 @@ class SectionTableWidget(DataTable):
         traces onto a locked section, and the field's own brightness and
         contrast shortcuts have never checked it. That left the two paths
         disagreeing about the same edit.
+
+        One undo step takes the change back on every section it touched.
         """
         if section_numbers is None:
             section_numbers = self.getSelected()
@@ -458,11 +461,24 @@ class SectionTableWidget(DataTable):
 
         # Same shared iterator as lockSections: this loads and saves one section
         # at a time, so across a whole series it is slow enough to need saying so.
+        # Changing brightness/contrast trips none of the trackers that give a
+        # section its own undo state, so the series state carries each
+        # section's values from before the change, and breakable=False keeps
+        # it one step. Only the current profile's values: undo puts back that
+        # profile alone, and a later slider edit in another profile stays.
+        series_states = self.mainwindow.field.series_states
         for snum, section in self.series.enumerateSections(
             show_progress=len(section_numbers) > 1,
             message="Adjusting brightness/contrast...",
+            series_states=series_states,
+            breakable=False,
             section_numbers=section_numbers,
         ):
+            if series_states is not None:
+                series_states.recordBCValues(
+                    snum, self.series.bc_profile,
+                    (section.brightness, section.contrast),
+                )
             if b is not None:
                 if inc:
                     section.brightness += b
@@ -485,6 +501,14 @@ class SectionTableWidget(DataTable):
         self.mainwindow.field.reload()
         self.mainwindow.seriesModified(True)
     
+    def resetBC(self):
+        """Set the selected sections' brightness and contrast to 0 and 0.
+
+        0 and 0 shows each image as it was acquired. Not lock-gated, for the
+        reason given on ``setBC``.
+        """
+        self.setBC(b=0, c=0)
+
     def matchBC(self):
         """Match the brightness/contrast of the selected sections with the current section.
 

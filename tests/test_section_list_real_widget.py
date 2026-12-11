@@ -332,6 +332,7 @@ CONTEXT_MENU_ACTIONS = [
     ("lock_act", "Lock sections"),
     ("unlock_act", "Unlock sections"),
     ("setbc_act", "Set values..."),
+    ("resetbc_act", "Reset to 0, 0"),
     ("incbc_act", "Increment values..."),
     ("matchbc_act", "Match section in view"),
     ("optimizebc_act", "Optimize..."),
@@ -403,6 +404,92 @@ def test_increment_action_triggers_the_real_increment(
     assert gui_dialogs.dialogs == ["Brightness/Contrast"]
     assert series.loadSection(snum).brightness == 10
     assert widget.manager.updated_sections == [[snum]]
+
+
+def test_reset_action_sets_selected_sections_to_zero_and_one_undo_returns_them(
+    unlocked_section_table,
+):
+    """Reset to 0, 0 on two rows, then one undo, then redo (fork #1289).
+
+    Only the current profile changes; another profile on the same sections
+    keeps its values through all three.
+    """
+    from PyReconstruct.modules.backend.func.state_manager import SeriesStates
+
+    widget = unlocked_section_table
+    series = widget.series
+    rows = (0, 1)
+    snums = [int(widget.table.item(r, 0).text().split()[0]) for r in rows]
+    before = {snums[0]: (30, -20), snums[1]: (-15, 45)}
+    for snum, (b, c) in before.items():
+        section = series.loadSection(snum)
+        section.bc_profiles["mine"] = (7, 8)
+        section.save()
+        set_bc(series, snum, brightness=b, contrast=c)
+    states = SeriesStates(series)
+    widget.mainwindow.field.series_states = states
+
+    def values():
+        out = {}
+        for snum in snums:
+            section = series.loadSection(snum)
+            out[snum] = (section.brightness, section.contrast)
+            assert tuple(section.bc_profiles["mine"]) == (7, 8)
+        return out
+
+    select_rows(widget.table, rows)
+    widget.resetbc_act.trigger()
+    assert values() == {snum: (0, 0) for snum in snums}
+
+    states.undoState()
+    assert values() == before
+
+    states.undoState(redo=True)
+    assert values() == {snum: (0, 0) for snum in snums}
+
+
+def test_undoing_a_reset_keeps_a_later_edit_in_another_profile(
+    unlocked_section_table,
+):
+    """Undo puts back the profile the reset changed, and no other.
+
+    Found in review: the undo record held every profile, so after Reset in
+    one profile, a slider change in another (which makes no undo step) was
+    lost when the reset was undone.
+    """
+    from PyReconstruct.modules.backend.func.state_manager import SeriesStates
+
+    widget = unlocked_section_table
+    series = widget.series
+    snum = first_section_number(widget)
+    section = series.loadSection(snum)
+    section.bc_profiles["mine"] = (9, 8)
+    section.save()
+    set_bc(series, snum, brightness=30, contrast=-20)
+    states = SeriesStates(series)
+    widget.mainwindow.field.series_states = states
+    shown = series.bc_profile
+
+    widget.table.clearSelection()
+    widget.table.selectRow(0)
+    widget.resetbc_act.trigger()
+
+    # the slider in the other profile writes the section with no undo step
+    series.bc_profile = "mine"
+    section = series.loadSection(snum)
+    section.brightness = 62
+    section.save()
+    series.bc_profile = shown
+
+    states.undoState()
+    profiles = series.loadSection(snum).bc_profiles
+    assert tuple(profiles[shown]) == (30, -20)
+    assert tuple(profiles["mine"]) == (62, 8)
+
+    states.undoState(redo=True)
+    profiles = series.loadSection(snum).bc_profiles
+    assert tuple(profiles[shown]) == (0, 0)
+    assert tuple(profiles["mine"]) == (62, 8)
 
 
 def test_context_menu_is_populated(section_table):
