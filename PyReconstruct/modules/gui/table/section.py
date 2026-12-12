@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QEventLoop
 
 from .data_table import DataTable
+from PyReconstruct.modules.constants.settings_domain import user_action
 
 from PyReconstruct.modules.gui.utils import (
     populateMenuBar,
@@ -295,13 +296,15 @@ class SectionTableWidget(DataTable):
         labels = getattr(self.manager, "autoseg_labels", None)
         if labels is not None:
             labels.sourceChanged(reread=True)
-        if not dict(self.columns).get("Autoseg labels"):
-            self.columns = [
-                [name, True if name == "Autoseg labels" else shown]
-                for name, shown in self.columns
-            ]
-            self.series.setOption("section_columns", [list(c) for c in self.columns])
-            self.manager.recreateTable(self)
+        # Another copy may have changed the layout since this list opened.
+        columns = self.series.getOption("section_columns")
+        if not dict(columns).get("Autoseg labels"):
+            with user_action():
+                self.series.setOption("section_columns", [
+                    [name, True if name == "Autoseg labels" else shown]
+                    for name, shown in columns
+                ])
+        self.refreshColumns()
 
     def closeEvent(self, event):
         """Close the list; stop an unfinished scan no other list shows."""

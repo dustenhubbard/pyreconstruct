@@ -1099,6 +1099,8 @@ def _install_option_write_guard():
             test_callers.pop()
 
     def set_value(self, code, key, value):
+        if isinstance(key, str) and key.startswith("personal_columns/"):
+            _personal_column_writes.add((code, key))
         caller = test_callers[-1] if test_callers else None
         item = _current_item[0]
         if (
@@ -1122,6 +1124,34 @@ def _install_option_write_guard():
 
 def pytest_sessionstart(session):
     _install_option_write_guard()
+
+
+# (series code, key) of every personal column choice written to a
+# `QSettingsStore` during the test now running (fork #1347)
+_personal_column_writes = set()
+
+
+@pytest.fixture(autouse=True)
+def _forget_personal_columns():
+    """Remove the personal list and hover columns a test stored.
+
+    A column choice the product stores for a user (Set columns..., Series ▸
+    Options) is kept per series code in the worker's shared settings store,
+    and every test series made from the same fixture has the same code. Left
+    there, one test's columns become the next test's starting columns. Removed
+    after the test, so a test can still close and reopen a series and see them.
+    """
+    yield
+    if not _personal_column_writes:
+        return
+    from PyReconstruct.modules.backend.settings_store import QSettingsStore
+    from PyReconstruct.modules.constants.settings_domain import user_action
+
+    store = QSettingsStore()
+    with user_action():
+        for code, key in _personal_column_writes:
+            store.remove(code, key)
+    _personal_column_writes.clear()
 
 
 @pytest.fixture

@@ -1,5 +1,7 @@
 from PySide6.QtCore import QObject, Qt
 
+from PyReconstruct.modules.constants.settings_domain import user_action
+
 from PyReconstruct.modules.gui.table import (
     ObjectTableWidget,
     TraceTableWidget,
@@ -596,14 +598,19 @@ class TableManager():
         dict(self.columns)).
         """
         obj_tables = self.tables["object"]
-        cr_on = bool(obj_tables) and all(
-            dict(table.columns)["Curate"] for table in obj_tables
-        )
+        if not obj_tables:
+            return
+        cr_on = all(dict(table.columns)["Curate"] for table in obj_tables)
+        # a column choice like Set columns..., kept the same way (fork #1347)
+        columns = [
+            (name, (not cr_on) if name == "Curate" else shown)
+            for name, shown in self.series.getOption("object_columns")
+        ]
+        with user_action():
+            self.series.setOption("object_columns", columns)
+        self.mainwindow.seriesModified(self.series.modified)
         for table in obj_tables:
-            table.columns = [
-                (name, (not cr_on) if name == "Curate" else shown)
-                for name, shown in table.columns
-            ]
+            table.columns = self.series.getOption("object_columns")
             self.recreateTable(table)
     
     def recreateTable(self, table):
@@ -637,6 +644,9 @@ class TableManager():
 
         for n, l in self.tables.items():
             for t in l:
+                if n == "object":
+                    # Undo may have restored a hidden or reordered user column.
+                    t.columns = self.series.getOption("object_columns")
                 self.recreateTable(t)
     
     def updateObjCols(self):

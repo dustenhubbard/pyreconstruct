@@ -67,3 +67,44 @@ def test_undoing_a_user_column_add_puts_the_columns_back(series):
     states.undoState(redo=True)
     assert "probe_col" in series.user_columns
     assert ("probe_col", True) in list(series.getOption("object_columns"))
+
+
+@pytest.mark.parametrize("choose_before", [True, False])
+def test_undo_of_a_user_column_keeps_personal_and_file_choices_separate(series, choose_before):
+    from PyReconstruct.modules.constants.settings_domain import user_action
+
+    series.code = "UNDO"  # MainWindow normally supplies this when opening a series.
+    states = SeriesStates(series)
+    assert not _shown(series, "Volume")
+    if choose_before:
+        with user_action():
+            _show(series, "Volume")
+    states.addState()
+    series.addUserCol("probe_col", ["a", "b"])
+    if choose_before:
+        with user_action():
+            series.clearPersonalColumns()
+    else:
+        with user_action():
+            _show(series, "Volume")
+
+    for redo in (False, True):
+        states.undoState(redo=redo)
+        assert ("probe_col" in series.user_columns) is redo
+        assert not dict(series.options["object_columns"])["Volume"]
+        assert _shown(series, "Volume") is not choose_before
+
+
+def test_undo_of_a_user_column_preserves_a_new_shared_default(series):
+    from PyReconstruct.modules.constants.settings_domain import user_action
+
+    series.code = "UNDO"  # MainWindow normally supplies this when opening a series.
+    states = SeriesStates(series)
+    states.addState()
+    series.addUserCol("probe_col", ["a", "b"])
+    with user_action():
+        _show(series, "Volume")
+    assert series.setColumnsAsSeriesDefault()
+    states.undoState()
+    assert dict(series.options["object_columns"])["Volume"]
+    assert "probe_col" not in dict(series.options["object_columns"])

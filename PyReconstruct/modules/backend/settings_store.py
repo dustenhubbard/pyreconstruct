@@ -47,6 +47,10 @@ class SettingsStore(ABC):
         """Whether an implicit read may persist its fallback."""
         return True
 
+    def remove(self, code: Optional[str], key: str) -> None:
+        """Delete ``key`` from the given scope, if it is there."""
+        raise NotImplementedError(f"{type(self).__name__} cannot remove keys")
+
 
 class QSettingsStore(SettingsStore):
     """Default store backed by guarded ``QSettings`` handles.
@@ -92,6 +96,9 @@ class QSettingsStore(SettingsStore):
         # default cannot overwrite a preference recovered during this save.
         self._settings(code, migrate=False).setValue(key, value)
 
+    def remove(self, code, key):
+        self._settings(code, migrate=False).remove(key)
+
     def may_save_defaults(self, code):
         from PyReconstruct.modules.constants.settings_domain import store_copy_pending
         return not store_copy_pending(self._app(code))
@@ -120,6 +127,9 @@ class DictSettingsStore(SettingsStore):
 
     def set_value(self, code, key, value):
         self._scope(code)[key] = value
+
+    def remove(self, code, key):
+        self._scope(code).pop(key, None)
 
 
 _DEFAULT_STORE = None

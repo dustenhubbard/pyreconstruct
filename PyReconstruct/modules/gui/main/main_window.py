@@ -24,6 +24,7 @@ from PyReconstruct.modules.backend.image_name_match import (
 from PyReconstruct.modules.datatypes.series import (
     SeriesClosedError,
     SeriesOpenError,
+    SeriesOptionError,
 )
 from PyReconstruct.modules.backend.crop_zarr import CropError, CropStopped, LOG_NAME
 from PyReconstruct.modules.backend.view.image_layer import dropReadAhead
@@ -1783,6 +1784,8 @@ class MainWindow(QMainWindow):
         self._ensureImagesAvailable()
         self._ensureSeriesCode()
         self._foldSeriesSettings()
+        # The field was built before a missing code could be inferred.
+        self._refreshColumns()
 
         # notify new users of any warnings
         if not first_open:
@@ -5797,11 +5800,7 @@ class MainWindow(QMainWindow):
             if viewer is not None and not viewer.is_closed:
                 if before != tuple(self.series.getOption(key) for key in mesh_options):
                     viewer.rebuildObjects(list(viewer.plt.objs.values()))
-            from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
-            self.field.hover_columns = displayed_hover_columns(self.series)
-            for tables in self.field.table_manager.tables.values():
-                for table in tables:
-                    table.refreshColumns()
+            self._refreshColumns()
             self.field.generateView()
             self.mouse_palette.reset()
             # the dialog stored the choice; draw it
@@ -5809,6 +5808,75 @@ class MainWindow(QMainWindow):
             # a changed option kept in the .jser marked the series modified
             self.seriesModified(self.series.modified)
     
+    def _refreshColumns(self):
+        """Show the series' current list and hover columns everywhere."""
+        from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
+        self.field.hover_columns = displayed_hover_columns(self.series)
+        for tables in self.field.table_manager.tables.values():
+            for table in tables:
+                table.refreshColumns()
+
+    def _confirmColumnChange(self, message, *, reset=False):
+        """Confirm one layout, even if another window uses the same series code."""
+        series = self.series
+        code = series.code
+        try:
+            layout = series.columnLayout()
+            self._refreshColumns()
+            if reset:
+                series.validateSharedColumns()
+                personal = series.personalColumnsSnapshot()
+                if not series.hasPersonalColumns():
+                    notify("You are already using the series default columns.")
+                    return None
+            if not notifyConfirm(message, yn=True):
+                return None
+            if self.series is not series or series.code != code:
+                return None
+            if reset:
+                series.validateSharedColumns()
+            if series.columnLayout() != layout or (
+                reset and series.personalColumnsSnapshot() != personal
+            ):
+                self._refreshColumns()
+                notify("Your columns changed. Check them and try again.")
+                return None
+        except SeriesOptionError as error:
+            notify(str(error))
+            return None
+        return layout
+
+    def setColumnsAsSeriesDefault(self):
+        """Write the list and hover columns shown now into the series file."""
+        layout = self._confirmColumnChange(
+            "Make the columns you see now the default for this series?\n\n"
+            "This applies to all five lists and to the hover display. "
+            "The columns are written into the series file when you save it. "
+            "Anyone who opens the series without columns of their own sees them."
+        )
+        if layout is None:
+            return
+        if not self.series.setColumnsAsSeriesDefault(layout):
+            notify("The series default already matches the columns you see.")
+            return
+        self.seriesModified(True)
+
+    def useSeriesDefaultColumns(self):
+        """Drop this person's own columns and show the series file's."""
+        layout = self._confirmColumnChange(
+            "Show this series' default columns instead of your own?\n\n"
+            "This applies to all five lists and to the hover display. "
+            "Your own columns for this series are removed from this computer. "
+            "The series file does not change.",
+            reset=True,
+        )
+        if layout is None:
+            return
+        with user_action():
+            self.series.clearPersonalColumns()
+        self._refreshColumns()
+        self.field.generateView(generate_image=False)
+
     def optimizeBC(self, sections : list = None):
         """Match the brightness and contrast of sections to their median look.
 
@@ -6042,8 +6110,8 @@ class MainWindow(QMainWindow):
     
     def setSeriesCode(self, cancelable=True):
         """Set the series code (ensure that user enters a valid series code)."""
-        code_is_valid = False
-        while not code_is_valid:
+        previous = self.series.code
+        while True:
             structure = [
                 ["The series code is a unique set of characters that identifies\n" + 
                 "a specific series, regardless of the file name."],
@@ -6051,17 +6119,32 @@ class MainWindow(QMainWindow):
                 ["Series code:", (True, "text", self.series.code)]
             ]
             response, confirmed = QuickDialog.get(self, structure, "Series Code", cancelable=cancelable)
-            if confirmed and "\0" in response[0]:
+            if not confirmed:
+                return
+            code = response[0]
+            if not code:
+                notify("Please enter a code for the series.")
+                continue
+            if "\0" in code:
                 # it would stop every backup into a {series} folder
                 notify(SERIES_CODE_NUL)
                 continue
-            if confirmed:
-                self.series.code = response[0]
-            
-            code_is_valid = bool(self.series.code)
-
-            if not code_is_valid:
-                notify("Please enter a code for the series.")
+            break
+        if code == previous:
+            return
+        if cancelable:
+            try:
+                self.series.validateSharedColumns(code)
+            except SeriesOptionError as error:
+                notify(str(error))
+                return
+        self.series.code = code
+        # At open the caller handles inferred codes without a save prompt.
+        if cancelable:
+            self.seriesModified()
+            self._foldSeriesSettings()
+            self._refreshColumns()
+            self.field.generateView(generate_image=False)
     
     def setPaletteButtonFromObj(self, name : str):
         """Set the name for the selected palette button.
