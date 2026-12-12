@@ -4,14 +4,14 @@
 check. It runs on `pull_request_target` alone, so the copy on main judges a PR
 that edits the file, and it must never check out or run the PR head. It has no
 `pull_request` trigger, so the head copy reports nothing.
-Only a label named exactly `reviewed` passes it. The one exception is a
-dependabot patch or minor bump. Every commit must have Dependabot author
+The `reviewed` label must be applied to the current head. The one exception
+is a dependabot patch or minor bump. Every commit must have Dependabot author
 attribution, web-flow as committer, and a verified signature. These checks
 reject unsigned commits and other committers. They do not prove that Dependabot
 produced the changes. A major bump needs the label like any other PR.
 
 The decision steps run here as the workflow's own shell, with `gh` stubbed out
-to list a chosen set of PR commits through the real `jq` filter.
+to return the live PR, files and commits through the real `jq` filters.
 """
 
 import json
@@ -128,6 +128,97 @@ def test_any_other_label_name_fails(labels):
     result = run_label_step(labels)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "No 'reviewed' label" in result.stdout
+
+
+# ---- label changes and pushes ----------------------------------------------
+FILES = "changes under .github/workflows need `workflows-reviewed`"
+REVIEWED = "reviewed"
+WORKFLOW_LABEL = "workflows-reviewed"
+
+
+def run_evidence(tmp_path, action, label, *, head="a", live="a", labels=(REVIEWED,),
+                 live_labels=None, workflow=False, routine=False):
+    """Replay both label checks with the event snapshot and a separate live PR."""
+    if not routine:
+        result = run_label_step(labels)
+        if result.returncode:
+            return result
+
+    def pr(sha, names):
+        return {"head": {"sha": sha * 40}, "labels": [{"name": n} for n in names]}
+
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({
+        "action": action, "label": {"name": label} if label else None,
+        "pull_request": pr(head, labels),
+    }))
+    gh = tmp_path / "gh"
+    gh.write_text("""#!/bin/bash
+set -eu
+case "$1 $2" in
+    "api repos/owner/repo/pulls/7/files")
+        test "$3" = --paginate && test "$4" = --jq || exit 2
+        jq -r "$5" <<<"$FILES_JSON" ;;
+    "api repos/owner/repo/pulls/7") echo "$LIVE_PR" ;;
+    *) exit 2 ;;
+esac
+""")
+    gh.chmod(0o755)
+    filename = ".github/workflows/test.yml" if workflow else "README.md"
+    env = dict(
+        os.environ, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        REPO="owner/repo", PR="7", CHANGED="1", LABELS=labels_env(labels),
+        GITHUB_EVENT_PATH=str(event), SKIP_REVIEWED="true" if routine else "false",
+        FILES_JSON=json.dumps([{"filename": filename}]),
+        LIVE_PR=json.dumps(pr(live, labels if live_labels is None else live_labels)),
+    )
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+         workflow_script(WORKFLOW, FILES)],
+        env=env, capture_output=True, text=True,
+    )
+
+
+@shell_only
+def test_review_then_push_then_reapply(tmp_path):
+    assert run_evidence(tmp_path, "labeled", REVIEWED).returncode == 0
+    pushed = run_evidence(tmp_path, "synchronize", None, head="b", live="b")
+    assert pushed.returncode == 1, pushed.stdout
+    assert run_evidence(tmp_path, "labeled", REVIEWED, head="b", live="b").returncode == 0
+
+
+@shell_only
+@pytest.mark.parametrize("action,label", [
+    ("reopened", None), ("labeled", "bug"), ("unlabeled", "bug"),
+    ("labeled", "Reviewed"), ("labeled", WORKFLOW_LABEL),
+])
+def test_other_events_cannot_reuse_the_label(tmp_path, action, label):
+    result = run_evidence(tmp_path, action, label, labels=(REVIEWED, WORKFLOW_LABEL))
+    assert result.returncode == 1, result.stdout
+
+
+@shell_only
+@pytest.mark.parametrize("change", [{"live": "b"}, {"live_labels": ()}])
+def test_replaying_an_old_event_fails_after_a_push_or_removal(tmp_path, change):
+    result = run_evidence(tmp_path, "labeled", REVIEWED, **change)
+    assert result.returncode == 1, result.stdout
+
+
+@shell_only
+def test_workflow_changes_need_both_labels_with_reviewed_last(tmp_path):
+    both = (WORKFLOW_LABEL, REVIEWED)
+    assert run_evidence(tmp_path, "labeled", REVIEWED, workflow=True).returncode == 1
+    assert run_evidence(tmp_path, "labeled", REVIEWED, workflow=True, labels=both,
+                        live_labels=(REVIEWED,)).returncode == 1
+    assert run_evidence(tmp_path, "labeled", REVIEWED, workflow=True, labels=both).returncode == 0
+
+
+@shell_only
+def test_routine_update_needs_a_fresh_label_only_for_workflow_changes(tmp_path):
+    assert run_evidence(tmp_path, "synchronize", None, routine=True, labels=()).returncode == 0
+    args = dict(routine=True, workflow=True, labels=(WORKFLOW_LABEL,))
+    assert run_evidence(tmp_path, "synchronize", None, **args).returncode == 1
+    assert run_evidence(tmp_path, "labeled", WORKFLOW_LABEL, **args).returncode == 0
 
 
 # ---- the dependabot step ----------------------------------------------------

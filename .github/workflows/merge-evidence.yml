@@ -1,18 +1,11 @@
 # Server-side merge-evidence gate (postmortem-drain-2026-08-02, H3').
 #
-# Reports a check named `merge-evidence` that succeeds only when the PR carries the
-# `reviewed` label. Once this context is in branch protection's required checks, a merge
-# with no review evidence fails AT GITHUB -- no matter what issued it: a wrapper script,
-# an alias, a `gh pr merge` the command-text guard never saw. This is the transport-level
-# answer to the #209 bypass, per the repo's own precedent that command-text guards cannot
-# close that class (vcs-guard-hook.md, accepted gap 3).
-#
-# Deliberately label-only. The label is the durable evidence vcs-guard already requires
-# and is applied once a pull request has been checked; an approving review satisfies the
-# maintainer path by him adding the label, which is one click. Checking reviews here too
-# would need a second trigger (`pull_request_review`) whose check runs land on a separate
-# event and race the label runs for "latest" -- complexity that buys nothing the label
-# does not already give.
+# A label stays on the PR after a push. Only the event that adds `reviewed`
+# can pass, and its head SHA must still match the PR. Apply other labels first,
+# including `workflows-reviewed` for workflow changes. After a push, reopen or
+# later label change, remove and reapply the final label on the checked head.
+# A routine Dependabot update needs only `workflows-reviewed` if it changes a
+# workflow, and no label otherwise.
 #
 # Main's copy only. On `pull_request_target`, GitHub runs the copy of this file on main,
 # not the PR head's, so a PR that edits this file cannot weaken the check. Its check
@@ -142,7 +135,7 @@ jobs:
           # An exact, case-sensitive match on each label name. A pattern over the joined
           # names would let a label such as "x,reviewed,y" pass.
           if jq -e 'any(.[]; . == "reviewed")' <<<"$LABELS" >/dev/null; then
-            echo "reviewed label present -- evidence recorded"
+            echo "reviewed label present"
           else
             echo "::error::No 'reviewed' label. A merge to main needs it."
             exit 1
@@ -158,6 +151,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          SKIP_REVIEWED: ${{ steps.dep.outputs.skip }}
           CHANGED: ${{ github.event.pull_request.changed_files }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
@@ -169,17 +163,39 @@ jobs:
           # A rename counts at both ends: moving a workflow out is a change to it.
           hits=$(gh api "repos/$REPO/pulls/$PR/files" --paginate \
             --jq '.[] | .filename, (.previous_filename // empty) | select(startswith(".github/workflows/"))')
-          if [ -z "$hits" ]; then
-            echo "no change under .github/workflows/"
+          workflows=false
+          if [ -n "$hits" ]; then
+            workflows=true
+            echo "$hits"
+            if ! jq -e 'any(.[]; . == "workflows-reviewed")' <<<"$LABELS" >/dev/null; then
+              echo "::error::Changes under .github/workflows/ need the 'workflows-reviewed' label."
+              exit 1
+            fi
+          elif [ "$SKIP_REVIEWED" = true ]; then
+            echo "routine dependency update outside .github/workflows/"
             exit 0
           fi
-          echo "$hits"
-          if jq -e 'any(.[]; . == "workflows-reviewed")' <<<"$LABELS" >/dev/null; then
-            echo "workflows-reviewed label present"
-          else
-            echo "::error::This PR changes files under .github/workflows/. A merge needs the 'workflows-reviewed' label as well as 'reviewed'."
+
+          # A rerun uses the original event. Check the live head and required
+          # labels too, in case the branch moved or a label was removed.
+          final=reviewed
+          if [ "$SKIP_REVIEWED" = true ]; then
+            final=workflows-reviewed
+          fi
+          current=$(gh api "repos/$REPO/pulls/$PR")
+          if ! jq -e --slurpfile event "$GITHUB_EVENT_PATH" --arg final "$final" \
+              --argjson workflows "$workflows" '
+            $event[0] as $trigger |
+            $trigger.action == "labeled" and $trigger.label.name == $final and
+            (.head.sha | test("^[0-9a-f]{40}$")) and
+            (.head.sha == ($trigger.pull_request | .head.sha)) and
+            any(.labels[]; .name == $final) and
+            ($workflows == false or any(.labels[]; .name == "workflows-reviewed"))
+          ' <<<"$current" >/dev/null; then
+            echo "::error::Apply '$final' last on the current commit. If already present, remove it and reapply it after checking the commit."
             exit 1
           fi
+          echo "$final applied to the current commit"
 
       - name: check PR commit messages
         # Refuse a PR whose commit messages carry a trailer line this repo does not
