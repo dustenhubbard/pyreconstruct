@@ -1,0 +1,796 @@
+"""Locating a series' autoseg labels on another computer (fork #1348).
+
+The .jser names the labels zarr by its folder on the computer that set it,
+under ``autoseg.labels_source``. On a recipient's computer that folder is
+usually missing. List ▸ Locate autoseg labels on this computer picks the
+recipient's own copy of that zarr; the label group stays the saved one. The
+choice is kept in the settings store of the recipient's OS account, per series
+code, with the saved folder and group it stands in for, and never in the
+.jser: the file's bytes and modified flag stay as they were. List ▸ Use saved
+autoseg labels location goes back to the saved folder.
+
+Every test here keeps settings in a store of its own: a `DictSettingsStore`
+for each OS account it models, never the worker's shared store.
+"""
+import csv
+import json
+import os
+import shutil
+import sys
+from pathlib import PurePosixPath, PureWindowsPath
+
+import pytest
+import zarr
+
+from PyReconstruct.modules.backend import settings_store
+from PyReconstruct.modules.backend.autoseg import label_presence
+from PyReconstruct.modules.backend.autoseg.label_presence import (
+    LABELED,
+    NO_LABELS,
+    UNREADABLE,
+    local_copy_problem,
+    scan_source,
+)
+from PyReconstruct.modules.backend.settings_store import DictSettingsStore
+from PyReconstruct.modules.constants.settings_domain import user_action
+from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.series import LOCAL_AUTOSEG_LABELS_KEY
+from tests.test_autoseg_labels_column import (  # noqa: F401  (fixture)
+    _cells,
+    _first,
+    _HeldScans,
+    _settled,
+    _source,
+    labels_list,
+)
+
+SAVED = ("/sender/data/seg.zarr", "labels")
+
+
+def _series(code="ABC", store=None, source=SAVED):
+    """A series with default file options, a code, a saved source and its own store."""
+    series = Series.__new__(Series)
+    series.options = Series.getEmptyDict()["options"]
+    series.code = code
+    series.modified = False
+    series.setSettingsStore(store if store is not None else DictSettingsStore())
+    if source is not None:
+        series.setAutosegLabelsSource(*source)
+        series.modified = False
+    return series
+
+
+def _stored(store):
+    """What a DictSettingsStore holds, without the scopes a read only opened."""
+    return {code: dict(values) for code, values in store._data.items() if values}
+
+
+# --- the series: which folder the column reads ---------------------------------
+
+
+def test_without_a_local_copy_the_saved_folder_is_read():
+    series = _series()
+    assert series.autosegLabelsLocalFolder() is None
+    assert series.autosegLabelsReadSource() == SAVED
+
+
+def test_a_local_copy_is_read_with_the_saved_group_and_the_file_is_untouched():
+    store = DictSettingsStore()
+    series = _series(store=store)
+    file_options = json.dumps(series.options, sort_keys=True)
+
+    assert series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+
+    assert series.autosegLabelsReadSource() == ("/mine/copy.zarr", "labels")
+    assert series.autosegLabelsSource() == SAVED
+    assert json.dumps(series.options, sort_keys=True) == file_options
+    assert not series.modified
+    assert json.loads(store.value("ABC", LOCAL_AUTOSEG_LABELS_KEY, str)) == {
+        "zarr": SAVED[0], "group": SAVED[1], "local": "/mine/copy.zarr",
+    }
+    assert _stored(store).keys() == {"ABC"}
+
+
+def test_the_copy_is_kept_per_account_and_per_series_code():
+    mine = DictSettingsStore()
+    _series(store=mine).setAutosegLabelsLocalFolder("/mine/copy.zarr")
+
+    # the same series reopened in this account
+    assert _series(store=mine).autosegLabelsReadSource()[0] == "/mine/copy.zarr"
+    # another series code, and another account, read the saved folder
+    assert _series("XYZ", mine).autosegLabelsReadSource() == SAVED
+    assert _series(store=DictSettingsStore()).autosegLabelsReadSource() == SAVED
+
+
+@pytest.mark.parametrize("saved", [
+    ("/sender/data/other.zarr", "labels"),
+    ("/sender/data/seg.zarr", "labels_b"),
+])
+def test_a_copy_located_for_another_saved_folder_or_group_does_not_apply(saved):
+    store = DictSettingsStore()
+    _series(store=store).setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    before = _stored(store)
+
+    series = _series(store=store, source=saved)
+    assert series.autosegLabelsReadSource() == saved
+    assert _stored(store) == before
+
+
+def test_a_new_saved_source_or_code_stops_using_the_copy_in_an_open_series():
+    store = DictSettingsStore()
+    series = _series(store=store)
+    series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    assert series.autosegLabelsReadSource()[0] == "/mine/copy.zarr"
+
+    series.code = "XYZ"
+    assert series.autosegLabelsReadSource() == SAVED
+    series.code = "ABC"
+    assert series.autosegLabelsReadSource()[0] == "/mine/copy.zarr"
+
+    # a labels import or Set autoseg labels names another folder
+    series.setAutosegLabelsSource("/here/new.zarr", "labels")
+    assert series.autosegLabelsReadSource() == ("/here/new.zarr", "labels")
+
+
+@pytest.mark.parametrize("raw", [
+    "not json",
+    "[]",
+    json.dumps({"zarr": SAVED[0], "group": SAVED[1]}),
+    json.dumps({"zarr": SAVED[0], "group": SAVED[1], "local": ""}),
+    json.dumps({"zarr": SAVED[0], "group": SAVED[1], "local": 3}),
+    json.dumps({"zarr": SAVED[0], "local": "/mine/copy.zarr"}),
+])
+def test_a_damaged_stored_copy_is_ignored_and_left_alone(raw):
+    store = DictSettingsStore()
+    store.set_value("ABC", LOCAL_AUTOSEG_LABELS_KEY, raw)
+    series = _series(store=store)
+    assert series.autosegLabelsReadSource() == SAVED
+    assert store.value("ABC", LOCAL_AUTOSEG_LABELS_KEY, str) == raw
+
+
+@pytest.mark.parametrize("code", ["", None])
+def test_a_series_without_a_code_keeps_no_copy(code):
+    store = DictSettingsStore()
+    series = _series(code=code, store=store)
+    assert not series.canKeepLocalAutosegLabels()
+    assert not series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    assert not series.clearAutosegLabelsLocalFolder()
+    assert series.autosegLabelsReadSource() == SAVED
+    assert _stored(store) == {}
+
+
+def test_the_welcome_series_keeps_no_copy(monkeypatch, tmp_path):
+    series = _series()
+    series.filepath = str(tmp_path / "welcome.ser")
+    monkeypatch.setattr(Series, "isWelcomeSeries", lambda self: True)
+    assert not series.canKeepLocalAutosegLabels()
+    assert not series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    assert _stored(series._settingsStore()) == {}
+
+
+def test_no_saved_source_keeps_no_copy():
+    store = DictSettingsStore()
+    series = _series(store=store, source=None)
+    assert not series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    assert series.autosegLabelsReadSource() is None
+    assert _stored(store) == {}
+
+
+def test_use_saved_removes_only_this_series_copy():
+    store = DictSettingsStore()
+    series = _series(store=store)
+    other = _series("XYZ", store)
+    series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    other.setAutosegLabelsLocalFolder("/mine/other.zarr")
+
+    assert series.clearAutosegLabelsLocalFolder()
+    assert series.autosegLabelsReadSource() == SAVED
+    assert not series.modified
+    assert _stored(store).keys() == {"XYZ"}
+    assert other.autosegLabelsReadSource()[0] == "/mine/other.zarr"
+
+    # nothing left to remove: nothing is written
+    before = _stored(store)
+    assert not series.clearAutosegLabelsLocalFolder()
+    assert _stored(store) == before
+
+
+@pytest.mark.parametrize("other", ["another saved folder", "reset"])
+def test_use_saved_reads_the_store_again_before_removing(other):
+    """Two windows with one series code share the one stored choice."""
+    store = DictSettingsStore()
+    old = _series(store=store)
+    old.setAutosegLabelsLocalFolder("/mine/a.zarr")
+    assert old.autosegLabelsLocalFolder() == "/mine/a.zarr"  # kept in this window
+    newer = _series(store=store, source=("/sender/other.zarr", "labels"))
+    if other == "reset":
+        newer.setAutosegLabelsSource(*SAVED)
+        assert newer.clearAutosegLabelsLocalFolder()
+    else:
+        newer.setAutosegLabelsLocalFolder("/mine/b.zarr")
+    before = _stored(store)
+
+    assert not old.clearAutosegLabelsLocalFolder()
+
+    assert _stored(store) == before
+    assert old.autosegLabelsLocalFolder() is None
+
+
+def test_each_cell_does_not_read_the_store():
+    """The Section list asks for the source once per cell."""
+    store = DictSettingsStore()
+    series = _series(store=store)
+    series.setAutosegLabelsLocalFolder("/mine/copy.zarr")
+    reads = []
+    real_contains = store.contains
+    store.contains = lambda code, key: reads.append(key) or real_contains(code, key)
+
+    for _ in range(500):
+        assert series.autosegLabelsReadSource()[0] == "/mine/copy.zarr"
+    assert len(reads) == 1
+
+    # List ▸ Refresh reads it again, as does a new store
+    series.forgetLocalAutosegLabels()
+    series.autosegLabelsReadSource()
+    assert len(reads) == 2
+    series.setSettingsStore(DictSettingsStore())
+    assert series.autosegLabelsReadSource() == SAVED
+
+
+# --- the folder a person picks -------------------------------------------------
+
+
+def _listing(root):
+    return sorted(
+        os.path.relpath(os.path.join(dirpath, name), root)
+        for dirpath, dirnames, filenames in os.walk(root)
+        for name in dirnames + filenames
+    )
+
+
+def test_a_copy_with_the_saved_group_is_accepted_and_nothing_is_written(tmp_path):
+    fp = _source(tmp_path, [0, 1, 2], name="mine")
+    before = _listing(tmp_path)
+    assert local_copy_problem(fp, "labels") is None
+    assert _listing(tmp_path) == before
+
+
+#: label arrays label import does not read, by (shape, dtype)
+UNSUPPORTED_LABELS = {
+    "float": ((3, 8, 8), "f4"),
+    "two channels": ((2, 3, 8, 8), "u4"),
+    "float channel": ((1, 3, 8, 8), "f4"),
+    "plane": ((8, 8), "u4"),
+    "five axes": ((1, 1, 3, 8, 8), "u4"),
+}
+
+#: raw attributes that place the labels (see import_placement)
+PLACEMENT = ("window", "sections", "true_mag")
+
+
+def _replace_labels(fp, shape, dtype):
+    """Swap the labels array in fp for one of shape and dtype, same metadata."""
+    group = zarr.open_group(fp, mode="a")
+    attrs = dict(group["labels"].attrs)
+    del group["labels"]
+    arr = group.create_dataset(
+        "labels", shape=shape, chunks=(1,) * (len(shape) - 2) + (4, 4), dtype=dtype
+    )
+    arr.attrs.update(attrs)
+    return arr
+
+
+def _spoil(fp, case, labeled=False):
+    """Make the source fp one that cannot stand in for the saved labels.
+
+    An unsupported array is empty unless labeled: read as labels along the
+    wrong axis, an empty one would show "No labels" on every section.
+    """
+    group = zarr.open_group(fp, mode="a")
+    if case in UNSUPPORTED_LABELS:
+        arr = _replace_labels(fp, *UNSUPPORTED_LABELS[case])
+        if labeled:
+            arr[(0,) * arr.ndim] = 6
+    elif case.startswith("no "):
+        del group["raw"].attrs[case[3:]]
+    else:
+        raise ValueError(case)
+
+
+@pytest.mark.parametrize("case", [
+    "not a zarr", "no group", "group is a folder", "no raw",
+    *UNSUPPORTED_LABELS, *(f"no {name}" for name in PLACEMENT),
+])
+def test_a_copy_that_cannot_stand_in_is_refused(tmp_path, case):
+    fp = _source(tmp_path, [0, 1, 2], name="mine")
+    group = zarr.open_group(fp, mode="a")
+    if case == "not a zarr":
+        os.rename(fp, str(tmp_path / "mine"))
+        fp = str(tmp_path / "mine")
+    elif case == "no group":
+        group.create_dataset("labels_b", shape=(3, 8, 8), dtype="u4")
+        del group["labels"]
+    elif case == "group is a folder":
+        del group["labels"]
+        os.mkdir(os.path.join(fp, "labels"))
+    elif case == "no raw":
+        del group["raw"]
+    else:
+        _spoil(fp, case)
+    before = _listing(tmp_path)
+
+    problem = local_copy_problem(fp, "labels")
+
+    assert problem
+    assert _listing(tmp_path) == before
+    if case in UNSUPPORTED_LABELS:
+        assert problem.startswith("The label group labels in this zarr does not hold labels.")
+    if case.startswith("no ") and case[3:] in PLACEMENT:
+        assert problem.startswith("The raw group in this zarr does not say where the labels sit.")
+
+
+@pytest.mark.parametrize("case, labeled", [
+    *((case, False) for case in UNSUPPORTED_LABELS),
+    *((case, True) for case in UNSUPPORTED_LABELS),
+    *((f"no {name}", False) for name in PLACEMENT),
+])
+def test_a_source_label_import_cannot_read_is_unreadable_never_no_labels(
+    tmp_path, case, labeled
+):
+    """Selected with Set autoseg labels, or as the saved folder, it is not scanned."""
+    fp = _source(tmp_path, [0, 1, 2], name="bad")
+    _spoil(fp, case, labeled)
+    assert scan_source(fp, "labels") == ({}, False)
+
+
+def test_one_integer_channel_first_is_read_like_z_y_x(tmp_path):
+    fp = _source(tmp_path, [0, 1, 2], name="channel")
+    arr = _replace_labels(fp, (1, 3, 8, 8), "u4")
+    arr[0, 0, 2, 2] = 6
+    arr[0, 1] = 0
+
+    assert local_copy_problem(fp, "labels") is None
+    assert scan_source(fp, "labels") == ({0: LABELED, 1: NO_LABELS, 2: NO_LABELS}, True)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder this user cannot list",
+)
+def test_a_folder_that_cannot_be_listed_is_refused(tmp_path):
+    fp = _source(tmp_path, [0, 1, 2], name="mine")
+    os.chmod(fp, 0)
+    try:
+        assert local_copy_problem(fp, "labels") == "PyReconstruct cannot read this folder."
+    finally:
+        os.chmod(fp, 0o755)
+
+
+def test_a_relative_folder_is_never_opened(tmp_path, monkeypatch):
+    fp = "seg.zarr"
+    # a folder by that name next to where PyReconstruct runs is not read
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(_source(tmp_path, [0, 1, 2], name="made"), tmp_path / fp)
+    opened = []
+    monkeypatch.setattr(
+        label_presence.zarr, "open", lambda *a, **k: opened.append(a) or 1 / 0
+    )
+    assert scan_source(fp, "labels") == ({}, False)
+    assert opened == []
+
+
+def test_a_folder_picked_here_is_anchored_here(tmp_path):
+    assert label_presence.anchored(os.path.abspath(str(tmp_path)))
+
+
+#: (path rules, folder path, opened): what each kind of computer opens. A
+#: path that leaves the drive or folder to whatever is current is not opened.
+PATHS = [
+    (PureWindowsPath, "D:\\data\\labels.zarr", True),
+    (PureWindowsPath, "D:/data/labels.zarr", True),
+    (PureWindowsPath, "\\\\server\\share\\labels.zarr", True),
+    (PureWindowsPath, "//server/share/labels.zarr", True),
+    (PureWindowsPath, "/data/labels.zarr", False),  # the current drive
+    (PureWindowsPath, "\\data\\labels.zarr", False),
+    (PureWindowsPath, "D:data\\labels.zarr", False),  # D:'s current folder
+    (PureWindowsPath, "labels.zarr", False),
+    (PurePosixPath, "/data/labels.zarr", True),
+    (PurePosixPath, "C:\\data\\labels.zarr", False),
+    (PurePosixPath, "D:/data/labels.zarr", False),
+    (PurePosixPath, "labels.zarr", False),
+]
+
+
+@pytest.mark.parametrize("rules, fp, opened", PATHS)
+def test_only_an_anchored_folder_is_opened(monkeypatch, rules, fp, opened):
+    """The scan under each computer's path rules, whatever runs the test."""
+    monkeypatch.setattr(label_presence, "PurePath", rules)
+    calls = []
+    monkeypatch.setattr(
+        label_presence.zarr, "open", lambda *a, **k: calls.append(a[0]) or 1 / 0
+    )
+    assert scan_source(fp, "labels") == ({}, False)
+    assert calls == ([fp] if opened else [])
+
+
+# --- the Section list ----------------------------------------------------------
+
+
+@pytest.fixture
+def relinked(labels_list, local_series_settings):  # noqa: F811  (fixture)
+    """The Section list of a series whose saved labels folder is missing here."""
+    series = local_series_settings(labels_list.series)
+    series.code = "LABELS"
+    return labels_list
+
+
+def _locate(widget, gui_dialogs, monkeypatch, fp, confirm=True):
+    from PyReconstruct.modules.gui.table import section as section_module
+
+    monkeypatch.setattr(
+        section_module.FileDialog, "get", staticmethod(lambda *a, **k: fp)
+    )
+    if confirm:
+        gui_dialogs.responses.append(([], True))
+    widget.locateAutosegLabels()
+
+
+def _show_column(widget):
+    with user_action():
+        widget.series.setOption("section_columns", [
+            [name, True if name == "Autoseg labels" else shown]
+            for name, shown in widget.series.getOption("section_columns")
+        ])
+    widget.createTable()
+
+
+@pytest.mark.gui
+def test_locating_reads_the_copy_after_a_scan_of_the_missing_folder(
+    relinked, gui_dialogs, tmp_path, qtbot, monkeypatch
+):
+    from PyReconstruct.modules.gui.table import autoseg_labels
+
+    widget = relinked
+    series = widget.series
+    snums = _first(series)
+    gone = str(tmp_path / "sender" / "seg.zarr")
+    series.setAutosegLabelsSource(gone, "labels")
+    series.modified = False
+    held = _HeldScans()
+    monkeypatch.setattr(autoseg_labels, "scan_source", held)
+    _show_column(widget)
+    qtbot.waitUntil(lambda: len(held.calls) == 1, timeout=5000)
+    stale = widget.manager.autoseg_labels.worker.signals
+
+    # a copy under another name: the folder is what the person picks
+    mine = _source(tmp_path, snums, name="my_copy")
+    _locate(widget, gui_dialogs, monkeypatch, mine)
+    assert gui_dialogs.dialogs[-1] == "Locate Autoseg Labels"
+    qtbot.waitUntil(lambda: len(held.calls) == 2, timeout=5000)
+    assert [fp for fp, _ in held.calls] == [gone, mine]
+
+    # the missing folder's scan answers, too late: its answer is dropped
+    with qtbot.waitSignal(stale.finished, timeout=5000):
+        held.release(0)
+    assert set(_cells(widget).values()) == {"Checking..."}
+
+    held.release(1)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    cells = _cells(widget)
+    assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+    assert series.autosegLabelsSource() == (gone, "labels")
+    assert not series.modified
+    assert not widget.mainwindow.modified
+
+    # back to the saved folder, which is missing here
+    with monkeypatch.context() as patch:
+        patch.setattr(autoseg_labels, "scan_source", scan_source)
+        widget.useSavedAutosegLabels()
+        qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    assert set(_cells(widget).values()) == {UNREADABLE}
+    assert series.autosegLabelsLocalFolder() is None
+    assert not series.modified
+
+    # a second press has nothing to do, nor has one with no labels saved
+    widget.useSavedAutosegLabels()
+    assert gui_dialogs.notices[-1] == (
+        "The autoseg labels are already read from the saved location."
+    )
+    series.options["autoseg"] = {}
+    widget.useSavedAutosegLabels()
+    assert gui_dialogs.notices[-1] == "This series has no autoseg labels."
+    assert not series._settingsStore().contains("LABELS", LOCAL_AUTOSEG_LABELS_KEY)
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("case", ["canceled", "no folder", "wrong group", "no source", "no code"])
+def test_a_locate_that_does_not_finish_changes_nothing(
+    relinked, gui_dialogs, tmp_path, monkeypatch, case
+):
+    widget = relinked
+    series = widget.series
+    store = series._settingsStore()
+    mine = _source(tmp_path, _first(series), name="mine")
+    if case == "no source":
+        series.options["autoseg"] = {}
+    else:
+        series.setAutosegLabelsSource(str(tmp_path / "gone.zarr"), "labels")
+    if case == "no code":
+        series.code = ""
+    if case == "wrong group":
+        series.setAutosegLabelsSource(str(tmp_path / "gone.zarr"), "labels_b")
+    series.modified = False
+    file_options = json.dumps(series.options, sort_keys=True)
+    asked = []
+    from PyReconstruct.modules.gui.table import section as section_module
+
+    monkeypatch.setattr(
+        section_module.FileDialog, "get",
+        staticmethod(lambda *a, **k: asked.append(a) or ("" if case == "no folder" else mine)),
+    )
+    if case != "canceled":
+        gui_dialogs.responses.append(([], True))
+
+    widget.locateAutosegLabels()
+
+    assert _stored(store) == {}
+    assert json.dumps(series.options, sort_keys=True) == file_options
+    assert not series.modified and not widget.mainwindow.modified
+    assert series.autosegLabelsLocalFolder() is None
+    if case in ("canceled", "no source", "no code"):
+        assert asked == []
+    if case == "wrong group":
+        assert gui_dialogs.notices[-1] == "This zarr has no label group named labels_b."
+    if case in ("no source", "no code"):
+        assert gui_dialogs.dialogs == []
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("case", ["plane", "five axes", "float channel", "no window", "no sections"])
+def test_a_refused_copy_keeps_the_copy_read_now(
+    relinked, gui_dialogs, tmp_path, qtbot, monkeypatch, case
+):
+    widget = relinked
+    series = widget.series
+    snums = _first(series)
+    series.setAutosegLabelsSource(str(tmp_path / "gone.zarr"), "labels")
+    series.modified = False
+    _show_column(widget)
+    good = _source(tmp_path, snums, name="good")
+    _locate(widget, gui_dialogs, monkeypatch, good)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    store = series._settingsStore()
+    before = _stored(store)
+    labels = widget.manager.autoseg_labels
+
+    bad = _source(tmp_path, snums, name="bad")
+    _spoil(bad, case)
+    _locate(widget, gui_dialogs, monkeypatch, bad)
+
+    assert gui_dialogs.notices[-1] == local_copy_problem(bad, "labels", series)
+    assert _stored(store) == before
+    assert labels.source() == (good, "labels")
+    assert labels.done and labels.worker is None  # no scan started
+    cells = _cells(widget)
+    assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+    assert not series.modified
+
+
+def _other_window(series, source=SAVED):
+    """The same series code open in another window of this OS account."""
+    return _series(series.code, series._settingsStore(), source)
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("change", [
+    "located for this source", "located for another source", "reset", "located while saved",
+])
+def test_use_saved_after_another_window_changed_the_copy_removes_nothing(
+    relinked, gui_dialogs, tmp_path, qtbot, monkeypatch, change
+):
+    widget = relinked
+    series = widget.series
+    gone = str(tmp_path / "gone.zarr")
+    series.setAutosegLabelsSource(gone, "labels")
+    series.modified = False
+    _show_column(widget)
+    mine = _source(tmp_path, _first(series), name="mine")
+    theirs = _source(tmp_path, _first(series), name="theirs")
+    if change != "located while saved":
+        _locate(widget, gui_dialogs, monkeypatch, mine)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    other = _other_window(series, (gone, "labels"))
+    if change == "located for another source":
+        other.setAutosegLabelsSource(str(tmp_path / "elsewhere.zarr"), "labels")
+    if change == "reset":
+        assert other.clearAutosegLabelsLocalFolder()
+    else:
+        other.setAutosegLabelsLocalFolder(theirs)
+    store = series._settingsStore()
+    before = _stored(store)
+
+    widget.useSavedAutosegLabels()
+
+    assert gui_dialogs.notices[-1] == (
+        "The autoseg labels location changed in another window. Check it and try again."
+    )
+    assert _stored(store) == before
+    # the list now reads the copy the store holds for this saved source
+    here = theirs if change in ("located for this source", "located while saved") else gone
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    assert widget.manager.autoseg_labels.key == (here, "labels")
+    assert not series.modified
+
+
+# --- in PyReconstruct: a new series code ---------------------------------------
+
+
+def _export(widget, monkeypatch, tmp_path):
+    """List ▸ Export..., to a file; the Autoseg labels column by section."""
+    from PyReconstruct.modules.gui.table import data_table
+
+    fp = tmp_path / "sections.csv"
+    monkeypatch.setattr(data_table.FileDialog, "get", staticmethod(lambda *a, **k: str(fp)))
+    widget.export()
+    with open(fp, newline="", encoding="utf-8") as f:
+        header, *rows = list(csv.reader(f))
+    col = header.index("Autoseg labels")
+    return {int(row[0].split()[0]): row[col] for row in rows}
+
+
+def _new_code(window, dialogs, monkeypatch, route, code):
+    if route == "series code":
+        # Series ▸ Series code ▸ Set series code
+        dialogs.responses.append(([code], True))
+        window.setSeriesCode()
+        return
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+
+    def run(dialog):
+        dialog.all_widgets["series_code"].inputs[0].widget.setText(code)
+        return dialog.accept()
+
+    # Series ▸ Options..., the series code
+    monkeypatch.setattr(AllOptionsDialog, "exec", run)
+    window.allOptions()
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("route", ["series code", "options"])
+def test_a_new_series_code_reads_its_own_copy_with_the_columns_unchanged(
+    main_window, main_window_dialogs, local_series_settings, tmp_path, qtbot,
+    monkeypatch, route,
+):
+    from PyReconstruct.modules.gui.table import autoseg_labels
+
+    window = main_window
+    series = local_series_settings(window)
+    series.code = "ONE"
+    snums = _first(series)
+    gone = str(tmp_path / "sender" / "seg.zarr")
+    series.setAutosegLabelsSource(gone, "labels")
+    mine = _source(tmp_path, snums, name="mine")
+    series.setAutosegLabelsLocalFolder(mine)
+    # in the file, so each code shows the same columns
+    series.options["section_columns"] = [
+        [name, True if name == "Autoseg labels" else shown]
+        for name, shown in series.getOption("section_columns")
+    ]
+    held = _HeldScans()
+    monkeypatch.setattr(autoseg_labels, "scan_source", held)
+    widget = _labels_list(window)
+    qtbot.waitUntil(lambda: len(held.calls) == 1, timeout=5000)
+    stale = window.field.table_manager.autoseg_labels.worker.signals
+    columns = series.getOption("section_columns")
+    rebuilt = []
+    real_recreate = widget.manager.recreateTable
+    monkeypatch.setattr(
+        widget.manager, "recreateTable", lambda t: rebuilt.append(t) or real_recreate(t)
+    )
+
+    # the code changes while the copy's scan runs
+    _new_code(window, main_window_dialogs, monkeypatch, route, "TWO")
+    assert series.code == "TWO"
+    assert series.getOption("section_columns") == columns
+    assert rebuilt == []  # the same layout: no list was rebuilt
+    qtbot.waitUntil(lambda: len(held.calls) == 2, timeout=5000)
+    assert [fp for fp, _ in held.calls] == [mine, gone]
+
+    # the copy's scan answers late, for the old code: its answer is dropped
+    with qtbot.waitSignal(stale.finished, timeout=5000):
+        held.release(0)
+    assert set(_cells(widget).values()) == {"Checking..."}
+    held.release(1)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    assert set(_cells(widget).values()) == {UNREADABLE}
+    exported = _export(widget, monkeypatch, tmp_path)
+    assert [exported[s] for s in snums] == [UNREADABLE] * 3
+
+    # back to the code the copy was located for
+    _new_code(window, main_window_dialogs, monkeypatch, route, "ONE")
+    qtbot.waitUntil(lambda: len(held.calls) == 3, timeout=5000)
+    assert held.calls[2][0] == mine
+    held.release(2)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    exported = _export(widget, monkeypatch, tmp_path)
+    assert [exported[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+    assert rebuilt == []
+
+
+# --- in PyReconstruct: a recipient opens the series ------------------------------
+
+
+def _account(monkeypatch):
+    """Model an OS account: a settings store of its own for every series opened."""
+    store = DictSettingsStore()
+    monkeypatch.setattr(settings_store, "_DEFAULT_STORE", store)
+    return store
+
+
+def _labels_list(window):
+    manager = window.field.table_manager
+    manager.newTable("section")
+    return manager.tables["section"][-1]
+
+
+@pytest.mark.gui
+def test_a_recipient_locates_the_labels_without_changing_the_series_file(
+    main_window, main_window_dialogs, series_jser, tmp_path, qtbot, monkeypatch
+):
+    window = main_window
+    sender = _account(monkeypatch)
+    snums = _first(window.series)
+    gone = str(tmp_path / "sender" / "seg.zarr")
+    window.series.setAutosegLabelsSource(gone, "labels")
+    window.saveToJser()
+    saved = series_jser.read_bytes()
+    other = tmp_path / "other" / "other.jser"
+    other.parent.mkdir()
+    shutil.copy(series_jser, other)
+
+    # the recipient opens the series in an account of their own
+    recipient = _account(monkeypatch)
+    window.openSeries(jser_fp=str(other))
+    window.openSeries(jser_fp=str(series_jser), query_prev=False)
+    code = window.series.code
+    with user_action():
+        window.series.setOption("section_columns", [
+            [name, True if name == "Autoseg labels" else shown]
+            for name, shown in window.series.getOption("section_columns")
+        ])
+    first, second = _labels_list(window), _labels_list(window)
+    qtbot.waitUntil(lambda: _settled(first) and _settled(second), timeout=5000)
+    assert set(_cells(first).values()) == {UNREADABLE}
+
+    mine = _source(tmp_path, snums, name="recipient")
+    main_window_dialogs.responses.append(([], True))
+    main_window_dialogs.file_responses.append(mine)
+    first.locateAutosegLabels()
+
+    qtbot.waitUntil(lambda: _settled(first) and _settled(second), timeout=5000)
+    for widget in (first, second):
+        cells = _cells(widget)
+        assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+    assert not window.series.modified
+    assert not window.windowTitle().endswith("*")
+    assert json.loads(recipient.value(code, LOCAL_AUTOSEG_LABELS_KEY, str))["local"] == mine
+
+    # closed without saving, and opened again in the same account
+    window.openSeries(jser_fp=str(other))
+    assert main_window_dialogs.save_prompts == 0
+    assert series_jser.read_bytes() == saved
+    window.openSeries(jser_fp=str(series_jser), query_prev=False)
+    assert window.series.autosegLabelsSource() == (gone, "labels")
+    reopened = _labels_list(window)
+    qtbot.waitUntil(lambda: _settled(reopened), timeout=5000)
+    cells = _cells(reopened)
+    assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+
+    # the sender's account, and anyone else's, still reads the saved folder
+    for account in (sender, DictSettingsStore()):
+        assert not account.contains(code, LOCAL_AUTOSEG_LABELS_KEY)
+    _account(monkeypatch)
+    window.openSeries(jser_fp=str(other))
+    window.openSeries(jser_fp=str(series_jser), query_prev=False)
+    assert window.series.autosegLabelsReadSource() == (gone, "labels")
+    assert series_jser.read_bytes() == saved

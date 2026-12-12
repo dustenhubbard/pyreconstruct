@@ -5814,12 +5814,18 @@ class MainWindow(QMainWindow):
             self.seriesModified(self.series.modified)
     
     def _refreshColumns(self):
-        """Show the series' current list and hover columns everywhere."""
+        """Show the series' current list and hover columns everywhere.
+
+        The Autoseg labels column is checked too: a new series code can mean
+        another copy of the labels on this computer, with the layout as it was.
+        """
         from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
         self.field.hover_columns = displayed_hover_columns(self.series)
-        for tables in self.field.table_manager.tables.values():
+        manager = self.field.table_manager
+        for tables in manager.tables.values():
             for table in tables:
                 table.refreshColumns()
+        manager.autoseg_labels.sourceChanged()
 
     def _confirmColumnChange(self, message, *, reset=False):
         """Confirm one layout, even if another window uses the same series code."""

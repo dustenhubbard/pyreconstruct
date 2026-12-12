@@ -13,6 +13,7 @@ covers.
 
 import itertools
 import os
+from pathlib import PurePath
 
 import numpy as np
 import zarr
@@ -152,6 +153,107 @@ def scan_label_slices(array, placement, report=None, canceled=None):
     return states
 
 
+class SourceProblem(ValueError):
+    """A labels source that cannot be scanned; the message says why."""
+
+
+def open_source(fp, group, series=None):
+    """The labels array of a source, and where label import places it.
+
+    The checks Locate and the scan share. Opens the zarr read-only and reads
+    only metadata. The labels must be integer ids as (z, y, x) or channel
+    first (1, z, y, x), the shapes label import reads, and raw must say
+    where they sit.
+
+    Params:
+        fp (str): the zarr folder
+        group (str): the labels array in it
+        series: the series, or a SeriesThickness copy of it (see scan_source)
+    Returns:
+        (labels array, LabelPlacement)
+    Raises:
+        SourceProblem: what is wrong, for a person to read
+    """
+    # here, not at the top: conversions reaches the GUI packages
+    from PyReconstruct.modules.backend.autoseg.conversions import (
+        get_zarr_array,
+        import_placement,
+        is_label_array,
+    )
+
+    try:
+        data_zg = zarr.open(fp, mode="r")
+        labels_array = get_zarr_array(data_zg, group)
+    except Exception as error:
+        raise SourceProblem(
+            f"The label group {group} in this zarr cannot be read."
+        ) from error
+    # is_label_array passes a (z, y, x) image of any type, so the type is
+    # checked here; any other shape would be scanned along the wrong axis
+    if not (
+        is_label_array(labels_array)
+        and np.issubdtype(labels_array.dtype, np.integer)
+    ):
+        raise SourceProblem(
+            f"The label group {group} in this zarr does not hold labels. "
+            "PyReconstruct reads integer labels saved as (z, y, x) or (1, z, y, x)."
+        )
+    try:
+        raw = get_zarr_array(data_zg, "raw")
+    except Exception as error:
+        raise SourceProblem(
+            "This zarr has no raw group, which places the labels."
+        ) from error
+    try:
+        placement = import_placement(labels_array, raw, series)
+    except Exception as error:
+        raise SourceProblem(
+            "The raw group in this zarr does not say where the labels sit. "
+            "It needs the window, sections and true_mag that PyReconstruct "
+            "writes when it exports a series."
+        ) from error
+    return labels_array, placement
+
+
+def local_copy_problem(fp, group, series=None):
+    """Why the zarr folder fp cannot stand in for a saved labels source, or None.
+
+    For a copy of the saved zarr on this computer: it must hold the saved
+    label group, and pass the checks the scan makes (see open_source).
+    Reads only the folder listing and the arrays' metadata, read-only, and
+    writes nothing.
+
+    Params:
+        fp (str): the zarr folder picked on this computer
+        group (str): the saved label group, which must be in it
+        series: the series the labels are placed in
+    """
+    if not fp.endswith("zarr"):
+        return "Selected folder is not a zarr."
+    try:
+        groups = label_groups(fp)
+    except OSError:
+        return "PyReconstruct cannot read this folder."
+    if group not in groups:
+        return f"This zarr has no label group named {group}."
+    try:
+        open_source(fp, group, series)
+    except SourceProblem as problem:
+        return str(problem)
+    return None
+
+
+def anchored(fp) -> bool:
+    """True if the folder path fp names the same folder from anywhere here.
+
+    A path saved on another kind of computer is not: C:\\data on a Mac, or
+    /data on Windows, where it means /data on whatever drive is current.
+    pathlib's own rule for this computer, which keeps C:\\data and a
+    \\\\server\\share path on Windows.
+    """
+    return PurePath(fp).is_absolute()
+
+
 class SeriesThickness:
     """The section thicknesses of a series, for a scan on a worker thread.
 
@@ -173,7 +275,9 @@ def scan_source(fp, group, series=None, report=None, canceled=None):
 
     Opens the zarr read-only and never raises. A source that cannot be opened
     or placed (the folder is gone, the group or raw is missing, the array is
-    not integer labels) is unreadable as a whole.
+    not integer labels in a shape label import reads) is unreadable as a
+    whole, and so is a folder path that is not anchored on this computer
+    (see anchored), which is never opened.
 
     Params:
         fp (str): the zarr folder
@@ -186,22 +290,12 @@ def scan_source(fp, group, series=None, report=None, canceled=None):
             source could not be opened or the scan failed part way; every
             section without a state is then unreadable
     """
-    # here, not at the top: conversions reaches the GUI packages
-    from PyReconstruct.modules.backend.autoseg.conversions import (
-        get_zarr_array,
-        import_placement,
-        label_volume,
-    )
-
+    if not anchored(fp):
+        # it would be read relative to where PyReconstruct runs
+        return {}, False
     try:
-        data_zg = zarr.open(fp, mode="r")
-        labels_array = get_zarr_array(data_zg, group)
-        raw = get_zarr_array(data_zg, "raw")
-        label_volume(labels_array)  # refuses several channels
-        if not np.issubdtype(labels_array.dtype, np.integer):
-            return {}, False  # an image or a prediction, not label ids
-        placement = import_placement(labels_array, raw, series)
-    except Exception:
+        labels_array, placement = open_source(fp, group, series)
+    except SourceProblem:
         return {}, False
 
     states = {}

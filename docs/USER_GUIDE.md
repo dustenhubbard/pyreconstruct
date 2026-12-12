@@ -1169,6 +1169,16 @@ Four more columns are off until you turn them on in **List ▸ Set columns…**:
   series. The cells are blank until labels are imported or picked, and read
   "Checking..." while PyReconstruct reads them, which can take longer over a
   network share. **List ▸ Refresh** reads them again.
+  The series saves the Zarr's folder as it was on the computer that set it. On
+  another computer that folder is usually missing and the cells read
+  "Unreadable". **List ▸ Locate autoseg labels on this computer…** shows the
+  saved folder and label group, then asks for your copy of that Zarr, which
+  must hold the same label group. PyReconstruct keeps where your copy is for
+  this series, for your user account on this computer, and the series file
+  doesn't change. The series needs a series code for this. **List ▸ Use saved
+  autoseg labels location** reads the saved folder again. A new import or
+  **Set autoseg labels…** replaces the saved folder, and a copy located for the
+  old one no longer applies.
 - **Autoseg skipped** shows why an autosegmentation skipped the section, for a
   series whose autosegmentation pipeline records it. It is blank for every other
   section, and you can't edit it.

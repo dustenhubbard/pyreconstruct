@@ -1006,7 +1006,10 @@ passes and shows the column.
 label group the Section list's Autoseg labels column reads, as
 `{"zarr": "<absolute folder path>", "group": "<label group>"}`. A labels import
 (Series ▸ Import series data ▸ From neuroglancer zarr labels) writes it, naming the first group
-that imported, and List ▸ Set autoseg labels changes it. A series that never had it
+that imported, and List ▸ Set autoseg labels changes it. List ▸ Locate autoseg labels on
+this computer never changes it: the folder picked there, for a computer where the saved
+one is missing, is kept in that user's settings under the series code, with the saved
+folder and group it stands in for. A series that never had it
 carries `{}`, and a value that is not that shape reads as no source. It is nested
 rather than a top-level key so that a build that does not know it keeps it: only
 top-level keys are pruned (below). The automatic segmentation feature that once
@@ -1038,18 +1041,18 @@ observed in one file.
 
 ### Series scope versus computer scope
 
-`options` is only one of three places PyReconstruct keeps settings. A setting lookup
-resolves in this order:
+PyReconstruct keeps settings in three places.
 
-1. **`series.options`** in the `.jser`. Travels with the file. The ten keys above.
-2. **Per-series computer settings**, stored in the OS settings store under an
-   application name derived from the series `code` field. Four keys: `autobackup`,
-   `backup_dir`, `list_layout` (which lists were open, floating, and where), and
-   `backup_use_defaults` (whether the series takes the user's default backup folder and
-   auto-backup instead of its own; read and written directly, never through the option
-   getter). These are series-specific but **do not travel with the `.jser`**, because
-   the store is local to the machine. A collaborator opening the same file gets their
-   own values.
+1. **`series.options`** in the `.jser`. The keys above travel with the file.
+2. **Per-series computer settings** belong to the current user account and use
+   the series `code` to identify the series. These include `autobackup`,
+   `backup_dir`, `list_layout` (open lists and their positions) and
+   `backup_use_defaults` (whether to use the user's backup defaults).
+   A personal list or hover layout in `personal_columns/<option>` takes
+   precedence over the file's columns. A local Zarr folder in
+   `autoseg_labels_local` applies only when the saved folder and label group
+   match the ones recorded with that choice. Neither override travels with
+   the `.jser`.
 3. **Global computer settings**, stored in the OS settings store under a single
    application name. Everything else: username, theme, keyboard shortcuts, 3D
    rendering options, mouse tool behavior, update channel, autoseg color palette and
@@ -1058,9 +1061,10 @@ resolves in this order:
 An unknown setting name resolves to `null` on read and is dropped on write, in both
 cases without an error.
 
-Reading a computer-scoped setting that has never been set has a side effect: the default
-is written into the store. First read materializes the key. (`backup_use_defaults` is
-the exception, because it is never read through the option getter.)
+The option getter normally writes the default the first time it reads a
+missing computer setting. Reading the columns or the autoseg labels location
+doesn't create a personal override. PyReconstruct reads `backup_use_defaults`
+directly, outside the option getter.
 
 This split is the result of a deliberate migration. Options that were once in the
 `.jser` and are now computer-scoped include `autosave` (dropped entirely, no replacement
