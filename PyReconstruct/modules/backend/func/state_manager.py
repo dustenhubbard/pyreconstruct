@@ -1312,7 +1312,9 @@ class SeriesState():
         ztraces = deepcopy(series.ztraces)
 
         user_columns = deepcopy(series.user_columns)
-        object_columns = deepcopy(series.getOption("object_columns"))
+        # Undo restores shared user columns. A personal view could otherwise
+        # be written into the file if the user clears it before undoing.
+        object_columns = deepcopy(series.options["object_columns"])
 
         host_tree = series.host_tree.copy()
 
@@ -1403,9 +1405,18 @@ class SeriesState():
         if not self.undo_lens and alignmentPreferencesChanged(pre_series_attrs, self.series_attrs):
             series.data.refresh()
         
-        # specific case: switch to previous obj_columns if user_columns has been changed
-        if self.series_attrs["user_columns"] != pre_series_attrs["user_columns"]:
-            series.setOption("object_columns", self.series_attrs["object_columns"])
+        # Only undo the columns added or removed by this step. Keep any
+        # series defaults the user chose afterwards, including their order.
+        before = pre_series_attrs["user_columns"].keys()
+        after = self.series_attrs["user_columns"].keys()
+        if before != after:
+            removed = before - after
+            restored = after - before
+            columns = [row for row in series.options["object_columns"] if row[0] not in removed]
+            for index, row in enumerate(self.series_attrs["object_columns"]):
+                if row[0] in restored and row[0] not in dict(columns):
+                    columns.insert(index, row)
+            series.options["object_columns"] = columns
 
         self.series_attrs = pre_series_attrs
         self.renamed_out = renamed_out

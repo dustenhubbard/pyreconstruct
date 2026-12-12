@@ -596,7 +596,8 @@ def test_the_picker_sets_the_source_and_refreshes_the_column(labels_list, gui_di
 
 
 @pytest_gui
-def test_the_picker_turns_the_column_on(labels_list, gui_dialogs, tmp_path, qtbot, monkeypatch):
+@pytest.mark.parametrize("code", ["", "LABELS"])
+def test_the_picker_turns_the_column_on(labels_list, gui_dialogs, tmp_path, qtbot, monkeypatch, code):
     from PyReconstruct.modules.gui.table import section as section_module
 
     fp = _source(tmp_path, _first(labels_list.series))
@@ -604,8 +605,13 @@ def test_the_picker_turns_the_column_on(labels_list, gui_dialogs, tmp_path, qtbo
     labels_list.manager.recreateTable = lambda table: table.createTable()
     gui_dialogs.responses.append((["labels"], True))
     assert "Autoseg labels" not in labels_list.horizontal_headers
+    labels_list.series.code = code
+    shared = dict(labels_list.series.options["section_columns"])
 
     labels_list.setAutosegSource()
+
+    if code:
+        assert dict(labels_list.series.options["section_columns"]) == shared
 
     assert "Autoseg labels" in labels_list.getHeaders()
     assert ["Autoseg labels", True] in [

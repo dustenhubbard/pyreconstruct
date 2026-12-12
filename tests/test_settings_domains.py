@@ -95,6 +95,11 @@ def _known_keys():
         SEED_MARKER: "settings_domain.SEED_MARKER",
         FOLD_MARKER: "settings_domain.FOLD_MARKER",
     }
+    from PyReconstruct.modules.datatypes.series import (
+        PERSONAL_COLUMN_OPTIONS, PERSONAL_COLUMNS_PREFIX,
+    )
+    for name in PERSONAL_COLUMN_OPTIONS:
+        raw[PERSONAL_COLUMNS_PREFIX + name] = "series.PERSONAL_COLUMNS_PREFIX"
     for key in PALETTE_VIS_KEYS.values():
         raw[key] = "mouse_palette.PALETTE_VIS_KEYS"
     for key in PALETTE_POS_KEYS:

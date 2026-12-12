@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QEventLoop
 
 from .data_table import DataTable
+from PyReconstruct.modules.constants.settings_domain import user_action
 
 from PyReconstruct.modules.gui.utils import (
     populateMenuBar,
@@ -300,7 +301,8 @@ class SectionTableWidget(DataTable):
                 [name, True if name == "Autoseg labels" else shown]
                 for name, shown in self.columns
             ]
-            self.series.setOption("section_columns", [list(c) for c in self.columns])
+            with user_action():
+                self.series.setOption("section_columns", [list(c) for c in self.columns])
             self.manager.recreateTable(self)
 
     def closeEvent(self, event):

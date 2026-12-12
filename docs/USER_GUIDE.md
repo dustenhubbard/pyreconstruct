@@ -1049,7 +1049,10 @@ series to starts with their own lists.
 Each list has its own menu bar.
 
 - **List ▸ Set columns…** chooses the columns and their order (**Columns ▸ Set
-  columns…** in the Object list).
+  columns…** in the Object list). PyReconstruct keeps your choice for this
+  series, for your user account on this computer, with no need to save. The
+  columns shown when you hover over a trace (**Series ▸ Options… ▸ View**) are
+  kept the same way.
 - **List ▸ Export…** writes the rows and columns shown to CSV.
 - **List ▸ Refresh** reloads the list. The Object list also updates as you
   trace.
@@ -1065,6 +1068,15 @@ Each list has its own menu bar.
   menu.
 - **Invert selection**, in every context menu, swaps selected and unselected
   among the rows shown. Rows a filter hides are left alone.
+
+A series file also holds default columns for each list and for the hover
+display. Anyone who opens the series without personal choices starts with
+those defaults. To share your choices, use **Series ▸ List and hover columns
+▸ Set as series default…** and save the series. **Series ▸ List and hover columns ▸ Use series default…** removes your
+own columns for the series from this computer and shows its defaults again.
+Each covers all five lists and the hover display. Your own columns follow the
+series code, so a newer copy of the same series opens with them too. An older
+PyReconstruct shows the series defaults.
 
 ![The Object list docked to the left of the field, with its List, Selection, Filter, Find, Groups and Columns menus, and one row per object.](assets/images/user-guide/09-object-list.png)
 

@@ -673,7 +673,6 @@ class ObjectTableWidget(DataTable):
             scroll_pos = 0
 
         # update the columns and headers (getHeaders sets self.curate_column)
-        self.columns = self.series.getOption(f"{self.name}_columns")
         self.horizontal_headers = self.getHeaders()
 
         # build the lazy model and view
@@ -919,24 +918,13 @@ class ObjectTableWidget(DataTable):
             Params:
                 recreate (bool): True if menus and table should be recreated in the event of a column change
         """
-        update_table = False
-        default_columns = self.series.getOption("object_columns", get_default=True)
+        # A rebuild uses the columns on display. Only a deliberate edit can
+        # replace a choice saved by another window or copy of PyReconstruct.
+        columns = self.series.objectColumnsWithUserColumns(self.columns)
+        update_table = columns != self.columns
+        self.columns = columns
+        self.series.syncSharedObjectColumns()
 
-        # column has been removed
-        for pair in self.columns.copy():
-            col_name, b = pair
-            if col_name not in dict(default_columns) and col_name not in self.series.user_columns:
-                self.columns.remove(pair)
-                update_table |= b
-        
-        # column has been added
-        for col_name in self.series.user_columns:
-            if col_name not in dict(self.columns):
-                self.columns.append((col_name, True))
-                update_table = True
-        
-        self.series.setOption("object_columns", self.columns)
-        
         if recreate:
             self.rebuildMenus()
             self.mainwindow.createContextMenus()

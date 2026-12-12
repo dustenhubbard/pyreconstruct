@@ -1,10 +1,13 @@
-"""A list column change on its own is saved with the series (fork #1346).
+"""A list column change on its own is kept (fork #1346, fork #1347).
 
-Changing a list's columns stores them in the series options, but did not mark
+Changing a list's columns stored them in the series options, but did not mark
 the series modified, and closing an unmodified series writes nothing, so the
-change was lost unless some other edit was saved with it. An option the user
-sets now marks the series modified; the columns a list fills in by itself as
-it opens do not, so viewing a series never asks to save it.
+change was lost unless some other edit was saved with it. An option kept in
+the .jser that the user sets now marks the series modified; the columns a list
+fills in by itself as it opens do not, so viewing a series never asks to save
+it. List and hover columns are each person's own since fork #1347: a change
+is kept on this computer at once, and the file and the modified flag are left
+alone (tests/test_personal_columns.py).
 """
 import json
 import shutil
@@ -13,6 +16,7 @@ import pytest
 
 from PyReconstruct.modules.constants.settings_domain import user_action
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.series import PERSONAL_COLUMN_OPTIONS, PERSONAL_COLUMNS_PREFIX
 
 pytestmark = pytest.mark.gui
 
@@ -63,11 +67,12 @@ def test_a_column_change_alone_survives_close_and_reopen(
 
     monkeypatch.setattr(data_table, "TableColumnsDialog", Dialog)
     obj.setColumns()
-    assert window.series.modified
-    assert window.windowTitle().endswith("*")
+    # kept as this person's own columns: nothing to save in the file
+    assert not window.series.modified
+    assert not window.windowTitle().endswith("*")
 
-    # close it the way a user does: open another series and answer Yes to
-    # saving (an unmodified series is closed without the question)
+    # close it the way a user does: open another series (an unmodified series
+    # is closed without asking to save)
     from PyReconstruct.modules.gui.main import main_window as main_window_module
 
     asked = []
@@ -78,10 +83,16 @@ def test_a_column_change_alone_survives_close_and_reopen(
     other_jser.parent.mkdir()
     shutil.copy(series_jser, other_jser)
     window.openSeries(jser_fp=str(other_jser))
-    assert asked == [1]
+    assert asked == []
     window.openSeries(jser_fp=first_jser, query_prev=False)
     assert window.series.jser_fp == first_jser
     assert [tuple(c) for c in window.series.getOption("object_columns")] == flipped
+    # the file on disk keeps the columns it had
+    data = json.loads(series_jser.read_text())
+    on_disk = data["series"]["options"]
+    assert [tuple(c) for c in on_disk["object_columns"]] == [
+        (name, not shown) for name, shown in flipped
+    ]
 
 
 def test_opening_a_list_does_not_mark_the_series_modified(main_window):
@@ -131,6 +142,11 @@ def test_accepting_unchanged_options_keeps_the_series_clean(
     assert accepted == [True]
     assert not main_window.series.modified
     assert not main_window.windowTitle().endswith("*")
+    store = main_window.series._settingsStore()
+    assert not any(
+        store.contains(main_window.series.code, PERSONAL_COLUMNS_PREFIX + name)
+        for name in PERSONAL_COLUMN_OPTIONS
+    )
 
 
 def test_reordering_columns_marks_the_series_and_accepting_again_keeps_it_modified():
@@ -191,11 +207,13 @@ def test_empty_hover_columns_stay_empty_until_edited(
 
     configure()
     assert accepted == [True, True]
-    assert main_window.series.modified
-    assert main_window.windowTitle().endswith("*")
+    # kept as this person's own hover columns; the file still says "all"
+    assert not main_window.series.modified
+    assert not main_window.windowTitle().endswith("*")
     expected = [(shown[0][0], False), *shown[1:]]
     assert main_window.series.getOption("hover_columns") == expected
     assert field.hover_columns == expected
+    assert main_window.series.options["hover_columns"] == []
 
 
 def _accept_dialog(monkeypatch, dialog_type, open_dialog, edit):

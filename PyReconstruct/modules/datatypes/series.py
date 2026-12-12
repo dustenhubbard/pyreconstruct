@@ -170,6 +170,16 @@ LIST_COLUMN_OPTIONS = (
     "flag_columns",
 )
 
+#: The column options each person keeps for a series (fork #1347): the five
+#: list column sets and the hover display. The .jser keeps its own value of
+#: each as the series default, which an older PyReconstruct reads and a new
+#: recipient starts from. A person's own choice is kept in the settings store
+#: of their OS account, per series code, under PERSONAL_COLUMNS_PREFIX and the
+#: option name, as JSON. Reads take it first, then the file value, then the
+#: app default.
+PERSONAL_COLUMN_OPTIONS = LIST_COLUMN_OPTIONS + ("hover_columns",)
+PERSONAL_COLUMNS_PREFIX = "personal_columns/"
+
 
 def addMissingColumns(columns : list, defaults : list) -> bool:
     """Append each default column that `columns` lacks, in place.
@@ -7112,6 +7122,12 @@ class Series():
                     default as well as return it; False returns the default and
                     leaves the store as it is
         """
+        ## A person's own columns come before the file's
+        if option_name in PERSONAL_COLUMN_OPTIONS and not get_default:
+            personal = self._personalColumns(option_name)
+            if personal is not None:
+                return personal
+
         ## Check for internal series option first
         if option_name in self.options:
             
@@ -7192,6 +7208,12 @@ class Series():
                 options_name (str): the name of the option
                 value: the value to set the option as
         """
+        # a person's own columns: a choice they make, and the automatic
+        # updates (a new user column) of a choice already made
+        if option_name in PERSONAL_COLUMN_OPTIONS:
+            if self._setPersonalColumns(option_name, value):
+                return
+
         # check for internal series option first
         if option_name in self.options:
             # an option kept in the .jser reaches it only through a save, and
@@ -7221,6 +7243,143 @@ class Series():
             return
 
         self._settingsStore().set_value(scope_code, option_name, value)
+
+    def _personalColumnsScope(self):
+        """The series code that keys this person's own columns, or None.
+
+        The welcome series and a series with no code keep none: their column
+        options are the file's.
+        """
+        code = getattr(self, "code", None)
+        if not code:
+            return None
+        if getattr(self, "filepath", None) and self.isWelcomeSeries():
+            return None
+        return code
+
+    def _personalColumns(self, option_name : str):
+        """This person's own value of a column option, or None.
+
+        A stored value that does not parse, or is not a list of (name, shown)
+        pairs, is ignored rather than repaired: reading never writes. Columns
+        added to the defaults since it was stored are appended, as a load does
+        for the file value, and the Object list's own columns follow the
+        series' user columns, as the list does when it opens.
+        """
+        code = self._personalColumnsScope()
+        if code is None:
+            return None
+        store = self._settingsStore()
+        key = PERSONAL_COLUMNS_PREFIX + option_name
+        if not store.contains(code, key):
+            return None
+        try:
+            value = json.loads(store.value(code, key, str))
+            _checkColumnsOption(option_name, value)
+            if any(not isinstance(shown, bool) for _, shown in value):
+                return None
+            value = [tuple(pair) for pair in value]
+        except (TypeError, ValueError, SeriesOptionError):
+            return None
+        if option_name in LIST_COLUMN_OPTIONS:
+            defaults = Series.getEmptyDict()["options"][option_name]
+            addMissingColumns(value, defaults)
+            if option_name == "object_columns":
+                value = self.objectColumnsWithUserColumns(value, defaults)
+        return value
+
+    def objectColumnsWithUserColumns(self, columns, defaults=None):
+        """Match the user columns to the series without changing other choices."""
+        if defaults is None:
+            defaults = self.getOption("object_columns", get_default=True)
+        user_columns = getattr(self, "user_columns", {})
+        names = dict(defaults).keys() | user_columns.keys()
+        result = [pair for pair in columns if pair[0] in names]
+        addMissingColumns(result, [(name, True) for name in user_columns])
+        return result
+
+    def syncSharedObjectColumns(self):
+        """Apply user column additions and removals to the file's own layout."""
+        columns = self.options["object_columns"]
+        try:
+            _checkColumnsOption("object_columns", columns)
+        except SeriesOptionError:
+            return  # a personal layout may be masking a damaged file value
+        updated = self.objectColumnsWithUserColumns(columns)
+        if updated != columns:
+            self.options["object_columns"] = updated
+
+    def _setPersonalColumns(self, option_name : str, value) -> bool:
+        """Store a column choice as this person's own. False: the file's.
+
+        A user's choice becomes their own. An automatic update (the Object
+        list adding a new user column) changes their own value only
+        when they have one; otherwise it goes to the file as before. A value
+        equal to the one shown stores nothing, so accepting a dialog without
+        an edit leaves no personal value behind.
+        """
+        code = self._personalColumnsScope()
+        if code is None:
+            return False
+        current = self._personalColumns(option_name)
+        if current is None and not in_user_action():
+            return False
+        if current is None:
+            try:
+                current = self.getOption(option_name)
+            except SeriesOptionError:
+                current = None
+        if comparable_option(current) == comparable_option(value):
+            return True
+        store = self._settingsStore()
+        store.set_value(code, PERSONAL_COLUMNS_PREFIX + option_name, json.dumps(value))
+        return True
+
+    def hasPersonalColumns(self) -> bool:
+        """True when this person keeps columns of their own for this series."""
+        return any(
+            self._personalColumns(name) is not None
+            for name in PERSONAL_COLUMN_OPTIONS
+        )
+
+    def clearPersonalColumns(self) -> bool:
+        """Show the series file's columns again, on this computer.
+
+        Removes this person's own list and hover columns for this series
+        code. Returns True when there were any.
+        """
+        code = self._personalColumnsScope()
+        if code is None:
+            return False
+        store = self._settingsStore()
+        removed = False
+        for name in PERSONAL_COLUMN_OPTIONS:
+            key = PERSONAL_COLUMNS_PREFIX + name
+            if store.contains(code, key):
+                store.remove(code, key)
+                removed = True
+        return removed
+
+    def setColumnsAsSeriesDefault(self) -> bool:
+        """Write the list and hover columns shown now into the series file.
+
+        They become what a person without columns of their own sees, and
+        what an older PyReconstruct shows. The series is marked modified, so
+        the change is saved through the normal save. Returns True when the
+        file's columns changed.
+        """
+        changed = False
+        for name in PERSONAL_COLUMN_OPTIONS:
+            try:
+                value = self.getOption(name)
+            except SeriesOptionError:
+                continue  # a damaged file value with nothing to replace it
+            if comparable_option(self.options.get(name)) != comparable_option(value):
+                self.options[name] = value
+                changed = True
+        if changed:
+            self.modified = True
+        return changed
 
     def autosegLabelsSource(self):
         """The zarr and labels group the Section list's Autoseg labels column

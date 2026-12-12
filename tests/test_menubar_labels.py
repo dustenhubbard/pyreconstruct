@@ -535,6 +535,15 @@ MENUBAR_EXPECTED[_lab_links_at:_lab_links_at] = [
     (2, "act", "openlabwiki_act"),
     (2, "act", "openlabguide_act"),
 ]
+# Series > List and hover columns (fork #1347), after the Trace palette
+# submenu: make the columns a person sees the series default, or go back to
+# the series default. Both cover all five lists and the hover display.
+_columns_at = MENUBAR_EXPECTED.index((1, "menu", "calibrationmenu"))
+MENUBAR_EXPECTED[_columns_at:_columns_at] = [
+    (1, "menu", "seriescolumnsmenu"),
+    (2, "act", "setcolumnsdefault_act"),
+    (2, "act", "usecolumnsdefault_act"),
+]
 # The Dev-build row (fork, 2026-10-16): Series > Images > Crop scaled images
 # around an object... is built only when constants.build_flavor.is_dev_build()
 # says so, which the autouse fixture below forces on for these rows. The stable
@@ -596,10 +605,12 @@ def test_menubar_action_and_submenu_counts():
     build's Series > Images > Crop scaled images around an object... took it
     to 126 (counted with the gate on, see dev_build). The two lab wiki links
     take it to 128, and Diagnostics adds one submenu, taking that count to 31.
+    Series > List and hover columns (fork #1347) adds one submenu and two
+    actions: 130 and 32.
     """
     rows = _rows()
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 128
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 31
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 130
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 32
 
 
 def test_recolor_all_objects_sits_in_view_beside_fill_opacity():
@@ -760,6 +771,9 @@ SERIES_MENU_LABELS = [
     "    -----",
     "    Export as CSV...",
     "    Import from CSV...",
+    "List and hover columns >",
+    "    Set as series default...",
+    "    Use series default...",
     "Calibration >",
     "    Calibrate pixel size...",
     "    Manually set pixel mag...",

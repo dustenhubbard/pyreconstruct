@@ -5797,11 +5797,7 @@ class MainWindow(QMainWindow):
             if viewer is not None and not viewer.is_closed:
                 if before != tuple(self.series.getOption(key) for key in mesh_options):
                     viewer.rebuildObjects(list(viewer.plt.objs.values()))
-            from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
-            self.field.hover_columns = displayed_hover_columns(self.series)
-            for tables in self.field.table_manager.tables.values():
-                for table in tables:
-                    table.refreshColumns()
+            self._refreshColumns()
             self.field.generateView()
             self.mouse_palette.reset()
             # the dialog stored the choice; draw it
@@ -5809,6 +5805,47 @@ class MainWindow(QMainWindow):
             # a changed option kept in the .jser marked the series modified
             self.seriesModified(self.series.modified)
     
+    def _refreshColumns(self):
+        """Show the series' current list and hover columns everywhere."""
+        from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
+        self.field.hover_columns = displayed_hover_columns(self.series)
+        for tables in self.field.table_manager.tables.values():
+            for table in tables:
+                table.refreshColumns()
+
+    def setColumnsAsSeriesDefault(self):
+        """Write the list and hover columns shown now into the series file."""
+        if not notifyConfirm(
+            "Make the columns you see now the default for this series?\n\n"
+            "This applies to all five lists and to the hover display. "
+            "The columns are written into the series file when you save it. "
+            "Anyone who opens the series without columns of their own sees them.",
+            yn=True,
+        ):
+            return
+        if not self.series.setColumnsAsSeriesDefault():
+            notify("The series default already matches the columns you see.")
+            return
+        self.seriesModified(True)
+
+    def useSeriesDefaultColumns(self):
+        """Drop this person's own columns and show the series file's."""
+        if not self.series.hasPersonalColumns():
+            notify("You are already using the series default columns.")
+            return
+        if not notifyConfirm(
+            "Show this series' default columns instead of your own?\n\n"
+            "This applies to all five lists and to the hover display. "
+            "Your own columns for this series are removed from this computer. "
+            "The series file does not change.",
+            yn=True,
+        ):
+            return
+        with user_action():
+            self.series.clearPersonalColumns()
+        self._refreshColumns()
+        self.field.generateView(generate_image=False)
+
     def optimizeBC(self, sections : list = None):
         """Match the brightness and contrast of sections to their median look.
 

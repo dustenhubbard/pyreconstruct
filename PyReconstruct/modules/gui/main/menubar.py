@@ -207,6 +207,15 @@ def return_series_menu(self):
                 ]
             },
             {
+                "attr_name": "seriescolumnsmenu",
+                "text": "List and hover columns",
+                "opts":
+                [
+                    ("setcolumnsdefault_act", "Set as series default...", "", self.setColumnsAsSeriesDefault),
+                    ("usecolumnsdefault_act", "Use series default...", "", self.useSeriesDefaultColumns),
+                ]
+            },
+            {
                 "attr_name": "calibrationmenu",
                 "text": "Calibration",
                 "opts":
