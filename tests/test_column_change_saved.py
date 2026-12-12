@@ -196,3 +196,84 @@ def test_empty_hover_columns_stay_empty_until_edited(
     expected = [(shown[0][0], False), *shown[1:]]
     assert main_window.series.getOption("hover_columns") == expected
     assert field.hover_columns == expected
+
+
+def _accept_dialog(monkeypatch, dialog_type, open_dialog, edit):
+    from PySide6.QtCore import QTimer
+
+    original_exec = dialog_type.exec
+    accepted = []
+
+    def accept(dialog):
+        edit(dialog)
+        dialog.accepted.connect(lambda: accepted.append(True))
+        QTimer.singleShot(0, dialog.accept)
+        return original_exec(dialog)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dialog_type, "exec", accept)
+        open_dialog()
+    assert accepted == [True]
+
+
+@pytest.mark.parametrize("via_options", [False, True], ids=["other-list", "options"])
+def test_a_second_list_keeps_the_saved_column_choice(
+    main_window, main_window_dialogs, monkeypatch, via_options
+):
+    from PySide6.QtWidgets import QCheckBox
+
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+    from PyReconstruct.modules.gui.dialog.table_columns import TableColumnsDialog
+
+    manager = main_window.field.table_manager
+    manager.newTable("object")
+    second = manager.tables["object"][-1]
+    expected = not dict(second.columns)["Volume"]
+
+    def volume(widget):
+        return next(box for box in widget.findChildren(QCheckBox) if box.text() == "Volume")
+
+    if via_options:
+        def toggle(dialog):
+            volume(dialog.all_widgets["object_columns"]).click()
+
+        _accept_dialog(monkeypatch, AllOptionsDialog, main_window.allOptions, toggle)
+    else:
+        manager.newTable("object")
+        first = manager.tables["object"][-1]
+        _accept_dialog(monkeypatch, TableColumnsDialog, first.setColumns,
+                       lambda dialog: volume(dialog).click())
+
+    main_window.saveToJser()
+    assert not main_window.series.modified
+    assert dict(main_window.series.getOption("object_columns"))["Volume"] == expected
+    shown = []
+    _accept_dialog(monkeypatch, TableColumnsDialog, second.setColumns,
+                   lambda dialog: shown.append(volume(dialog).isChecked()))
+    assert not main_window.series.modified
+    assert shown == [expected]
+    assert ("Volume" in second.horizontal_headers) == expected
+    assert dict(main_window.series.getOption("object_columns"))["Volume"] == expected
+
+
+def test_options_preserve_an_unedited_alignment_step(main_window, monkeypatch):
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+
+    def configure(edit):
+        _accept_dialog(monkeypatch, AllOptionsDialog, main_window.allOptions, edit)
+
+    def enter_step(dialog, value):
+        dialog.all_widgets["2D_step"].inputs[2].widget.setText(value)
+
+    series = main_window.series
+    configure(lambda dialog: enter_step(dialog, "0.0123456789"))
+    main_window.saveToJser()
+    assert not series.modified
+    configure(lambda dialog: None)
+    assert not series.modified
+    assert series.getOption("small_dist") == 0.0123456789
+    configure(lambda dialog: enter_step(dialog, "0.0123456788"))
+    assert series.modified
+    assert series.getOption("small_dist") == 0.0123456788
+    configure(lambda dialog: dialog.resetDefaults())
+    assert series.getOption("small_dist") == series.getOption("small_dist", get_default=True)

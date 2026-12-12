@@ -780,9 +780,9 @@ class AllOptionsDialog(QDialog):
         else:
             self.all_widgets[name] = OptionWidget(self, title, structure, self.series, getOptions, grid)
         if isinstance(self.all_widgets[name], OptionWidget):
-            self.all_widgets[name].force_save = (
-                not self._copy_pending or (self._use_defaults and name != "user")
-            )
+            # A displayed number can be rounded. Only Reset Defaults should
+            # write values the user left as shown, and it keeps the username.
+            self.all_widgets[name].force_save = self._use_defaults and name != "user"
     
     def _palette(self):
         """The main window's mouse palette, or None when there is no window."""

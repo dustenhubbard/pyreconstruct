@@ -5799,6 +5799,9 @@ class MainWindow(QMainWindow):
                     viewer.rebuildObjects(list(viewer.plt.objs.values()))
             from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
             self.field.hover_columns = displayed_hover_columns(self.series)
+            for tables in self.field.table_manager.tables.values():
+                for table in tables:
+                    table.refreshColumns()
             self.field.generateView()
             self.mouse_palette.reset()
             # the dialog stored the choice; draw it
