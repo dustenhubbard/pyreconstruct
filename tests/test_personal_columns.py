@@ -818,3 +818,123 @@ def test_options_checks_the_new_code_before_saving_any_edits(
     assert dialog.accept()
     assert series.code == "OTHER"
     assert series.getOption("object_columns") == other.getOption("object_columns")
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("route", ["options", "options_with_volume", "menu"])
+def test_code_edit_survives_normal_close(
+    main_window, main_window_dialogs, series_jser, tmp_path, monkeypatch, route
+):
+    from PySide6.QtWidgets import QCheckBox
+
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+    from PyReconstruct.modules.gui.main import main_window as module
+
+    window = main_window
+    window.saveToJser()
+    old_code = window.series.code
+    other = _copy(series_jser, tmp_path, "before")
+    prompts = []
+    monkeypatch.setattr(module, "saveNotify", lambda: prompts.append(True) or "yes")
+
+    def edit(dialog):
+        pages = dialog.all_widgets
+        pages["series_code"].inputs[0].widget.setText("OTHER")
+        if route == "options_with_volume":
+            boxes = pages["object_columns"].findChildren(QCheckBox)
+            next(box for box in boxes if box.text() == "Volume").click()
+        return dialog.accept()
+
+    if route == "menu":
+        main_window_dialogs.responses.append((["OTHER"], True))
+        window.setSeriesCode()
+    else:
+        monkeypatch.setattr(AllOptionsDialog, "exec", edit)
+        window.allOptions()
+    assert window.series.code == "OTHER"
+    title = window.windowTitle()
+    window.openSeries(jser_fp=str(other))
+    assert window.series.code == old_code
+    assert not dict(window.series.getOption("object_columns"))["Volume"]
+    window.openSeries(jser_fp=str(series_jser), query_prev=False)
+    assert prompts == [True]
+    assert title.endswith("*")
+    assert window.series.code == "OTHER"
+    assert dict(window.series.getOption("object_columns"))["Volume"] == (route == "options_with_volume")
+    assert not dict(_file_columns(series_jser))["Volume"]
+
+
+@pytest.mark.gui
+def test_canceled_or_unchanged_code_stays_clean(main_window, monkeypatch):
+    from PyReconstruct.modules.gui.main import main_window as module
+
+    main_window.saveToJser()
+    original = main_window.series.code
+    answers = iter([([original], True), (["OTHER"], False), ([""], True), (None, False)])
+    monkeypatch.setattr(module.QuickDialog, "get", lambda *args, **kwargs: next(answers))
+    for _ in range(3):
+        main_window.setSeriesCode()
+        assert main_window.series.code == original
+        assert not main_window.series.modified
+
+
+@pytest.mark.gui
+def test_returning_column_has_one_layout_in_both_lists(main_window, main_window_dialogs, monkeypatch):
+    window = main_window
+    window.series.addUserCol("Review", ["ok"])
+    manager = window.field.table_manager
+    manager.newTable("object")
+    first = manager.tables["object"][-1]
+    columns = [("Review", False)] + [tuple(row) for row in first.columns if row[0] != "Review"]
+    _set_object_columns(monkeypatch, first, columns)
+    main_window_dialogs.responses.append((["Review"], True))
+    first.removeUserCol()
+    main_window_dialogs.responses.append((["Review", ["ok"]], True))
+    window.field.addUserCol()
+    manager.newTable("object")
+    for table in manager.tables["object"]:
+        assert table.columns == columns
+        assert "Review" not in table.horizontal_headers
+    window.undo()
+    assert all("Review" not in dict(t.columns) for t in manager.tables["object"])
+    window.undo(redo=True)
+    for table in manager.tables["object"]:
+        table.refreshColumns()
+        assert table.columns == columns
+        assert "Review" not in table.horizontal_headers
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("flag", [False, 0, "false", 1, "true"])
+def test_curation_preserves_file_visibility(
+    main_window, series_jser, tmp_path, flag
+):
+    window = main_window
+    window.saveToJser()
+
+    def edit(record):
+        columns = record["options"]["object_columns"]
+        next(row for row in columns if row[0] == "Volume")[1] = flag
+
+    path = _copy(series_jser, tmp_path, "legacy", edit)
+    window.openSeries(jser_fp=str(path))
+    manager = window.field.table_manager
+    manager.newTable("object")
+    manager.toggleCuration()
+    layout = dict(window.series.getOption("object_columns"))
+    assert layout["Curate"] is True
+    assert layout["Volume"] is (flag in (1, "true"))
+    assert dict(_file_columns(path))["Volume"] == flag
+
+
+def test_bad_visibility_cannot_replace_working_columns():
+    series = _series()
+    with user_action():
+        series.setOption("object_columns", _flipped(series.getOption("object_columns")))
+    working = series.getOption("object_columns")
+    series.options["object_columns"] = [("Volume", "broken")]
+    with pytest.raises(SeriesOptionError, match="object_columns"):
+        series.validateSharedColumns("OTHER")
+    with user_action(), pytest.raises(SeriesOptionError, match="object_columns"):
+        series.setOption("object_columns", [("Volume", "broken")])
+    assert series.getOption("object_columns") == working

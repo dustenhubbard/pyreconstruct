@@ -918,9 +918,10 @@ class ObjectTableWidget(DataTable):
             Params:
                 recreate (bool): True if menus and table should be recreated in the event of a column change
         """
-        # A rebuild uses the columns on display. Only a deliberate edit can
-        # replace a choice saved by another window or copy of PyReconstruct.
-        columns = self.series.objectColumnsWithUserColumns(self.columns)
+        # A categorical edit can bring back a name missing from the cache.
+        # An ordinary rebuild keeps the columns already on display.
+        layout = self.series.getOption("object_columns") if recreate else self.columns
+        columns = self.series.objectColumnsWithUserColumns(layout)
         update_table = columns != self.columns
         self.columns = columns
         self.series.syncSharedObjectColumns()

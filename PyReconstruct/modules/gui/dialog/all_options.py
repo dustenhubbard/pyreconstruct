@@ -958,6 +958,7 @@ class SeriesCodeWidget(OptionWidget):
     def set(self):
         if self.responses[0] != self.initial_responses[0]:
             self.series.code = self.responses[0]
+            self.series.modified = True
         super().set()
 
     def accept(self, close=True):

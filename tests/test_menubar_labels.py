@@ -590,23 +590,10 @@ def test_no_baseline_action_was_lost():
 
 
 def test_menubar_action_and_submenu_counts():
-    """113 actions at capture, 119 now (the additions).
+    """Catch a dropped or duplicated action when menus move.
 
-    Submenus were 32 and are 30: the 2026-08-06 hoist emptied
-    View > Palette > Visibility and it was removed, and the 2026-09-27 Help
-    reorder (#459) emptied Help > Report issues (GitHub) the same way. The
-    action count is deliberately unchanged by both moves -- moving rows up a
-    level adds and removes nothing, and an action count that moved here would
-    mean a move had dropped or duplicated one. Additions 4 and 5 (the what's-new toggle
-    and the series-wide recolor, both 2026-08-12, built on separate branches)
-    each took the count up one, 117 to 119 together. Lists > Object list of
-    selected traces (fork #438) took it from 125 to 126. Clean up >
-    Duplicates... replaced its two duplicate finders, 126 to 125. The Dev
-    build's Series > Images > Crop scaled images around an object... took it
-    to 126 (counted with the gate on, see dev_build). The two lab wiki links
-    take it to 128, and Diagnostics adds one submenu, taking that count to 31.
-    Series > List and hover columns (fork #1347) adds one submenu and two
-    actions: 130 and 32.
+    Series > List and hover columns groups both ways to switch between
+    personal choices and the series defaults.
     """
     rows = _rows()
     assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 130

@@ -157,6 +157,8 @@ def _checkColumnsOption(option_name : str, value):
                 f"entry {i} has a {type(pair[0]).__name__} where the column "
                 f"name should be"
             )
+        if not isinstance(pair[1], bool):
+            _bad(f"entry {i} needs true or false for shown")
 
 
 #: The data lists whose column choices are stored in the series, one option
@@ -2556,13 +2558,26 @@ class Series():
         # backfill list columns added since the file was written, so the
         # settings dialog and the lists agree before any list opens. A
         # malformed value is left for getOption to report by name.
-        for key in LIST_COLUMN_OPTIONS:
+        for key in PERSONAL_COLUMN_OPTIONS:
             columns = series_data["options"][key]
+            # A file can use 0/1 or spell out a boolean. In particular the
+            # string "false" must not turn a column on. Keep other damage
+            # intact so getOption can report it or a personal layout mask it.
+            if isinstance(columns, list):
+                for i, row in enumerate(columns):
+                    if not isinstance(row, (list, tuple)) or len(row) != 2:
+                        continue
+                    name, shown = row
+                    if type(shown) is int and shown in (0, 1):
+                        columns[i] = [name, bool(shown)]
+                    elif shown in ("true", "false"):
+                        columns[i] = [name, shown == "true"]
             try:
                 _checkColumnsOption(key, columns)
             except SeriesOptionError:
                 continue
-            addMissingColumns(columns, empty_series["options"][key])
+            if key in LIST_COLUMN_OPTIONS:
+                addMissingColumns(columns, empty_series["options"][key])
 
         # check for backup_dir key
         if "backup_dir" in series_data:
@@ -7211,6 +7226,7 @@ class Series():
         # a person's own columns: a choice they make, and the automatic
         # updates (a new user column) of a choice already made
         if option_name in PERSONAL_COLUMN_OPTIONS:
+            _checkColumnsOption(option_name, value)
             if self._setPersonalColumns(option_name, value):
                 return
 
@@ -7277,8 +7293,6 @@ class Series():
         try:
             value = json.loads(raw)
             _checkColumnsOption(option_name, value)
-            if any(not isinstance(shown, bool) for _, shown in value):
-                return None
             return [tuple(pair) for pair in value]
         except (TypeError, ValueError, SeriesOptionError):
             return None

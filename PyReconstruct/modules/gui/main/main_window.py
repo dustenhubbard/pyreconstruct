@@ -6111,8 +6111,7 @@ class MainWindow(QMainWindow):
     def setSeriesCode(self, cancelable=True):
         """Set the series code (ensure that user enters a valid series code)."""
         previous = self.series.code
-        code_is_valid = False
-        while not code_is_valid:
+        while True:
             structure = [
                 ["The series code is a unique set of characters that identifies\n" + 
                 "a specific series, regardless of the file name."],
@@ -6120,24 +6119,29 @@ class MainWindow(QMainWindow):
                 ["Series code:", (True, "text", self.series.code)]
             ]
             response, confirmed = QuickDialog.get(self, structure, "Series Code", cancelable=cancelable)
-            if confirmed and "\0" in response[0]:
+            if not confirmed:
+                return
+            code = response[0]
+            if not code:
+                notify("Please enter a code for the series.")
+                continue
+            if "\0" in code:
                 # it would stop every backup into a {series} folder
                 notify(SERIES_CODE_NUL)
                 continue
-            if confirmed:
-                if cancelable and response[0] and response[0] != previous:
-                    try:
-                        self.series.validateSharedColumns(response[0])
-                    except SeriesOptionError as error:
-                        notify(str(error))
-                        return
-                self.series.code = response[0]
-            
-            code_is_valid = bool(self.series.code)
-
-            if not code_is_valid:
-                notify("Please enter a code for the series.")
-        if cancelable and self.series.code != previous:
+            break
+        if code == previous:
+            return
+        if cancelable:
+            try:
+                self.series.validateSharedColumns(code)
+            except SeriesOptionError as error:
+                notify(str(error))
+                return
+        self.series.code = code
+        # At open the caller handles inferred codes without a save prompt.
+        if cancelable:
+            self.seriesModified()
             self._foldSeriesSettings()
             self._refreshColumns()
             self.field.generateView(generate_image=False)
