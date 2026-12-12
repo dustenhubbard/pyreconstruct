@@ -923,7 +923,9 @@ class OptionWidget(QuickDialog):
                 getOptions (function): map responses to option names and values
                 grid (bool): True if structure should be grid instead of rows
         """
-        super().__init__(parent, structure, title, grid, include_confirm=False)
+        # OK compares parsed values with the opening fields. Rounding here
+        # would hide an edit from 0.010000004 to exactly 0.01.
+        super().__init__(parent, structure, title, grid, include_confirm=False, exact_floats=True)
         self.series = series
         self.getOptions = getOptions
         self.initial_responses = deepcopy([field.getResponse()[0] for field in self.inputs])

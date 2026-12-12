@@ -277,3 +277,48 @@ def test_options_preserve_an_unedited_alignment_step(main_window, monkeypatch):
     assert series.getOption("small_dist") == 0.0123456788
     configure(lambda dialog: dialog.resetDefaults())
     assert series.getOption("small_dist") == series.getOption("small_dist", get_default=True)
+
+
+def test_replacing_a_step_with_its_rounded_value_survives_reopen(
+    main_window, main_window_dialogs, series_jser, tmp_path, monkeypatch
+):
+    from PySide6.QtTest import QTest
+
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+
+    window = main_window
+    path = window.series.jser_fp
+    other = tmp_path / "other" / "other.jser"
+    other.parent.mkdir()
+    shutil.copy(series_jser, other)
+
+    def save_and_reopen():
+        window.saveToJser()
+        window.openSeries(jser_fp=str(other))
+        window.openSeries(jser_fp=path, query_prev=False)
+        assert window.series.jser_fp == path
+
+    def set_steps(dialog):
+        fields = dialog.all_widgets["2D_step"].inputs
+        fields[1].widget.setText("0.111111111")
+        fields[2].widget.setText("0.010000004")
+
+    _accept_dialog(monkeypatch, AllOptionsDialog, window.allOptions, set_steps)
+    save_and_reopen()
+    assert window.series.getOption("small_dist") == 0.010000004
+    assert not window.series.modified
+
+    shown = []
+
+    def replace_finest_step(dialog):
+        field = dialog.all_widgets["2D_step"].inputs[2].widget
+        shown.append(field.text())
+        field.selectAll()
+        QTest.keyClicks(field, "1e-2")
+
+    _accept_dialog(monkeypatch, AllOptionsDialog, window.allOptions, replace_finest_step)
+    assert window.series.modified
+    assert shown == ["0.010000004"]
+    save_and_reopen()
+    assert window.series.getOption("small_dist") == 0.01
+    assert window.series.getOption("med_dist") == 0.111111111

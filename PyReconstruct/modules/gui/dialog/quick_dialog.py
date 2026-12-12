@@ -150,7 +150,8 @@ class InputField():
 
 class QuickDialog(QDialog):
 
-    def __init__(self, parent, structure : list, title : str, grid=False, include_confirm=True, cancelable=True, spacing=1):
+    def __init__(self, parent, structure : list, title : str, grid=False,
+                 include_confirm=True, cancelable=True, spacing=1, *, exact_floats=False):
         """Create a quick dialog from a given structure.
         
             Params:
@@ -159,6 +160,7 @@ class QuickDialog(QDialog):
                 title (str): the title of the dialog
                 grid (bool): True if structure should be grid-style
                 spacing (int): the spacing between the widgets
+                exact_floats (bool): show enough digits to recover the original value
         """
         QDialog.__init__(self, parent)
 
@@ -174,7 +176,7 @@ class QuickDialog(QDialog):
         if include_confirm:
             self.setAttribute(Qt.WA_DeleteOnClose)
 
-        vlayout, self.inputs = getLayout(self, structure, grid, spacing)
+        vlayout, self.inputs = getLayout(self, structure, grid, spacing, exact_floats=exact_floats)
 
         if include_confirm:
             self.setWindowTitle(title)
@@ -308,7 +310,7 @@ class QuickTabDialog(QuickDialog):
         QDialog.accept(self)
 
 
-def getLayout(parent, structure : list, grid : bool = False, spacing=1):
+def getLayout(parent, structure : list, grid : bool = False, spacing=1, *, exact_floats=False):
     """Return the layout for a given structure.
     
         Params:
@@ -377,8 +379,12 @@ def getLayout(parent, structure : list, grid : bool = False, spacing=1):
                         w = QLineEdit(str(n), parent)
                         resizeLineEdit(w, "000000")
                     elif widget_type == "float":
-                        w = QLineEdit(str(round(n, 8)), parent)
-                        resizeLineEdit(w, "0.000000000")
+                        text = str(n) if exact_floats else str(round(n, 8))
+                        w = QLineEdit(text, parent)
+                        width_sample = "0.000000000"
+                        if exact_floats:
+                            width_sample = max(width_sample, text, key=w.fontMetrics().horizontalAdvance)
+                        resizeLineEdit(w, width_sample)
                     inputs.append(InputField(widget_type, w, options, required=required))
                 elif widget_type == "slider":
                     # Params: value (int, opt), then in either order:
