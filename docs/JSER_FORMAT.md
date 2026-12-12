@@ -1006,7 +1006,10 @@ passes and shows the column.
 label group the Section list's Autoseg labels column reads, as
 `{"zarr": "<absolute folder path>", "group": "<label group>"}`. A labels import
 (Series ▸ Import series data ▸ From neuroglancer zarr labels) writes it, naming the first group
-that imported, and List ▸ Set autoseg labels changes it. A series that never had it
+that imported, and List ▸ Set autoseg labels changes it. List ▸ Locate autoseg labels on
+this computer never changes it: the folder picked there, for a computer where the saved
+one is missing, is kept in that user's settings under the series code, with the saved
+folder and group it stands in for. A series that never had it
 carries `{}`, and a value that is not that shape reads as no source. It is nested
 rather than a top-level key so that a build that does not know it keeps it: only
 top-level keys are pruned (below). The automatic segmentation feature that once

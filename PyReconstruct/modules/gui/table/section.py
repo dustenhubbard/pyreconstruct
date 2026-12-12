@@ -22,7 +22,10 @@ from PyReconstruct.modules.gui.utils import (
     notify,
 )
 from PyReconstruct.modules.gui.dialog import QuickDialog, FileDialog
-from PyReconstruct.modules.backend.autoseg.label_presence import label_groups
+from PyReconstruct.modules.backend.autoseg.label_presence import (
+    label_groups,
+    local_copy_problem,
+)
 from PyReconstruct.modules.datatypes import Series, Section
 from PyReconstruct.modules.datatypes.section import transformStampLocal
 
@@ -75,6 +78,8 @@ class SectionTableWidget(DataTable):
                     ("refresh_act", "Refresh", "", self.refresh),
                     ("columns_act", "Set columns...", "", self.setColumns),
                     ("autosegsource_act", "Set autoseg labels...", "", self.setAutosegSource),
+                    ("autoseglocate_act", "Locate autoseg labels on this computer...", "", self.locateAutosegLabels),
+                    ("autosegsaved_act", "Use saved autoseg labels location", "", self.useSavedAutosegLabels),
                     ("export_act", "Export...", "", self.export),
                 ]
             },
@@ -293,6 +298,71 @@ class SectionTableWidget(DataTable):
 
         self.series.setAutosegLabelsSource(zarr_fp, response[0])
         self.mainwindow.seriesModified(True)
+        self._autosegLabelsChanged()
+
+    def locateAutosegLabels(self):
+        """Read this computer's copy of the series' autoseg labels zarr.
+
+        For a series saved on another computer, where the zarr folder it
+        names is usually missing. The person picks their copy of that folder;
+        the label group stays the saved one. The choice is kept for this
+        series code and this saved folder and group, for this user account
+        on this computer. The series file and its modified flag are left alone.
+        """
+        source = self.series.autosegLabelsSource()
+        if source is None:
+            notify(
+                "This series has no autoseg labels to locate. "
+                "Use List ▸ Set autoseg labels to pick them."
+            )
+            return
+        if not self.series.canKeepLocalAutosegLabels():
+            notify(
+                "Give the series a code first, in Series ▸ Series code ▸ "
+                "Set series code. PyReconstruct keeps the location by series code."
+            )
+            return
+        saved, group = source
+        structure = [
+            ["The autoseg labels were saved at:"],
+            [saved],
+            [f"Label group: {group}"],
+        ]
+        local = self.series.autosegLabelsLocalFolder()
+        if local is not None:
+            structure += [[], ["On this computer they are read from:"], [local]]
+        structure += [[], ["Select the copy of this zarr folder on this computer."]]
+        _, confirmed = QuickDialog.get(self, structure, "Locate Autoseg Labels")
+        if not confirmed:
+            return
+        zarr_fp = FileDialog.get("dir", self, "Select Zarr File")
+        if not zarr_fp:
+            return
+        zarr_fp = os.path.abspath(zarr_fp)
+        problem = local_copy_problem(zarr_fp, group)
+        if problem:
+            notify(problem)
+            return
+        with user_action():
+            self.series.setAutosegLabelsLocalFolder(zarr_fp)
+        self._autosegLabelsChanged()
+
+    def useSavedAutosegLabels(self):
+        """Read the autoseg labels from the folder saved in the series again."""
+        if self.series.autosegLabelsSource() is None:
+            notify("This series has no autoseg labels.")
+            return
+        with user_action():
+            removed = self.series.clearAutosegLabelsLocalFolder()
+        if not removed:
+            notify("The autoseg labels are already read from the saved location.")
+            return
+        labels = getattr(self.manager, "autoseg_labels", None)
+        if labels is not None:
+            labels.sourceChanged(reread=True)
+
+    def _autosegLabelsChanged(self):
+        """Read the new labels source, and show its column if it is off."""
         labels = getattr(self.manager, "autoseg_labels", None)
         if labels is not None:
             labels.sourceChanged(reread=True)

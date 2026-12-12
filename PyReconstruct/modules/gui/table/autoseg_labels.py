@@ -3,6 +3,8 @@ holds on each section.
 
 The source is the zarr and labels group of the series' last import from
 neuroglancer zarr labels, or the one picked with List ▸ Set autoseg labels.
+On a computer where that folder is somewhere else, List ▸ Locate autoseg
+labels on this computer reads a copy there instead, with the same group.
 The scan reads chunks, which takes seconds over a network share, so it runs on
 a worker thread and the cells fill in as each section's answer arrives. Until
 then a cell reads "Checking...". A finished scan is kept for its source, so
@@ -51,11 +53,15 @@ class AutosegLabels(QObject):
         self.closed = False
 
     def source(self):
-        """(zarr folder, labels group) the series remembers, or None."""
+        """(zarr folder, labels group) the column reads, or None.
+
+        The series' saved source, or this computer's copy of it when one was
+        located (Series.autosegLabelsReadSource).
+        """
         series = getattr(self.mainwindow, "series", None)
-        if series is None or not hasattr(series, "autosegLabelsSource"):
+        if series is None or not hasattr(series, "autosegLabelsReadSource"):
             return None
-        return series.autosegLabelsSource()
+        return series.autosegLabelsReadSource()
 
     def text(self, snum : int) -> str:
         """The cell text for a section, starting a scan if one is needed.
@@ -177,7 +183,13 @@ class AutosegLabels(QObject):
         self.states = {}
 
     def forget(self):
-        """Drop every kept scan, so the source is read again."""
+        """Drop every kept scan, so the source is read again.
+
+        Where this computer's copy of the source is, is read again too.
+        """
+        series = getattr(self.mainwindow, "series", None)
+        if series is not None and hasattr(series, "forgetLocalAutosegLabels"):
+            series.forgetLocalAutosegLabels()
         self.cancel()
         self.cache.clear()
         self.key = None

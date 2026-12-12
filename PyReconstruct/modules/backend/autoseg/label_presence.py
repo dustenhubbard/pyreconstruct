@@ -152,6 +152,51 @@ def scan_label_slices(array, placement, report=None, canceled=None):
     return states
 
 
+def local_copy_problem(fp, group):
+    """Why the zarr folder fp cannot stand in for a saved labels source, or None.
+
+    For a copy of the saved zarr on this computer: it must hold the saved
+    label group as integer labels, and raw, which places them. Reads only
+    the folder listing and the arrays' metadata, read-only, and writes
+    nothing.
+
+    Params:
+        fp (str): the zarr folder picked on this computer
+        group (str): the saved label group, which must be in it
+    """
+    # here, not at the top: conversions reaches the GUI packages
+    from PyReconstruct.modules.backend.autoseg.conversions import (
+        get_zarr_array,
+        label_volume,
+    )
+
+    if not fp.endswith("zarr"):
+        return "Selected folder is not a zarr."
+    try:
+        groups = label_groups(fp)
+    except OSError:
+        return "PyReconstruct cannot read this folder."
+    if group not in groups:
+        return f"This zarr has no label group named {group}."
+    try:
+        data_zg = zarr.open(fp, mode="r")
+        labels_array = get_zarr_array(data_zg, group)
+    except Exception:
+        return f"The label group {group} in this zarr cannot be read."
+    try:
+        label_volume(labels_array)
+        integer = np.issubdtype(labels_array.dtype, np.integer)
+    except Exception:
+        integer = False
+    if not integer:
+        return f"The label group {group} in this zarr does not hold labels."
+    try:
+        get_zarr_array(data_zg, "raw")
+    except Exception:
+        return "This zarr has no raw group, which places the labels."
+    return None
+
+
 class SeriesThickness:
     """The section thicknesses of a series, for a scan on a worker thread.
 
@@ -173,7 +218,8 @@ def scan_source(fp, group, series=None, report=None, canceled=None):
 
     Opens the zarr read-only and never raises. A source that cannot be opened
     or placed (the folder is gone, the group or raw is missing, the array is
-    not integer labels) is unreadable as a whole.
+    not integer labels) is unreadable as a whole, and so is a folder path
+    that is not absolute on this computer, which is never opened.
 
     Params:
         fp (str): the zarr folder
@@ -193,6 +239,10 @@ def scan_source(fp, group, series=None, report=None, canceled=None):
         label_volume,
     )
 
+    if not os.path.isabs(fp):
+        # a folder saved on another kind of computer, such as C:\data on
+        # a Mac, would be read relative to where PyReconstruct runs
+        return {}, False
     try:
         data_zg = zarr.open(fp, mode="r")
         labels_array = get_zarr_array(data_zg, group)
