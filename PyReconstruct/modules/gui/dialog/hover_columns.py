@@ -160,6 +160,14 @@ class HoverColumnsDialog(QDialog):
             return None, False
 
 
+def displayed_hover_columns(series):
+    """An empty saved list shows all columns until the user changes them."""
+    stored = series.getOption("hover_columns")
+    if stored:
+        return [tuple(row) for row in stored]
+    return [(name, True) for name in HoverColumnsDialog.AVAILABLE_COLUMNS]
+
+
 class HoverColumnsOptionWidget(QWidget):
     """The "Hover display columns: Configure..." row of Series > Options.
 
@@ -175,11 +183,8 @@ class HoverColumnsOptionWidget(QWidget):
     def __init__(self, parent, series):
         super().__init__(parent)
         self.series = series
-        stored = series.getOption("hover_columns")
-        self.columns = (
-            [tuple(c) for c in stored] if stored
-            else [(col, True) for col in HoverColumnsDialog.AVAILABLE_COLUMNS]
-        )
+        self._opening = displayed_hover_columns(series)
+        self.columns = self._opening.copy()
         self._changed = False
 
         layout = QHBoxLayout()
@@ -194,7 +199,7 @@ class HoverColumnsOptionWidget(QWidget):
         columns, confirmed = HoverColumnsDialog(self, self.columns).exec()
         if confirmed:
             self.columns = columns
-            self._changed = True
+            self._changed = self.columns != self._opening
 
     # --- options-dialog protocol (accept -> set) -----------------------------
 

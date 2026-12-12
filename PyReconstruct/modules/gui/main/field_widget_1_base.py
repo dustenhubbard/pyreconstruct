@@ -215,9 +215,8 @@ class FieldWidgetBase:
         self.section_read_target = None
 
         ## Initialize hover columns from series option
-        from PyReconstruct.modules.gui.dialog.hover_columns import HoverColumnsDialog
-        default_columns = [(col, True) for col in HoverColumnsDialog.AVAILABLE_COLUMNS]
-        self.hover_columns = self.series.getOption("hover_columns") or default_columns
+        from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
+        self.hover_columns = displayed_hover_columns(series)
 
         ## Close manager if exists
         if self.table_manager:

@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel
 
 from .copy_table_widget import CopyTableWidget
 
+from PyReconstruct.modules.constants.settings_domain import comparable_option, user_action
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.datatypes.series import addMissingColumns
 from PyReconstruct.modules.gui.dialog import (
@@ -845,18 +846,30 @@ class DataTable(QDockWidget):
         """Refresh the object lists."""
         self.manager.refresh()
     
+    def refreshColumns(self):
+        """Apply column changes made in Options or another list of this type."""
+        columns = self.series.getOption(f"{self.name}_columns")
+        if comparable_option(columns) != comparable_option(self.columns):
+            # Object lists reconcile user columns from this cache during rebuild.
+            self.columns = columns
+            self.manager.recreateTable(self)
+
     def setColumns(self):
         """Set the columns to display."""
-        response, confirmed = TableColumnsDialog(self, self.columns).exec()
-
-        if not confirmed:
+        key = f"{self.name}_columns"
+        opening = self.series.getOption(key)
+        response, confirmed = TableColumnsDialog(self, opening).exec()
+        if not confirmed or comparable_option(response) == comparable_option(opening):
             return
 
-        self.columns = response
-        self.series.setOption(f"{self.name}_columns", self.columns.copy())
-        
-        self.manager.recreateTable(self)
-    
+        with user_action():
+            self.series.setOption(key, response.copy())
+        self.mainwindow.seriesModified(self.series.modified)
+        self.refreshColumns()
+        for other in self.manager.tables[self.name]:
+            if other is not self:
+                other.refreshColumns()
+
     def export(self):
         """Export datatable as a csv file."""
 

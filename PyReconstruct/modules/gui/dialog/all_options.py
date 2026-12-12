@@ -780,9 +780,9 @@ class AllOptionsDialog(QDialog):
         else:
             self.all_widgets[name] = OptionWidget(self, title, structure, self.series, getOptions, grid)
         if isinstance(self.all_widgets[name], OptionWidget):
-            self.all_widgets[name].force_save = (
-                not self._copy_pending or (self._use_defaults and name != "user")
-            )
+            # A displayed number can be rounded. Only Reset Defaults should
+            # write values the user left as shown, and it keeps the username.
+            self.all_widgets[name].force_save = self._use_defaults and name != "user"
     
     def _palette(self):
         """The main window's mouse palette, or None when there is no window."""
@@ -923,7 +923,9 @@ class OptionWidget(QuickDialog):
                 getOptions (function): map responses to option names and values
                 grid (bool): True if structure should be grid instead of rows
         """
-        super().__init__(parent, structure, title, grid, include_confirm=False)
+        # OK compares parsed values with the opening fields. Rounding here
+        # would hide an edit from 0.010000004 to exactly 0.01.
+        super().__init__(parent, structure, title, grid, include_confirm=False, exact_floats=True)
         self.series = series
         self.getOptions = getOptions
         self.initial_responses = deepcopy([field.getResponse()[0] for field in self.inputs])

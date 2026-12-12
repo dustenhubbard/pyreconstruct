@@ -5797,10 +5797,17 @@ class MainWindow(QMainWindow):
             if viewer is not None and not viewer.is_closed:
                 if before != tuple(self.series.getOption(key) for key in mesh_options):
                     viewer.rebuildObjects(list(viewer.plt.objs.values()))
+            from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
+            self.field.hover_columns = displayed_hover_columns(self.series)
+            for tables in self.field.table_manager.tables.values():
+                for table in tables:
+                    table.refreshColumns()
             self.field.generateView()
             self.mouse_palette.reset()
             # the dialog stored the choice; draw it
             self.applyTheme(self.series.getOption("theme"))
+            # a changed option kept in the .jser marked the series modified
+            self.seriesModified(self.series.modified)
     
     def optimizeBC(self, sections : list = None):
         """Match the brightness and contrast of sections to their median look.
