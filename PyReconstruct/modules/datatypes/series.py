@@ -7457,8 +7457,10 @@ class Series():
         return changed
 
     def autosegLabelsSource(self):
-        """The zarr and labels group the Section list's Autoseg labels column
-        reads, or None.
+        """The zarr and labels group saved in the series, or None.
+
+        The Section list uses autosegLabelsReadSource to check for a local
+        copy of this source.
 
         Kept under ``labels_source`` in the ``autoseg`` option. Only
         top-level options are pruned, so a build that does not know the key
@@ -7474,7 +7476,9 @@ class Series():
         return fp, group
 
     def setAutosegLabelsSource(self, fp : str, group : str):
-        """Remember the zarr and labels group the Autoseg labels column reads.
+        """Save the zarr and labels group in the series.
+
+        Saving the same pair leaves a local copy in use on this computer.
 
             Params:
                 fp (str): the zarr folder

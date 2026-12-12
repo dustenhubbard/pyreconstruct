@@ -259,6 +259,8 @@ def test_a_copy_with_the_saved_group_is_accepted_and_nothing_is_written(tmp_path
 #: label arrays label import does not read, by (shape, dtype)
 UNSUPPORTED_LABELS = {
     "float": ((3, 8, 8), "f4"),
+    "duration": ((3, 8, 8), "m8[ms]"),
+    "duration channel": ((1, 3, 8, 8), "m8[s]"),
     "two channels": ((2, 3, 8, 8), "u4"),
     "float channel": ((1, 3, 8, 8), "f4"),
     "plane": ((8, 8), "u4"),
@@ -279,6 +281,47 @@ EMPTY_LABELS = {
     "one channel, no columns": (1, 3, 8, 0),
 }
 
+#: labels .zarray entries zarr 2 opens without a check, as (labels shape
+#: first, or None for the source's (3, 8, 8), entry, value written, what
+#: Locate says after "cannot be read: "). Each one hides the stored label
+#: on slice 0 from the scan or stops the scan part way.
+GRIDS = {
+    "rows below 0": (None, "shape", [3, -1, 8], "its shape is (3, -1, 8)"),
+    "true for rows": (None, "shape", [3, True, 8], "its shape is (3, True, 8)"),
+    "decimal rows": (None, "shape", [3, 8.0, 8], "its shape is (3, 8.0, 8)"),
+    "two chunk lengths": (
+        None, "chunks", [1, 4], "its chunks are (1, 4) for a shape of (3, 8, 8)",
+    ),
+    "four chunk lengths": (
+        None, "chunks", [1, 4, 4, 4],
+        "its chunks are (1, 4, 4, 4) for a shape of (3, 8, 8)",
+    ),
+    "no chunk lengths": (
+        None, "chunks", [], "its chunks are () for a shape of (3, 8, 8)",
+    ),
+    "chunk rows below 0": (
+        None, "chunks", [1, -4, 4], "its chunks are (1, -4, 4) for a shape of (3, 8, 8)",
+    ),
+    "chunk rows 0": (
+        None, "chunks", [1, 0, 4], "its chunks are (1, 0, 4) for a shape of (3, 8, 8)",
+    ),
+    "decimal chunk rows": (
+        None, "chunks", [1, 4.0, 4], "its chunks are (1, 4.0, 4) for a shape of (3, 8, 8)",
+    ),
+    "true for chunk rows": (
+        None, "chunks", [1, True, 4], "its chunks are (1, True, 4) for a shape of (3, 8, 8)",
+    ),
+    "chunk separator": (None, "dimension_separator", "x", "its chunk separator is 'x'"),
+    "chunk order": (None, "order", "X", "its chunk order is 'X'"),
+    "one channel, columns below 0": (
+        (1, 3, 8, 8), "shape", [1, 3, 8, -1], "its shape is (1, 3, 8, -1)",
+    ),
+    "one channel, three chunk lengths": (
+        (1, 3, 8, 8), "chunks", [1, 1, 4],
+        "its chunks are (1, 1, 4) for a shape of (1, 3, 8, 8)",
+    ),
+}
+
 #: raw section maps that do not give each raw slice a section of its own,
 #: made from the sections a source was exported over
 SECTION_MAPS = {
@@ -294,10 +337,10 @@ SECTION_MAPS = {
     "raw with no slices": lambda s: [],
 }
 
-#: (labels resolution, raw resolution) whose labels z size is not above 0;
-#: the labels start one slice in, so a wrong sign moves them
+#: (labels resolution, raw resolution) with unusable z spacing
 Z_SIZES = {
     "labels z size below 0": ([-50, 2, 2], [50, 2, 2]),
+    "oversized spacing": ([10**309, 2, 2], [50, 2, 2]),
     "raw z size below 0, labels sharing it": ([0, 2, 2], [-50, 2, 2]),
 }
 
@@ -314,6 +357,16 @@ def _replace_labels(fp, shape, dtype):
     return arr
 
 
+def _damage(fp, entry, value):
+    """Write value as entry of the labels' .zarray; the chunks stay as they are."""
+    path = os.path.join(fp, "labels", ".zarray")
+    with open(path, encoding="utf-8") as f:
+        meta = json.load(f)
+    meta[entry] = value
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+
+
 def _spoil(fp, case, labeled=False):
     """Make the source fp one that cannot stand in for the saved labels.
 
@@ -327,6 +380,12 @@ def _spoil(fp, case, labeled=False):
             arr[(0,) * arr.ndim] = 6
     elif case in EMPTY_LABELS:
         _replace_labels(fp, EMPTY_LABELS[case], "u4")
+    elif case in GRIDS:
+        shape, entry, value, _ = GRIDS[case]
+        if shape is not None:
+            arr = _replace_labels(fp, shape, "u4")
+            arr[0, 0, 2, 2] = 6
+        _damage(fp, entry, value)
     elif case in SECTION_MAPS:
         raw = group["raw"]
         if case == "raw with no slices":
@@ -337,7 +396,9 @@ def _spoil(fp, case, labeled=False):
         raw.attrs["sections"] = SECTION_MAPS[case](list(raw.attrs["sections"]))
     elif case in Z_SIZES:
         labels, raw = Z_SIZES[case]
-        group["labels"].attrs.update(resolution=labels, offset=[50, 0, 0])
+        # A zero offset can still be divided by an oversized integer.
+        offset = 0 if case == "oversized spacing" else 50
+        group["labels"].attrs.update(resolution=labels, offset=[offset, 0, 0])
         group["raw"].attrs["resolution"] = raw
     elif case.startswith("no "):
         del group["raw"].attrs[case[3:]]
@@ -352,6 +413,8 @@ def _problem(case):
             "The label group labels in this zarr holds no pixels: "
             f"its shape is {EMPTY_LABELS[case]}."
         )
+    if case in GRIDS:
+        return f"The label group labels in this zarr cannot be read: {GRIDS[case][3]}."
     if case in SECTION_MAPS:
         return (
             "The raw group in this zarr does not say where the labels sit. "
@@ -364,7 +427,7 @@ def _problem(case):
 
 
 #: sources that would show No labels on labels that are there
-UNSOUND = [*EMPTY_LABELS, *SECTION_MAPS, *Z_SIZES]
+UNSOUND = [*EMPTY_LABELS, *GRIDS, *SECTION_MAPS, *Z_SIZES]
 
 
 @pytest.mark.parametrize("case", UNSOUND)
@@ -376,6 +439,94 @@ def test_a_copy_that_would_hide_labels_is_refused_and_unreadable(tmp_path, case)
     assert local_copy_problem(fp, "labels") == _problem(case)
     assert scan_source(fp, "labels") == ({}, False)
     assert _listing(tmp_path) == before
+
+
+@pytest.mark.parametrize("case", GRIDS)
+def test_a_damaged_grid_is_over_a_label_that_is_stored(tmp_path, case):
+    """Only one .zarray entry was changed: written back, the label is read."""
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    _spoil(fp, case)
+    shape, entry, _, _ = GRIDS[case]
+    shape = shape or (3, 8, 8)
+    _damage(fp, entry, {
+        "shape": list(shape),
+        "chunks": [1] * (len(shape) - 2) + [4, 4],
+        "dimension_separator": ".",
+        "order": "C",
+    }[entry])
+
+    assert local_copy_problem(fp, "labels") is None
+    assert scan_source(fp, "labels") == ({4: LABELED, 7: NO_LABELS, 8: NO_LABELS}, True)
+
+
+#: chunk grids zarr writes on purpose, as (shape, chunks, other arguments)
+GOOD_GRIDS = {
+    "a last chunk past the end": ((3, 7, 9), (1, 4, 4), {}),
+    "one chunk longer than the array": ((3, 8, 8), (5, 16, 16), {}),
+    "chunks in folders": ((3, 8, 8), (1, 4, 4), {"dimension_separator": "/"}),
+    "Fortran order": ((3, 8, 8), (1, 4, 4), {"order": "F"}),
+    "one channel, one chunk": ((1, 3, 8, 8), (1, 3, 8, 8), {}),
+    "one channel, a last chunk past the end": ((1, 3, 7, 9), (1, 2, 4, 4), {}),
+}
+
+
+@pytest.mark.parametrize("case", GOOD_GRIDS)
+def test_valid_chunk_grids_are_still_read(tmp_path, case):
+    shape, chunks, more = GOOD_GRIDS[case]
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    group = zarr.open_group(fp, mode="a")
+    attrs = dict(group["labels"].attrs)
+    del group["labels"]
+    arr = group.create_dataset("labels", shape=shape, chunks=chunks, dtype="u4", **more)
+    arr.attrs.update(attrs)
+    channel = (0,) * (len(shape) - 3)
+    arr[channel + (0, 0, 0)] = 6
+    arr[channel + (1,)] = 0
+    # the last row and column, in a chunk that runs past the end
+    arr[channel + (2, shape[-2] - 1, shape[-1] - 1)] = 9
+
+    assert local_copy_problem(fp, "labels") is None
+    assert scan_source(fp, "labels") == ({4: LABELED, 7: NO_LABELS, 8: LABELED}, True)
+
+
+@pytest.mark.parametrize("case", ["good", "rows below 0", "chunk separator"])
+def test_locate_reads_only_metadata(tmp_path, monkeypatch, case):
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    if case != "good":
+        _spoil(fp, case)
+    read = []
+    get = zarr.storage.DirectoryStore.__getitem__
+    monkeypatch.setattr(
+        zarr.storage.DirectoryStore, "__getitem__",
+        lambda store, key: read.append(key) or get(store, key),
+    )
+
+    local_copy_problem(fp, "labels")
+
+    assert read
+    assert {PurePosixPath(key).name for key in read} <= {".zarray", ".zattrs", ".zgroup"}
+    if case == "good":  # the scan does read chunks through the same store
+        scan_source(fp, "labels")
+        assert "labels/0.0.0" in read
+
+
+@pytest.mark.parametrize("check", [
+    "is_label_array", "chunk_grid_problem", "section_map_problem", "_positive",
+])
+def test_an_unexpected_error_in_a_check_refuses_the_source(tmp_path, monkeypatch, check):
+    from PyReconstruct.modules.backend.autoseg import conversions
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(check)
+
+    module = conversions if check == "is_label_array" else label_presence
+    monkeypatch.setattr(module, check, fail)
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+
+    assert local_copy_problem(fp, "labels") == (
+        "The label group labels in this zarr cannot be read."
+    )
+    assert scan_source(fp, "labels") == ({}, False)
 
 
 def _relabel(fp, labeled_slice):
@@ -714,10 +865,22 @@ def test_a_locate_that_does_not_finish_changes_nothing(
 
 
 @pytest.mark.gui
+def test_oversized_spacing_finishes_the_scan_as_unreadable(relinked, tmp_path, qtbot):
+    fp = _source(tmp_path, _first(relinked.series))
+    _spoil(fp, "oversized spacing")
+    relinked.series.setAutosegLabelsSource(fp, "labels")
+    _show_column(relinked)
+    qtbot.waitUntil(lambda: _settled(relinked), timeout=5000)
+    assert set(_cells(relinked).values()) == {UNREADABLE}
+
+
+@pytest.mark.gui
 @pytest.mark.parametrize("case", [
     "plane", "five axes", "float channel", "no window", "no sections",
+    "duration channel", "oversized spacing",
     "no rows", "one channel, no columns", "a section twice", "nested",
-    "labels z size below 0",
+    "labels z size below 0", "rows below 0", "two chunk lengths", "chunk rows 0",
+    "chunk separator", "one channel, columns below 0",
 ])
 def test_a_refused_copy_keeps_the_copy_read_now(
     relinked, gui_dialogs, tmp_path, qtbot, monkeypatch, case
@@ -965,7 +1128,7 @@ def test_refused_copies_leave_the_scan_the_lists_the_file_and_the_export(
     chosen = _stored(store)
 
     for case in ("no rows", "one channel, no slices", "a section twice", "too few",
-                 "labels z size below 0"):
+                 "labels z size below 0", "rows below 0", "chunk rows below 0"):
         bad = _source(tmp_path, snums, name=case.replace(" ", "_").replace(",", ""))
         _spoil(bad, case)
         main_window_dialogs.responses.append(([], True))
@@ -988,6 +1151,83 @@ def test_refused_copies_leave_the_scan_the_lists_the_file_and_the_export(
     assert not series.modified
     assert not window.windowTitle().endswith("*")
     assert series_jser.read_bytes() == saved
+
+
+@pytest.mark.gui
+def test_a_damaged_grid_never_replaces_a_working_copy_and_reads_unreadable(
+    main_window, main_window_dialogs, local_series_settings, tmp_path, qtbot,
+    monkeypatch,
+):
+    from PyReconstruct.modules.gui.table import section as section_module
+
+    dialogs = main_window_dialogs
+    # the Section list's own notice, which main_window_dialogs leaves alone
+    monkeypatch.setattr(section_module, "notify", dialogs.notify)
+    series = local_series_settings(main_window)
+    series.code = "GRID"
+    series.setAutosegLabelsSource(str(tmp_path / "gone.zarr"), "labels")
+    snums = _first(series)
+    first, second = _labels_list(main_window), _labels_list(main_window)
+
+    def pick(widget, fp):  # List ▸ Locate autoseg labels on this computer...
+        dialogs.responses.append(([], True))
+        dialogs.file_responses.append(fp)
+        widget.autoseglocate_act.trigger()
+
+    def shown(expected):
+        for widget in (first, second):
+            qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+            cells = _cells(widget)
+            assert [cells[s] for s in snums] == expected
+            with monkeypatch.context() as patch:  # List ▸ Export...
+                assert _export(widget, patch, tmp_path) == cells
+
+    good = _source(tmp_path, snums, name="good")
+    pick(first, good)
+    shown([LABELED, NO_LABELS, NO_LABELS])
+    store = series._settingsStore()
+    chosen = _stored(store)
+
+    for n, case in enumerate(GRIDS):
+        bad = _source(tmp_path, snums, name=f"bad{n}")
+        _spoil(bad, case)
+        before = _listing(bad)
+        pick(second if n % 2 else first, bad)
+        assert dialogs.notices[-1] == _problem(case)
+        assert _stored(store) == chosen
+        assert series.autosegLabelsReadSource() == (good, "labels")
+        assert _listing(bad) == before
+        shown([LABELED, NO_LABELS, NO_LABELS])
+
+    # the copy in use is damaged later: List ▸ Refresh reads it as Unreadable
+    _damage(good, "shape", [3, -1, 8])
+    for widget in (first, second):
+        widget.refresh_act.trigger()
+    shown([UNREADABLE] * 3)
+    assert _stored(store) == chosen
+
+    # List ▸ Set autoseg labels... saves a damaged zarr in the series: Unreadable
+    for case in ("two chunk lengths", "chunk separator"):
+        bad = _source(tmp_path, snums, name=case.replace(" ", "_"))
+        _spoil(bad, case)
+        dialogs.responses.append((["labels"], True))
+        dialogs.file_responses.append(bad)
+        first.autosegsource_act.trigger()
+        assert series.autosegLabelsReadSource() == (bad, "labels")
+        shown([UNREADABLE] * 3)
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("case", GRIDS)
+def test_a_saved_source_with_a_damaged_grid_finishes_unreadable(
+    relinked, tmp_path, qtbot, case
+):
+    fp = _source(tmp_path, _first(relinked.series))
+    _spoil(fp, case)
+    relinked.series.setAutosegLabelsSource(fp, "labels")
+    _show_column(relinked)
+    qtbot.waitUntil(lambda: _settled(relinked), timeout=5000)
+    assert set(_cells(relinked).values()) == {UNREADABLE}
 
 
 @pytest.mark.gui
