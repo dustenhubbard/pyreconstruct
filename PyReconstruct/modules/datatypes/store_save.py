@@ -147,7 +147,7 @@ def closing(series):
     if heldStore(series) is None:
         return
     if ahead(series):
-        writeJser(series)
+        writeJser(series, recover=True)
     release(series)
 
 
@@ -657,8 +657,70 @@ class _HashingFile():
         return getattr(self._f, name)
 
 
-def writeJser(series):
+class _ChangedOnDisk(Exception):
+    """The series no longer matches the file it was opened from or last wrote."""
+
+
+class GuardedWrite:
+    """Check the file after streaming and syncing, just before each replace.
+
+    Only a close or a move can leave the local version under another name.
+    An explicit export or an ordinary Save must report that it did not
+    update the requested file and keep the series open.
+    """
+
+    def __init__(self, series, write, recover):
+        self.series = series
+        self.write = write
+        self.recover = recover
+        self.recovered = None
+
+    def __call__(self, f):
+        self.write(f)
+
+    def _check(self):
+        from . import store_open
+
+        fp = self.series.jser_fp
+        try:
+            expected = heldStore(self.series).store.meta(store_open.META_SHA)
+            actual = store_open.jserDigest(fp)
+        except (sqlite3.Error, store_open.StoreUnavailable) as e:
+            _raiseIfBug(e)
+            self.series._refuseSave(fp, f"PyReconstruct could not check the file on disk ({e}).")
+        if actual != expected:
+            raise _ChangedOnDisk
+
+    def replaceDestination(self, tmp, fp):
+        from . import store_recovery
+        from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
+
+        try:
+            replace_with_retry(tmp, fp, before_replace=self._check)
+        except _ChangedOnDisk:
+            if not self.recover:
+                self.series._refuseSave(fp, "The file changed on disk. Use Save As to save your changes separately.")
+            self.recovered = store_recovery.keepConflict(tmp, fp)
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            # The recovered file holds the Save. The store must never serve
+            # these rows for either the old or the new bytes at fp.
+            try:
+                dropClaim(heldStore(self.series).store)
+            except sqlite3.Error as e:
+                _raiseIfBug(e)
+                self.series._refuseSave(fp, f"Changes saved in {self.recovered}. The local copy could not be updated ({e}).")
+            store_recovery.tell(self.series._notifier(), (
+                f"{os.path.basename(fp)} changed on disk. PyReconstruct left it unchanged "
+                f"and saved your changes in:\n{self.recovered}"
+            ))
+
+
+def writeJser(series, *, recover=False):
     """Write the series' .jser from its store's last Save, then record it.
+
+    With recover, a changed destination leaves the Save in a new .jser and
+    returns its path. Otherwise a conflict refuses the write.
 
     The bytes are what today's Save writes for the working folder of that
     Save, and the sections the last .jser holds are copied from it (the
@@ -786,7 +848,10 @@ def writeJser(series):
                 _noteWriting(store, digest, repaired=bool(repaired))
 
         try:
-            _atomicWrite(jser_fp, write)
+            guarded = GuardedWrite(series, write, recover)
+            _atomicWrite(jser_fp, guarded)
+            if guarded.recovered:
+                return guarded.recovered
         except BaseException as e:
             # no .jser was put in place: nothing may be known as this one
             _noteWriting(store, None)

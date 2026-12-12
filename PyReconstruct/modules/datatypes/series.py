@@ -827,7 +827,9 @@ def _atomicWrite(fp : str, data):
         # retry a transiently-locked replace (Windows AV/indexer/sync) so a
         # background save doesn't fail spuriously; real errors still propagate
         from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
-        replace_with_retry(tmp_fp, fp)
+        # A streaming writer can check the destination before replacing it.
+        replace = getattr(data, "replaceDestination", replace_with_retry)
+        replace(tmp_fp, fp)
     except BaseException:
         # best-effort cleanup of the temp file; the destination is untouched.
         # Not only on OSError: a streaming writer can stop for any reason (a
@@ -1775,7 +1777,7 @@ class Series():
         _sweepStaleSaveTemps(sdir, hidden_dir)
         return series, collisions, (source.sha256 if store is None else None)
 
-    def saveJser(self, save_fp : str = None, close : bool = False):
+    def saveJser(self, save_fp : str = None, close : bool = False, *, recover_conflict=False):
         """Save the jser file, refusing a second save while one is running.
 
         A save updates its progress dialog section by section, and showing that
@@ -1797,6 +1799,10 @@ class Series():
             Params:
                 save_fp (str): the optional override filepath to save the jser file
                 close (bool): True if series should be closed after saving
+                recover_conflict (bool): the window will close after this Save.
+                    As with close=True, save a conflicting local copy separately.
+            Returns:
+                The separate file's path on a conflict at close, otherwise None.
             Raises:
                 SeriesSaveError: if another save of this series is running, if
                     a series step is running (see seriesStep), or if the series
@@ -1810,9 +1816,10 @@ class Series():
             raise self.refuseSaveDuringStep(target)
         self._jser_save_running = True
         try:
-            self._saveJser(save_fp, close)
+            recovered = self._saveJser(save_fp, close, recover_conflict=recover_conflict)
             if not save_fp or save_fp == self.jser_fp:
                 self.unsaved_series_data = False
+            return recovered
         finally:
             self._jser_save_running = False
 
@@ -1877,7 +1884,7 @@ class Series():
             print(message)
         return err
 
-    def _saveJser(self, save_fp : str = None, close : bool = False):
+    def _saveJser(self, save_fp : str = None, close : bool = False, *, recover_conflict=False):
         """Save the jser file. Only `saveJser` calls this.
 
         The section set written is `self.sections`, the series' index, and not
@@ -2043,9 +2050,18 @@ class Series():
             hasher = store_save.JserHasher() if own and store_save.heldStore(self) else None
             try:
                 # atomic: the previous .jser stays intact until the new one is complete
-                _atomicWrite(jser_fp, lambda f: write_jser(
-                    hasher.wrap(f) if hasher else f, sections, tail, splice=splice
-                ))
+                def write(f):
+                    write_jser(hasher.wrap(f) if hasher else f, sections, tail, splice=splice)
+
+                if hasher is None:
+                    _atomicWrite(jser_fp, write)
+                else:
+                    guarded = store_save.GuardedWrite(self, write, close or recover_conflict)
+                    _atomicWrite(jser_fp, guarded)
+                    if guarded.recovered:
+                        if close:
+                            self.close()
+                        return guarded.recovered
             except OSError as e:
                 self._saveFailed(jser_fp, e)
                 raise
@@ -2319,7 +2335,7 @@ class Series():
             self._refuseSave(self.jser_fp, f"{e}, so the series was not moved")
         if store_save.ahead(self):
             try:
-                store_save.writeJser(self)
+                store_save.writeJser(self, recover=True)
             except OSError as e:
                 # writeJser told the user; the old .jser is as it was
                 raise SeriesSaveError(str(e)) from e

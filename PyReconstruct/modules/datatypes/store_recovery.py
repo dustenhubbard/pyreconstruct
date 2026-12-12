@@ -632,7 +632,7 @@ def exportStore(path : str, out_fp=None) -> str:
     try:
         recorded = store.meta("jser_path")
         if out_fp is None:
-            out_fp = _defaultOut(recorded, db_fp)
+            out_fp = _defaultOut(recorded)
         out_fp = os.path.abspath(out_fp)
         if os.path.lexists(out_fp):
             raise FileExistsError(f"{out_fp} exists; it was not replaced")
@@ -700,7 +700,7 @@ def _savedKeys(store, snums : list) -> dict:
     return {snum: named.get(snum) for snum in snums}
 
 
-def _defaultOut(recorded, db_fp : str) -> str:
+def _defaultOut(recorded) -> str:
     stem = os.path.splitext(os.path.basename(recorded or "series.jser"))[0]
     folder = os.path.dirname(recorded) if recorded else ""
     if not folder or not os.path.isdir(folder):
@@ -726,19 +726,38 @@ def _writeNew(fp : str, write):
             write(f)
             f.flush()
             os.fsync(f.fileno())
-        if sys.platform == "win32":
-            os.rename(tmp, fp)  # refuses an existing file
-        else:
-            try:
-                os.link(tmp, fp)  # refuses an existing file
-            except OSError as e:
-                if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV):
-                    raise
-                _copyNew(tmp, fp)
-        _fsyncFolder(folder)
+        _publishNew(tmp, fp)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def _publishNew(tmp : str, fp : str):
+    """Put a complete file in place without replacing any existing file."""
+    if sys.platform == "win32":
+        os.rename(tmp, fp)  # refuses an existing file
+    else:
+        try:
+            os.link(tmp, fp)  # refuses an existing file
+        except OSError as e:
+            if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV):
+                raise
+            _copyNew(tmp, fp)
+    _fsyncFolder(os.path.dirname(fp))
+
+
+def keepConflict(tmp : str, fp : str) -> str:
+    """Keep the local version beside the changed .jser, even on a second conflict in one second."""
+    name = _defaultOut(os.path.abspath(fp))
+    path = name
+    n = 1
+    while True:
+        try:
+            _publishNew(tmp, path)
+            return path
+        except FileExistsError:
+            path = f"{os.path.splitext(name)[0]}-{n}.jser"
+            n += 1
 
 
 def _copyNew(src : str, fp : str):
