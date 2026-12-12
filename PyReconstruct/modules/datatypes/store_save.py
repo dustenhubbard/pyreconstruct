@@ -112,6 +112,11 @@ def heldStore(series):
     return getattr(series, "_local_store", None)
 
 
+def guardsJser(series) -> bool:
+    """A failed close can leave the series open without its store."""
+    return heldStore(series) is not None or bool(getattr(series, "_recovered_jser", None))
+
+
 def release(series):
     """Let go of the series' store, if it holds one."""
     held = heldStore(series)
@@ -665,6 +670,10 @@ class _MissingOnDisk(Exception):
     """The original name is free, so create the file without replacing anything."""
 
 
+def refuseConflict(series):
+    series._refuseSave(series.jser_fp, "The file changed on disk. Use Save as... to save your changes separately.")
+
+
 class GuardedWrite:
     """Check the file after streaming and syncing, just before each replace.
 
@@ -686,6 +695,8 @@ class GuardedWrite:
         from . import store_open
 
         fp = self.series.jser_fp
+        if self.series._recovered_jser:
+            raise _ChangedOnDisk
         try:
             expected = heldStore(self.series).store.meta(store_open.META_SHA)
             if expected is None:
@@ -724,14 +735,19 @@ class GuardedWrite:
             self._replace(tmp, fp)
         except _ChangedOnDisk:
             if not self.recover:
-                self.series._refuseSave(fp, "The file changed on disk. Use Save As to save your changes separately.")
+                refuseConflict(self.series)
             self.recovered = store_recovery.keepConflict(tmp, fp)
+            # A failed move or close leaves this series open. Remember the
+            # conflict even after the store loses its hash or is released.
+            self.series._recovered_jser = self.recovered
             if os.path.exists(tmp):
                 os.remove(tmp)
             # The recovered file holds the Save. The store must never serve
             # these rows for either the old or the new bytes at fp.
             try:
-                dropClaim(heldStore(self.series).store)
+                held = heldStore(self.series)
+                if held is not None:
+                    dropClaim(held.store)
             except sqlite3.Error as e:
                 _raiseIfBug(e)
                 self.series._refuseSave(fp, f"Changes saved in {self.recovered}. The local copy could not be updated ({e}).")

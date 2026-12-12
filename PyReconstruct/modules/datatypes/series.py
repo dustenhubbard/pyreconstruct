@@ -998,6 +998,7 @@ class _Moved:
         self.copied = copied
         self.store = store_save.heldStore(series)
         self.jser_fp = series.jser_fp
+        self.recovered = series._recovered_jser
         self._paths = (series.hidden_dir, series.filepath, dict(series.sections))
         self._loaded = [(s, s.filepath) for s in (section, b_section) if s]
 
@@ -1006,6 +1007,7 @@ class _Moved:
         series = self.series
         series.name = self.old_name
         series.jser_fp = self.jser_fp
+        series._recovered_jser = self.recovered
         series.hidden_dir, series.filepath, series.sections = self._paths
         for section, fp in self._loaded:
             section.filepath = fp
@@ -1147,6 +1149,7 @@ class Series():
         Series.updateJSON(series_data)
 
         self.jser_fp = ""
+        self._recovered_jser = None
         self.hidden_dir = os.path.dirname(self.filepath)
         self.modified = False
         ## True when the series' own data holds a change that is not a user
@@ -2053,7 +2056,7 @@ class Series():
                 def write(f):
                     write_jser(hasher.wrap(f) if hasher else f, sections, tail, splice=splice)
 
-                if hasher is None:
+                if not own or not store_save.guardsJser(self):
                     _atomicWrite(jser_fp, write)
                 else:
                     guarded = store_save.GuardedWrite(self, write, close or recover_conflict)
@@ -2340,6 +2343,9 @@ class Series():
                 # writeJser told the user; the old .jser is as it was
                 raise SeriesSaveError(str(e)) from e
 
+        if self._recovered_jser and (new_jser_fp == self.jser_fp or _isSameFile(new_jser_fp, self.jser_fp)):
+            store_save.refuseConflict(self)
+
         ## Move/Rename hidden directory
         old_name = self.name
         new_name = os.path.basename(new_jser_fp)
@@ -2382,6 +2388,7 @@ class Series():
         ## (prefix-only, the same rename the files on disk just got: a plain
         ## str.replace sent section 11 of a series named "1" to "2.22")
         self.jser_fp = new_jser_fp
+        self._recovered_jser = None
         self.hidden_dir = new_hidden_dir
 
         def renamed(fp):
@@ -2429,8 +2436,8 @@ class Series():
             save_err, cause = err, err.__cause__
         else:
             save_err, cause = SeriesSaveError(str(err)), err
-        if moved.jser_fp:
-            last_save = f"The last Save is in:\n{moved.jser_fp}"
+        if moved.recovered or moved.jser_fp:
+            last_save = f"The last Save is in:\n{moved.recovered or moved.jser_fp}"
         else:
             last_save = "It has not been saved yet."
         try:

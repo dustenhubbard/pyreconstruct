@@ -5,6 +5,7 @@ import os
 import pytest
 
 from PyReconstruct.modules.constants import fast_dumps, fast_loads
+from PyReconstruct.modules.datatypes import series as series_module
 from PyReconstruct.modules.datatypes import store_open, store_recovery, store_save
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
@@ -163,7 +164,7 @@ def test_an_explicit_write_refuses_the_conflict_then_save_as_works(
     path, series, other = _saved(tmp_path)
     path.write_bytes(other)
     series.setNotifier(_Asked())
-    with pytest.raises(SeriesSaveError, match="Save As"):
+    with pytest.raises(SeriesSaveError, match=r"Save as\.\.\."):
         if writer == "export":
             store_save.writeJser(series)
         else:
@@ -174,6 +175,105 @@ def test_an_explicit_write_refuses_the_conflict_then_save_as_works(
     series.close()
     assert _thickness(new) == 0.2
     assert _thickness(path) == 0.25
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("failure", ["close", "move", "write"])
+def test_save_after_failed_transition_keeps_the_other_file(
+    failure, kept, main_window_dialogs, store_mode, monkeypatch,  # noqa: F811
+):
+    from PyReconstruct.modules.gui.main import main_window
+    from test_store_save_gui import _backups, _move_a_trace, _opened_as_today, _saved_in_the_store, _window
+
+    window = _window(kept)
+    backups = _backups(window)
+    window.series.setNotifier(_Asked())
+    snum, saved = _saved_in_the_store(window)
+    other = kept.read_bytes() + b" "
+    kept.write_bytes(other)
+    new = kept.parent / "new.jser"
+    monkeypatch.setattr(main_window.FileDialog, "get", lambda *a, **kw: str(new))
+    rename = os.rename
+
+    def locked(src, dst):
+        if str(src) == window.series.hidden_dir:
+            raise PermissionError("working folder in use")
+        return rename(src, dst)
+
+    def unavailable(*args):
+        raise OSError("destination unavailable")
+
+    write = series_module._atomicWrite
+
+    def fail_new_write(fp, data):
+        if fp == str(new):
+            raise OSError("disk full")
+        return write(fp, data)
+
+    try:
+        with monkeypatch.context() as m:
+            if failure == "close":
+                m.setattr(os, "rename", locked)
+                assert not window.close()
+            else:
+                if failure == "move":
+                    m.setattr(series_module, "_moveWorkingFolder", unavailable)
+                else:
+                    m.setattr(series_module, "_atomicWrite", fail_new_write)
+                assert window.saveAsToJser() == "cancel"
+        assert not window.series.closed and kept.read_bytes() == other
+        recovered, = kept.parent.glob(f"{kept.stem} recovered *.jser")
+        _, latest = _move_a_trace(window)
+        assert latest != saved
+        result = window.saveToJser()
+        assert kept.read_bytes() == other
+        assert result == "cancel" and window.series.modified and not backups
+        if failure == "close":
+            main_window_dialogs.save_response = "yes"
+            assert window.close()
+            new, = set(kept.parent.glob(f"{kept.stem} recovered *.jser")) - {recovered}
+            assert not backups
+        else:
+            with monkeypatch.context() as m:
+                m.setattr(main_window.FileDialog, "get", lambda *a, **kw: str(kept))
+                assert window.saveAsToJser() == "cancel"
+            assert window.saveAsToJser() is None
+            assert window.close()
+        assert kept.read_bytes() == other
+        _opened_as_today(recovered, snum, saved, monkeypatch)
+        _opened_as_today(new, snum, latest, monkeypatch)
+    finally:
+        if not window.series.closed:
+            window.close()
+
+
+def test_failed_rollback_names_the_recovered_save(
+    tmp_path, switch_on, store_mode, monkeypatch,  # noqa: F811
+):
+    path, series, other = _saved(tmp_path)
+    path.write_bytes(other)
+    series.setNotifier(_Asked())
+    new = tmp_path / "new.jser"
+    write = series_module._atomicWrite
+    shown = []
+
+    def full(fp, data):
+        if fp == str(new):
+            # Another folder at the old path prevents rollback.
+            (tmp_path / ".s").mkdir()
+            raise OSError("disk full")
+        return write(fp, data)
+
+    monkeypatch.setattr(series, "_surfaceSaveError", lambda fp, err, message=None: shown.append(message))
+    with monkeypatch.context() as m:
+        m.setattr(series_module, "_atomicWrite", full)
+        with pytest.raises(SeriesSaveError, match="disk full"):
+            series.saveAs(str(new))
+    series.close()
+    recovered, = tmp_path.glob("s recovered *.jser")
+    assert f"The last Save is in:\n{recovered}" in shown[-1]
+    assert path.read_bytes() == other
+    assert _thickness(recovered) == 0.2
 
 
 def test_unreadable_destination_stays_open_until_it_can_be_checked(

@@ -3568,7 +3568,7 @@ class MainWindow(QMainWindow):
         # save the real jser once, then copy those bytes to the backup
         # (avoids a second full serialization of the whole series)
         try:
-            if closing and store_save.heldStore(self.series):
+            if closing and store_save.guardsJser(self.series):
                 if self.series.saveJser(recover_conflict=True):
                     return True  # the original is someone else's file, never back it up as ours
             else:
