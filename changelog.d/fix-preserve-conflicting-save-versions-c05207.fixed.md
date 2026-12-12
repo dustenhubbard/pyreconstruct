@@ -1,1 +1,0 @@
-- **Closing a local copy preserves changes to the original `.jser`.** If the file changed on disk, PyReconstruct saves your edits in a separate `.jser` in the same folder.

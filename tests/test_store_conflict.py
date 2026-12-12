@@ -55,6 +55,60 @@ def test_close_preserves_both_versions(tmp_path, switch_on, store_mode):  # noqa
     assert str(recovered) in notices.told[0]
 
 
+@pytest.mark.parametrize("save_as", [False, True])
+def test_missing_original_does_not_block_close_or_save_as(
+    tmp_path, switch_on, store_mode, save_as,  # noqa: F811
+):
+    path, series, _ = _saved(tmp_path)
+    notices = _Asked()
+    series.setNotifier(notices)
+    renamed = path.rename(tmp_path / "renamed.jser")
+    if save_as:
+        new = tmp_path / "elsewhere.jser"
+        series.saveAs(str(new))
+    series.close()
+    assert series.closed and not notices.told
+    assert _thickness(renamed) == 0.15
+    assert _thickness(path) == 0.2
+    if save_as:
+        assert _thickness(new) == 0.2
+
+
+def test_a_file_recreated_during_close_survives(
+    tmp_path, switch_on, store_mode, monkeypatch,  # noqa: F811
+):
+    path, series, other = _saved(tmp_path)
+    series.setNotifier(_Asked())
+    path.unlink()
+    publish = store_recovery._publishNew
+
+    def recreate(tmp, fp):
+        if str(fp) == str(path):
+            path.write_bytes(other)
+        publish(tmp, fp)
+
+    monkeypatch.setattr(store_recovery, "_publishNew", recreate)
+    series.close()
+    assert path.read_bytes() == other
+    recovered, = tmp_path.glob("s recovered *.jser")
+    assert _thickness(recovered) == 0.2
+
+
+def test_direct_save_after_the_store_gives_up_its_claim(tmp_path, switch_on, store_mode):  # noqa: F811
+    path, series, _ = _saved(tmp_path)
+    notices = _Asked()
+    series.setNotifier(notices)
+    store_save.writeJser(series)
+    store_save.dropClaim(store_save.heldStore(series).store)
+    section = series.loadSection(0)
+    section.thickness = 0.3
+    section.save()
+    series.saveJser()
+    series.close()
+    assert not notices.told
+    assert _thickness(path) == 0.3
+
+
 def test_a_change_between_replace_attempts_keeps_an_earlier_recovery_too(
     tmp_path, switch_on, store_mode, monkeypatch,  # noqa: F811
 ):

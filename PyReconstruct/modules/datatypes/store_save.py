@@ -661,6 +661,10 @@ class _ChangedOnDisk(Exception):
     """The series no longer matches the file it was opened from or last wrote."""
 
 
+class _MissingOnDisk(Exception):
+    """The original name is free, so create the file without replacing anything."""
+
+
 class GuardedWrite:
     """Check the file after streaming and syncing, just before each replace.
 
@@ -684,19 +688,40 @@ class GuardedWrite:
         fp = self.series.jser_fp
         try:
             expected = heldStore(self.series).store.meta(store_open.META_SHA)
+            if expected is None:
+                # _giveUp can keep the store to back stubs after it drops its claim.
+                return
+            try:
+                os.lstat(fp)  # a dangling symlink is still an occupied name
+            except FileNotFoundError:
+                raise _MissingOnDisk
             actual = store_open.jserDigest(fp)
-        except (sqlite3.Error, store_open.StoreUnavailable) as e:
+        except (sqlite3.Error, OSError, store_open.StoreUnavailable) as e:
             _raiseIfBug(e)
             self.series._refuseSave(fp, f"PyReconstruct could not check the file on disk ({e}).")
         if actual != expected:
             raise _ChangedOnDisk
 
-    def replaceDestination(self, tmp, fp):
+    def _replace(self, tmp, fp):
         from . import store_recovery
         from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
 
         try:
             replace_with_retry(tmp, fp, before_replace=self._check)
+        except _MissingOnDisk:
+            try:
+                store_recovery._publishNew(tmp, fp)
+            except FileExistsError:
+                # Another writer recreated the original after the check.
+                raise _ChangedOnDisk
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def replaceDestination(self, tmp, fp):
+        from . import store_recovery
+
+        try:
+            self._replace(tmp, fp)
         except _ChangedOnDisk:
             if not self.recover:
                 self.series._refuseSave(fp, "The file changed on disk. Use Save As to save your changes separately.")
