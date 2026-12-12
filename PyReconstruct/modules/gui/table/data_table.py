@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel
 
 from .copy_table_widget import CopyTableWidget
 
+from PyReconstruct.modules.constants.settings_domain import user_action
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.datatypes.series import addMissingColumns
 from PyReconstruct.modules.gui.dialog import (
@@ -853,8 +854,10 @@ class DataTable(QDockWidget):
             return
 
         self.columns = response
-        self.series.setOption(f"{self.name}_columns", self.columns.copy())
-        
+        with user_action():
+            self.series.setOption(f"{self.name}_columns", self.columns.copy())
+        self.mainwindow.seriesModified(self.series.modified)
+
         self.manager.recreateTable(self)
     
     def export(self):

@@ -581,3 +581,4 @@ class FieldWidgetView(FieldWidgetPaint):
             self.hover_columns = columns
             with user_action():
                 self.series.setOption("hover_columns", columns)
+            self.mainwindow.seriesModified(self.series.modified)

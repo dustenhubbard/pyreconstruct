@@ -5801,6 +5801,8 @@ class MainWindow(QMainWindow):
             self.mouse_palette.reset()
             # the dialog stored the choice; draw it
             self.applyTheme(self.series.getOption("theme"))
+            # a changed option kept in the .jser marked the series modified
+            self.seriesModified(self.series.modified)
     
     def optimizeBC(self, sections : list = None):
         """Match the brightness and contrast of sections to their median look.

@@ -56,6 +56,7 @@ from PyReconstruct.modules.constants import (
     default_traces,
     EXPORT_ERRORS,
 )
+from PyReconstruct.modules.constants.settings_domain import in_user_action
 from PyReconstruct.modules.constants.jser_scan import (
     FileChanged,
     NotStreamable,
@@ -7193,6 +7194,12 @@ class Series():
         """
         # check for internal series option first
         if option_name in self.options:
+            # an option kept in the .jser reaches it only through a save, and
+            # closing an unmodified series saves nothing (fork #1346): a
+            # change the user made marks the series modified; one a list
+            # makes by itself as it opens does not
+            if in_user_action() and self.options[option_name] != value:
+                self.modified = True
             self.options[option_name] = value
             return
         

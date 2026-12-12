@@ -244,6 +244,11 @@ def user_action():
         _user_actions.reset(token)
 
 
+def in_user_action():
+    """True while a user_action() block is open."""
+    return bool(_user_actions.get())
+
+
 class GuardedSettings:
     """Keep automatic writes out of a store awaiting migration.
 
