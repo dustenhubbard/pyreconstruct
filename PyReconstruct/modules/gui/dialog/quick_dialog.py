@@ -356,7 +356,11 @@ def getLayout(parent, structure : list, grid : bool = False, spacing=1, *, exact
                     required = False
                 widget_type = item[0]
                 params = item[1:]
-                if widget_type == "text" or widget_type == "textbox":  # Text input
+                if widget_type == "plain_label":  # Literal text from a file or user
+                    w = QLabel(parent)
+                    w.setTextFormat(Qt.PlainText)
+                    w.setText(params[0])
+                elif widget_type == "text" or widget_type == "textbox":  # Text input
                     # Params structure: str
                     text = params[0]
                     w = QLineEdit(text, parent) if widget_type == "text" else QTextEdit(text.replace("\n", "<br/>"), parent)

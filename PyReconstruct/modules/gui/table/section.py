@@ -1,3 +1,4 @@
+import html
 import math
 import os
 
@@ -325,12 +326,14 @@ class SectionTableWidget(DataTable):
         saved, group = source
         structure = [
             ["The autoseg labels were saved at:"],
-            [saved],
-            [f"Label group: {group}"],
+            [("plain_label", saved)],
+            [("plain_label", f"Label group: {group}")],
         ]
         local = self.series.autosegLabelsLocalFolder()
         if local is not None:
-            structure += [[], ["On this computer they are read from:"], [local]]
+            structure += [
+                [], ["On this computer they are read from:"], [("plain_label", local)]
+            ]
         structure += [[], ["Select the copy of this zarr folder on this computer."]]
         _, confirmed = QuickDialog.get(self, structure, "Locate Autoseg Labels")
         if not confirmed:
@@ -342,7 +345,8 @@ class SectionTableWidget(DataTable):
         # a folder that fails keeps the copy read now, if there is one
         problem = local_copy_problem(zarr_fp, group, self.series)
         if problem:
-            notify(problem)
+            # QMessageBox also guesses rich text from tags in a group name.
+            notify(f"<pre>{html.escape(problem)}</pre>" if "<" in problem else problem)
             return
         with user_action():
             self.series.setAutosegLabelsLocalFolder(zarr_fp)
@@ -392,6 +396,9 @@ class SectionTableWidget(DataTable):
                     for name, shown in columns
                 ])
         self.refreshColumns()
+        for other in self.manager.tables[self.name]:
+            if other is not self:
+                other.refreshColumns()
 
     def closeEvent(self, event):
         """Close the list; stop an unfinished scan no other list shows."""

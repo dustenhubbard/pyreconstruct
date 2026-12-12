@@ -27,6 +27,7 @@ from PyReconstruct.modules.backend.autoseg import label_presence
 from PyReconstruct.modules.backend.autoseg.label_presence import (
     LABELED,
     NO_LABELS,
+    NOT_IN_VOLUME,
     UNREADABLE,
     local_copy_problem,
     scan_source,
@@ -267,6 +268,39 @@ UNSUPPORTED_LABELS = {
 #: raw attributes that place the labels (see import_placement)
 PLACEMENT = ("window", "sections", "true_mag")
 
+#: label arrays with an axis 0 long: no pixel is read, so every section in
+#: range would show No labels
+EMPTY_LABELS = {
+    "no slices": (0, 8, 8),
+    "no rows": (3, 0, 8),
+    "no columns": (3, 8, 0),
+    "one channel, no slices": (1, 0, 8, 8),
+    "one channel, no rows": (1, 3, 0, 8),
+    "one channel, no columns": (1, 3, 8, 0),
+}
+
+#: raw section maps that do not give each raw slice a section of its own,
+#: made from the sections a source was exported over
+SECTION_MAPS = {
+    "a section twice": lambda s: [s[0], s[0], s[2]],
+    "nested": lambda s: [[n] for n in s],
+    "a true": lambda s: [s[0], s[1], True],
+    "text": lambda s: [str(n) for n in s],
+    "decimals": lambda s: [float(n) for n in s],
+    "empty": lambda s: [],
+    "too few": lambda s: s[:2],
+    "too many": lambda s: s + [s[-1] + 1],
+    "one string": lambda s: ",".join(str(n) for n in s),
+    "raw with no slices": lambda s: [],
+}
+
+#: (labels resolution, raw resolution) whose labels z size is not above 0;
+#: the labels start one slice in, so a wrong sign moves them
+Z_SIZES = {
+    "labels z size below 0": ([-50, 2, 2], [50, 2, 2]),
+    "raw z size below 0, labels sharing it": ([0, 2, 2], [-50, 2, 2]),
+}
+
 
 def _replace_labels(fp, shape, dtype):
     """Swap the labels array in fp for one of shape and dtype, same metadata."""
@@ -291,10 +325,104 @@ def _spoil(fp, case, labeled=False):
         arr = _replace_labels(fp, *UNSUPPORTED_LABELS[case])
         if labeled:
             arr[(0,) * arr.ndim] = 6
+    elif case in EMPTY_LABELS:
+        _replace_labels(fp, EMPTY_LABELS[case], "u4")
+    elif case in SECTION_MAPS:
+        raw = group["raw"]
+        if case == "raw with no slices":
+            attrs = dict(raw.attrs)
+            del group["raw"]
+            raw = group.create_dataset("raw", shape=(0, 8, 8), dtype="u1")
+            raw.attrs.update(attrs)
+        raw.attrs["sections"] = SECTION_MAPS[case](list(raw.attrs["sections"]))
+    elif case in Z_SIZES:
+        labels, raw = Z_SIZES[case]
+        group["labels"].attrs.update(resolution=labels, offset=[50, 0, 0])
+        group["raw"].attrs["resolution"] = raw
     elif case.startswith("no "):
         del group["raw"].attrs[case[3:]]
     else:
         raise ValueError(case)
+
+
+def _problem(case):
+    """What Locate says about a source spoiled as case (see _spoil)."""
+    if case in EMPTY_LABELS:
+        return (
+            "The label group labels in this zarr holds no pixels: "
+            f"its shape is {EMPTY_LABELS[case]}."
+        )
+    if case in SECTION_MAPS:
+        return (
+            "The raw group in this zarr does not say where the labels sit. "
+            "Its sections must give each of its slices a section number of its own."
+        )
+    return (
+        "The raw group in this zarr does not say where the labels sit. "
+        "The labels' voxel size along z must be above 0."
+    )
+
+
+#: sources that would show No labels on labels that are there
+UNSOUND = [*EMPTY_LABELS, *SECTION_MAPS, *Z_SIZES]
+
+
+@pytest.mark.parametrize("case", UNSOUND)
+def test_a_copy_that_would_hide_labels_is_refused_and_unreadable(tmp_path, case):
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    _spoil(fp, case)
+    before = _listing(tmp_path)
+
+    assert local_copy_problem(fp, "labels") == _problem(case)
+    assert scan_source(fp, "labels") == ({}, False)
+    assert _listing(tmp_path) == before
+
+
+def _relabel(fp, labeled_slice):
+    """Leave one label, in labeled_slice of the labels array (None: no label)."""
+    arr = zarr.open_group(fp, mode="a")["labels"]
+    arr[:] = 0
+    if labeled_slice is not None:  # a channel first array's one channel
+        arr[(0,) * (arr.ndim - 3) + (labeled_slice, 0, 0)] = 6
+
+
+#: sources export and import place on purpose, with what the column shows
+#: for raw over sections 4, 7 and 8
+SOUND = {
+    # the counterpart of "a section twice": the label is on section 7
+    "gaps": ([4, 7, 8], {}, 1, {4: NO_LABELS, 7: LABELED, 8: NO_LABELS}),
+    "out of order": ([8, 4, 7], {}, 0, {8: LABELED, 4: NO_LABELS, 7: NO_LABELS}),
+    # the counterpart of an empty array: stored, all 0, and read
+    "all zero": ([4, 7, 8], {}, None, {4: NO_LABELS, 7: NO_LABELS, 8: NO_LABELS}),
+    "labels start a slice in": (
+        [4, 7, 8], {"offset": [50, 0, 0]}, 0, {4: NOT_IN_VOLUME, 7: LABELED, 8: NO_LABELS},
+    ),
+    # the counterpart of the z sizes below 0: 0 shares raw's
+    "labels sharing raw's z size": (
+        [4, 7, 8], {"resolution": [0, 2, 2], "offset": [50, 0, 0]}, 0,
+        {4: NOT_IN_VOLUME, 7: LABELED, 8: NO_LABELS},
+    ),
+    "fewer label slices than raw": (
+        [4, 7, 8], {"shape": (2, 8, 8)}, 1, {4: NO_LABELS, 7: LABELED, 8: NOT_IN_VOLUME},
+    ),
+    "one channel": (
+        [4, 7, 8], {"shape": (1, 3, 8, 8)}, 0, {4: LABELED, 7: NO_LABELS, 8: NO_LABELS},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", SOUND)
+def test_sources_placed_on_purpose_are_still_read(tmp_path, case):
+    sections, labels, labeled_slice, states = SOUND[case]
+    fp = _source(tmp_path, sections, name="mine")
+    if "shape" in labels:
+        _replace_labels(fp, labels["shape"], "u4")
+    _relabel(fp, labeled_slice)
+    attrs = {k: v for k, v in labels.items() if k != "shape"}
+    zarr.open_group(fp, mode="a")["labels"].attrs.update(attrs)
+
+    assert local_copy_problem(fp, "labels") is None
+    assert scan_source(fp, "labels") == (states, True)
 
 
 @pytest.mark.parametrize("case", [
@@ -445,6 +573,46 @@ def _show_column(widget):
 
 
 @pytest.mark.gui
+def test_locate_displays_the_exact_folder_and_group_names(relinked, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    from PyReconstruct.modules.gui.dialog import QuickDialog
+
+    saved, group, local = "/data/<b>run.zarr", "group<i>5", "/copy/<u>run.zarr"
+    relinked.series.setAutosegLabelsSource(saved, group)
+    with user_action():
+        relinked.series.setAutosegLabelsLocalFolder(local)
+    literal = []
+
+    def inspect(parent, structure, title):
+        dialog = QuickDialog(parent, structure, title)
+        literal.extend(
+            label.text() for label in dialog.findChildren(QLabel)
+            if label.textFormat() == Qt.PlainText
+        )
+        dialog.close()
+        return None, False
+
+    monkeypatch.setattr(QuickDialog, "get", staticmethod(inspect))
+    relinked.locateAutosegLabels()
+    assert {saved, f"Label group: {group}", local} <= set(literal)
+
+
+@pytest.mark.gui
+def test_locate_keeps_markup_in_a_missing_group_name_literal(
+    relinked, gui_dialogs, tmp_path, monkeypatch
+):
+    from PySide6.QtGui import QTextDocument
+
+    group = "group<b>5 & 6"
+    relinked.series.setAutosegLabelsSource(SAVED[0], group)
+    _locate(relinked, gui_dialogs, monkeypatch, _source(tmp_path, _first(relinked.series)))
+    notice = QTextDocument()
+    notice.setHtml(gui_dialogs.notices[-1])
+    assert notice.toPlainText() == f"This zarr has no label group named {group}."
+
+
+@pytest.mark.gui
 def test_locating_reads_the_copy_after_a_scan_of_the_missing_folder(
     relinked, gui_dialogs, tmp_path, qtbot, monkeypatch
 ):
@@ -546,7 +714,11 @@ def test_a_locate_that_does_not_finish_changes_nothing(
 
 
 @pytest.mark.gui
-@pytest.mark.parametrize("case", ["plane", "five axes", "float channel", "no window", "no sections"])
+@pytest.mark.parametrize("case", [
+    "plane", "five axes", "float channel", "no window", "no sections",
+    "no rows", "one channel, no columns", "a section twice", "nested",
+    "labels z size below 0",
+])
 def test_a_refused_copy_keeps_the_copy_read_now(
     relinked, gui_dialogs, tmp_path, qtbot, monkeypatch, case
 ):
@@ -731,6 +903,91 @@ def _labels_list(window):
     manager = window.field.table_manager
     manager.newTable("section")
     return manager.tables["section"][-1]
+
+
+@pytest.mark.gui
+def test_locate_shows_the_column_in_both_open_lists(
+    main_window, main_window_dialogs, local_series_settings, tmp_path, qtbot
+):
+    series = local_series_settings(main_window)
+    series.code = "LABELS"
+    series.setAutosegLabelsSource(*SAVED)
+    first, second = _labels_list(main_window), _labels_list(main_window)
+    for widget in (first, second):
+        assert "Autoseg labels" not in widget.horizontal_headers
+
+    snums = _first(series)
+    main_window_dialogs.responses.append(([], True))
+    main_window_dialogs.file_responses.append(_source(tmp_path, snums))
+    first.locateAutosegLabels()
+    for widget in (first, second):
+        assert "Autoseg labels" in widget.horizontal_headers
+        qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+        assert _cells(widget)[snums[0]] == LABELED
+
+
+@pytest.mark.gui
+def test_refused_copies_leave_the_scan_the_lists_the_file_and_the_export(
+    main_window, main_window_dialogs, series_jser, local_series_settings, tmp_path,
+    qtbot, monkeypatch,
+):
+    from PyReconstruct.modules.gui.table import autoseg_labels
+    from PyReconstruct.modules.gui.table import section as section_module
+
+    # the Section list's own notice, which main_window_dialogs leaves alone
+    monkeypatch.setattr(section_module, "notify", main_window_dialogs.notify)
+    window = main_window
+    series = local_series_settings(window)
+    series.code = "KEEP"
+    snums = _first(series)
+    series.setAutosegLabelsSource(str(tmp_path / "sender" / "seg.zarr"), "labels")
+    with user_action():
+        series.setOption("section_columns", [
+            [name, True if name == "Autoseg labels" else shown]
+            for name, shown in series.getOption("section_columns")
+        ])
+    window.saveToJser()
+    saved = series_jser.read_bytes()
+    first, second = _labels_list(window), _labels_list(window)
+    qtbot.waitUntil(lambda: _settled(first) and _settled(second), timeout=5000)
+
+    # the good copy's scan is still running when the refused copies are picked
+    held = _HeldScans()
+    monkeypatch.setattr(autoseg_labels, "scan_source", held)
+    good = _source(tmp_path, snums, name="good")
+    main_window_dialogs.responses.append(([], True))
+    main_window_dialogs.file_responses.append(good)
+    first.locateAutosegLabels()
+    qtbot.waitUntil(lambda: len(held.calls) == 1, timeout=5000)
+    labels = window.field.table_manager.autoseg_labels
+    worker = labels.worker
+    store = series._settingsStore()
+    chosen = _stored(store)
+
+    for case in ("no rows", "one channel, no slices", "a section twice", "too few",
+                 "labels z size below 0"):
+        bad = _source(tmp_path, snums, name=case.replace(" ", "_").replace(",", ""))
+        _spoil(bad, case)
+        main_window_dialogs.responses.append(([], True))
+        main_window_dialogs.file_responses.append(bad)
+        first.locateAutosegLabels()
+        assert main_window_dialogs.notices[-1] == _problem(case)
+        assert _stored(store) == chosen
+        assert labels.source() == (good, "labels")
+        assert labels.worker is worker and not labels.done
+        assert len(held.calls) == 1  # no scan of the refused copy
+        for widget in (first, second):
+            assert set(_cells(widget).values()) == {"Checking..."}
+
+    held.release(0)
+    qtbot.waitUntil(lambda: _settled(first) and _settled(second), timeout=5000)
+    for widget in (first, second):
+        cells = _cells(widget)
+        assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+        assert _export(widget, monkeypatch, tmp_path) == cells
+    assert not series.modified
+    assert not window.windowTitle().endswith("*")
+    assert series_jser.read_bytes() == saved
 
 
 @pytest.mark.gui

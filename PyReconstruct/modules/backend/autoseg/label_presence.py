@@ -12,6 +12,8 @@ covers.
 """
 
 import itertools
+import math
+import numbers
 import os
 from pathlib import PurePath
 
@@ -157,13 +159,55 @@ class SourceProblem(ValueError):
     """A labels source that cannot be scanned; the message says why."""
 
 
+UNPLACED = "The raw group in this zarr does not say where the labels sit."
+
+
+def _positive(value) -> bool:
+    """True if value is a finite number above 0 (a bool is not a number here)."""
+    return (
+        isinstance(value, numbers.Real) and not isinstance(value, bool)
+        and math.isfinite(value) and value > 0
+    )
+
+
+def section_map_problem(raw):
+    """Why raw's sections do not name its slices, or None.
+
+    Export writes one section number per raw slice, in order, and import
+    reads raw slice i as the section sections[i] (see LabelPlacement). Any
+    other list can give a labeled slice no section, or a section another
+    slice, so the column would show No labels on labels that are there. Gaps
+    between the numbers are fine: they are sections left out of the export.
+
+    Params:
+        raw: the zarr's raw array, once import_placement has placed the
+            labels with it, so its sections are a sequence
+    """
+    sections = raw.attrs.get("sections")
+    depth = raw.shape[-3] if raw.ndim >= 3 else None
+    if (
+        depth is None
+        or not sections
+        or not all(isinstance(s, int) and not isinstance(s, bool) for s in sections)
+        or len(set(sections)) != len(sections)
+        or len(sections) != depth
+    ):
+        return (
+            f"{UNPLACED} Its sections must give each of its slices "
+            "a section number of its own."
+        )
+    return None
+
+
 def open_source(fp, group, series=None):
     """The labels array of a source, and where label import places it.
 
     The checks Locate and the scan share. Opens the zarr read-only and reads
     only metadata. The labels must be integer ids as (z, y, x) or channel
-    first (1, z, y, x), the shapes label import reads, and raw must say
-    where they sit.
+    first (1, z, y, x), the shapes label import reads, with no axis 0 long,
+    and raw must say where they sit: a section number for each of its slices
+    (see section_map_problem), and a z voxel size above 0 for the labels.
+    Each of these would otherwise show No labels on labels that are there.
 
     Params:
         fp (str): the zarr folder
@@ -176,6 +220,7 @@ def open_source(fp, group, series=None):
     """
     # here, not at the top: conversions reaches the GUI packages
     from PyReconstruct.modules.backend.autoseg.conversions import (
+        get_label_resolutions,
         get_zarr_array,
         import_placement,
         is_label_array,
@@ -198,6 +243,13 @@ def open_source(fp, group, series=None):
             f"The label group {group} in this zarr does not hold labels. "
             "PyReconstruct reads integer labels saved as (z, y, x) or (1, z, y, x)."
         )
+    # with an axis 0 long no chunk is read, and every section would show
+    # No labels without one pixel seen
+    if 0 in labels_array.shape:
+        raise SourceProblem(
+            f"The label group {group} in this zarr holds no pixels: "
+            f"its shape is {tuple(labels_array.shape)}."
+        )
     try:
         raw = get_zarr_array(data_zg, "raw")
     except Exception as error:
@@ -206,12 +258,20 @@ def open_source(fp, group, series=None):
         ) from error
     try:
         placement = import_placement(labels_array, raw, series)
+        z_size = get_label_resolutions(labels_array, raw, series)[0][0]
     except Exception as error:
         raise SourceProblem(
-            "The raw group in this zarr does not say where the labels sit. "
-            "It needs the window, sections and true_mag that PyReconstruct "
-            "writes when it exports a series."
+            f"{UNPLACED} It needs the window, sections and true_mag that "
+            "PyReconstruct writes when it exports a series."
         ) from error
+    problem = section_map_problem(raw)
+    if problem:
+        raise SourceProblem(problem)
+    # the labels' z offset is counted in this size, in raw slices
+    if not _positive(z_size):
+        raise SourceProblem(
+            f"{UNPLACED} The labels' voxel size along z must be above 0."
+        )
     return labels_array, placement
 
 

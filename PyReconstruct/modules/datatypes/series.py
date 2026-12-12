@@ -7500,9 +7500,9 @@ class Series():
         Only a copy picked for the zarr folder and group the series names
         now counts. A stored value that does not parse, or that was picked
         for another folder or group, is ignored and left as it is: reading
-        never writes. The answer is kept until the series code, the saved
-        source or the settings store changes, so the Section list can ask
-        for every cell.
+        never writes. The Section list asks for every cell, so the answer
+        is cached by series code and saved source. Calling setSettingsStore
+        or refreshing the list clears the cache.
         """
         source = self.autosegLabelsSource()
         if source is None:
