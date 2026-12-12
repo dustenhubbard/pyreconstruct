@@ -5825,6 +5825,7 @@ class MainWindow(QMainWindow):
             self._refreshColumns()
             if reset:
                 series.validateSharedColumns()
+                personal = series.personalColumnsSnapshot()
                 if not series.hasPersonalColumns():
                     notify("You are already using the series default columns.")
                     return None
@@ -5834,7 +5835,9 @@ class MainWindow(QMainWindow):
                 return None
             if reset:
                 series.validateSharedColumns()
-            if series.columnLayout() != layout:
+            if series.columnLayout() != layout or (
+                reset and series.personalColumnsSnapshot() != personal
+            ):
                 self._refreshColumns()
                 notify("Your columns changed. Check them and try again.")
                 return None
@@ -6122,6 +6125,12 @@ class MainWindow(QMainWindow):
                 notify(SERIES_CODE_NUL)
                 continue
             if confirmed:
+                if cancelable and response[0] and response[0] != previous:
+                    try:
+                        self.series.validateSharedColumns(response[0])
+                    except SeriesOptionError as error:
+                        notify(str(error))
+                        return
                 self.series.code = response[0]
             
             code_is_valid = bool(self.series.code)

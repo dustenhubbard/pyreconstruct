@@ -25,6 +25,7 @@ from .chosen_options import settings_copy_pending, store_chosen_options
 from .local_store_option import LocalStoreOptionWidget
 
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.series import SeriesOptionError
 from PyReconstruct.modules.constants import build_flavor
 from PyReconstruct.modules.backend.func.utils import (
     zarr_worker_count, MAX_ZARR_WORKERS,
@@ -873,12 +874,15 @@ class AllOptionsDialog(QDialog):
 
     def accept(self):
         """Overwritten--called when OK is pressed"""
-        widgets = self.all_widgets.values()
-        for n, w in self.all_widgets.items():
-            if not w.accept(close=False):
+        for widget in self.all_widgets.values():
+            if not widget.accept(close=False):
                 return False
-        for w in widgets:
-            w.set()
+        # All pages must save their edits under the same series code.
+        code = self.all_widgets["series_code"]
+        code.set()
+        for widget in self.all_widgets.values():
+            if widget is not code:
+                widget.set()
         # the caller redraws the field after OK, now from the stored options
         self._endStylePreview(redraw=False)
         super().accept()
@@ -965,6 +969,12 @@ class SeriesCodeWidget(OptionWidget):
         if "\0" in code and code != self.series.code:
             notify(SERIES_CODE_NUL)
             return False
+        if code != self.initial_responses[0]:
+            try:
+                self.series.validateSharedColumns(code)
+            except SeriesOptionError as error:
+                notify(str(error))
+                return False
         return True
 
 

@@ -693,3 +693,128 @@ def test_reset_leaves_a_newer_personal_choice_alone(main_window, monkeypatch, lo
     main_window.useSeriesDefaultColumns()
     assert dict(series.getOption("object_columns"))["Radius"] == dict(newer)["Radius"]
     assert series.hasPersonalColumns()
+
+
+@pytest.mark.gui
+def test_one_options_submission_uses_one_code(main_window, monkeypatch, local_series_settings):
+    from PySide6.QtWidgets import QCheckBox
+
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+    from PyReconstruct.modules.gui.dialog.hover_columns import HoverColumnsDialog
+
+    series = local_series_settings(main_window)
+    old_code = series.code
+    store = series._settingsStore()
+    target = _series("NEWCODE", store)
+    with user_action():
+        target.setOption("section_columns", _flipped(target.getOption("section_columns"), "Comment"))
+
+    def toggle(page, name):
+        next(box for box in page.findChildren(QCheckBox) if box.text() == name).click()
+
+    def configure(dialog):
+        toggle(dialog, "Host")
+        dialog.accept()
+        return dialog.columns, True
+
+    def edit(dialog):
+        pages = dialog.all_widgets
+        pages["series_code"].inputs[0].widget.setText(target.code)
+        pages["hover_columns"].configure()
+        toggle(pages["object_columns"], "Volume")
+        return dialog.accept()
+
+    monkeypatch.setattr(HoverColumnsDialog, "exec", configure)
+    monkeypatch.setattr(AllOptionsDialog, "exec", edit)
+    main_window.allOptions()
+    assert series.code == target.code
+    assert not _series(old_code, store).hasPersonalColumns()
+    assert not dict(main_window.field.hover_columns)["Host"]
+    assert dict(series.getOption("object_columns"))["Volume"]
+    assert dict(series.getOption("section_columns"))["Comment"]
+
+
+@pytest.mark.gui
+def test_reset_checks_hidden_choices(main_window, monkeypatch, local_series_settings):
+    from PyReconstruct.modules.gui.main import main_window as module
+
+    series = local_series_settings(main_window)
+    other = _series(series.code, series._settingsStore())
+    other.user_columns["Review"] = ["ok"]
+    columns = _flipped(series.getOption("object_columns"))
+    with user_action():
+        series.setOption("object_columns", columns)
+
+    def confirm(*args, **kwargs):
+        with user_action():
+            other.setOption("object_columns", columns + [("Review", False)])
+        assert series.getOption("object_columns") == columns
+        return True
+
+    monkeypatch.setattr(module, "notifyConfirm", confirm)
+    main_window.useSeriesDefaultColumns()
+    assert other.hasPersonalColumns()
+    assert not dict(other.getOption("object_columns"))["Review"]
+
+
+@pytest.mark.gui
+def test_switch_checks_exposed_defaults(main_window, main_window_dialogs, monkeypatch):
+    window = main_window
+    original = window.series.code
+    manager = window.field.table_manager
+    manager.newTable("object")
+    table = manager.tables["object"][-1]
+    _set_object_columns(monkeypatch, table, _flipped(table.columns))
+    window.series.options["object_columns"] = ["broken"]
+    main_window_dialogs.responses.append((["FRESH"], True))
+    window.setSeriesCode()
+    assert window.series.code == original
+    assert "Volume" in table.horizontal_headers
+    assert "object_columns" in main_window_dialogs.notices[-1]
+
+
+@pytest.mark.gui
+def test_curation_between_delete_and_undo(main_window, main_window_dialogs, monkeypatch):
+    main_window.series.addUserCol("Review", ["ok"])
+    manager = main_window.field.table_manager
+    manager.newTable("object")
+    table = manager.tables["object"][-1]
+    columns = [("Review", False)] + [tuple(row) for row in table.columns if row[0] != "Review"]
+    _set_object_columns(monkeypatch, table, columns)
+    main_window_dialogs.responses.append((["Review"], True))
+    table.removeUserCol()
+    manager.toggleCuration()
+    main_window.undo()
+    assert table.columns == _flipped(columns, "Curate")
+    main_window.undo(redo=True)
+    assert "Review" not in dict(table.columns)
+    assert dict(table.columns)["Curate"] == dict(_flipped(columns, "Curate"))["Curate"]
+
+
+@pytest.mark.gui
+def test_options_checks_the_new_code_before_saving_any_edits(
+    main_window, monkeypatch, local_series_settings
+):
+    from PyReconstruct.modules.gui.dialog import all_options
+
+    series = local_series_settings(main_window)
+    original = series.code
+    with user_action():
+        series.setOption("object_columns", _flipped(series.getOption("object_columns")))
+    series.options["object_columns"] = None
+    notices = []
+    monkeypatch.setattr(all_options, "notify", notices.append)
+    dialog = all_options.AllOptionsDialog(main_window, series)
+    field = dialog.all_widgets["series_code"].inputs[0].widget
+    field.setText("OTHER")
+    assert not dialog.accept()
+    assert series.code == original
+    assert "object_columns" in notices[-1]
+
+    # A working personal choice at the destination still covers the bad default.
+    other = _series("OTHER", series._settingsStore())
+    with user_action():
+        other.setOption("object_columns", _flipped(other.getOption("object_columns"), "Radius"))
+    assert dialog.accept()
+    assert series.code == "OTHER"
+    assert series.getOption("object_columns") == other.getOption("object_columns")

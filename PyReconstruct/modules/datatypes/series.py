@@ -7257,6 +7257,32 @@ class Series():
             return None
         return code
 
+    def _columnSetting(self, code, option_name):
+        """Read a personal choice before filtering out absent user columns."""
+        if not code:
+            return None
+        store = self._settingsStore()
+        key = PERSONAL_COLUMNS_PREFIX + option_name
+        return store.value(code, key, str) if store.contains(code, key) else None
+
+    def personalColumnsSnapshot(self):
+        """Include hidden and even damaged choices that a reset would remove."""
+        code = self._personalColumnsScope()
+        return {name: self._columnSetting(code, name) for name in PERSONAL_COLUMN_OPTIONS}
+
+    def _storedColumns(self, code, option_name):
+        raw = self._columnSetting(code, option_name)
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+            _checkColumnsOption(option_name, value)
+            if any(not isinstance(shown, bool) for _, shown in value):
+                return None
+            return [tuple(pair) for pair in value]
+        except (TypeError, ValueError, SeriesOptionError):
+            return None
+
     def _personalColumns(self, option_name : str):
         """This person's own value of a column option, or None.
 
@@ -7266,20 +7292,8 @@ class Series():
         for the file value, and the Object list's own columns follow the
         series' user columns, as the list does when it opens.
         """
-        code = self._personalColumnsScope()
-        if code is None:
-            return None
-        store = self._settingsStore()
-        key = PERSONAL_COLUMNS_PREFIX + option_name
-        if not store.contains(code, key):
-            return None
-        try:
-            value = json.loads(store.value(code, key, str))
-            _checkColumnsOption(option_name, value)
-            if any(not isinstance(shown, bool) for _, shown in value):
-                return None
-            value = [tuple(pair) for pair in value]
-        except (TypeError, ValueError, SeriesOptionError):
+        value = self._storedColumns(self._personalColumnsScope(), option_name)
+        if value is None:
             return None
         if option_name in LIST_COLUMN_OPTIONS:
             defaults = Series.getEmptyDict()["options"][option_name]
@@ -7351,6 +7365,14 @@ class Series():
                 current = None
         if comparable_option(current) == comparable_option(value):
             return True
+        if option_name == "object_columns":
+            # A column absent from this copy may return on Undo or in another
+            # copy. Keep its position and visibility through unrelated edits.
+            value = list(value)
+            present = dict(value)
+            for index, row in enumerate(self._storedColumns(code, option_name) or []):
+                if row[0] not in present:
+                    value.insert(index, row)
         store = self._settingsStore()
         store.set_value(code, PERSONAL_COLUMNS_PREFIX + option_name, json.dumps(value))
         return True
@@ -7380,10 +7402,13 @@ class Series():
                 removed = True
         return removed
 
-    def validateSharedColumns(self):
-        """Check the layouts that will be visible after clearing personal choices."""
+    def validateSharedColumns(self, code=None):
+        """Check the file choices a reset or a switch to code would expose."""
+        if getattr(self, "filepath", None) and self.isWelcomeSeries():
+            code = None
         for name in PERSONAL_COLUMN_OPTIONS:
-            _checkColumnsOption(name, self.options.get(name))
+            if self._storedColumns(code, name) is None:
+                _checkColumnsOption(name, self.options.get(name))
 
     def columnLayout(self):
         """Take a snapshot of all six effective choices for confirmation."""

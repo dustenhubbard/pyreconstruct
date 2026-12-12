@@ -777,3 +777,27 @@ def test_closing_the_last_list_that_shows_the_column_stops_the_scan(managed, qtb
     for index in range(len(held.calls)):
         held.release(index)
 
+
+
+@pytest_gui
+def test_picker_keeps_newer_columns(
+    labels_list, gui_dialogs, tmp_path, qtbot, monkeypatch, local_series_settings
+):
+    from PyReconstruct.modules.constants.settings_domain import user_action
+    from PyReconstruct.modules.gui.table import section as section_module
+
+    series = local_series_settings(labels_list.series)
+    series.code = "LABELS"
+    fp = _source(tmp_path, _first(series))
+    monkeypatch.setattr(section_module.FileDialog, "get", staticmethod(lambda *a, **k: fp))
+    labels_list.manager.recreateTable = lambda table: table.createTable()
+    gui_dialogs.responses.append((["labels"], True))
+    newer = [(n, shown or n == "Comment") for n, shown in reversed(labels_list.columns)]
+    with user_action():
+        series.setOption("section_columns", newer)
+    assert not dict(labels_list.columns)["Comment"]
+    labels_list.setAutosegSource()
+    expected = [(n, shown or n == "Autoseg labels") for n, shown in newer]
+    assert series.getOption("section_columns") == expected
+    assert labels_list.columns == expected
+    qtbot.waitUntil(lambda: _settled(labels_list), timeout=5000)
