@@ -1410,13 +1410,7 @@ class SeriesState():
         before = pre_series_attrs["user_columns"].keys()
         after = self.series_attrs["user_columns"].keys()
         if before != after:
-            removed = before - after
-            restored = after - before
-            columns = [row for row in series.options["object_columns"] if row[0] not in removed]
-            for index, row in enumerate(self.series_attrs["object_columns"]):
-                if row[0] in restored and row[0] not in dict(columns):
-                    columns.insert(index, row)
-            series.options["object_columns"] = columns
+            series.restoreUserColumnLayout(before, self.series_attrs["object_columns"])
 
         self.series_attrs = pre_series_attrs
         self.renamed_out = renamed_out

@@ -518,3 +518,178 @@ def test_rebuilding_an_open_list_does_not_save_its_layout(main_window, monkeypat
     assert not series.hasPersonalColumns()
     table.refreshColumns()
     assert ("Volume" in table.horizontal_headers) == dict(shared)["Volume"]
+
+
+@pytest.mark.gui
+def test_undo_with_a_damaged_shared_layout(main_window, main_window_dialogs, monkeypatch):
+    window = main_window
+    series = window.series
+    manager = window.field.table_manager
+    manager.newTable("object")
+    table = manager.tables["object"][-1]
+    _set_object_columns(monkeypatch, table, _flipped(table.columns))
+    series.options["object_columns"] = None
+    main_window_dialogs.responses.append((["Review", ["ok"]], True))
+    window.field.addUserCol()
+    states = window.field.series_states
+    assert "Review" in series.user_columns
+    window.undo()
+    assert "Review" not in series.user_columns
+    assert len(states.redos) == 1 and not states.undos
+    window.undo(redo=True)
+    assert "Review" in series.user_columns
+    assert series.options["object_columns"] is None
+
+
+@pytest.mark.gui
+def test_undo_keeps_builtin_curation(main_window, main_window_dialogs):
+    window = main_window
+    manager = window.field.table_manager
+    manager.newTable("object")
+    original = window.series.getOption("object_columns")
+    main_window_dialogs.responses.append((["Curate", ["ok"]], True))
+    window.field.addUserCol()
+    assert "Curate" in window.series.user_columns
+    window.undo()
+    assert window.series.getOption("object_columns") == original
+    manager.toggleCuration()
+    assert dict(window.series.getOption("object_columns"))["Curate"] != dict(original)["Curate"]
+
+
+@pytest.mark.gui
+def test_undo_restores_hidden_column_in_place(main_window, main_window_dialogs, monkeypatch):
+    window = main_window
+    window.series.addUserCol("Review", ["ok"])
+    manager = window.field.table_manager
+    manager.newTable("object")
+    table = manager.tables["object"][-1]
+    columns = [("Review", False)] + [tuple(row) for row in table.columns if row[0] != "Review"]
+    _set_object_columns(monkeypatch, table, columns)
+    main_window_dialogs.responses.append((["Review"], True))
+    table.removeUserCol()
+    assert "Review" not in window.series.user_columns
+    window.undo()
+    assert table.columns == columns
+    assert "Review" not in table.horizontal_headers
+
+
+@pytest.mark.gui
+def test_sharing_refreshes_a_second_window(main_window, series_jser, tmp_path, monkeypatch):
+    from PyReconstruct.modules.gui.main import MainWindow
+
+    window = main_window
+    window.saveToJser()
+    other = MainWindow(str(_copy(series_jser, tmp_path, "copy")))
+    # Match the main_window fixture. The other window must not reopen its
+    # docked list in the next test using this series code.
+    other._captureListLayout = lambda: None
+    try:
+        assert window.series.code == other.series.code
+        for target, column in ((window, "Volume"), (other, "Radius")):
+            manager = target.field.table_manager
+            manager.newTable("object")
+            table = manager.tables["object"][-1]
+            _set_object_columns(monkeypatch, table, _flipped(target.series.options["object_columns"], column))
+        first = window.field.table_manager.tables["object"][-1]
+        window.setColumnsAsSeriesDefault()
+        window.saveToJser()
+        saved = _file_columns(series_jser)
+        assert first.columns == saved == table.columns
+        _set_object_columns(monkeypatch, first, _flipped(saved))
+        other.useSeriesDefaultColumns()
+        window.useSeriesDefaultColumns()
+        assert first.columns == saved
+    finally:
+        other.close()
+        other.deleteLater()
+
+
+@pytest.mark.gui
+def test_a_change_during_confirmation_cannot_be_shared(main_window, monkeypatch, local_series_settings):
+    from PyReconstruct.modules.gui.main import main_window as module
+
+    series = local_series_settings(main_window)
+    other = _series(series.code, series._settingsStore())
+    shared = series.getOption("object_columns")
+    with user_action():
+        series.setOption("object_columns", _flipped(shared))
+
+    def confirm(*args, **kwargs):
+        with user_action():
+            other.setOption("object_columns", _flipped(shared, "Radius"))
+        return True
+
+    monkeypatch.setattr(module, "notifyConfirm", confirm)
+    main_window.setColumnsAsSeriesDefault()
+    assert series.options["object_columns"] == shared
+    assert not series.modified
+
+
+@pytest.mark.gui
+def test_inferred_code_refreshes_hover(main_window, series_jser, tmp_path):
+    from PyReconstruct.modules.gui.dialog.hover_columns import HoverColumnsOptionWidget
+
+    window = main_window
+    window.saveToJser()
+    code = window.series.code
+    newer = _copy(series_jser, tmp_path, code, lambda record: record.update(code=""))
+    widget = HoverColumnsOptionWidget(window, window.series)
+    widget.columns = _flipped(widget.columns, "Host")
+    widget._changed = True
+    widget.set()
+    window.openSeries(jser_fp=str(newer))
+    assert window.series.code == code
+    assert not dict(window.field.hover_columns)["Host"]
+
+
+@pytest.mark.gui
+def test_changing_code_refreshes_columns(main_window, main_window_dialogs, monkeypatch):
+    window = main_window
+    code = window.series.code
+    manager = window.field.table_manager
+    manager.newTable("object")
+    table = manager.tables["object"][-1]
+    _set_object_columns(monkeypatch, table, _flipped(table.columns))
+    for target, expected in (("OTHER", False), (code, True)):
+        main_window_dialogs.responses.append(([target], True))
+        window.setseriescode_act.trigger()
+        assert window.series.code == target
+        assert ("Volume" in table.horizontal_headers) is expected
+
+
+@pytest.mark.gui
+def test_reset_keeps_working_columns_if_the_file_is_damaged(
+    main_window, main_window_dialogs, monkeypatch
+):
+    window = main_window
+    manager = window.field.table_manager
+    manager.newTable("object")
+    table = manager.tables["object"][-1]
+    _set_object_columns(monkeypatch, table, _flipped(table.columns))
+    window.series.options["object_columns"] = None
+    window.useSeriesDefaultColumns()
+    assert window.series.hasPersonalColumns()
+    assert "Volume" in table.horizontal_headers
+    assert "object_columns" in main_window_dialogs.notices[-1]
+
+
+@pytest.mark.gui
+def test_reset_leaves_a_newer_personal_choice_alone(main_window, monkeypatch, local_series_settings):
+    from PyReconstruct.modules.gui.main import main_window as module
+
+    series = local_series_settings(main_window)
+    other = _series(series.code, series._settingsStore())
+    shared = series.getOption("object_columns")
+    with user_action():
+        series.setOption("object_columns", _flipped(shared))
+    newer = _flipped(shared, "Radius")
+
+    def confirm(*args, **kwargs):
+        with user_action():
+            other.setOption("object_columns", newer)
+        return True
+
+    monkeypatch.setattr(module, "notifyConfirm", confirm)
+    main_window.useSeriesDefaultColumns()
+    assert dict(series.getOption("object_columns"))["Radius"] == dict(newer)["Radius"]
+    assert series.hasPersonalColumns()

@@ -7309,6 +7309,26 @@ class Series():
         if updated != columns:
             self.options["object_columns"] = updated
 
+    def restoreUserColumnLayout(self, previous_names, saved):
+        """Undo only the user columns changed by the step, preserving later choices."""
+        current = self.options["object_columns"]
+        try:
+            _checkColumnsOption("object_columns", current)
+            _checkColumnsOption("object_columns", saved)
+        except SeriesOptionError:
+            # A valid personal layout may hide damage in either file snapshot.
+            # Leave the file layout untouched while undoing the underlying data.
+            return
+        builtins = dict(self.getOption("object_columns", get_default=True))
+        names = self.user_columns.keys()
+        removed = previous_names - names - builtins.keys()
+        restored = names - previous_names - builtins.keys()
+        columns = [row for row in current if row[0] not in removed]
+        for index, row in enumerate(saved):
+            if row[0] in restored and row[0] not in dict(columns):
+                columns.insert(index, row)
+        self.options["object_columns"] = columns
+
     def _setPersonalColumns(self, option_name : str, value) -> bool:
         """Store a column choice as this person's own. False: the file's.
 
@@ -7360,7 +7380,16 @@ class Series():
                 removed = True
         return removed
 
-    def setColumnsAsSeriesDefault(self) -> bool:
+    def validateSharedColumns(self):
+        """Check the layouts that will be visible after clearing personal choices."""
+        for name in PERSONAL_COLUMN_OPTIONS:
+            _checkColumnsOption(name, self.options.get(name))
+
+    def columnLayout(self):
+        """Take a snapshot of all six effective choices for confirmation."""
+        return {name: self.getOption(name) for name in PERSONAL_COLUMN_OPTIONS}
+
+    def setColumnsAsSeriesDefault(self, layout=None) -> bool:
         """Write the list and hover columns shown now into the series file.
 
         They become what a person without columns of their own sees, and
@@ -7368,12 +7397,10 @@ class Series():
         the change is saved through the normal save. Returns True when the
         file's columns changed.
         """
+        if layout is None:
+            layout = self.columnLayout()
         changed = False
-        for name in PERSONAL_COLUMN_OPTIONS:
-            try:
-                value = self.getOption(name)
-            except SeriesOptionError:
-                continue  # a damaged file value with nothing to replace it
+        for name, value in layout.items():
             if comparable_option(self.options.get(name)) != comparable_option(value):
                 self.options[name] = value
                 changed = True

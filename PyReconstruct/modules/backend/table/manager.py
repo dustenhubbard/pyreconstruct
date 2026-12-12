@@ -644,6 +644,9 @@ class TableManager():
 
         for n, l in self.tables.items():
             for t in l:
+                if n == "object":
+                    # Undo may have restored a hidden or reordered user column.
+                    t.columns = self.series.getOption("object_columns")
                 self.recreateTable(t)
     
     def updateObjCols(self):
