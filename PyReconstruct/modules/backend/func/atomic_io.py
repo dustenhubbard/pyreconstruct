@@ -31,14 +31,17 @@ def _is_retriable(exc: OSError) -> bool:
 
 
 def replace_with_retry(src, dst, attempts: int = 5, base_delay: float = 0.1,
-                       _sleep=time.sleep) -> None:
+                       _sleep=time.sleep, *, before_replace=None) -> None:
     """``os.replace(src, dst)``, retrying transient locks with exponential backoff.
 
     Non-retriable errors raise immediately; after the final attempt the last
     error propagates unchanged. Worst-case added latency is ~1.5 s
     (0.1+0.2+0.4+0.8) and only on a genuinely contended replace.
+    If given, before_replace checks the destination again on every attempt.
     """
     for attempt in range(attempts):
+        if before_replace is not None:
+            before_replace()
         try:
             os.replace(src, dst)
             return

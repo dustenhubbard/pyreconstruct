@@ -3508,7 +3508,7 @@ class MainWindow(QMainWindow):
             save = saveNotify()
             if save == "no":
                 if close:
-                    if not self._writeStoreSave():
+                    if not self._writeStoreSave(closing=True):
                         return "cancel"
                     self.series.close()
                 return
@@ -3528,9 +3528,9 @@ class MainWindow(QMainWindow):
                 except (OSError, SeriesSaveError):
                     # the user was told; the working folder and the code stay
                     return "cancel"
-                if not stored and not self._writeJser():
+                if not stored and not self._writeJser(closing=True):
                     return "cancel"
-            if not self._writeStoreSave():
+            if not self._writeStoreSave(closing=True):
                 return "cancel"
             self.series.close()
             return
@@ -3548,7 +3548,7 @@ class MainWindow(QMainWindow):
             # written when the series closes (store_save.py)
             pass
         else:
-            if not self._writeJser():
+            if not self._writeJser(closing=close):
                 return "cancel"
             if close:
                 self.series.close()
@@ -3556,7 +3556,7 @@ class MainWindow(QMainWindow):
         # mark series as unmodified
         self.seriesModified(False)
 
-    def _writeJser(self) -> bool:
+    def _writeJser(self, *, closing=False) -> bool:
         """Write the series' .jser, then its automatic backup.
 
         A failed write used to raise out of saveToJser, and closeEvent ignores
@@ -3571,7 +3571,11 @@ class MainWindow(QMainWindow):
         # save the real jser once, then copy those bytes to the backup
         # (avoids a second full serialization of the whole series)
         try:
-            self.series.saveJser()
+            if closing and store_save.guardsJser(self.series):
+                if self.series.saveJser(recover_conflict=True):
+                    return True  # the original is someone else's file, never back it up as ours
+            else:
+                self.series.saveJser()
         except (OSError, SeriesSaveError):
             return False
         self._backupSaved()
@@ -3596,7 +3600,7 @@ class MainWindow(QMainWindow):
             )
             return None
 
-    def _writeStoreSave(self, written=None) -> bool:
+    def _writeStoreSave(self, written=None, *, closing=False) -> bool:
         """Write the .jser from the local store if it holds a Save the .jser lacks.
 
         With Save writing the store only (store_save.py), the .jser is written
@@ -3614,7 +3618,8 @@ class MainWindow(QMainWindow):
         if not store_save.ahead(self.series):
             return True
         try:
-            store_save.writeJser(self.series)
+            if store_save.writeJser(self.series, recover=closing):
+                return True  # a separate file, as in _writeJser
         except (OSError, SeriesSaveError):
             return False
         backup = self._backupSaved()
