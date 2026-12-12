@@ -339,7 +339,8 @@ class SectionTableWidget(DataTable):
         if not zarr_fp:
             return
         zarr_fp = os.path.abspath(zarr_fp)
-        problem = local_copy_problem(zarr_fp, group)
+        # a folder that fails keeps the copy read now, if there is one
+        problem = local_copy_problem(zarr_fp, group, self.series)
         if problem:
             notify(problem)
             return
@@ -348,9 +349,25 @@ class SectionTableWidget(DataTable):
         self._autosegLabelsChanged()
 
     def useSavedAutosegLabels(self):
-        """Read the autoseg labels from the folder saved in the series again."""
+        """Read the autoseg labels from the folder saved in the series again.
+
+        If another window with this series code changed the copy since this
+        one read it, nothing is removed: the list shows the copy now kept,
+        and the person can choose again.
+        """
         if self.series.autosegLabelsSource() is None:
             notify("This series has no autoseg labels.")
+            return
+        shown = self.series.autosegLabelsLocalFolder()
+        self.series.forgetLocalAutosegLabels()
+        if self.series.autosegLabelsLocalFolder() != shown:
+            labels = getattr(self.manager, "autoseg_labels", None)
+            if labels is not None:
+                labels.sourceChanged()
+            notify(
+                "The autoseg labels location changed in another window. "
+                "Check it and try again."
+            )
             return
         with user_action():
             removed = self.series.clearAutosegLabelsLocalFolder()

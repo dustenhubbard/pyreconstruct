@@ -7567,8 +7567,12 @@ class Series():
         """Read the saved labels folder again, on this computer.
 
         Removes the copy kept for this series code and the saved source.
-        Returns False, and writes nothing, when there is none.
+        Returns False, and writes nothing, when there is none. The store is
+        read again first: another window with this series code may have
+        located a copy for another saved folder or group since this one read
+        it, and that copy stays.
         """
+        self._local_autoseg_labels = None
         if self.autosegLabelsLocalFolder() is None:
             return False
         self._settingsStore().remove(
