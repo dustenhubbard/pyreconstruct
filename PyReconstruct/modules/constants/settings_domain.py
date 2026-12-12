@@ -234,6 +234,18 @@ def store_copy_pending(app):
     return next(eligible, None) is not None
 
 
+def comparable_option(value):
+    """Compare JSON arrays alike whether a dialog returned tuples or lists.
+
+    Leave numbers alone so a stored 1 still compares equal to 1.0.
+    """
+    if isinstance(value, (list, tuple)):
+        return [comparable_option(item) for item in value]
+    if isinstance(value, dict):
+        return {key: comparable_option(item) for key, item in value.items()}
+    return value
+
+
 @contextmanager
 def user_action():
     """Allow the settings writes that save an explicit user choice."""

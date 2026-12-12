@@ -8,7 +8,7 @@ changed after it opened, and options it did not show at opening.
 """
 from copy import deepcopy
 
-from PyReconstruct.modules.constants.settings_domain import user_action
+from PyReconstruct.modules.constants.settings_domain import comparable_option, user_action
 
 
 def settings_copy_pending(series):
@@ -21,16 +21,6 @@ def settings_copy_pending(series):
                 and store.may_save_defaults(series.code))
 
 
-def _comparable(value):
-    # Series.setOption stores lists and tuples alike, as JSON arrays, and
-    # a dialog may return 1.0 for a stored 1, which == already equates
-    if isinstance(value, (list, tuple)):
-        return [_comparable(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _comparable(item) for key, item in value.items()}
-    return value
-
-
 def store_chosen_options(series, options, opening, copy_pending):
     """Store `options` as explicit user choices.
 
@@ -39,7 +29,7 @@ def store_chosen_options(series, options, opening, copy_pending):
     with user_action():
         for key, value in options.items():
             if (not copy_pending or key not in opening
-                    or _comparable(value) != _comparable(opening[key])):
+                    or comparable_option(value) != comparable_option(opening[key])):
                 series.setOption(key, value)
 
 
