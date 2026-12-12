@@ -5797,6 +5797,8 @@ class MainWindow(QMainWindow):
             if viewer is not None and not viewer.is_closed:
                 if before != tuple(self.series.getOption(key) for key in mesh_options):
                     viewer.rebuildObjects(list(viewer.plt.objs.values()))
+            from PyReconstruct.modules.gui.dialog.hover_columns import displayed_hover_columns
+            self.field.hover_columns = displayed_hover_columns(self.series)
             self.field.generateView()
             self.mouse_palette.reset()
             # the dialog stored the choice; draw it

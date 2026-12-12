@@ -6,6 +6,7 @@ change was lost unless some other edit was saved with it. An option the user
 sets now marks the series modified; the columns a list fills in by itself as
 it opens do not, so viewing a series never asks to save it.
 """
+import json
 import shutil
 
 import pytest
@@ -140,3 +141,58 @@ def test_reordering_columns_marks_the_series_and_accepting_again_keeps_it_modifi
         assert series.modified
         series.setOption("object_columns", [["Tags", False], ["Name", True]])
         assert series.modified
+
+
+@pytest.mark.parametrize("via_options", [False, True], ids=["field", "options"])
+def test_empty_hover_columns_stay_empty_until_edited(
+    main_window, main_window_dialogs, series_jser, tmp_path, monkeypatch, via_options
+):
+    from PySide6.QtCore import QTimer
+
+    from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
+    from PyReconstruct.modules.gui.dialog.hover_columns import HoverColumnsDialog
+
+    path = tmp_path / "empty-hover" / "empty-hover.jser"
+    path.parent.mkdir()
+    data = json.loads(series_jser.read_text())
+    series_data = next(value for key, value in data.items() if key.endswith(".ser"))
+    series_data["options"]["hover_columns"] = []
+    path.write_text(json.dumps(data))
+    main_window.openSeries(jser_fp=str(path))
+    field = main_window.field
+    shown = [(name, True) for name in HoverColumnsDialog.AVAILABLE_COLUMNS]
+    assert field.hover_columns == shown
+    assert not main_window.series.modified
+
+    hover_exec = HoverColumnsDialog.exec
+    options_exec = AllOptionsDialog.exec
+    accepted = []
+
+    def accept_hover(dialog):
+        if accepted:
+            dialog.checkColumn(shown[0][0])
+        dialog.accepted.connect(lambda: accepted.append(True))
+        QTimer.singleShot(0, dialog.accept)
+        return hover_exec(dialog)
+
+    def configure_hover(dialog):
+        dialog.all_widgets["hover_columns"].configure()
+        QTimer.singleShot(0, dialog.accept)
+        return options_exec(dialog)
+
+    monkeypatch.setattr(HoverColumnsDialog, "exec", accept_hover)
+    monkeypatch.setattr(AllOptionsDialog, "exec", configure_hover)
+    configure = main_window.allOptions if via_options else field.configureHoverColumns
+    configure()
+    assert accepted == [True]
+    assert not main_window.series.modified
+    assert not main_window.windowTitle().endswith("*")
+    assert main_window.series.getOption("hover_columns") == []
+
+    configure()
+    assert accepted == [True, True]
+    assert main_window.series.modified
+    assert main_window.windowTitle().endswith("*")
+    expected = [(shown[0][0], False), *shown[1:]]
+    assert main_window.series.getOption("hover_columns") == expected
+    assert field.hover_columns == expected

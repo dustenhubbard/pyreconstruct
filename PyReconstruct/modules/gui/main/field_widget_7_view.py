@@ -577,7 +577,7 @@ class FieldWidgetView(FieldWidgetPaint):
         from PyReconstruct.modules.gui.dialog.hover_columns import HoverColumnsDialog
 
         columns, confirmed = HoverColumnsDialog(self, self.hover_columns).exec()
-        if confirmed:
+        if confirmed and columns != self.hover_columns:
             self.hover_columns = columns
             with user_action():
                 self.series.setOption("hover_columns", columns)
