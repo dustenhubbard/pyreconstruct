@@ -1103,13 +1103,38 @@ def applyColumnChange(trace, remove=None, add=None) -> bool:
     return True
 
 
-def _bcValue(value):
-    """A profile's (brightness, contrast) as a tuple, or None if absent.
+def _sameBCValue(a, b) -> bool:
+    """Whether two stored brightness/contrast profile values are the same.
 
-    Section files store each value as a JSON list and the app writes tuples,
-    so values are compared and kept in one form.
+    A section file holds a (brightness, contrast) pair as a JSON list and the
+    app writes a tuple, so a list and a tuple with the same items are the
+    same value. Any other value a file holds is compared as it is and never
+    converted, so a malformed value in a profile cannot stop a series step
+    part way through its sections.
     """
-    return None if value is None else tuple(value)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return tuple(a) == tuple(b)
+    return type(a) is type(b) and a == b
+
+
+@dataclass
+class BCProfilesChange:
+    """One section's brightness/contrast profiles on one side of a series step
+    (SeriesState.recordBCProfiles).
+
+    Presence is kept apart from the value, so a profile the step added is told
+    apart from one whose stored value is null.
+
+        names (list): every profile name on this side, in order. Names only:
+            the values of profiles the step did not touch are not kept.
+        touched (list): the profiles the step added, removed or changed
+        values (dict): profile name : value on this side, for each touched
+            profile in names. A touched profile not in names is absent on
+            this side.
+    """
+    names : list
+    touched : list = field(default_factory=list)
+    values : dict = field(default_factory=dict)
 
 
 class SeriesState():
@@ -1120,12 +1145,11 @@ class SeriesState():
         self.undo_lens = {}  # keep track of individial section undos (these will be populated as the enumerateSections loop progresses)
         self.series_attrs = {}
         self.breakable = breakable
-        # section number : {profile name : (brightness, contrast) before this
-        # state's action, or None if the action added the profile}, for the
-        # profiles the action added, removed or changed on that section and
-        # no others. Populated only by an action that rewrites bc_profiles,
-        # which is why it does not live in FieldState alongside tforms and
-        # flags: see recordBCProfiles.
+        # section number : BCProfilesChange, the section's profile names in
+        # order before this state's action and the values of only the
+        # profiles the action added, removed or changed. Populated only by an
+        # action that rewrites bc_profiles, which is why it does not live in
+        # FieldState alongside tforms and flags: see recordBCProfiles.
         self.bc_profiles = {}
         # section number : (profile name, the section's (brightness, contrast)
         # in that profile before this state's action). Populated by an action
@@ -1239,49 +1263,76 @@ class SeriesState():
         actually rewrite the profiles keeps the restore exact and leaves every
         other undo alone.
 
-        For the same reason only the profiles the action touches are stored,
-        not the section's whole map: undoing a new profile (Optimize's
-        uniform, a Preserve Profile backup) removes that profile, and a later
-        slider edit in another profile stays.
+        For the same reason only the values of the profiles the action touches
+        are stored, not the section's whole map: undoing a new profile
+        (Optimize's uniform, a Preserve Profile backup) removes that profile,
+        and a later slider edit in another profile stays. The order of the
+        names is stored too, so undo and redo put every profile back where it
+        was in the section file.
+
+        Values are kept as the file had them and never converted, so a
+        malformed value in a profile the action leaves alone cannot stop it
+        part way through the sections. A section the action does not change
+        is not recorded. Called again for a section in the same state, it adds
+        only profiles not yet recorded, keeping the values from before the
+        first call.
 
             Params:
                 snum (int): the section number
                 before (dict): profile name : (brightness, contrast) before the action
                 after (dict): profile name : (brightness, contrast) after the action
         """
-        stored = self.bc_profiles.setdefault(snum, {})
-        for name in set(before) | set(after):
-            old, new = _bcValue(before.get(name)), _bcValue(after.get(name))
-            if old != new and name not in stored:
-                stored[name] = old
-        if not stored:
-            del self.bc_profiles[snum]
+        touched = [
+            name for name in dict.fromkeys([*before, *after])
+            if (name in before) != (name in after)
+            or (name in before and not _sameBCValue(before[name], after[name]))
+        ]
+        change = self.bc_profiles.get(snum)
+        if change is None:
+            if not touched and list(before) == list(after):
+                return
+            change = BCProfilesChange(list(before))
+            self.bc_profiles[snum] = change
+        for name in touched:
+            if name not in change.touched:
+                change.touched.append(name)
+                if name in before:
+                    change.values[name] = deepcopy(before[name])
 
     def swapBCProfiles(self, section : Section) -> bool:
-        """Exchange a section's values in the recorded profiles with the stored ones.
+        """Exchange a section's recorded profiles with the stored ones.
 
         An exchange rather than a one-way restore, so that undo and redo are the
         same operation, exactly as applySeriesAttributes does for the series
-        attributes. A stored None means the profile is absent on that side, so
-        the exchange removes it. Profiles the action did not touch are left as
-        they are.
+        attributes. A touched profile absent on the stored side is removed and
+        one present there gets its stored value. Profiles the action did not
+        touch keep their current values. The names go back in the stored
+        order, and a profile made since, outside this step, keeps its place
+        after them.
 
             Params:
                 section (Section): the section to restore
             Returns:
                 (bool): True if this state had profiles stored for the section
         """
-        if section.n not in self.bc_profiles:
+        change = self.bc_profiles.get(section.n)
+        if change is None:
             return False
-        profiles = dict(section.bc_profiles)
-        current = {}
-        for name, stored in self.bc_profiles[section.n].items():
-            current[name] = _bcValue(profiles.get(name))
-            if stored is None:
-                profiles.pop(name, None)
-            else:
-                profiles[name] = stored
-        self.bc_profiles[section.n] = current
+        current = section.bc_profiles
+        profiles = {}
+        for name in change.names:
+            if name in change.values:
+                profiles[name] = change.values[name]
+            elif name in current and name not in change.touched:
+                profiles[name] = current[name]
+        for name, value in current.items():
+            if name not in profiles and name not in change.touched:
+                profiles[name] = value
+        self.bc_profiles[section.n] = BCProfilesChange(
+            list(current),
+            list(change.touched),
+            {name: current[name] for name in change.touched if name in current},
+        )
         section.bc_profiles = profiles
         return True
     

@@ -3466,8 +3466,9 @@ class Series():
                 # SeriesIterator records a per-section undo only when a section
                 # reports modified traces, transforms or flags, and bc_profiles is
                 # none of those, so hand the change to the series state here.
-                # It keeps only the profiles added, removed or changed, so the
-                # undo of a copy or backup leaves later edits in the others.
+                # It keeps the order of the names and the values of only the
+                # profiles added, removed or changed, so the undo of a copy or
+                # backup leaves later edits in the others.
                 if series_states is not None:
                     series_states.recordBCProfiles(snum, old_profiles, new_profiles)
                 section.bc_profiles = new_profiles

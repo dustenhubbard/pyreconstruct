@@ -13,8 +13,15 @@ the step never touched was lost:
 
 The series state now records only the profiles a step adds, removes or
 changes (`SeriesState.recordBCProfiles`), and the undo and redo exchange those
-alone.
+alone. It keeps the order of the names as well, and the values exactly as the
+file had them, so a value in a profile the step leaves alone (a number or a
+null where a pair belongs) neither stops the step part way through the
+sections nor goes missing on undo.
 """
+import json
+import sys
+from pathlib import Path
+
 import cv2
 import numpy as np
 import pytest
@@ -22,7 +29,8 @@ from PySide6.QtWidgets import QMessageBox
 
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.backend.view.optimize_bc import uniformSeriesBC
-from PyReconstruct.modules.datatypes import Transform
+from PyReconstruct.modules.datatypes import Series, Transform
+from PyReconstruct.modules.gui.dialog.bc_profiles import BCProfilesDialog
 
 UNIFORM = "uniform"
 ORIGINAL = "default"
@@ -154,8 +162,11 @@ def test_optimize_records_only_the_uniform_profile(imaged):
 
     recorded = states.undos[-1].bc_profiles
     assert set(recorded) == set(series.sections)
-    assert all(set(names) == {UNIFORM} for names in recorded.values())
-    assert all(value is None for names in recorded.values() for value in names.values())
+    for change in recorded.values():
+        assert change.touched == [UNIFORM]
+        # uniform did not exist before: recorded as absent, with no value
+        assert UNIFORM not in change.names
+        assert change.values == {}
 
 
 # --- the Preserve Profile backup and the profile dialog --------------------------
@@ -298,3 +309,252 @@ def test_optimize_undo_keeps_a_change_in_original(main_window, main_window_dialo
     assert tuple(section.bc_profiles[UNIFORM]) == uniform
     assert tuple(section.bc_profiles[ORIGINAL]) == (start + 4, contrast)
     assert BACKUP in section.bc_profiles
+
+
+# --- values kept as the file has them, and the order of the names ----------------
+
+PROFILES = "brightness_contrast_profiles"
+LETTERS = ["A", "B", "C", "D", "E"]
+# what the last section holds in profile A: a pair, and two values a file can
+# hold where a pair belongs
+STORED = [[1, 0], 17, None]
+
+
+def _value(value):
+    """A list and a tuple with the same items are the same pair."""
+    return tuple(value) if isinstance(value, (list, tuple)) else value
+
+
+def _maps(series):
+    """Each section's profiles as (name, value) pairs, in order."""
+    return {
+        s: [(k, _value(v)) for k, v in series.loadSection(s).bc_profiles.items()]
+        for s in series.sections
+    }
+
+
+def _saved(series):
+    """Each section's profiles as the saved .jser has them, in file order."""
+    series.saveJser()
+    rows = json.loads(Path(series.jser_fp).read_text())["sections"]
+    return {
+        n: [(k, _value(v)) for k, v in row[PROFILES].items()]
+        for n, row in enumerate(rows)
+        if row
+    }
+
+
+def _set(pairs, **values):
+    """pairs with some values replaced, keeping the order."""
+    return [(k, values.get(k, v)) for k, v in pairs]
+
+
+@pytest.fixture(params=STORED, ids=["pair", "number", "null"])
+def profiled_jser(series_jser, request):
+    """Profiles A to E on every section, written to the file before it opens.
+
+    The last section's A holds the parameter, as a file can have it.
+    """
+    data = json.loads(series_jser.read_text())
+    keys = sorted(
+        (k for k in data if not k.endswith(".ser")),
+        key=lambda k: int(k.rsplit(".", 1)[1]),
+    )
+    for i, key in enumerate(keys):
+        row = data[key]
+        if PROFILES not in row:
+            row[PROFILES] = {ORIGINAL: [row.pop("brightness"), row.pop("contrast")]}
+        row[PROFILES].update({name: [i % 7, j] for j, name in enumerate(LETTERS)})
+    data[keys[-1]][PROFILES]["A"] = request.param
+    series_jser.write_text(json.dumps(data))
+    return _value(request.param)
+
+
+@pytest.fixture
+def profiled(profiled_jser, series_jser):
+    series = Series.openJser(str(series_jser))
+    assert dict(_maps(series)[max(series.sections)])["A"] == profiled_jser
+    yield series
+    series.close()
+
+
+def test_undoing_a_delete_puts_every_profile_back_as_it_was(profiled):
+    series = profiled
+    before = _maps(series)
+    states = SeriesStates(series)
+
+    series.modifyBCProfiles({ORIGINAL: ORIGINAL} | dict.fromkeys(LETTERS), states)
+    deleted = _maps(series)
+    assert all([k for k, _ in m] == [ORIGINAL] for m in deleted.values())
+
+    states.undoState()
+    assert _maps(series) == before
+    assert set(series.bc_profiles) == {ORIGINAL, *LETTERS}
+
+    states.undoState(redo=True)
+    assert _maps(series) == deleted
+
+    states.undoState()
+    assert _saved(series) == before
+
+
+def test_undo_and_redo_keep_the_order_of_the_profiles(profiled):
+    """Names come back between the ones that stayed, and later edits stay."""
+    series = profiled
+    first, last = min(series.sections), max(series.sections)
+    before = _maps(series)
+    states = SeriesStates(series)
+
+    # remove B and D, rename C, keep the rest where they are
+    series.modifyBCProfiles(
+        {ORIGINAL: ORIGINAL, "A": "A", "renamed": "C", "E": "E"}, states
+    )
+    changed = _maps(series)
+    assert all(
+        [k for k, _ in m] == [ORIGINAL, "A", "renamed", "E"] for m in changed.values()
+    )
+    _edit(series, first, "A", (40, 41))
+
+    states.undoState()
+    expected = dict(before)
+    expected[first] = _set(before[first], A=(40, 41))
+    assert _maps(series) == expected
+
+    _edit(series, first, "E", (50, 51))
+    states.undoState(redo=True)
+    redone = dict(changed)
+    redone[first] = _set(changed[first], A=(40, 41), E=(50, 51))
+    assert _maps(series) == redone
+    assert dict(redone[last])["A"] == dict(before[last])["A"]
+
+    states.undoState()
+    expected[first] = _set(before[first], A=(40, 41), E=(50, 51))
+    assert _saved(series) == expected
+
+
+def test_a_backup_is_made_and_undone_on_every_section(profiled):
+    """Preserve Profile, No, with another profile holding a value as the file has it."""
+    series = profiled
+    first = min(series.sections)
+    before = _maps(series)
+    states = SeriesStates(series)
+
+    mapping = {p: p for p in [ORIGINAL, *LETTERS]}
+    mapping[BACKUP] = ORIGINAL
+    series.modifyBCProfiles(mapping, states)
+    backed_up = _maps(series)
+    assert all(m == before[s] + [(BACKUP, dict(before[s])[ORIGINAL])] for s, m in backed_up.items())
+    _edit(series, first, ORIGINAL, (3, 0))
+
+    states.undoState()
+    expected = dict(before)
+    expected[first] = _set(before[first], **{ORIGINAL: (3, 0)})
+    assert _maps(series) == expected
+
+    states.undoState(redo=True)
+    backed_up[first] = _set(backed_up[first], **{ORIGINAL: (3, 0)})
+    assert _maps(series) == backed_up
+    assert _saved(series) == backed_up
+
+
+def test_optimize_writes_and_undoes_every_section(profiled, tmp_path):
+    series = profiled
+    _give_images(series, tmp_path / "images")
+    first = min(series.sections)
+    before = _maps(series)
+    states = SeriesStates(series)
+
+    uniformSeriesBC(series, series_states=states, switch=True)
+    optimized = _maps(series)
+    assert all([k for k, _ in m] == [ORIGINAL, *LETTERS, UNIFORM] for m in optimized.values())
+    assert all(m[:-1] == before[s] for s, m in optimized.items())
+    _edit(series, first, "B", (60, 61))
+
+    states.undoState()
+    expected = dict(before)
+    expected[first] = _set(before[first], B=(60, 61))
+    assert _maps(series) == expected
+    assert series.bc_profile == ORIGINAL
+
+    states.undoState(redo=True)
+    optimized[first] = _set(optimized[first], B=(60, 61))
+    assert _maps(series) == optimized
+    assert _saved(series) == optimized
+
+
+# --- the same, through the real window ------------------------------------------
+
+
+@pytest.fixture
+def raised(main_window):
+    """Exceptions the window's actions raise, kept here.
+
+    An action fired with trigger() hands its exception to the window's
+    excepthook, which opens a modal error window. Recorded instead, the test
+    fails rather than waits on that window.
+    """
+    errors = []
+    hook = sys.excepthook
+    sys.excepthook = lambda exctype, value, tb: errors.append(value)
+    yield errors
+    sys.excepthook = hook
+
+
+@pytest.mark.gui
+def test_backup_in_the_window_with_a_value_as_the_file_has_it(
+    profiled_jser, main_window, main_window_dialogs, raised
+):
+    """The reported run, with profile A in the last section holding the parameter."""
+    field, series = main_window.field, main_window.series
+    snum, last = series.current_section, max(series.sections)
+    start = field.section.brightness
+    main_window_dialogs.message_box_response = QMessageBox.No
+
+    for _ in range(5):
+        main_window.incbr_act.trigger()
+    assert raised == []
+    assert field.section.brightness == start + 5
+    assert all(BACKUP in m for m in map(dict, _maps(series).values()))
+
+    main_window.undo()
+    assert BACKUP not in series.bc_profiles
+    assert field.section.brightness == start + 5
+
+    main_window.undo(redo=True)
+    field, series = _reopen(main_window)
+    reopened = _maps(series)
+    assert all([k for k, _ in m] == [ORIGINAL, *LETTERS, BACKUP] for m in reopened.values())
+    assert dict(reopened[snum])[BACKUP][0] == start
+    assert dict(reopened[snum])[ORIGINAL][0] == start + 5
+    assert dict(reopened[last])["A"] == profiled_jser
+
+
+@pytest.mark.gui
+def test_profile_dialog_delete_undo_in_the_window(
+    profiled_jser, main_window, monkeypatch
+):
+    """Remove B and D in Brightness/Contrast Profiles, undo, redo, undo, reopen."""
+    def remove(dialog):
+        for name in ("B", "D"):
+            dialog.table.removeProfile(name)
+        return (None, dialog.table.pdict), True
+
+    monkeypatch.setattr(BCProfilesDialog, "exec", remove)
+    series = main_window.series
+    last = max(series.sections)
+    before = _maps(series)
+
+    main_window.changeBCProfiles()
+    # the dialog writes the names in its own (sorted) order; undo puts back
+    # the order the file had, and redo the order the dialog wrote
+    deleted = _maps(series)
+    assert set(series.bc_profiles) == {ORIGINAL, "A", "C", "E"}
+    main_window.undo()
+    assert _maps(series) == before
+    main_window.undo(redo=True)
+    assert _maps(series) == deleted
+    main_window.undo()
+
+    field, series = _reopen(main_window)
+    assert _maps(series) == before
+    assert dict(_maps(series)[last])["A"] == profiled_jser

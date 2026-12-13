@@ -282,11 +282,13 @@ def uniformSeriesBC(series : Series, profile="uniform", section_nums=None, log_e
     medians. It keeps the values of the displayed profile, and so does a
     section outside section_nums or without a readable image.
 
-    With series_states it is one undo step: every section's values in the
-    profile are recorded, with whether the profile existed, so Edit > Undo
-    takes the whole run back, the displayed profile included, and an older
-    undo cannot reach past it to erase it. Other profiles are not recorded,
-    so a later change in one of them stays.
+    With series_states it is one undo step: on each section where the run
+    adds the profile or changes its values, the values from before are
+    recorded, with whether the profile existed, so Edit > Undo takes the
+    whole run back, the displayed profile included, and an older undo cannot
+    reach past it to erase it. A section whose profile already held the
+    result is not recorded, and neither are other profiles, so a later
+    change in one of them stays.
 
         Params:
             series (Series): the series
