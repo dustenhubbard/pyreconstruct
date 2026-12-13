@@ -207,13 +207,17 @@ class FieldWidgetData(FieldWidgetObject):
         names = set(profiles)
         if not alignment:
             for data in series.data["sections"].values():
-                names.update(data["bc_profiles"])
+                keys = data["bc_profiles"]
+                names.update(keys)
+                # "original" is numbered beside the other names on its own
+                # section. Combining keys first can invent a label no one sees.
+                names.update(bc_profile_label(key, keys) for key in keys)
 
         def taken(name):
             # a brightness/contrast name may not be one the lists show
             # ("original" is the "default" profile)
             return name in names or (
-                not alignment and bc_profile_name_taken(name, names)
+                not alignment and bc_profile_name_taken(name, profiles)
             )
 
         suffix = "copy" if answer == QMessageBox.Yes else "backup"

@@ -203,6 +203,39 @@ def test_a_typed_name_shown_on_another_section_is_refused(
     assert _maps(series, snums) == before
 
 
+@pytest.mark.parametrize("where", [A, B], ids=["separate", "together"])
+def test_a_copy_name_depends_on_the_labels_shown_on_each_section(
+    alias, main_window, main_window_dialogs, monkeypatch, where,
+):
+    """Only show "original (3)" if "original" and "original (2)" occur together."""
+    series = main_window.series
+    section = series.loadSection(where)
+    section.bc_profiles["original (2)"] = [8, 9]
+    section.save()
+    field, series = _reopen(main_window)
+    snums = [series.current_section, A, B]
+    before = _maps(series, snums)
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    name = "original (3)"
+    _ask(monkeypatch, name)
+
+    field.setBrightness(41)
+
+    if where == B:
+        assert main_window_dialogs.message_boxes[-1] == REFUSAL
+        assert series.bc_profile == ORIGINAL
+        assert _maps(series, snums) == before
+    else:
+        assert series.bc_profile == name
+        assert field.section.brightness == 41
+        field, series = _reopen(main_window)
+        assert series.bc_profile == name
+        assert field.section.brightness == 41
+        saved = _saved(series, snums)
+        for n in (A, B):
+            assert saved[n] == before[n] + [(name, dict(before[n])[ORIGINAL])]
+
+
 def test_cancel_changes_no_section(layout, main_window, main_window_dialogs):
     field, series = main_window.field, main_window.series
     snums = [series.current_section, A, B]
