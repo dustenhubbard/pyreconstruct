@@ -3520,12 +3520,26 @@ class Series():
                     continue
                 new_profiles = old_profiles.copy()
                 new_profiles[name] = deepcopy(old_profiles[source])
-                # bc_profiles trips none of SeriesIterator's trackers: see
-                # modifyBCProfiles
+                section.bc_profiles = new_profiles
+                try:
+                    section.save()
+                except Exception:
+                    # save updates the cache before it writes the file. A
+                    # failed write must leave the name free for a retry, but
+                    # a hook can also raise after the write succeeded.
+                    try:
+                        saved = self.loadSection(snum).bc_profiles
+                    except OSError:
+                        # If read access was lost too, the pass still knows
+                        # whether the section reached its write hook.
+                        saved = new_profiles if self._running_passes[-1].written else old_profiles
+                    self.data["sections"][snum]["bc_profiles"] = saved.copy()
+                    if series_states is not None and name in saved:
+                        series_states.recordBCProfiles(snum, old_profiles, saved)
+                    raise
+                # bc_profiles trips none of SeriesIterator's trackers.
                 if series_states is not None:
                     series_states.recordBCProfiles(snum, old_profiles, new_profiles)
-                section.bc_profiles = new_profiles
-                section.save()
 
         if log_event:
             self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")

@@ -236,6 +236,76 @@ def test_a_copy_name_depends_on_the_labels_shown_on_each_section(
             assert saved[n] == before[n] + [(name, dict(before[n])[ORIGINAL])]
 
 
+@pytest.mark.parametrize("answer", [QMessageBox.Yes, QMessageBox.No], ids=["copy", "backup"])
+def test_retry_after_a_failed_first_write_uses_the_same_name(
+    main_window, main_window_dialogs, monkeypatch, answer,
+):
+    series = main_window.series
+    first = min(series.sections)
+    name = "fresh" if answer == QMessageBox.Yes else "original (backup)"
+    main_window_dialogs.message_box_response = answer
+    _ask(monkeypatch, name)
+
+    # A directory in place of the temporary file stops the real write even
+    # when the test account can write to a read-only directory.
+    block = Path(series.loadSection(first).filepath + ".tmp")
+    block.mkdir()
+    try:
+        with pytest.raises(OSError):
+            main_window.field.setBrightness(25)
+    finally:
+        block.rmdir()
+    assert name not in series.loadSection(first).bc_profiles
+    assert name not in series.data["sections"][first]["bc_profiles"]
+    assert all(first not in state.bc_profiles for state in main_window.field.series_states.undos)
+
+    main_window.field.setBrightness(25)
+    field, series = _reopen(main_window)
+    assert series.bc_profile == (name if answer == QMessageBox.Yes else ORIGINAL)
+    assert field.section.brightness == 25
+    assert all(name in series.loadSection(n).bc_profiles for n in series.sections)
+
+
+@pytest.mark.parametrize("after_write", [False, True], ids=["second-write", "first-hook"])
+def test_a_partial_copy_keeps_only_the_written_sections_in_the_cache_and_undo(
+    main_window, main_window_dialogs, monkeypatch, after_write,
+):
+    field, series = main_window.field, main_window.series
+    first, second = sorted(series.sections)[:2]
+    name = "fresh"
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, name)
+
+    def stop_after_write(section):
+        if section.n == first:
+            raise RuntimeError("stopped after writing the first section")
+
+    if after_write:
+        with monkeypatch.context() as patch:
+            patch.setattr(series, "_pass_write_hook", stop_after_write)
+            with pytest.raises(RuntimeError, match="stopped after writing"):
+                field.setBrightness(25)
+    else:
+        block = Path(series.loadSection(second).filepath + ".tmp")
+        block.mkdir()
+        try:
+            with pytest.raises(OSError):
+                field.setBrightness(25)
+        finally:
+            block.rmdir()
+
+    assert set(field.series_states.undos[-1].bc_profiles) == {first}
+    for n in (first, second):
+        assert (name in series.loadSection(n).bc_profiles) == (n == first)
+        assert (name in series.data["sections"][n]["bc_profiles"]) == (n == first)
+    field.setBrightness(25)
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert series.bc_profile == ORIGINAL
+    main_window.undo()
+    assert name not in series.loadSection(first).bc_profiles
+    assert name not in series.data["sections"][first]["bc_profiles"]
+
+
 def test_cancel_changes_no_section(layout, main_window, main_window_dialogs):
     field, series = main_window.field, main_window.series
     snums = [series.current_section, A, B]
