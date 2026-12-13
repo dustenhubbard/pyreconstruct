@@ -182,6 +182,14 @@ LIST_COLUMN_OPTIONS = (
 PERSONAL_COLUMN_OPTIONS = LIST_COLUMN_OPTIONS + ("hover_columns",)
 PERSONAL_COLUMNS_PREFIX = "personal_columns/"
 
+#: Where this person's copy of the series' autoseg labels zarr is (fork
+#: #1348). The .jser names the zarr folder on the computer that set it; on
+#: another computer that folder is usually missing. The copy found here is
+#: kept in the settings store of their OS account, per series code, as JSON
+#: {"zarr": saved folder, "group": saved group, "local": folder here}. It
+#: applies only while the .jser still names that same folder and group.
+LOCAL_AUTOSEG_LABELS_KEY = "autoseg_labels_local"
+
 
 def addMissingColumns(columns : list, defaults : list) -> bool:
     """Append each default column that `columns` lacks, in place.
@@ -7058,6 +7066,7 @@ class Series():
         Pass None to fall back to the default QSettings-backed store.
         """
         self._settings_store = store
+        self._local_autoseg_labels = None
 
     def _progressReporterFactory(self):
         """Return the ProgressReporter factory backing this series' progress.
@@ -7471,8 +7480,10 @@ class Series():
         return changed
 
     def autosegLabelsSource(self):
-        """The zarr and labels group the Section list's Autoseg labels column
-        reads, or None.
+        """The zarr and labels group saved in the series, or None.
+
+        The Section list uses autosegLabelsReadSource to check for a local
+        copy of this source.
 
         Kept under ``labels_source`` in the ``autoseg`` option. Only
         top-level options are pruned, so a build that does not know the key
@@ -7488,7 +7499,9 @@ class Series():
         return fp, group
 
     def setAutosegLabelsSource(self, fp : str, group : str):
-        """Remember the zarr and labels group the Autoseg labels column reads.
+        """Save the zarr and labels group in the series.
+
+        Saving the same pair leaves a local copy in use on this computer.
 
             Params:
                 fp (str): the zarr folder
@@ -7499,7 +7512,106 @@ class Series():
         opts["labels_source"] = {"zarr": fp, "group": group}
         self.options["autoseg"] = opts
         self.modified = True
-    
+
+    def canKeepLocalAutosegLabels(self) -> bool:
+        """True if this series can keep a copy of its labels zarr on this computer.
+
+        The copy is kept per series code, so the welcome series and a series
+        with no code keep none.
+        """
+        return self._personalColumnsScope() is not None
+
+    def autosegLabelsLocalFolder(self):
+        """This computer's copy of the saved labels zarr, or None.
+
+        Only a copy picked for the zarr folder and group the series names
+        now counts. A stored value that does not parse, or that was picked
+        for another folder or group, is ignored and left as it is: reading
+        never writes. The Section list asks for every cell, so the answer
+        is cached by series code and saved source. Calling setSettingsStore
+        or refreshing the list clears the cache.
+        """
+        source = self.autosegLabelsSource()
+        if source is None:
+            return None
+        key = (getattr(self, "code", None), source)
+        kept = getattr(self, "_local_autoseg_labels", None)
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        local = None
+        code = self._personalColumnsScope()
+        if code is not None:
+            store = self._settingsStore()
+            if store.contains(code, LOCAL_AUTOSEG_LABELS_KEY):
+                try:
+                    stored = json.loads(
+                        store.value(code, LOCAL_AUTOSEG_LABELS_KEY, str)
+                    )
+                except (TypeError, ValueError):
+                    stored = None
+                if (
+                    isinstance(stored, dict)
+                    and (stored.get("zarr"), stored.get("group")) == source
+                    and isinstance(stored.get("local"), str)
+                    and stored["local"]
+                ):
+                    local = stored["local"]
+        self._local_autoseg_labels = (key, local)
+        return local
+
+    def autosegLabelsReadSource(self):
+        """The zarr and labels group the Autoseg labels column reads, or None.
+
+        The copy on this computer when one was picked for the saved source,
+        otherwise the saved folder. The group is always the saved one.
+        """
+        source = self.autosegLabelsSource()
+        if source is None:
+            return None
+        local = self.autosegLabelsLocalFolder()
+        return source if local is None else (local, source[1])
+
+    def setAutosegLabelsLocalFolder(self, fp : str) -> bool:
+        """Use fp as this computer's copy of the saved labels zarr.
+
+        Kept for this series code and this saved folder and group, in the
+        settings store of this OS account. The series file and its modified
+        flag are left alone. Returns False when there is no saved source or
+        the series keeps no local copy (see canKeepLocalAutosegLabels).
+        """
+        source = self.autosegLabelsSource()
+        code = self._personalColumnsScope()
+        if source is None or code is None:
+            return False
+        value = {"zarr": source[0], "group": source[1], "local": fp}
+        self._settingsStore().set_value(
+            code, LOCAL_AUTOSEG_LABELS_KEY, json.dumps(value)
+        )
+        self._local_autoseg_labels = None
+        return True
+
+    def clearAutosegLabelsLocalFolder(self) -> bool:
+        """Read the saved labels folder again, on this computer.
+
+        Removes the copy kept for this series code and the saved source.
+        Returns False, and writes nothing, when there is none. The store is
+        read again first: another window with this series code may have
+        located a copy for another saved folder or group since this one read
+        it, and that copy stays.
+        """
+        self._local_autoseg_labels = None
+        if self.autosegLabelsLocalFolder() is None:
+            return False
+        self._settingsStore().remove(
+            self._personalColumnsScope(), LOCAL_AUTOSEG_LABELS_KEY
+        )
+        self._local_autoseg_labels = None
+        return True
+
+    def forgetLocalAutosegLabels(self):
+        """Read the copy of the labels zarr from the settings store again."""
+        self._local_autoseg_labels = None
+
     @property
     def user(self):
         return self.getOption("username")

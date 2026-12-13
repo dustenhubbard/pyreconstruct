@@ -12,7 +12,12 @@ covers.
 """
 
 import itertools
+import json
+import math
+import numbers
 import os
+import posixpath
+from pathlib import PurePath
 
 import numpy as np
 import zarr
@@ -152,6 +157,234 @@ def scan_label_slices(array, placement, report=None, canceled=None):
     return states
 
 
+class SourceProblem(ValueError):
+    """A labels source that cannot be scanned; the message says why."""
+
+
+UNPLACED = "The raw group in this zarr does not say where the labels sit."
+
+
+def _positive(value) -> bool:
+    """True if the spacing fits in a finite, positive float."""
+    if not isinstance(value, numbers.Real) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:  # a JSON integer can exceed the float range
+        return False
+
+
+def section_map_problem(raw):
+    """Why raw's sections do not name its slices, or None.
+
+    Export writes one section number per raw slice, in order, and import
+    reads raw slice i as the section sections[i] (see LabelPlacement). Any
+    other list can give a labeled slice no section, or a section another
+    slice, so the column would show No labels on labels that are there. Gaps
+    between the numbers are fine: they are sections left out of the export.
+
+    Params:
+        raw: the zarr's raw array, once import_placement has placed the
+            labels with it, so its sections are a sequence
+    """
+    sections = raw.attrs.get("sections")
+    depth = raw.shape[-3] if raw.ndim >= 3 else None
+    if (
+        depth is None
+        or not sections
+        or not all(isinstance(s, int) and not isinstance(s, bool) for s in sections)
+        or len(set(sections)) != len(sections)
+        or len(sections) != depth
+    ):
+        return (
+            f"{UNPLACED} Its sections must give each of its slices "
+            "a section number of its own."
+        )
+    return None
+
+
+def _whole(value) -> bool:
+    """True if value is a whole number (a bool is not a number here)."""
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+
+def written_separator(array):
+    """Return the stored separator, defaulting to a dot only if the key is absent.
+
+    The Zarr 2 reader also uses a dot for null, false and the empty string.
+    Read the descriptor directly so a damaged separator cannot hide labels
+    stored in nested folders.
+
+    Params:
+        array: a zarr array, opened but not read
+    """
+    key = posixpath.join(array.path, zarr.storage.array_meta_key)
+    return json.loads(array.store[key]).get("dimension_separator", ".")
+
+
+def chunk_grid_problem(array):
+    """Why the scan cannot walk an array's chunk grid, or None.
+
+    zarr 2 opens an array's .zarray as written, without checking it. With a
+    negative length, a chunk length of 0 or below, a chunk list shorter or
+    longer than the shape, a length that is not a whole number, or a chunk
+    separator written as anything but "." or "/" (see written_separator), the
+    scan skips stored chunks and shows No labels on labels that are there, or
+    fails part way, as it does with a chunk order other than C or F. A chunk
+    longer than its axis, and a last chunk that runs past the end, are fine:
+    zarr writes both.
+
+    Params:
+        array: a zarr array, opened but not read
+    Returns:
+        (str) what is wrong, to follow "cannot be read: ", or None
+    """
+    shape, chunks = tuple(array.shape), tuple(array.chunks)
+    if not all(_whole(n) and n >= 0 for n in shape):
+        return f"its shape is {shape}"
+    if len(chunks) != len(shape) or not all(_whole(n) and n > 0 for n in chunks):
+        return f"its chunks are {chunks} for a shape of {shape}"
+    separator = written_separator(array)
+    if separator not in (".", "/"):
+        value = "null" if separator is None else repr(separator)
+        return f"its chunk separator is {value}"
+    if array.order not in ("C", "F"):
+        return f"its chunk order is {array.order!r}"
+    return None
+
+
+def open_source(fp, group, series=None):
+    """The labels array of a source, and where label import places it.
+
+    The checks Locate and the scan share. Opens the zarr read-only and reads
+    only metadata. The labels must be integer ids as (z, y, x) or channel
+    first (1, z, y, x), the shapes label import reads, with a chunk grid the
+    scan can walk (see chunk_grid_problem) and no axis 0 long, and raw must
+    say where they sit: a section number for each of its slices (see
+    section_map_problem), and a z voxel size above 0 for the labels. Each of
+    these would otherwise show No labels on labels that are there. Metadata
+    that breaks a check in some other way is a SourceProblem too, so Locate
+    refuses it and the scan finishes as Unreadable.
+
+    Params:
+        fp (str): the zarr folder
+        group (str): the labels array in it
+        series: the series, or a SeriesThickness copy of it (see scan_source)
+    Returns:
+        (labels array, LabelPlacement)
+    Raises:
+        SourceProblem: what is wrong, for a person to read
+    """
+    try:
+        return _checked_source(fp, group, series)
+    except SourceProblem:
+        raise
+    except Exception as error:
+        raise SourceProblem(
+            f"The label group {group} in this zarr cannot be read."
+        ) from error
+
+
+def _checked_source(fp, group, series):
+    """open_source, which turns any other error raised here into a SourceProblem."""
+    # here, not at the top: conversions reaches the GUI packages
+    from PyReconstruct.modules.backend.autoseg.conversions import (
+        get_label_resolutions,
+        get_zarr_array,
+        import_placement,
+        is_label_array,
+    )
+
+    try:
+        data_zg = zarr.open(fp, mode="r")
+        labels_array = get_zarr_array(data_zg, group)
+    except Exception as error:
+        raise SourceProblem(
+            f"The label group {group} in this zarr cannot be read."
+        ) from error
+    # Only signed and unsigned IDs count. NumPy's integer subtype test
+    # also accepts durations, including in a single-channel array.
+    if not (is_label_array(labels_array) and labels_array.dtype.kind in ("i", "u")):
+        raise SourceProblem(
+            f"The label group {group} in this zarr does not hold labels. "
+            "PyReconstruct reads integer labels saved as (z, y, x) or (1, z, y, x)."
+        )
+    grid = chunk_grid_problem(labels_array)
+    if grid:
+        raise SourceProblem(
+            f"The label group {group} in this zarr cannot be read: {grid}."
+        )
+    # with an axis 0 long no chunk is read, and every section would show
+    # No labels without one pixel seen
+    if 0 in labels_array.shape:
+        raise SourceProblem(
+            f"The label group {group} in this zarr holds no pixels: "
+            f"its shape is {tuple(labels_array.shape)}."
+        )
+    try:
+        raw = get_zarr_array(data_zg, "raw")
+    except Exception as error:
+        raise SourceProblem(
+            "This zarr has no raw group, which places the labels."
+        ) from error
+    try:
+        placement = import_placement(labels_array, raw, series)
+        z_size = get_label_resolutions(labels_array, raw, series)[0][0]
+    except Exception as error:
+        raise SourceProblem(
+            f"{UNPLACED} It needs the window, sections and true_mag that "
+            "PyReconstruct writes when it exports a series."
+        ) from error
+    problem = section_map_problem(raw)
+    if problem:
+        raise SourceProblem(problem)
+    # the labels' z offset is counted in this size, in raw slices
+    if not _positive(z_size):
+        raise SourceProblem(
+            f"{UNPLACED} The labels' voxel size along z must be above 0."
+        )
+    return labels_array, placement
+
+
+def local_copy_problem(fp, group, series=None):
+    """Why the zarr folder fp cannot stand in for a saved labels source, or None.
+
+    For a copy of the saved zarr on this computer: it must hold the saved
+    label group, and pass the checks the scan makes (see open_source).
+    Reads only the folder listing and the arrays' metadata, read-only, and
+    writes nothing.
+
+    Params:
+        fp (str): the zarr folder picked on this computer
+        group (str): the saved label group, which must be in it
+        series: the series the labels are placed in
+    """
+    if not fp.endswith("zarr"):
+        return "Selected folder is not a zarr."
+    try:
+        groups = label_groups(fp)
+    except OSError:
+        return "PyReconstruct cannot read this folder."
+    if group not in groups:
+        return f"This zarr has no label group named {group}."
+    try:
+        open_source(fp, group, series)
+    except SourceProblem as problem:
+        return str(problem)
+    return None
+
+
+def anchored(fp) -> bool:
+    """True if the folder path fp names the same folder from anywhere here.
+
+    A path saved on another kind of computer is not: C:\\data on a Mac, or
+    /data on Windows, where it means /data on whatever drive is current.
+    pathlib's own rule for this computer, which keeps C:\\data and a
+    \\\\server\\share path on Windows.
+    """
+    return PurePath(fp).is_absolute()
+
+
 class SeriesThickness:
     """The section thicknesses of a series, for a scan on a worker thread.
 
@@ -173,7 +406,9 @@ def scan_source(fp, group, series=None, report=None, canceled=None):
 
     Opens the zarr read-only and never raises. A source that cannot be opened
     or placed (the folder is gone, the group or raw is missing, the array is
-    not integer labels) is unreadable as a whole.
+    not integer labels in a shape label import reads) is unreadable as a
+    whole, and so is a folder path that is not anchored on this computer
+    (see anchored), which is never opened.
 
     Params:
         fp (str): the zarr folder
@@ -186,22 +421,12 @@ def scan_source(fp, group, series=None, report=None, canceled=None):
             source could not be opened or the scan failed part way; every
             section without a state is then unreadable
     """
-    # here, not at the top: conversions reaches the GUI packages
-    from PyReconstruct.modules.backend.autoseg.conversions import (
-        get_zarr_array,
-        import_placement,
-        label_volume,
-    )
-
+    if not anchored(fp):
+        # it would be read relative to where PyReconstruct runs
+        return {}, False
     try:
-        data_zg = zarr.open(fp, mode="r")
-        labels_array = get_zarr_array(data_zg, group)
-        raw = get_zarr_array(data_zg, "raw")
-        label_volume(labels_array)  # refuses several channels
-        if not np.issubdtype(labels_array.dtype, np.integer):
-            return {}, False  # an image or a prediction, not label ids
-        placement = import_placement(labels_array, raw, series)
-    except Exception:
+        labels_array, placement = open_source(fp, group, series)
+    except SourceProblem:
         return {}, False
 
     states = {}
