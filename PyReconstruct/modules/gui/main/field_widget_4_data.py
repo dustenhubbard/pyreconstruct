@@ -200,10 +200,26 @@ class FieldWidgetData(FieldWidgetObject):
         if self.series is not series:
             return False
 
+        # Sections need not list the same inactive brightness/contrast
+        # profiles, so a new name has to be free on every section, not only
+        # this one. The series data holds each section's profiles as saved,
+        # and names change only through a save.
+        names = set(profiles)
+        if not alignment:
+            for data in series.data["sections"].values():
+                names.update(data["bc_profiles"])
+
+        def taken(name):
+            # a brightness/contrast name may not be one the lists show
+            # ("original" is the "default" profile)
+            return name in names or (
+                not alignment and bc_profile_name_taken(name, names)
+            )
+
         suffix = "copy" if answer == QMessageBox.Yes else "backup"
         name = f"{shown} ({suffix})"
         index = 2
-        while name in profiles:
+        while taken(name):
             name = f"{shown} ({suffix} {index})"
             index += 1
         if answer == QMessageBox.Yes:
@@ -213,22 +229,19 @@ class FieldWidgetData(FieldWidgetObject):
             if not confirmed or self.series is not series:
                 return False
             name = name.strip()
-            # a brightness/contrast name may not be one the lists show
-            # ("original" is the "default" profile)
-            taken = name in profiles or (
-                not alignment and bc_profile_name_taken(name, profiles)
-            )
-            if not name or taken:
+            if not name or taken(name):
                 QMessageBox.information(self, "New Profile", "Enter a new, nonempty profile name.")
                 return False
 
         self.mainwindow.saveAllData()
-        mapping = {profile: profile for profile in profiles}
-        mapping[name] = current
         if alignment:
+            mapping = {profile: profile for profile in profiles}
+            mapping[name] = current
             series.modifyAlignments(mapping, self.series_states)
         else:
-            series.modifyBCProfiles(mapping, self.series_states)
+            # added to each section's own profiles: a full mapping from this
+            # section would drop a profile only another section has
+            series.addBCProfile(name, current, self.series_states)
 
         if answer == QMessageBox.Yes:
             if alignment:

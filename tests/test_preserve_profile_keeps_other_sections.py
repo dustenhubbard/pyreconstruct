@@ -1,0 +1,246 @@
+"""Preserve Profile keeps the profiles each section already has.
+
+Only the displayed profile has to be on every section; sections may differ in
+the others. The backup (No) and the copy (Yes) used to rebuild every section's
+profiles from the displayed section's names, so a profile only another section
+had was dropped, and a proposed name another section already used replaced
+that section's values. The new profile is now added to each section's own
+profiles, under a name no section uses or shows.
+"""
+import json
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+from PyReconstruct.modules.gui.dialog.bc_profiles import BCProfilesDialog
+
+pytestmark = pytest.mark.gui
+
+PROFILES = "brightness_contrast_profiles"
+ORIGINAL = "default"
+REFUSAL = ("New Profile", "Enter a new, nonempty profile name.")
+
+# Two sections near the displayed one (52 in the fixture), each with its own
+# profiles as a file can have them. A's extra profile comes before original.
+# "taken" adds, on B only, the names Preserve Profile would propose; "alias"
+# adds a profile named "original", which the lists show as "original (2)".
+A, B, PLAIN = 50, 60, 70
+EXTRA = {
+    "sparse": {A: {"only-a": [5, 6], ORIGINAL: [11, 12]},
+               B: {ORIGINAL: [-3, 4], "only-b": [7, 8]}},
+    "taken": {A: {"only-a": [5, 6], ORIGINAL: [11, 12]},
+              B: {ORIGINAL: [-3, 4], "only-b": [7, 8],
+                  "original (backup)": [9, 9], "original (copy)": [8, 8]}},
+    "alias": {A: {"only-a": [5, 6], ORIGINAL: [11, 12]},
+              B: {ORIGINAL: [-3, 4], "original": [4, 4]}},
+}
+
+
+@pytest.fixture(params=["sparse", "taken"])
+def layout(request, series_jser):
+    return _write(series_jser, request.param)
+
+
+@pytest.fixture
+def taken(series_jser):
+    return _write(series_jser, "taken")
+
+
+@pytest.fixture
+def alias(series_jser):
+    return _write(series_jser, "alias")
+
+
+def _write(series_jser, layout):
+    data = json.loads(series_jser.read_text())
+    rows = {int(k.rsplit(".", 1)[1]): row for k, row in data.items() if not k.endswith(".ser")}
+    for snum, profiles in EXTRA[layout].items():
+        row = rows[snum]
+        row.pop("brightness", None)
+        row.pop("contrast", None)
+        row[PROFILES] = profiles
+    series_jser.write_text(json.dumps(data))
+    return layout
+
+
+def _value(value):
+    return tuple(value) if isinstance(value, (list, tuple)) else value
+
+
+def _maps(series, snums):
+    """Sections' profiles as (name, value) pairs, in order."""
+    return {
+        s: [(k, _value(v)) for k, v in series.loadSection(s).bc_profiles.items()]
+        for s in snums
+    }
+
+
+def _saved(series, snums):
+    """The same, as the saved .jser has them."""
+    rows = json.loads(Path(series.jser_fp).read_text())["sections"]
+    return {s: [(k, _value(v)) for k, v in rows[s][PROFILES].items()] for s in snums}
+
+
+def _reopen(main_window):
+    main_window.saveToJser(notify=False)
+    main_window.openSeries(jser_fp=main_window.series.jser_fp, query_prev=False)
+    return main_window.field, main_window.series
+
+
+def _ask(monkeypatch, typed=None):
+    """Answer the New Profile name box: the proposed name, or one typed in."""
+    proposed = []
+
+    def get_text(*args, text="", **kwargs):
+        proposed.append(text)
+        return (text if typed is None else typed), True
+
+    monkeypatch.setattr(QInputDialog, "getText", get_text)
+    return proposed
+
+
+@pytest.mark.parametrize("answer", [QMessageBox.No, QMessageBox.Yes], ids=["backup", "copy"])
+def test_preserve_profile_keeps_every_sections_profiles(
+    layout, main_window, main_window_dialogs, monkeypatch, answer,
+):
+    field, series = main_window.field, main_window.series
+    shown = series.current_section
+    snums = [shown, A, B, PLAIN]
+    assert shown not in snums[1:]
+    before = _maps(series, snums)
+    contrast = field.section.contrast
+    main_window_dialogs.message_box_response = answer
+    proposed = _ask(monkeypatch)
+    suffix = "copy" if answer == QMessageBox.Yes else "backup"
+    name = f"original ({suffix} 2)" if layout == "taken" else f"original ({suffix})"
+
+    field.setBrightness(34)
+    main_window.saveAllData()
+
+    if answer == QMessageBox.Yes:
+        assert proposed == [name]
+        assert series.bc_profile == name
+    else:
+        assert series.bc_profile == ORIGINAL
+    assert field.section.brightness == 34
+    after = _maps(series, snums)
+    for s in snums:
+        start = dict(before[s])
+        if s == shown and answer == QMessageBox.No:
+            start[ORIGINAL] = (34, contrast)
+        new_value = (34, contrast) if s == shown and answer == QMessageBox.Yes else dict(before[s])[ORIGINAL]
+        assert after[s] == [*start.items(), (name, new_value)], s
+
+    # Undo takes back the new profile alone, on every section; redo puts it
+    # back where it was
+    main_window.undo()
+    undone = _maps(series, snums)
+    assert [k for k, _ in undone[shown]] == [k for k, _ in before[shown]]
+    for s in (A, B, PLAIN):
+        assert undone[s] == before[s], s
+    main_window.undo(redo=True)
+    assert _maps(series, snums) == after
+
+    field, series = _reopen(main_window)
+    assert _saved(series, snums) == after
+    assert _maps(series, snums) == after
+
+
+def test_a_later_adjustment_on_another_section_keeps_its_profiles(
+    layout, main_window, main_window_dialogs,
+):
+    """Save, reopen, page to a section with its own profile and adjust it."""
+    field, series = main_window.field, main_window.series
+    main_window_dialogs.message_box_response = QMessageBox.No
+    field.setBrightness(34)
+    field, series = _reopen(main_window)
+    first = "original (backup 2)" if layout == "taken" else "original (backup)"
+    second = "original (backup 3)" if layout == "taken" else "original (backup 2)"
+    before = _maps(series, [A, B])
+
+    main_window.changeSection(A)
+    field.setBrightness(-20)
+    main_window.saveToJser(notify=False)
+
+    saved = _saved(series, [A, B])
+    assert saved[A] == [("only-a", (5, 6)), (ORIGINAL, (-20, 12)), (first, (11, 12)), (second, (11, 12))]
+    assert saved[B] == [*before[B], (second, (-3, 4))]
+
+
+@pytest.mark.parametrize("typed", ["only-b", "original (backup)", " original (copy) "])
+def test_a_typed_name_another_section_has_is_refused(
+    taken, main_window, main_window_dialogs, monkeypatch, typed,
+):
+    field, series = main_window.field, main_window.series
+    snums = [series.current_section, A, B, PLAIN]
+    before = _maps(series, snums)
+    brightness = field.section.brightness
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, typed)
+
+    field.setBrightness(34)
+
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert field.section.brightness == brightness
+    assert series.bc_profile == ORIGINAL
+    assert _maps(series, snums) == before
+
+
+def test_a_typed_name_shown_on_another_section_is_refused(
+    alias, main_window, main_window_dialogs, monkeypatch,
+):
+    """Another section's "original" is listed as "original (2)"."""
+    field, series = main_window.field, main_window.series
+    snums = [series.current_section, A, B]
+    before = _maps(series, snums)
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, "original (2)")
+
+    field.setBrightness(34)
+
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert _maps(series, snums) == before
+
+
+def test_cancel_changes_no_section(layout, main_window, main_window_dialogs):
+    field, series = main_window.field, main_window.series
+    snums = [series.current_section, A, B]
+    before = _maps(series, snums)
+    brightness = field.section.brightness
+    main_window_dialogs.message_box_response = QMessageBox.Cancel
+
+    field.setBrightness(34)
+
+    assert field.section.brightness == brightness
+    assert _maps(series, snums) == before
+
+
+def test_profile_dialog_still_deletes_a_backup_everywhere(
+    main_window, main_window_dialogs, monkeypatch,
+):
+    """Deleting a profile in Brightness/Contrast Profiles is a deliberate edit."""
+    field, series = main_window.field, main_window.series
+    main_window_dialogs.message_box_response = QMessageBox.No
+    field.setBrightness(34)
+    main_window.saveAllData()
+    backup = "original (backup)"
+    snums = [series.current_section, A, B]
+    backed_up = _maps(series, snums)
+    assert all(backup in dict(m) for m in backed_up.values())
+
+    def remove(dialog):
+        dialog.table.removeProfile(backup)
+        return (None, dialog.table.pdict), True
+
+    monkeypatch.setattr(BCProfilesDialog, "exec", remove)
+    main_window.changeBCProfiles()
+
+    assert all(backup not in dict(m) for m in _maps(series, snums).values())
+    assert series.bc_profiles == {ORIGINAL}
+    main_window.undo()
+    assert _maps(series, snums) == backed_up
+    main_window.undo(redo=True)
+    field, series = _reopen(main_window)
+    assert series.bc_profiles == {ORIGINAL}
+    assert field.section.brightness == 34

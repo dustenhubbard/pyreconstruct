@@ -3489,6 +3489,47 @@ class Series():
                 elif old_p in old_profiles and new_p not in old_profiles:
                     self.addLog(None, None, f"Rename brightness/contrast profile {old_p} to {new_p}")
     
+    def addBCProfile(self, name : str, source : str, series_states=None, log_event=True):
+        """Add a brightness/contrast profile to every section, copied from another.
+
+        Sections need not list the same inactive profiles, so each section
+        keeps its own profiles, values and order, and gets the new one after
+        them. A section that already has the name, or lacks the source, is
+        left as it is. Rebuilding every section from one section's names,
+        as modifyBCProfiles does for the profile dialog, would drop a profile
+        only other sections have.
+
+            Params:
+                name (str): the new profile
+                source (str): the profile whose values each section copies
+                series_states (SeriesStates): the series undo states from the GUI
+                log_event (bool): True if event should be logged
+        """
+        # one series step, as in modifyBCProfiles
+        with self.seriesStep(
+            "in the middle of changing its brightness/contrast profiles"
+        ):
+            for snum, section in self.enumerateSections(
+                message="Modifying brightness/contrast profiles...",
+                series_states=series_states,
+                breakable=False,
+                writes_after=log_event,
+            ):
+                old_profiles = section.bc_profiles
+                if name in old_profiles or source not in old_profiles:
+                    continue
+                new_profiles = old_profiles.copy()
+                new_profiles[name] = deepcopy(old_profiles[source])
+                # bc_profiles trips none of SeriesIterator's trackers: see
+                # modifyBCProfiles
+                if series_states is not None:
+                    series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+                section.bc_profiles = new_profiles
+                section.save()
+
+        if log_event:
+            self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")
+
     def getZValues(self):
         """Return z-coordinates for each section.
 
