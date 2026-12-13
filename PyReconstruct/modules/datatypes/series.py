@@ -3455,11 +3455,6 @@ class Series():
                 writes_after=log_event,
             ):
                 old_profiles = section.bc_profiles.copy()
-                # SeriesIterator records a per-section undo only when a section
-                # reports modified traces, transforms or flags, and bc_profiles is
-                # none of those, so hand the old profiles to the series state here.
-                if series_states is not None:
-                    series_states.recordBCProfiles(snum, old_profiles)
                 new_profiles = {}
                 for new_p, old_p in profiles_dict.items():
                     if old_p is None:
@@ -3468,6 +3463,13 @@ class Series():
                         continue
                     else:
                         new_profiles[new_p] = old_profiles[old_p]
+                # SeriesIterator records a per-section undo only when a section
+                # reports modified traces, transforms or flags, and bc_profiles is
+                # none of those, so hand the change to the series state here.
+                # It keeps only the profiles added, removed or changed, so the
+                # undo of a copy or backup leaves later edits in the others.
+                if series_states is not None:
+                    series_states.recordBCProfiles(snum, old_profiles, new_profiles)
                 section.bc_profiles = new_profiles
                 section.save()
         

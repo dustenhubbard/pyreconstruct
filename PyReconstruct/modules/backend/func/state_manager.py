@@ -1103,6 +1103,15 @@ def applyColumnChange(trace, remove=None, add=None) -> bool:
     return True
 
 
+def _bcValue(value):
+    """A profile's (brightness, contrast) as a tuple, or None if absent.
+
+    Section files store each value as a JSON list and the app writes tuples,
+    so values are compared and kept in one form.
+    """
+    return None if value is None else tuple(value)
+
+
 class SeriesState():
 
     def __init__(self, breakable=True):
@@ -1111,10 +1120,12 @@ class SeriesState():
         self.undo_lens = {}  # keep track of individial section undos (these will be populated as the enumerateSections loop progresses)
         self.series_attrs = {}
         self.breakable = breakable
-        # section number : the section's bc_profiles before this state's action.
-        # Populated only by an action that rewrites bc_profiles, which is why it
-        # does not live in FieldState alongside tforms and flags: see
-        # recordBCProfiles.
+        # section number : {profile name : (brightness, contrast) before this
+        # state's action, or None if the action added the profile}, for the
+        # profiles the action added, removed or changed on that section and
+        # no others. Populated only by an action that rewrites bc_profiles,
+        # which is why it does not live in FieldState alongside tforms and
+        # flags: see recordBCProfiles.
         self.bc_profiles = {}
         # section number : (profile name, the section's (brightness, contrast)
         # in that profile before this state's action). Populated by an action
@@ -1214,8 +1225,8 @@ class SeriesState():
                     applyColumnChange(trace, remove=before, add=after)
         self.palette_changes_applied = not self.palette_changes_applied
 
-    def recordBCProfiles(self, snum : int, bc_profiles : dict):
-        """Store a section's brightness/contrast profiles as they were before the action.
+    def recordBCProfiles(self, snum : int, before : dict, after : dict):
+        """Store the brightness/contrast profiles an action adds, removes or changes on a section.
 
         Kept on the series state rather than in FieldState, deliberately.
         FieldState is captured for every per-section undo, and
@@ -1228,19 +1239,32 @@ class SeriesState():
         actually rewrite the profiles keeps the restore exact and leaves every
         other undo alone.
 
+        For the same reason only the profiles the action touches are stored,
+        not the section's whole map: undoing a new profile (Optimize's
+        uniform, a Preserve Profile backup) removes that profile, and a later
+        slider edit in another profile stays.
+
             Params:
                 snum (int): the section number
-                bc_profiles (dict): profile name : (brightness, contrast)
+                before (dict): profile name : (brightness, contrast) before the action
+                after (dict): profile name : (brightness, contrast) after the action
         """
-        if snum not in self.bc_profiles:
-            self.bc_profiles[snum] = deepcopy(bc_profiles)
+        stored = self.bc_profiles.setdefault(snum, {})
+        for name in set(before) | set(after):
+            old, new = _bcValue(before.get(name)), _bcValue(after.get(name))
+            if old != new and name not in stored:
+                stored[name] = old
+        if not stored:
+            del self.bc_profiles[snum]
 
     def swapBCProfiles(self, section : Section) -> bool:
-        """Exchange a section's brightness/contrast profiles with the stored ones.
+        """Exchange a section's values in the recorded profiles with the stored ones.
 
         An exchange rather than a one-way restore, so that undo and redo are the
         same operation, exactly as applySeriesAttributes does for the series
-        attributes.
+        attributes. A stored None means the profile is absent on that side, so
+        the exchange removes it. Profiles the action did not touch are left as
+        they are.
 
             Params:
                 section (Section): the section to restore
@@ -1249,9 +1273,16 @@ class SeriesState():
         """
         if section.n not in self.bc_profiles:
             return False
-        stored = self.bc_profiles[section.n]
-        self.bc_profiles[section.n] = deepcopy(section.bc_profiles)
-        section.bc_profiles = stored
+        profiles = dict(section.bc_profiles)
+        current = {}
+        for name, stored in self.bc_profiles[section.n].items():
+            current[name] = _bcValue(profiles.get(name))
+            if stored is None:
+                profiles.pop(name, None)
+            else:
+                profiles[name] = stored
+        self.bc_profiles[section.n] = current
+        section.bc_profiles = profiles
         return True
     
     def recordBCValues(self, snum : int, profile : str, values):
@@ -1519,11 +1550,12 @@ class SeriesStates():
         new_state.resetSeriesAttributes(self.series)
         self.undos.append(new_state)
     
-    def recordBCProfiles(self, snum : int, bc_profiles : dict):
-        """Store a section's brightness/contrast profiles on the newest series state.
+    def recordBCProfiles(self, snum : int, before : dict, after : dict):
+        """Store the profiles an action changes on a section, on the newest series state (SeriesState.recordBCProfiles).
 
         Called by the series-wide operations that rewrite bc_profiles, from
-        inside their enumerateSections loop, before the section is modified.
+        inside their enumerateSections loop, with the section's profiles
+        before and after the change.
         Rewriting bc_profiles trips none of the trackers SeriesIterator checks
         (getAllModifiedNames, tformsModified, flags_modified), so such a section
         never gets a per-section undo state and the profiles have to be carried
@@ -1531,10 +1563,11 @@ class SeriesStates():
 
             Params:
                 snum (int): the section number
-                bc_profiles (dict): profile name : (brightness, contrast)
+                before (dict): profile name : (brightness, contrast) before the change
+                after (dict): profile name : (brightness, contrast) after the change
         """
         if self.undos:
-            self.undos[-1].recordBCProfiles(snum, bc_profiles)
+            self.undos[-1].recordBCProfiles(snum, before, after)
 
     def recordBCValues(self, snum : int, profile : str, values):
         """Store a section's values in one profile on the newest series state (SeriesState.recordBCValues).

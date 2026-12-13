@@ -282,9 +282,11 @@ def uniformSeriesBC(series : Series, profile="uniform", section_nums=None, log_e
     medians. It keeps the values of the displayed profile, and so does a
     section outside section_nums or without a readable image.
 
-    With series_states it is one undo step: every section's profiles are
-    recorded first, so Edit > Undo takes the whole run back, the displayed
-    profile included, and an older undo cannot reach past it to erase it.
+    With series_states it is one undo step: every section's values in the
+    profile are recorded, with whether the profile existed, so Edit > Undo
+    takes the whole run back, the displayed profile included, and an older
+    undo cannot reach past it to erase it. Other profiles are not recorded,
+    so a later change in one of them stays.
 
         Params:
             series (Series): the series
@@ -353,10 +355,11 @@ def uniformSeriesBC(series : Series, profile="uniform", section_nums=None, log_e
             breakable=False,
             writes_after=True,
         ):
-            profiles = dict(section.bc_profiles)
-            if series_states is not None:
-                series_states.recordBCProfiles(snum, profiles)
+            before = section.bc_profiles
+            profiles = dict(before)
             profiles[profile] = settings.get(snum, (section.brightness, section.contrast))
+            if series_states is not None:
+                series_states.recordBCProfiles(snum, before, profiles)
             section.bc_profiles = profiles
             section.save()
     if switch:
