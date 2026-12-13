@@ -322,6 +322,21 @@ GRIDS = {
     ),
 }
 
+#: separators zarr 2 reads as "." though the format allows only "." and "/"
+FALSE_SEPARATORS = {"false": False, "empty": "", "0": 0, "an empty list": [], "an empty object": {}}
+
+#: the same entries over chunks stored in folders, which "." never finds
+IN_FOLDERS = {
+    f"chunks in folders, separator {name}": (
+        None, "dimension_separator", value, f"its chunk separator is {value!r}",
+    )
+    for name, value in FALSE_SEPARATORS.items()
+}
+IN_FOLDERS["one channel, chunks in folders, separator false"] = (
+    (1, 3, 8, 8), "dimension_separator", False, "its chunk separator is False",
+)
+GRIDS.update(IN_FOLDERS)
+
 #: raw section maps that do not give each raw slice a section of its own,
 #: made from the sections a source was exported over
 SECTION_MAPS = {
@@ -345,15 +360,36 @@ Z_SIZES = {
 }
 
 
-def _replace_labels(fp, shape, dtype):
+def _replace_labels(fp, shape, dtype, **more):
     """Swap the labels array in fp for one of shape and dtype, same metadata."""
     group = zarr.open_group(fp, mode="a")
     attrs = dict(group["labels"].attrs)
     del group["labels"]
     arr = group.create_dataset(
-        "labels", shape=shape, chunks=(1,) * (len(shape) - 2) + (4, 4), dtype=dtype
+        "labels", shape=shape, chunks=(1,) * (len(shape) - 2) + (4, 4), dtype=dtype,
+        **more,
     )
     arr.attrs.update(attrs)
+    return arr
+
+
+def _in_folders(fp, path="labels"):
+    """Store fp's labels again with chunks in folders, as _source fills them.
+
+    path "labels/s0" puts the array under a labels group, as a multiscale
+    zarr does. Returns the array.
+    """
+    group = zarr.open_group(fp, mode="a")
+    old = group["labels"]
+    attrs, first = dict(old.attrs), old[0]
+    del group["labels"]
+    arr = group.create_dataset(
+        path, shape=(3, 8, 8), chunks=(1, 4, 4), dtype="u4", dimension_separator="/"
+    )
+    arr.attrs.update(attrs)
+    arr[0] = first
+    arr[1] = 0  # stored, all zero; slice 2 is never written
+    assert os.path.isfile(os.path.join(fp, path, "1", "0", "0"))
     return arr
 
 
@@ -383,8 +419,11 @@ def _spoil(fp, case, labeled=False):
     elif case in GRIDS:
         shape, entry, value, _ = GRIDS[case]
         if shape is not None:
-            arr = _replace_labels(fp, shape, "u4")
+            folders = {"dimension_separator": "/"} if case in IN_FOLDERS else {}
+            arr = _replace_labels(fp, shape, "u4", **folders)
             arr[0, 0, 2, 2] = 6
+        elif case in IN_FOLDERS:
+            _in_folders(fp)
         _damage(fp, entry, value)
     elif case in SECTION_MAPS:
         raw = group["raw"]
@@ -451,7 +490,7 @@ def test_a_damaged_grid_is_over_a_label_that_is_stored(tmp_path, case):
     _damage(fp, entry, {
         "shape": list(shape),
         "chunks": [1] * (len(shape) - 2) + [4, 4],
-        "dimension_separator": ".",
+        "dimension_separator": "/" if case in IN_FOLDERS else ".",
         "order": "C",
     }[entry])
 
@@ -489,7 +528,86 @@ def test_valid_chunk_grids_are_still_read(tmp_path, case):
     assert scan_source(fp, "labels") == ({4: LABELED, 7: NO_LABELS, 8: LABELED}, True)
 
 
-@pytest.mark.parametrize("case", ["good", "rows below 0", "chunk separator"])
+@pytest.mark.parametrize("name", FALSE_SEPARATORS)
+def test_a_false_separator_is_refused_over_flat_chunks_too(tmp_path, name):
+    """zarr reads these flat chunks, but the entry is still not one the format allows."""
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    value = FALSE_SEPARATORS[name]
+    _damage(fp, "dimension_separator", value)
+    before = _listing(tmp_path)
+
+    assert zarr.open(fp, mode="r")["labels"][0, 2, 2] == 6
+    assert local_copy_problem(fp, "labels") == (
+        f"The label group labels in this zarr cannot be read: its chunk separator is {value!r}."
+    )
+    assert scan_source(fp, "labels") == ({}, False)
+    assert _listing(tmp_path) == before
+
+
+#: separator entries the format allows, as (chunk layout, entry; ABSENT: left out)
+ABSENT = object()
+SEPARATORS = {
+    "flat, written": (".", "."),
+    "flat, left out": (".", ABSENT),
+    "flat, null": (".", None),
+    "in folders, written": ("/", "/"),
+}
+
+
+@pytest.mark.parametrize("stored", ["a label", "all zero", "nothing"])
+@pytest.mark.parametrize("case", SEPARATORS)
+def test_separators_the_format_allows_are_still_read(tmp_path, case, stored):
+    layout, entry = SEPARATORS[case]
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    arr = _replace_labels(fp, (3, 8, 8), "u4", dimension_separator=layout)
+    if stored != "nothing":  # "nothing": a sparse array, no chunk written
+        arr[0] = 0
+        arr[1] = 0
+    if stored == "a label":
+        arr[0, 2, 2] = 6
+    path = os.path.join(fp, "labels", ".zarray")
+    with open(path, encoding="utf-8") as f:
+        meta = json.load(f)
+    if entry is ABSENT:
+        meta.pop("dimension_separator", None)
+    else:
+        meta["dimension_separator"] = entry
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+    chunks = [n for n in os.listdir(os.path.join(fp, "labels")) if not n.startswith(".")]
+    assert bool(chunks) == (stored != "nothing")
+
+    assert local_copy_problem(fp, "labels") is None
+    first = LABELED if stored == "a label" else NO_LABELS
+    assert scan_source(fp, "labels") == ({4: first, 7: NO_LABELS, 8: NO_LABELS}, True)
+
+
+def test_the_separator_is_read_from_the_array_the_group_names(tmp_path):
+    """A labels group holding s0, as a multiscale zarr does: s0's .zarray is checked."""
+    fp = _source(tmp_path, [4, 7, 8], name="mine")
+    _in_folders(fp, "labels/s0")
+    meta = os.path.join(fp, "labels", "s0", ".zarray")
+    with open(meta, encoding="utf-8") as f:
+        good = f.read()
+
+    assert local_copy_problem(fp, "labels") is None
+    assert scan_source(fp, "labels") == ({4: LABELED, 7: NO_LABELS, 8: NO_LABELS}, True)
+
+    for value in FALSE_SEPARATORS.values():
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump({**json.loads(good), "dimension_separator": value}, f)
+        assert local_copy_problem(fp, "labels") == (
+            f"The label group labels in this zarr cannot be read: its chunk separator is {value!r}."
+        )
+        assert scan_source(fp, "labels") == ({}, False)
+    with open(meta, "w", encoding="utf-8") as f:
+        f.write(good)
+    assert scan_source(fp, "labels") == ({4: LABELED, 7: NO_LABELS, 8: NO_LABELS}, True)
+
+
+@pytest.mark.parametrize("case", [
+    "good", "rows below 0", "chunk separator", "chunks in folders, separator false",
+])
 def test_locate_reads_only_metadata(tmp_path, monkeypatch, case):
     fp = _source(tmp_path, [4, 7, 8], name="mine")
     if case != "good":
@@ -880,7 +998,7 @@ def test_oversized_spacing_finishes_the_scan_as_unreadable(relinked, tmp_path, q
     "duration channel", "oversized spacing",
     "no rows", "one channel, no columns", "a section twice", "nested",
     "labels z size below 0", "rows below 0", "two chunk lengths", "chunk rows 0",
-    "chunk separator", "one channel, columns below 0",
+    "chunk separator", "chunks in folders, separator false", "one channel, columns below 0",
 ])
 def test_a_refused_copy_keeps_the_copy_read_now(
     relinked, gui_dialogs, tmp_path, qtbot, monkeypatch, case
@@ -1207,8 +1325,8 @@ def test_a_damaged_grid_never_replaces_a_working_copy_and_reads_unreadable(
     assert _stored(store) == chosen
 
     # List ▸ Set autoseg labels... saves a damaged zarr in the series: Unreadable
-    for case in ("two chunk lengths", "chunk separator"):
-        bad = _source(tmp_path, snums, name=case.replace(" ", "_"))
+    for case in ("two chunk lengths", "chunk separator", "chunks in folders, separator empty"):
+        bad = _source(tmp_path, snums, name=case.replace(" ", "_").replace(",", ""))
         _spoil(bad, case)
         dialogs.responses.append((["labels"], True))
         dialogs.file_responses.append(bad)
@@ -1228,6 +1346,95 @@ def test_a_saved_source_with_a_damaged_grid_finishes_unreadable(
     _show_column(relinked)
     qtbot.waitUntil(lambda: _settled(relinked), timeout=5000)
     assert set(_cells(relinked).values()) == {UNREADABLE}
+
+
+@pytest.mark.gui
+def test_a_false_separator_over_folders_never_shows_no_labels_after_reopening(
+    main_window, main_window_dialogs, series_jser, tmp_path, qtbot, monkeypatch
+):
+    """The copy in use keeps its chunks in folders; false separators reach it two ways."""
+    from PyReconstruct.modules.gui.table import section as section_module
+
+    window, dialogs = main_window, main_window_dialogs
+    # the Section list's own notice, which main_window_dialogs leaves alone
+    monkeypatch.setattr(section_module, "notify", dialogs.notify)
+    store = _account(monkeypatch)
+    window.series.setAutosegLabelsSource(str(tmp_path / "gone.zarr"), "labels")
+    window.saveToJser()
+    saved = series_jser.read_bytes()
+    code = window.series.code
+    snums = _first(window.series)
+    other = tmp_path / "other" / "other.jser"
+    other.parent.mkdir()
+    shutil.copy(series_jser, other)
+    lists = [_labels_list(window), _labels_list(window)]
+
+    def shown(expected):
+        for widget in lists:
+            qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+            cells = _cells(widget)
+            assert [cells[s] for s in snums] == expected
+            with monkeypatch.context() as patch:  # List ▸ Export...
+                assert _export(widget, patch, tmp_path) == cells
+
+    def chosen():
+        return json.loads(store.value(code, LOCAL_AUTOSEG_LABELS_KEY, str))["local"]
+
+    def reopen():  # closed without saving, and opened again
+        window.openSeries(jser_fp=str(other))
+        window.openSeries(jser_fp=str(series_jser), query_prev=False)
+        lists[:] = [_labels_list(window), _labels_list(window)]
+
+    def pick(fp):  # List ▸ Locate autoseg labels on this computer...
+        dialogs.responses.append(([], True))
+        dialogs.file_responses.append(fp)
+        lists[1].autoseglocate_act.trigger()
+
+    good = _source(tmp_path, snums, name="good")
+    _in_folders(good)
+    pick(good)
+    shown([LABELED, NO_LABELS, NO_LABELS])
+    assert chosen() == good
+
+    # a copy whose .zarray says false or "" over the same folders is refused
+    for name, value in FALSE_SEPARATORS.items():
+        bad = _source(tmp_path, snums, name=f"bad {name}")
+        _in_folders(bad)
+        _damage(bad, "dimension_separator", value)
+        before = _listing(bad)
+        pick(bad)
+        assert dialogs.notices[-1] == (
+            f"The label group labels in this zarr cannot be read: its chunk separator is {value!r}."
+        )
+        assert chosen() == good
+        assert _listing(bad) == before
+        shown([LABELED, NO_LABELS, NO_LABELS])
+    reopen()
+    shown([LABELED, NO_LABELS, NO_LABELS])
+    assert chosen() == good
+
+    # the copy in use is damaged on disk: List ▸ Refresh, then reopened
+    meta = os.path.join(good, "labels", ".zarray")
+    with open(meta, encoding="utf-8") as f:
+        written = f.read()
+    for value in (False, ""):
+        _damage(good, "dimension_separator", value)
+        for widget in lists:
+            widget.refresh_act.trigger()
+        shown([UNREADABLE] * 3)
+        reopen()
+        shown([UNREADABLE] * 3)
+        assert chosen() == good
+
+    # written back, List ▸ Refresh reads the labels again
+    with open(meta, "w", encoding="utf-8") as f:
+        f.write(written)
+    lists[0].refresh_act.trigger()
+    shown([LABELED, NO_LABELS, NO_LABELS])
+    assert chosen() == good
+    assert not window.series.modified
+    assert dialogs.save_prompts == 0
+    assert series_jser.read_bytes() == saved
 
 
 @pytest.mark.gui

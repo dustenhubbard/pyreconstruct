@@ -12,9 +12,11 @@ covers.
 """
 
 import itertools
+import json
 import math
 import numbers
 import os
+import posixpath
 from pathlib import PurePath
 
 import numpy as np
@@ -206,16 +208,33 @@ def _whole(value) -> bool:
     return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
+def written_separator(array):
+    """The chunk separator as the array's .zarray holds it, or None.
+
+    zarr 2 keeps the entry only when it is true, so it reads false, "", 0
+    and an empty list as "." too, and an array whose chunks sit in folders
+    then looks empty. This reads the entry itself, from the store and path
+    the scan reads. None is an entry left out or written as null, which the
+    format and zarr both read as ".".
+
+    Params:
+        array: a zarr array, opened but not read
+    """
+    key = posixpath.join(array.path, zarr.storage.array_meta_key)
+    return json.loads(array.store[key]).get("dimension_separator")
+
+
 def chunk_grid_problem(array):
     """Why the scan cannot walk an array's chunk grid, or None.
 
     zarr 2 opens an array's .zarray as written, without checking it. With a
     negative length, a chunk length of 0 or below, a chunk list shorter or
     longer than the shape, a length that is not a whole number, or a chunk
-    separator other than "." or "/", the scan skips stored chunks and shows
-    No labels on labels that are there, or fails part way, as it does with a
-    chunk order other than C or F. A chunk longer than its axis, and a last
-    chunk that runs past the end, are fine: zarr writes both.
+    separator written as anything but "." or "/" (see written_separator), the
+    scan skips stored chunks and shows No labels on labels that are there, or
+    fails part way, as it does with a chunk order other than C or F. A chunk
+    longer than its axis, and a last chunk that runs past the end, are fine:
+    zarr writes both.
 
     Params:
         array: a zarr array, opened but not read
@@ -227,8 +246,8 @@ def chunk_grid_problem(array):
         return f"its shape is {shape}"
     if len(chunks) != len(shape) or not all(_whole(n) and n > 0 for n in chunks):
         return f"its chunks are {chunks} for a shape of {shape}"
-    separator = getattr(array, "_dimension_separator", None) or "."
-    if separator not in (".", "/"):
+    separator = written_separator(array)
+    if separator is not None and separator not in (".", "/"):
         return f"its chunk separator is {separator!r}"
     if array.order not in ("C", "F"):
         return f"its chunk order is {array.order!r}"
