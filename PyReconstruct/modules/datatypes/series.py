@@ -3489,26 +3489,56 @@ class Series():
                 elif old_p in old_profiles and new_p not in old_profiles:
                     self.addLog(None, None, f"Rename brightness/contrast profile {old_p} to {new_p}")
     
-    def addBCProfile(self, name : str, source : str, series_states=None, log_event=True):
+    def addBCProfile(self, name : str, source : str, series_states=None, log_event=True, name_taken=None):
         """Add a brightness/contrast profile to every section, copied from another.
 
         Sections need not list the same inactive profiles, so each section
         keeps its own profiles, values and order, and gets the new one after
-        them. A section that already has the name, or lacks the source, is
-        left as it is. Rebuilding every section from one section's names,
-        as modifyBCProfiles does for the profile dialog, would drop a profile
-        only other sections have.
+        them. A section that lacks the source is left as it is. Rebuilding
+        every section from one section's names, as modifyBCProfiles does for
+        the profile dialog, would drop a profile only other sections have.
+
+        The caller picks the name from the series data, which a section file
+        changed outside the open series does not match. So every section
+        file's names are read first, and if any section already has the name,
+        nothing is written and no undo state or log is added: the sections
+        whose files list other names than the series data get their files'
+        profiles in the series data, so the next name picked is free, and the
+        sections with the name are returned.
 
             Params:
                 name (str): the new profile
                 source (str): the profile whose values each section copies
                 series_states (SeriesStates): the series undo states from the GUI
                 log_event (bool): True if event should be logged
+                name_taken (callable): name_taken(name, keys) is True if a
+                    section with these profile keys cannot take the name. By
+                    default, a name is taken when it is one of the keys.
+            Returns:
+                (list): the sections that already had the name, in order;
+                    empty when the profile was added
         """
+        if name_taken is None:
+            def name_taken(name, keys):
+                return name in keys
         # one series step, as in modifyBCProfiles
         with self.seriesStep(
             "in the middle of changing its brightness/contrast profiles"
         ):
+            # the names alone, without building each Section
+            on_file = dict(self.enumerateSections(
+                message="Checking brightness/contrast profiles...",
+                writes_after=True,
+                load=Series._fileBCProfileNames,
+            ))
+            taken = [snum for snum, keys in on_file.items() if name_taken(name, keys)]
+            if taken:
+                for snum, keys in on_file.items():
+                    if set(keys) != set(self.data["sections"][snum]["bc_profiles"]):
+                        profiles = self.loadSection(snum).bc_profiles
+                        self.data["sections"][snum]["bc_profiles"] = profiles.copy()
+                return taken
+
             for snum, section in self.enumerateSections(
                 message="Modifying brightness/contrast profiles...",
                 series_states=series_states,
@@ -3516,33 +3546,54 @@ class Series():
                 writes_after=log_event,
             ):
                 old_profiles = section.bc_profiles
-                if name in old_profiles or source not in old_profiles:
+                if name_taken(name, old_profiles):
+                    # The file changed after the check above. Left as it is:
+                    # the sections already written keep the new profile and
+                    # their undo state.
+                    self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
+                    taken.append(snum)
+                    continue
+                if source not in old_profiles:
                     continue
                 new_profiles = old_profiles.copy()
                 new_profiles[name] = deepcopy(old_profiles[source])
                 section.bc_profiles = new_profiles
                 try:
                     section.save()
-                except Exception:
-                    # save updates the cache before it writes the file. A
-                    # failed write must leave the name free for a retry, but
-                    # a hook can also raise after the write succeeded.
-                    try:
-                        saved = self.loadSection(snum).bc_profiles
-                    except OSError:
-                        # If read access was lost too, the pass still knows
-                        # whether the section reached its write hook.
-                        saved = new_profiles if self._running_passes[-1].written else old_profiles
-                    self.data["sections"][snum]["bc_profiles"] = saved.copy()
-                    if series_states is not None and name in saved:
-                        series_states.recordBCProfiles(snum, old_profiles, saved)
-                    raise
-                # bc_profiles trips none of SeriesIterator's trackers.
-                if series_states is not None:
-                    series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+                finally:
+                    # Section.save leaves the series data with the profiles
+                    # it wrote, or puts back the ones from before a write that
+                    # failed. A hook can raise after the write.
+                    # bc_profiles trips none of SeriesIterator's trackers.
+                    if series_states is not None and name in self.data["sections"][snum]["bc_profiles"]:
+                        series_states.recordBCProfiles(snum, old_profiles, new_profiles)
 
         if log_event:
             self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")
+        return taken
+
+    @staticmethod
+    def _fileBCProfileNames(series, snum : int) -> list:
+        """The brightness/contrast profile names a section file loads with.
+
+        Reads the file without building the Section: the profiles' keys, and
+        "default" where Section.updateJSON adds it to a file with no profiles
+        or with the brightness and contrast of an older version.
+
+            Params:
+                series (Series): the series
+                snum (int): the section number
+        """
+        # a stub is filled first, as loadSection does (lazy_sections.py)
+        with open(series.presentSection(snum), "rb") as f:
+            data = fast_loads(f.read())
+        profiles = data.get("brightness_contrast_profiles")
+        names = list(profiles) if isinstance(profiles, dict) else []
+        missing = "brightness_contrast_profiles" not in data
+        legacy = "brightness" in data and "contrast" in data
+        if "default" not in names and (missing or legacy):
+            names.append("default")
+        return names
 
     def getZValues(self):
         """Return z-coordinates for each section.

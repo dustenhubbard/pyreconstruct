@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
+from PyReconstruct.modules.datatypes.series import Series
 from PyReconstruct.modules.gui.dialog.bc_profiles import BCProfilesDialog
 
 pytestmark = pytest.mark.gui
@@ -26,6 +27,8 @@ REFUSAL = ("New Profile", "Enter a new, nonempty profile name.")
 # "taken" adds, on B only, the names Preserve Profile would propose; "alias"
 # adds a profile named "original", which the lists show as "original (2)".
 A, B, PLAIN = 50, 60, 70
+# "hidden" gives the first section, alone, a backup and a profile of its own.
+FIRST = 0
 EXTRA = {
     "sparse": {A: {"only-a": [5, 6], ORIGINAL: [11, 12]},
                B: {ORIGINAL: [-3, 4], "only-b": [7, 8]}},
@@ -34,12 +37,19 @@ EXTRA = {
                   "original (backup)": [9, 9], "original (copy)": [8, 8]}},
     "alias": {A: {"only-a": [5, 6], ORIGINAL: [11, 12]},
               B: {ORIGINAL: [-3, 4], "original": [4, 4]}},
+    "hidden": {FIRST: {ORIGINAL: [11, 12], "original (backup)": [87, -36],
+                       "only-first": [5, 6]}},
 }
 
 
 @pytest.fixture(params=["sparse", "taken"])
 def layout(request, series_jser):
     return _write(series_jser, request.param)
+
+
+@pytest.fixture
+def sparse(series_jser):
+    return _write(series_jser, "sparse")
 
 
 @pytest.fixture
@@ -50,6 +60,11 @@ def taken(series_jser):
 @pytest.fixture
 def alias(series_jser):
     return _write(series_jser, "alias")
+
+
+@pytest.fixture
+def hidden(series_jser):
+    return _write(series_jser, "hidden")
 
 
 def _write(series_jser, layout):
@@ -304,6 +319,269 @@ def test_a_partial_copy_keeps_only_the_written_sections_in_the_cache_and_undo(
     main_window.undo()
     assert name not in series.loadSection(first).bc_profiles
     assert name not in series.data["sections"][first]["bc_profiles"]
+
+
+def _fail_profile_dialog_write(main_window, monkeypatch):
+    """Add "new" in Brightness/Contrast Profiles while the first section's write fails."""
+    series = main_window.series
+
+    def add(dialog):
+        dialog.table.addProfile("new")
+        return (None, dialog.table.pdict), True
+
+    before = series.loadSection(FIRST).bc_profiles
+    block = Path(series.loadSection(FIRST).filepath + ".tmp")
+    block.mkdir()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(BCProfilesDialog, "exec", add)
+            with pytest.raises(OSError):
+                main_window.changeBCProfiles()
+    finally:
+        block.rmdir()
+    assert series.loadSection(FIRST).bc_profiles == before
+    assert series.data["sections"][FIRST]["bc_profiles"] == before
+
+
+@pytest.mark.parametrize("typed", ["only-first", "original (backup)"])
+def test_a_failed_profile_dialog_write_still_refuses_a_name_only_its_section_has(
+    hidden, main_window, main_window_dialogs, monkeypatch, typed,
+):
+    field, series = main_window.field, main_window.series
+    _fail_profile_dialog_write(main_window, monkeypatch)
+    before = _maps(series, [FIRST, series.current_section])
+    brightness = field.section.brightness
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, typed)
+
+    field.setBrightness(34)
+
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert field.section.brightness == brightness
+    assert series.bc_profile == ORIGINAL
+    assert _maps(series, [FIRST, series.current_section]) == before
+
+
+@pytest.mark.parametrize("answer", [QMessageBox.No, QMessageBox.Yes], ids=["backup", "copy"])
+def test_preserve_profile_after_a_failed_profile_dialog_write(
+    hidden, main_window, main_window_dialogs, monkeypatch, answer,
+):
+    """The name the dialog could not write is free; the first section's backup is not."""
+    field, series = main_window.field, main_window.series
+    _fail_profile_dialog_write(main_window, monkeypatch)
+    first = dict(series.loadSection(FIRST).bc_profiles)
+    main_window_dialogs.message_box_response = answer
+    proposed = _ask(monkeypatch, "new" if answer == QMessageBox.Yes else None)
+    name = "new" if answer == QMessageBox.Yes else "original (backup 2)"
+
+    field.setBrightness(34)
+
+    assert proposed == (["original (copy)"] if answer == QMessageBox.Yes else [])
+    assert series.bc_profile == (name if answer == QMessageBox.Yes else ORIGINAL)
+    assert all(name in series.loadSection(n).bc_profiles for n in series.sections)
+    added = dict(series.loadSection(FIRST).bc_profiles)
+    assert added == {**first, name: first[ORIGINAL]}
+
+    # a later edit on the first section, in the profile now shown
+    main_window.changeSection(FIRST)
+    field = main_window.field
+    field.setBrightness(-20)
+    shown = name if answer == QMessageBox.Yes else ORIGINAL
+    edited = {**added, shown: [-20, added[shown][1]]}
+    main_window.saveAllData()
+    assert dict(series.loadSection(FIRST).bc_profiles) == edited
+
+    # Undo takes back the new profile alone, and redo puts it back
+    main_window.undo()
+    undone = dict(series.loadSection(FIRST).bc_profiles)
+    assert undone == {k: v for k, v in edited.items() if k != name}
+    assert undone["original (backup)"] == [87, -36]
+    main_window.undo(redo=True)
+    assert dict(series.loadSection(FIRST).bc_profiles) == edited
+
+    field, series = _reopen(main_window)
+    saved = _saved(series, [FIRST])[FIRST]
+    assert saved == [(k, _value(v)) for k, v in edited.items()]
+    assert dict(series.loadSection(FIRST).bc_profiles) == edited
+
+
+def _give_file_a_profile(series, snum, name, value):
+    """Add a profile to a section file behind the open series' back."""
+    path = Path(series.getwdir()) / series.sections[snum]
+    data = json.loads(path.read_bytes())
+    profiles = data[PROFILES]
+    assert name not in profiles
+    profiles[name] = value
+    path.write_text(json.dumps(data))
+    assert name not in series.data["sections"][snum]["bc_profiles"]
+
+
+def _section_files(series):
+    return {n: (Path(series.getwdir()) / f).read_bytes() for n, f in series.sections.items()}
+
+
+def _saved_rows(series):
+    rows = json.loads(Path(series.jser_fp).read_text())["sections"]
+    return rows if isinstance(rows, list) else [rows[k] for k in sorted(rows, key=int)]
+
+
+def _late(series, where):
+    return min(series.sections) if where == "first" else max(series.sections)
+
+
+@pytest.mark.parametrize("where", ["first", "last"])
+@pytest.mark.parametrize("answer", [QMessageBox.No, QMessageBox.Yes], ids=["backup", "copy"])
+def test_a_name_a_section_file_has_unannounced_changes_no_section(
+    main_window, main_window_dialogs, monkeypatch, answer, where,
+):
+    """A section file given the proposed name after the series opened.
+
+    The adjustment is refused before any section is written: every section
+    file, the saved .jser, the undo history, the log and the displayed
+    profile stay as they were. Asked again, a free name goes on every section.
+    """
+    field, series = main_window.field, main_window.series
+    shown = series.current_section
+    late = _late(series, where)
+    assert late != shown
+    suffix = "copy" if answer == QMessageBox.Yes else "backup"
+    occupied = f"original ({suffix})"
+    _give_file_a_profile(series, late, occupied, [87, -36])
+    main_window.saveToJser(notify=False)
+    saved = _saved_rows(series)
+    files = _section_files(series)
+    before = _maps(series, series.sections)
+    cache = {n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items()}
+    undos = len(field.series_states.undos)
+    logs = len(series.log_set.all_logs)
+    brightness, contrast = field.section.brightness, field.section.contrast
+    main_window_dialogs.message_box_response = answer
+    proposed = _ask(monkeypatch)
+
+    field.setBrightness(34)
+
+    assert main_window_dialogs.message_boxes[-1] == (
+        "New Profile",
+        f'Section {late} already has a profile named "{occupied}", '
+        "so the adjustment was not made.",
+    )
+    assert proposed == ([occupied] if answer == QMessageBox.Yes else [])
+    assert field.section.brightness == brightness
+    assert series.bc_profile == ORIGINAL
+    assert _section_files(series) == files
+    assert len(field.series_states.undos) == undos
+    assert len(series.log_set.all_logs) == logs
+    # the series data now lists the late section's names, and only those changed
+    assert series.data["sections"][late]["bc_profiles"] == series.loadSection(late).bc_profiles
+    assert {n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items() if n != late} == {
+        n: v for n, v in cache.items() if n != late
+    }
+    main_window.saveToJser(notify=False)
+    assert _saved_rows(series) == saved
+
+    # asked again, it proposes a name free on every section
+    name = f"original ({suffix} 2)"
+    field.setBrightness(34)
+    main_window.saveAllData()
+
+    assert proposed[1:] == ([name] if answer == QMessageBox.Yes else [])
+    assert series.bc_profile == (name if answer == QMessageBox.Yes else ORIGINAL)
+    assert field.section.brightness == 34
+    after = _maps(series, series.sections)
+    for n in series.sections:
+        start = dict(before[n])
+        if n == shown and answer == QMessageBox.No:
+            start[ORIGINAL] = (34, contrast)
+        new_value = (34, contrast) if n == shown and answer == QMessageBox.Yes else dict(before[n])[ORIGINAL]
+        assert after[n] == [*start.items(), (name, new_value)], n
+    assert dict(after[late])[occupied] == (87, -36)
+
+    field, series = _reopen(main_window)
+    assert _maps(series, series.sections) == after
+    assert _saved(series, [late])[late] == after[late]
+
+
+def test_a_name_a_file_gains_after_the_check_is_still_not_claimed(
+    main_window, main_window_dialogs, monkeypatch,
+):
+    """The last file gains the name between the check and its write.
+
+    That section keeps its own value. The sections written before it keep
+    the new profile, the held ones too, and one Undo takes it off them all.
+    """
+    field, series = main_window.field, main_window.series
+    late, backup = max(series.sections), "original (backup)"
+    _give_file_a_profile(series, late, backup, [87, -36])
+    read = Series._fileBCProfileNames
+
+    def before_the_change(series, snum):
+        return [k for k in read(series, snum) if k != backup]
+
+    monkeypatch.setattr(Series, "_fileBCProfileNames", staticmethod(before_the_change))
+    brightness = field.section.brightness
+    main_window_dialogs.message_box_response = QMessageBox.No
+
+    field.setBrightness(34)
+
+    assert main_window_dialogs.message_boxes[-1] == (
+        "New Profile",
+        f'Section {late} already has a profile named "{backup}", '
+        "so the adjustment was not made.",
+    )
+    assert field.section.brightness == brightness
+    # the field's held copies were refreshed as they were written, so a
+    # later save keeps the profile
+    assert backup in main_window.field.section.bc_profiles
+    written = [n for n in series.sections if n != late]
+    main_window.saveAllData()
+    assert all(backup in series.loadSection(n).bc_profiles for n in written)
+    assert series.loadSection(late).bc_profiles[backup] == [87, -36]
+    main_window.undo()
+    assert all(backup not in series.loadSection(n).bc_profiles for n in written)
+    assert series.loadSection(late).bc_profiles[backup] == [87, -36]
+
+
+def test_a_name_a_section_file_shows_unannounced_is_refused(
+    main_window, main_window_dialogs, monkeypatch,
+):
+    """A profile named "original", added to the last file, is shown there as "original (2)"."""
+    field, series = main_window.field, main_window.series
+    late = max(series.sections)
+    _give_file_a_profile(series, late, "original", [87, -36])
+    files = _section_files(series)
+    undos = len(field.series_states.undos)
+    brightness = field.section.brightness
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, "original (2)")
+
+    field.setBrightness(34)
+
+    assert main_window_dialogs.message_boxes[-1] == (
+        "New Profile",
+        f'Section {late} already has a profile named "original (2)", '
+        "so the adjustment was not made.",
+    )
+    assert field.section.brightness == brightness
+    assert series.bc_profile == ORIGINAL
+    assert _section_files(series) == files
+    assert len(field.series_states.undos) == undos
+
+    # now the series data lists it, so the name is refused before anything
+    field.setBrightness(34)
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert _section_files(series) == files
+
+
+def test_a_section_without_the_source_is_left_as_it_is(sparse, main_window):
+    """Only sections that have the source profile get the copy."""
+    series = main_window.series
+    added = series.addBCProfile("from-only-a", "only-a", log_event=False)
+
+    assert added == []
+    for n in series.sections:
+        profiles = series.loadSection(n).bc_profiles
+        assert ("from-only-a" in profiles) == (n == A), n
+    assert series.loadSection(A).bc_profiles["from-only-a"] == [5, 6]
 
 
 def test_cancel_changes_no_section(layout, main_window, main_window_dialogs):

@@ -202,8 +202,10 @@ class FieldWidgetData(FieldWidgetObject):
 
         # Sections need not list the same inactive brightness/contrast
         # profiles, so a new name has to be free on every section, not only
-        # this one. The series data holds each section's profiles as saved,
-        # and names change only through a save.
+        # this one. The series data holds the names each section file has:
+        # names change only through a save, and a save that fails puts back
+        # the ones from before. A file changed outside the open series is
+        # caught by addBCProfile, which reads the files before writing.
         names = set(profiles)
         if not alignment:
             for data in series.data["sections"].values():
@@ -245,7 +247,24 @@ class FieldWidgetData(FieldWidgetObject):
         else:
             # added to each section's own profiles: a full mapping from this
             # section would drop a profile only another section has
-            series.addBCProfile(name, current, self.series_states)
+            occupied = series.addBCProfile(
+                name, current, self.series_states,
+                name_taken=bc_profile_name_taken,
+            )
+            if occupied:
+                # a section file changed outside this series since it opened
+                QMessageBox.information(
+                    self, "New Profile",
+                    f'Section {occupied[0]} already has a profile named "{name}", '
+                    "so the adjustment was not made.",
+                )
+                # No reload: nothing was written, and a reload would have the
+                # next save rewrite the held sections. (If a file gained the
+                # name after addBCProfile read them all, the sections written
+                # before it keep the profile, and refreshPassWrite has already
+                # reloaded the held copies as each was written.)
+                self.table_manager.updateSections(self.series.sections.keys())
+                return False
 
         if answer == QMessageBox.Yes:
             if alignment:
