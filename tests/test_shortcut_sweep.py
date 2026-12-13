@@ -67,8 +67,15 @@ def test_paste_attributes_answers_to_both_chords(main_window):
     assert seqs == ["Ctrl+Shift+V", "Ctrl+B"]
 
 
-def test_the_alias_yields_when_a_user_claims_the_chord(main_window):
-    """Remapping anything onto Ctrl+B beats the legacy alias."""
+def test_the_alias_yields_when_a_user_claims_the_chord(main_window, local_series_settings):
+    """Remapping anything onto Ctrl+B beats the legacy alias.
+
+    The remap stores Ctrl+B as a user choice. Without a local store it stays in
+    the worker's shared settings, and later tests on that worker see it.
+    """
+    local_series_settings(main_window)
+    seqs = [s.toString() for s in main_window.pasteattributes_act.shortcuts()]
+    assert seqs == ["Ctrl+Shift+V", "Ctrl+B"]
     main_window.resetShortcuts({"togglecuration_act": "Ctrl+B"})
     seqs = [s.toString() for s in main_window.pasteattributes_act.shortcuts()]
     assert seqs == ["Ctrl+Shift+V"]
