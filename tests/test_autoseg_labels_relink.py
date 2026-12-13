@@ -323,12 +323,20 @@ GRIDS = {
 }
 
 #: separators zarr 2 reads as "." though the format allows only "." and "/"
-FALSE_SEPARATORS = {"false": False, "empty": "", "0": 0, "an empty list": [], "an empty object": {}}
+FALSE_SEPARATORS = {
+    "null": None,
+    "false": False,
+    "empty": "",
+    "0": 0,
+    "an empty list": [],
+    "an empty object": {},
+}
 
 #: the same entries over chunks stored in folders, which "." never finds
 IN_FOLDERS = {
     f"chunks in folders, separator {name}": (
-        None, "dimension_separator", value, f"its chunk separator is {value!r}",
+        None, "dimension_separator", value,
+        "its chunk separator is null" if name == "null" else f"its chunk separator is {value!r}",
     )
     for name, value in FALSE_SEPARATORS.items()
 }
@@ -537,9 +545,7 @@ def test_a_false_separator_is_refused_over_flat_chunks_too(tmp_path, name):
     before = _listing(tmp_path)
 
     assert zarr.open(fp, mode="r")["labels"][0, 2, 2] == 6
-    assert local_copy_problem(fp, "labels") == (
-        f"The label group labels in this zarr cannot be read: its chunk separator is {value!r}."
-    )
+    assert local_copy_problem(fp, "labels") == _problem(f"chunks in folders, separator {name}")
     assert scan_source(fp, "labels") == ({}, False)
     assert _listing(tmp_path) == before
 
@@ -549,14 +555,13 @@ ABSENT = object()
 SEPARATORS = {
     "flat, written": (".", "."),
     "flat, left out": (".", ABSENT),
-    "flat, null": (".", None),
     "in folders, written": ("/", "/"),
 }
 
 
 @pytest.mark.parametrize("stored", ["a label", "all zero", "nothing"])
 @pytest.mark.parametrize("case", SEPARATORS)
-def test_separators_the_format_allows_are_still_read(tmp_path, case, stored):
+def test_valid_separators_are_read_but_explicit_null_is_refused(tmp_path, case, stored):
     layout, entry = SEPARATORS[case]
     fp = _source(tmp_path, [4, 7, 8], name="mine")
     arr = _replace_labels(fp, (3, 8, 8), "u4", dimension_separator=layout)
@@ -581,6 +586,13 @@ def test_separators_the_format_allows_are_still_read(tmp_path, case, stored):
     first = LABELED if stored == "a label" else NO_LABELS
     assert scan_source(fp, "labels") == ({4: first, 7: NO_LABELS, 8: NO_LABELS}, True)
 
+    # Changing only the separator to null invalidates even a sparse or all-zero copy.
+    _damage(fp, "dimension_separator", None)
+    assert local_copy_problem(fp, "labels") == (
+        "The label group labels in this zarr cannot be read: its chunk separator is null."
+    )
+    assert scan_source(fp, "labels") == ({}, False)
+
 
 def test_the_separator_is_read_from_the_array_the_group_names(tmp_path):
     """A labels group holding s0, as a multiscale zarr does: s0's .zarray is checked."""
@@ -593,12 +605,10 @@ def test_the_separator_is_read_from_the_array_the_group_names(tmp_path):
     assert local_copy_problem(fp, "labels") is None
     assert scan_source(fp, "labels") == ({4: LABELED, 7: NO_LABELS, 8: NO_LABELS}, True)
 
-    for value in FALSE_SEPARATORS.values():
+    for name, value in FALSE_SEPARATORS.items():
         with open(meta, "w", encoding="utf-8") as f:
             json.dump({**json.loads(good), "dimension_separator": value}, f)
-        assert local_copy_problem(fp, "labels") == (
-            f"The label group labels in this zarr cannot be read: its chunk separator is {value!r}."
-        )
+        assert local_copy_problem(fp, "labels") == _problem(f"chunks in folders, separator {name}")
         assert scan_source(fp, "labels") == ({}, False)
     with open(meta, "w", encoding="utf-8") as f:
         f.write(good)
@@ -1396,16 +1406,14 @@ def test_a_false_separator_over_folders_never_shows_no_labels_after_reopening(
     shown([LABELED, NO_LABELS, NO_LABELS])
     assert chosen() == good
 
-    # a copy whose .zarray says false or "" over the same folders is refused
+    # A damaged separator must not replace the working copy.
     for name, value in FALSE_SEPARATORS.items():
         bad = _source(tmp_path, snums, name=f"bad {name}")
         _in_folders(bad)
         _damage(bad, "dimension_separator", value)
         before = _listing(bad)
         pick(bad)
-        assert dialogs.notices[-1] == (
-            f"The label group labels in this zarr cannot be read: its chunk separator is {value!r}."
-        )
+        assert dialogs.notices[-1] == _problem(f"chunks in folders, separator {name}")
         assert chosen() == good
         assert _listing(bad) == before
         shown([LABELED, NO_LABELS, NO_LABELS])
@@ -1417,7 +1425,7 @@ def test_a_false_separator_over_folders_never_shows_no_labels_after_reopening(
     meta = os.path.join(good, "labels", ".zarray")
     with open(meta, encoding="utf-8") as f:
         written = f.read()
-    for value in (False, ""):
+    for value in (None, False, ""):
         _damage(good, "dimension_separator", value)
         for widget in lists:
             widget.refresh_act.trigger()

@@ -209,19 +209,17 @@ def _whole(value) -> bool:
 
 
 def written_separator(array):
-    """The chunk separator as the array's .zarray holds it, or None.
+    """Return the stored separator, defaulting to a dot only if the key is absent.
 
-    zarr 2 keeps the entry only when it is true, so it reads false, "", 0
-    and an empty list as "." too, and an array whose chunks sit in folders
-    then looks empty. This reads the entry itself, from the store and path
-    the scan reads. None is an entry left out or written as null, which the
-    format and zarr both read as ".".
+    The Zarr 2 reader also uses a dot for null, false and the empty string.
+    Read the descriptor directly so a damaged separator cannot hide labels
+    stored in nested folders.
 
     Params:
         array: a zarr array, opened but not read
     """
     key = posixpath.join(array.path, zarr.storage.array_meta_key)
-    return json.loads(array.store[key]).get("dimension_separator")
+    return json.loads(array.store[key]).get("dimension_separator", ".")
 
 
 def chunk_grid_problem(array):
@@ -247,8 +245,9 @@ def chunk_grid_problem(array):
     if len(chunks) != len(shape) or not all(_whole(n) and n > 0 for n in chunks):
         return f"its chunks are {chunks} for a shape of {shape}"
     separator = written_separator(array)
-    if separator is not None and separator not in (".", "/"):
-        return f"its chunk separator is {separator!r}"
+    if separator not in (".", "/"):
+        value = "null" if separator is None else repr(separator)
+        return f"its chunk separator is {value}"
     if array.order not in ("C", "F"):
         return f"its chunk order is {array.order!r}"
     return None
