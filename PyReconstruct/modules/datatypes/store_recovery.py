@@ -417,7 +417,11 @@ def resumed(series, notifier=None):
     .jser). Nothing here stops the resume: a store that cannot be used is
     noted in the log. `notifier` tells; None is the series' own. What it
     tells says the working folder was resumed: the .jser on disk did not open.
+    The series keeps its working folder's record (working_baseline.py), with
+    a store or without.
     """
+    from . import working_baseline
+    working_baseline.follow(series)
     if notifier is None:
         notifier = series._notifier()
     jser_fp = series.jser_fp

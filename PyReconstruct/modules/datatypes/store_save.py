@@ -113,8 +113,15 @@ def heldStore(series):
 
 
 def guardsJser(series) -> bool:
-    """A failed close can leave the series open without its store."""
-    return heldStore(series) is not None or bool(getattr(series, "_recovered_jser", None))
+    """A failed close can leave the series open without its store, and a
+    working folder resumed after a crash may not take it: the folder's record
+    of its .jser is checked then (working_baseline.py)."""
+    from . import working_baseline
+
+    return (
+        heldStore(series) is not None or bool(getattr(series, "_recovered_jser", None))
+        or working_baseline.expected(series) is not None
+    )
 
 
 def release(series):
@@ -692,16 +699,24 @@ class GuardedWrite:
         self.write(f)
 
     def _check(self):
-        from . import store_open
+        from . import store_open, working_baseline
 
         fp = self.series.jser_fp
         if self.series._recovered_jser:
             raise _ChangedOnDisk
         try:
-            expected = heldStore(self.series).store.meta(store_open.META_SHA)
-            if expected is None:
-                # _giveUp can keep the store to back stubs after it drops its claim.
-                return
+            held = heldStore(self.series)
+            if held is not None:
+                expected = held.store.meta(store_open.META_SHA)
+                if expected is None:
+                    # _giveUp can keep the store to back stubs after it drops its claim.
+                    return
+                expected = {expected}
+            else:
+                # no store: the working folder's record of its .jser
+                expected = working_baseline.expected(self.series)
+                if expected is None:
+                    return
             try:
                 os.lstat(fp)  # a dangling symlink is still an occupied name
             except FileNotFoundError:
@@ -710,7 +725,7 @@ class GuardedWrite:
         except (sqlite3.Error, OSError, store_open.StoreUnavailable) as e:
             _raiseIfBug(e)
             self.series._refuseSave(fp, f"PyReconstruct could not check the file on disk ({e}).")
-        if actual != expected:
+        if actual not in expected:
             raise _ChangedOnDisk
 
     def _replace(self, tmp, fp):
@@ -782,7 +797,7 @@ def writeJser(series, *, recover=False):
                 replaced.
             OSError: if the file cannot be written. The .jser is not replaced.
     """
-    from . import lazy_sections, store_open
+    from . import lazy_sections, store_open, working_baseline
     from .series import _atomicWrite
     from PyReconstruct.modules.constants.jser_format import write_jser
     from PyReconstruct.modules.constants.jser_splice import JserSplice, SpliceIndex
@@ -887,18 +902,26 @@ def writeJser(series, *, recover=False):
             digest = written["hasher"].digest()
             if digest is not None:
                 _noteWriting(store, digest, repaired=bool(repaired))
+            # and the working folder's record of its .jser (working_baseline.py)
+            if working_baseline.kept(series):
+                written["digest"] = digest or working_baseline.digestOf(f)
+                working_baseline.noteWriting(series, written["digest"])
 
         try:
             guarded = GuardedWrite(series, write, recover)
             _atomicWrite(jser_fp, guarded)
             if guarded.recovered:
+                # the file at jser_fp is another writer's
+                working_baseline.dropWriting(series, written.get("digest"))
                 return guarded.recovered
         except BaseException as e:
             # no .jser was put in place: nothing may be known as this one
             _noteWriting(store, None)
+            working_baseline.dropWriting(series, written.get("digest"))
             if isinstance(e, OSError):
                 series._surfaceSaveError(jser_fp, e)
             raise
+        working_baseline.record(series, written.get("digest"))
         # a layout keyed by keys of an older import would name other bytes
         new_index = written["splice"].indexFor(jser_fp) if current else None
         series._jser_splice_index = new_index
