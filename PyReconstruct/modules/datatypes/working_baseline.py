@@ -53,7 +53,7 @@ FOLDER = "working-folders"
 
 ## what `_read` returns for a record that cannot be read: it names no file,
 ## and nothing matches it
-_UNREADABLE = {}
+_UNREADABLE: dict[str, object] = {}
 
 ## set on a series an open or a resume made with the switch on
 _FOLLOWED = "_working_baseline"
