@@ -246,11 +246,14 @@ class ZtraceTableWidget(DataTable):
     def mouseDoubleClickEvent(self, event):
         """Go to the first point of the z-trace double-clicked.
 
-        The row is the one under the pointer, not the selection, so a
-        double-click on empty space below the rows goes nowhere.
+        The row is the one under the pointer, not the selection. The pointer
+        must be on a cell of the row, in any column, so a double-click on
+        empty space below the rows or beside the last column goes nowhere.
         """
-        row = self.table.rowAt(event.position().toPoint().y())
-        item = self.table.item(row, 0) if row >= 0 else None
+        index = self.table.indexAt(event.position().toPoint())
+        if not index.isValid():
+            return
+        item = self.table.item(index.row(), 0)
         if item is None:
             return
         self.goToPoint(item.text())
@@ -289,8 +292,8 @@ class ZtraceTableWidget(DataTable):
             return
 
         mainwindow.changeSection(snum)
-        # the change is refused while a series opens or closes; the field
-        # then leaves the view as it is
+        # the change is refused while a series opens or closes; if the field
+        # is still on another section, it leaves the view as it is
         if mainwindow.field.findZtracePoint(ztrace, index):
             mainwindow.field.setFocus()
 

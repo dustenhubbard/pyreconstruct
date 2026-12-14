@@ -6,7 +6,9 @@ last point of the selected z-trace. The first point is on the z-trace's lowest
 section (the Start column) and the last on its highest (the End column),
 whichever way the z-trace was drawn. The field changes section through the
 main window, centers the view on the point mapped by that section's transform,
-and selects the point.
+and selects the point where it draws it. In focus mode, which draws no
+z-traces, the focused object stays selected and the next nudge moves it, not
+the hidden point. A double-click goes nowhere unless it lands on a cell.
 
 Driven against a real `MainWindow`, `FieldWidget` and `ZtraceTableWidget` over
 a writable copy of the fixture series, with real double-clicks on the list.
@@ -234,6 +236,70 @@ def test_double_click_below_the_rows_goes_nowhere(ztrace_list):
     assert window.series.window == view
 
 
+def _narrow_columns(window, widget):
+    """The list's dock and columns dragged to leave blank space beside the
+    last column."""
+    window.resize(1600, 900)
+    window.resizeDocks([widget], [700], Qt.Horizontal)
+    table = widget.table
+    header = table.horizontalHeader()
+    header.setStretchLastSection(False)
+    for col in range(table.columnCount()):
+        table.setColumnWidth(col, header.minimumSectionSize())
+    QApplication.processEvents()
+    last = table.columnCount() - 1
+    beside = table.columnViewportPosition(last) + table.columnWidth(last) + 20
+    assert beside < table.viewport().width()
+    return beside
+
+
+def test_double_click_beside_the_last_column_goes_nowhere(ztrace_list):
+    window, widget, (a, b, c) = ztrace_list
+    beside = _narrow_columns(window, widget)
+    table = widget.table
+    row_rect = table.visualItemRect(table.item(_row(widget, "up"), 0))
+    pos = row_rect.center()
+    pos.setX(beside)
+    assert table.rowAt(pos.y()) == _row(widget, "up")
+    assert not table.indexAt(pos).isValid()
+    table.setFocus()
+    QApplication.processEvents()
+    section = window.series.current_section
+    view = list(window.series.window)
+
+    _double_click_at(widget, pos)
+
+    assert window.series.current_section == section
+    assert window.series.window == view
+    assert window.field.section.selected_ztraces == []
+    assert not window.field.hasFocus()
+
+    # the same row, on a cell that is not the name
+    end = [widget.table.horizontalHeaderItem(col).text() for col in range(table.columnCount())].index("End")
+    _double_click_at(widget, table.visualItemRect(table.item(_row(widget, "up"), end)).center())
+
+    _assert_at(window, window.series.ztraces["up"], 0)
+    assert window.field.hasFocus()
+
+
+def test_double_click_on_another_column_of_a_reordered_and_filtered_list(ztrace_list):
+    window, widget, _ = ztrace_list
+    widget.re_filters = {"multi", "single", "up"}
+    widget.createTable()
+    widget.table.sortItems(0, Qt.DescendingOrder)
+    QApplication.processEvents()
+    table = widget.table
+    names = [table.item(r, 0).text() for r in range(table.rowCount())]
+    assert names == ["up", "single", "multi"]
+    headers = [table.horizontalHeaderItem(col).text() for col in range(table.columnCount())]
+
+    for header, name, index in [("Start", "multi", 1), ("End", "single", 0)]:
+        row = names.index(name)
+        cell = table.item(row, headers.index(header))
+        _double_click_at(widget, table.visualItemRect(cell).center())
+        _assert_at(window, window.series.ztraces[name], index)
+
+
 def test_double_click_in_a_reordered_and_filtered_list(ztrace_list):
     # the list orders rows by name and its headers do not sort; reversing the
     # rows stands in for any order the rows end up in
@@ -439,6 +505,140 @@ def test_a_ztrace_emptied_after_listing_goes_nowhere(ztrace_list, gui_dialogs):
 
     assert window.series.current_section == section
     assert gui_dialogs.notices == []
+
+
+# --- focus mode ------------------------------------------------------------------
+
+FOCUS = "ztrace_find_focus"
+
+
+def _focused(field):
+    return [t for t in field.section.tracesAsList() if t.name == FOCUS]
+
+
+def _focus_trace(points):
+    trace = Trace(FOCUS, (0, 255, 0), True)
+    trace.points = list(points)
+    return trace
+
+
+def _focus_on_an_object(window, *also_on):
+    """Focus mode on an object traced on this section and on also_on."""
+    series = window.series
+    for n in also_on:
+        section = series.loadSection(n)
+        section.addTrace(_focus_trace(SQUARE), log_event=False)
+        section.save()
+    field = window.field
+    field.section.addTrace(_focus_trace(SQUARE), log_event=False)
+    series.setAttr(FOCUS, "locked", False)
+    field.section.selected_traces = _focused(field)
+    window.checkActions()
+    field.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(field, Qt.Key_X)           # Focus mode's shortcut
+    QApplication.processEvents()
+    assert field.focus_mode == FOCUS
+    assert not field.hide_trace_layer
+    return field
+
+
+def _press_right(window):
+    """Right Arrow on the widget that has the keyboard focus, as a user's press."""
+    target = QApplication.focusWidget()
+    assert target is window.field
+    QTest.keyClick(target, Qt.Key_Right)
+    QApplication.processEvents()
+
+
+def test_find_in_focus_mode_keeps_the_focused_object_selected(
+    ztrace_list, local_series_settings
+):
+    window, widget, (a, b, c) = ztrace_list
+    local_series_settings(window).setOption("show_ztraces", True)
+    series = window.series
+    up = series.ztraces["up"]
+    points = list(up.points)
+    field = _focus_on_an_object(window, c)
+    _select(widget, "up")
+
+    widget.findlast_act.trigger()             # to c, another section
+
+    assert field.focus_mode == FOCUS
+    assert field.section.n == series.current_section == c
+    focused = _focused(field)
+    assert focused and field.section.selected_traces == focused
+    assert field.section.selected_ztraces == []
+    assert field.section.selected_flags == []
+    _assert_framed(window, *field.section.tform.map(*up.points[2][:2]))
+    # focus mode draws no z-trace, so the point is not on the screen
+    assert field.section_layer.zsegments_in_view == []
+
+    object_before = [tuple(p) for p in focused[0].points]
+
+    _press_right(window)
+
+    assert up.points == points
+    object_after = [tuple(p) for p in _focused(field)[0].points]
+    assert object_after != object_before      # the nudge moved the object
+
+    window.saveToJser(notify=False)
+    window.openSeries(jser_fp=series.jser_fp, query_prev=False)
+    QApplication.processEvents()
+    reopened = window.series
+    assert [tuple(p) for p in reopened.ztraces["up"].points] == points
+    saved = [t for t in reopened.loadSection(c).tracesAsList() if t.name == FOCUS]
+    assert len(saved) == 1
+    assert [tuple(p) for p in saved[0].points] == pytest.approx(object_after)
+
+    # out of focus mode the same Find selects the point, and Right moves it
+    assert not window.field.focus_mode
+    window.activateWindow()                   # back to the window after Open
+    QApplication.processEvents()
+    widget = _open_list(window)
+    _select(widget, "up")
+    widget.findlast_act.trigger()
+    _assert_at(window, reopened.ztraces["up"], 2)
+    assert window.field.section_layer.zsegments_in_view != []
+    _press_right(window)
+    moved = [tuple(p) for p in reopened.ztraces["up"].points]
+    assert moved[2] != points[2]
+    assert moved[:2] == points[:2]
+
+
+def test_double_click_in_focus_mode_drops_a_hidden_selection(
+    ztrace_list, local_series_settings
+):
+    window, widget, _ = ztrace_list
+    local_series_settings(window).setOption("show_ztraces", True)
+    series = window.series
+    field = window.field
+    n = field.section.n
+    here = series.ztraces["here"] = Ztrace("here", (0, 0, 255), [(5.0, 6.0, n)])
+    widget.updateData({"here"})
+    flag = Flag("stale", 7.0, 8.0, n, (255, 255, 0))
+    field.section.addFlag(flag, log_event=False)
+    # selected before focus mode, which leaves them selected and hides them
+    field.section.selected_ztraces = [(here, 0)]
+    field.section.selected_flags = [flag]
+    _focus_on_an_object(window)
+    assert field.section.selected_ztraces == [(here, 0)]
+
+    _double_click_name(widget, "here")       # on this section
+
+    assert field.focus_mode == FOCUS
+    assert field.section.n == n
+    assert field.section.selected_traces == _focused(field) != []
+    assert field.section.selected_ztraces == []
+    assert field.section.selected_flags == []
+    _assert_framed(window, *field.section.tform.map(5.0, 6.0))
+    object_before = [tuple(p) for p in _focused(field)[0].points]
+
+    _press_right(window)
+
+    assert here.points == [(5.0, 6.0, n)]
+    assert (flag.x, flag.y) == (7.0, 8.0)
+    assert [tuple(p) for p in _focused(field)[0].points] != object_before
 
 
 # --- edits and saving ----------------------------------------------------------
