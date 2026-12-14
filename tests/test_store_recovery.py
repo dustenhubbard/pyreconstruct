@@ -28,7 +28,8 @@ What these pin:
 * a store whose .jser moved holds work no open takes: every open names it
   until it is written out;
 * a resumed working folder takes its store, and its next Save folds every
-  changed section file into the store;
+  changed section file into the store; a store it cannot take is told as at
+  an open, saying the working folder was resumed, not the .jser on disk;
 * `PyReconstruct --export-local-copy` writes a set-aside store, or a .jser's
   store, to a new .jser with the bytes a close writes, and never replaces a
   file, even one made after its check, with hard links or without.
@@ -36,6 +37,7 @@ What these pin:
 import errno
 import hashlib
 import io
+import json
 import os
 import shutil
 import sqlite3
@@ -252,6 +254,9 @@ def test_a_jser_changed_under_a_save_keeps_the_store_aside_without_asking(
     aside = store_root_glob(fp)
     assert len(aside) == 1 and len(asker.told) == 1
     assert "was changed on disk by another window or program" in asker.told[0]
+    # no working folder was resumed: the .jser opened as it is
+    assert f"{fp.name} opens as it is on disk." in asker.told[0]
+    assert "working folder" not in asker.told[0].replace(str(tmp_path), "")
     out = tmp_path / "back.jser"
     store_recovery.exportStore(aside[0], str(out))
     assert out.read_bytes() == expected_bytes
@@ -460,6 +465,8 @@ def test_a_store_another_program_has_open_is_kept_whole_where_it_is(
     assert store_root_glob(fp) == []
     assert len(asker.told) == 1
     assert "could not be set aside just now" in asker.told[0] and db_fp in asker.told[0]
+    assert f"{fp.name} opens as it is on disk, and its next open tries again." in asker.told[0]
+    assert "working folder" not in asker.told[0].replace(str(tmp_path), "")
     assert _meta(fp, store_save.META_DIRTY) == "1"
     # the next open, with the store let go, sets it aside
     asker = _Asked()
@@ -1232,19 +1239,88 @@ def test_a_resumed_folder_whose_close_says_no_writes_the_store_s_last_save(
     assert fp.read_bytes() == expected_bytes
 
 
+def _resumed_text(fp):
+    return f"The working folder of {fp.name} was resumed, not {fp.name} as it is on disk."
+
+
 def test_a_resumed_folder_over_a_changed_jser_sets_the_store_aside(
     tmp_path, switch_on, store_mode, notes, monkeypatch,  # noqa: F811
 ):
     fp = _saved_then_crashed(tmp_path)
     shutil.copyfile(SERIES_FILES[1], fp)
+    other = fp.read_bytes()
     asker = _Asked()
     resumed = _open(fp, notifier=asker)
     try:
         assert store_save.heldStore(resumed) is None
         assert asker.asked == [] and len(asker.told) == 1
+        assert fp.read_bytes() == other
     finally:
         resumed.close()
-    assert len(store_root_glob(fp)) == 1
+    aside = store_root_glob(fp)
+    assert len(aside) == 1
+    told = asker.told[0]
+    assert "opens as it is on disk" not in told.replace(str(tmp_path), "")
+    assert "was changed on disk by another window or program" in told
+    assert _resumed_text(fp) in told
+    assert aside[0] in told and "--export-local-copy" in told
+
+
+def _thickness(series_or_fp, snum):
+    if isinstance(series_or_fp, Path):
+        return json.loads(series_or_fp.read_bytes())["sections"][snum]["thickness"]
+    return series_or_fp.loadSection(snum).thickness
+
+
+def test_a_resumed_folder_over_a_changed_jser_says_what_opened(
+    tmp_path, switch_on, store_mode, notes, monkeypatch,  # noqa: F811
+):
+    # 0.20 saved to the store and in the working folder, then a crash
+    fp = _kept(PARITY, tmp_path)
+    series = _open(fp)
+    section = series.loadSection(1)
+    section.thickness = 0.2
+    section.save()
+    assert series.saveToStore() is True
+    _crash(series)
+    # another window or program writes 0.25 to the .jser
+    doc = json.loads(fp.read_bytes())
+    doc["sections"][1]["thickness"] = 0.25
+    fp.write_text(json.dumps(doc))
+    other = fp.read_bytes()
+    asker = _Asked()
+    resumed = _open(fp, notifier=asker)
+    try:
+        # the working folder opened, not the .jser on disk
+        assert resumed.leave_open and store_save.heldStore(resumed) is None
+        assert _thickness(resumed, 1) == 0.2
+        assert _thickness(fp, 1) == 0.25 and fp.read_bytes() == other
+    finally:
+        resumed.close()
+    assert len(asker.told) == 1
+    assert _resumed_text(fp) in asker.told[0]
+    assert "opens as it is on disk" not in asker.told[0].replace(str(tmp_path), "")
+
+
+def test_a_resumed_folder_whose_store_cannot_be_opened_as_it_is_says_so(
+    tmp_path, switch_on, store_mode, notes, monkeypatch,  # noqa: F811
+):
+    fp = _saved_then_crashed(tmp_path)
+    store = HybridStore.forJser(str(fp))
+    store.writePendingSeries({"marker": 1})
+    store.close()
+    asker = _Asked()
+    resumed = _open(fp, notifier=asker)
+    try:
+        assert store_save.heldStore(resumed) is None
+    finally:
+        resumed.close()
+    aside = store_root_glob(fp)
+    assert len(aside) == 1 and len(asker.told) == 1
+    told = asker.told[0]
+    assert "could not be opened as it is" in told and aside[0] in told
+    assert _resumed_text(fp) in told
+    assert "opens as it is on disk" not in told.replace(str(tmp_path), "")
 
 
 def test_a_resumed_folder_whose_store_cannot_be_set_aside_says_where_it_is(
@@ -1266,6 +1342,76 @@ def test_a_resumed_folder_whose_store_cannot_be_set_aside_says_where_it_is(
         reader.close()
     assert store_root_glob(fp) == [] and len(asker.told) == 1
     assert "could not be set aside just now" in asker.told[0] and db_fp in asker.told[0]
+    assert f"{_resumed_text(fp)} The next open of {fp.name} tries again." in asker.told[0]
+    assert "opens as it is on disk" not in asker.told[0].replace(str(tmp_path), "")
+    assert _meta(fp, store_save.META_DIRTY) == "1"
+
+
+def test_on_windows_a_resumed_folder_says_its_store_stays_where_it_is(
+    tmp_path, switch_on, store_mode, notes, monkeypatch,  # noqa: F811
+):
+    fp = _saved_then_crashed(tmp_path)
+    shutil.copyfile(SERIES_FILES[1], fp)
+    monkeypatch.setattr(store_recovery, "_WINDOWS", True)
+    db_fp = hybrid_store.storePaths(str(fp))[0]
+    asker = _Asked()
+    resumed = _open(fp, notifier=asker)
+    try:
+        assert store_save.heldStore(resumed) is None
+    finally:
+        resumed.close()
+    assert store_root_glob(fp) == [] and os.path.isfile(db_fp)
+    assert len(asker.told) == 1 and db_fp in asker.told[0]
+    told = asker.told[0]
+    assert f"{_resumed_text(fp)} On Windows that work stays there until it is written out." in told
+    assert "opens as it is on disk" not in told.replace(str(tmp_path), "")
+
+
+def test_on_windows_a_resumed_folder_names_a_store_that_cannot_go_back(
+    tmp_path, switch_on, store_mode, notes, monkeypatch,  # noqa: F811
+):
+    fp = _saved_then_crashed(tmp_path)
+    shutil.copyfile(SERIES_FILES[1], fp)
+    monkeypatch.setattr(store_recovery, "_WINDOWS", True)
+    db_fp = hybrid_store.storePaths(str(fp))[0]
+    store_recovery.exportStore(str(fp), str(tmp_path / "first.jser"))
+    asker = _Asked()
+    with monkeypatch.context() as m:
+        _moves_as_a_program_writes(m, db_fp, PermissionError(13, "Access is denied"))
+        resumed = _open(fp, notifier=asker)
+        try:
+            assert store_save.heldStore(resumed) is None
+        finally:
+            resumed.close()
+    aside = store_root_glob(fp)
+    assert len(aside) == 1 and os.path.isfile(db_fp + "-journal")
+    # written out, and told all the same
+    assert len(asker.told) == 1
+    told = asker.told[0]
+    assert aside[0] in told and db_fp + "-journal" in told and "Access is denied" in told
+    assert f"Both are kept as they are. {_resumed_text(fp)}" in told
+    assert "opens as it is on disk" not in told.replace(str(tmp_path), "")
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_each_notice_of_kept_work_names_what_opened(windows, monkeypatch):
+    monkeypatch.setattr(store_recovery, "_WINDOWS", windows)
+    fp = Path("folder") / "s.jser"
+    err = store_recovery.NotSentBack(
+        "s.conflict.pyrstore", ["s.pyrstore-journal"], PermissionError(13, "Access is denied")
+    )
+    for resumed in (False, True):
+        texts = [
+            store_recovery.setAsideText(str(fp), "s.conflict.pyrstore", state, resumed=resumed)
+            for state in (store_recovery.AHEAD, store_recovery.CHANGED, store_recovery.UNREADABLE)
+        ]
+        texts.append(store_recovery.setAsideText(str(fp), None, None, in_place="s.pyrstore", resumed=resumed))
+        texts.append(store_recovery.notSentBackText(str(fp), err, resumed))
+        for text in texts:
+            if resumed:
+                assert _resumed_text(fp) in text and "opens as it is on disk" not in text
+            else:
+                assert "s.jser opens as it is on disk" in text and "working folder" not in text
 
 
 def test_a_resumed_folder_of_an_unchanged_jser_takes_its_store(
