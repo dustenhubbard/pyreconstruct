@@ -3489,7 +3489,7 @@ class Series():
                 elif old_p in old_profiles and new_p not in old_profiles:
                     self.addLog(None, None, f"Rename brightness/contrast profile {old_p} to {new_p}")
     
-    def addBCProfile(self, name : str, source : str, series_states=None, log_event=True, name_taken=None):
+    def addBCProfile(self, name : str, source : str, series_states=None, log_event=True, name_taken=None, keep=None):
         """Add a brightness/contrast profile to every section, copied from another.
 
         Sections need not list the same inactive profiles, so each section
@@ -3506,6 +3506,11 @@ class Series():
         profiles in the series data, so the next name picked is free, and the
         sections with the name are returned.
 
+        A section in keep also has the profiles of keep that its file lost,
+        after the file's own: the name may not be one of them, and they are
+        written with the new profile. A section that lacks the source then
+        gets them alone.
+
             Params:
                 name (str): the new profile
                 source (str): the profile whose values each section copies
@@ -3514,6 +3519,9 @@ class Series():
                 name_taken (callable): name_taken(name, keys) is True if a
                     section with these profile keys cannot take the name. By
                     default, a name is taken when it is one of the keys.
+                keep (dict): section number : the profiles the GUI holds for
+                    that section, which a file changed outside the open series
+                    can have lost
             Returns:
                 (list): the sections that already had the name, in order;
                     empty when the profile was added
@@ -3521,6 +3529,13 @@ class Series():
         if name_taken is None:
             def name_taken(name, keys):
                 return name in keys
+        keep = {} if keep is None else keep
+
+        def kept(snum, profiles):
+            # the profiles, then the ones only keep has
+            lost = {k: v for k, v in keep.get(snum, {}).items() if k not in profiles}
+            return {**profiles, **lost} if lost else profiles
+
         # one series step, as in modifyBCProfiles
         with self.seriesStep(
             "in the middle of changing its brightness/contrast profiles"
@@ -3531,7 +3546,10 @@ class Series():
                 writes_after=True,
                 load=Series._fileBCProfileNames,
             ))
-            taken = [snum for snum, keys in on_file.items() if name_taken(name, keys)]
+            taken = [
+                snum for snum, keys in on_file.items()
+                if name_taken(name, [*keys, *(k for k in keep.get(snum, ()) if k not in keys)])
+            ]
             if taken:
                 self.cacheFileBCProfiles(on_file, on_file)
                 return taken
@@ -3542,7 +3560,8 @@ class Series():
                 breakable=False,
                 writes_after=log_event,
             ):
-                old_profiles = section.bc_profiles
+                profiles = section.bc_profiles
+                old_profiles = kept(snum, profiles)
                 if name_taken(name, old_profiles):
                     # The file changed after the check above. Left as it is:
                     # the sections already written keep the new profile and
@@ -3550,10 +3569,11 @@ class Series():
                     self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
                     taken.append(snum)
                     continue
-                if source not in old_profiles:
-                    continue
                 new_profiles = old_profiles.copy()
-                new_profiles[name] = deepcopy(old_profiles[source])
+                if source in old_profiles:
+                    new_profiles[name] = deepcopy(old_profiles[source])
+                elif old_profiles is profiles:
+                    continue
                 section.bc_profiles = new_profiles
                 try:
                     section.save()

@@ -252,10 +252,17 @@ class FieldWidgetData(FieldWidgetObject):
             series.modifyAlignments(mapping, self.series_states)
         else:
             # added to each section's own profiles: a full mapping from this
-            # section would drop a profile only another section has
+            # section would drop a profile only another section has. A held
+            # section keeps a profile its file lost: the reload below would
+            # drop it.
             occupied = series.addBCProfile(
                 name, current, self.series_states,
                 name_taken=bc_profile_name_taken,
+                keep={
+                    section.n: section.bc_profiles
+                    for section in (self.section, self.b_section)
+                    if section is not None
+                },
             )
             if occupied:
                 # a section file changed outside this series since it opened.
@@ -302,8 +309,9 @@ class FieldWidgetData(FieldWidgetObject):
         of that section would write the file without it. So each held section
         gets the profiles only its file has, in the file's order, and keeps
         its own profiles and values, the displayed one included. Its series
-        data gets the same profiles, so the next name picked is still free.
-        Nothing is written: the file already has them.
+        data gets the same profiles, those its file lost included, so the next
+        name picked is still free. Nothing is written: the file already has
+        the ones it gained.
 
             Params:
                 read (bool): True to read the held sections' files first, for
@@ -317,14 +325,16 @@ class FieldWidgetData(FieldWidgetObject):
             self.series.cacheFileBCProfiles({section.n for section in held})
         for section in held:
             cached = self.series.data["sections"][section.n]
-            held = section.bc_profiles
+            mine = section.bc_profiles
             on_file = cached["bc_profiles"]
-            if all(name in held for name in on_file):
-                continue
-            profiles = {name: held.get(name, value) for name, value in on_file.items()}
-            profiles.update((name, value) for name, value in held.items() if name not in profiles)
-            section.bc_profiles = profiles
-            cached["bc_profiles"] = profiles.copy()
+            if not all(name in mine for name in on_file):
+                profiles = {name: mine.get(name, value) for name, value in on_file.items()}
+                profiles.update((name, value) for name, value in mine.items() if name not in profiles)
+                section.bc_profiles = profiles
+                cached["bc_profiles"] = profiles.copy()
+            elif not all(name in on_file for name in mine):
+                # the file lost a profile the held section has
+                cached["bc_profiles"] = mine.copy()
 
     def changeTform(self, new_tform):
         if new_tform.equals(self.section.tform):

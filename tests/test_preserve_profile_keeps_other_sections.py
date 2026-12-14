@@ -728,9 +728,22 @@ def test_a_refused_held_section_keeps_a_profile_its_file_lost(
     assert series.data["sections"][FIRST]["bc_profiles"] == held
 
     _ask(monkeypatch, "only-first")
+    for _ in range(2):
+        main_window.incbr_act.trigger()
+        assert main_window_dialogs.message_boxes[-1] == REFUSAL
+        assert _section_files(series) == files
+        assert series.data["sections"][FIRST]["bc_profiles"] == held
+
+    # a free name goes on every section, and the held value stays
+    _ask(monkeypatch, "free")
     main_window.incbr_act.trigger()
-    assert main_window_dialogs.message_boxes[-1] == REFUSAL
-    assert _section_files(series) == files
+    assert series.bc_profile == "free"
+    main_window.saveAllData()
+    after = _maps(series, [FIRST])[FIRST]
+    assert [k for k, v in after] == [ORIGINAL, "original (backup)", "original (copy)", "only-first", "free"]
+    assert dict(after)["only-first"] == (5, 6)
+    field, series = _reopen(main_window)
+    assert _maps(series, [FIRST])[FIRST] == after
 
 
 @pytest.mark.parametrize("unlocked", [False, True], ids=["saved", "unlocked-first"])
@@ -846,6 +859,223 @@ def test_a_blank_or_canceled_name_reads_no_section_file(
     assert field.section.brightness == brightness
     assert _section_files(series) == files
     assert {n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items()} == cache
+
+
+# The shown section, and the section the field does not hold
+SHOWN = 52
+WHERE = {"shown": SHOWN, "flickered": FIRST, "other": PLAIN}
+LOST = [28, -7]
+
+
+@pytest.fixture
+def lost(series_jser, where, kept):
+    """The `where` section alone has a profile named `kept`, at LOST."""
+    data = json.loads(series_jser.read_text())
+    snum = WHERE[where]
+    row = next(row for k, row in data.items() if k.endswith(f".{snum}"))
+    row.pop("brightness", None)
+    row.pop("contrast", None)
+    row[PROFILES] = {ORIGINAL: [0, 0], kept: LOST}
+    series_jser.write_text(json.dumps(data))
+    return snum
+
+
+def _lose(series, snum, name):
+    """Remove a profile from a section file behind the open series' back."""
+    path = Path(series.getwdir()) / series.sections[snum]
+    data = json.loads(path.read_bytes())
+    del data[PROFILES][name]
+    path.write_text(json.dumps(data))
+
+
+def _pairs(profiles):
+    return [(k, _value(v)) for k, v in profiles.items()]
+
+
+def _held_and_lost(main_window, snum, kept, unlock):
+    """Hold the first section, save, maybe Unlock, then remove `kept` from snum's file.
+
+    Returns the sections' profiles as the open series should keep them: a
+    held section keeps the profile its file lost, after the file's own.
+    """
+    field = _hold_first(main_window)
+    series = main_window.series
+    assert field.section.n == SHOWN
+    main_window.saveToJser(notify=False)
+    assert _saved_rows(series)[snum][PROFILES][kept] == LOST
+    if unlock:
+        main_window.unlocksection_act.trigger()
+        assert series.modified
+    else:
+        assert not series.modified
+    _lose(series, snum, kept)
+    expected = _maps(series, series.sections)
+    if snum in (field.section.n, field.b_section.n):
+        expected[snum] = [*expected[snum], (kept, tuple(LOST))]
+    return field, series, expected
+
+
+def _check_through_reopen(main_window, snum, kept, expected, name):
+    """name went on every section after the profiles expected, through Undo, Redo and reopen."""
+    series = main_window.series
+    main_window.saveAllData()
+    after = _maps(series, series.sections)
+    assert _names(after) == {n: names + [name] for n, names in _names(expected).items()}
+    # the shown section's values move with the adjustment
+    for n in series.sections:
+        if n != SHOWN:
+            assert after[n] == [*expected[n], (name, dict(expected[n])[ORIGINAL])], n
+    if name != kept:
+        assert dict(after[snum]).get(kept) == dict(expected[snum]).get(kept)
+    main_window.saveToJser(notify=False)
+    assert _saved(series, [snum])[snum] == after[snum]
+
+    main_window.undo()
+    main_window.saveAllData()
+    undone = _maps(series, series.sections)
+    assert _names(undone) == _names(expected)
+    assert {n: m for n, m in undone.items() if n != SHOWN} == {
+        n: m for n, m in expected.items() if n != SHOWN
+    }
+    assert dict(undone[snum]).get(kept) == dict(expected[snum]).get(kept)
+    main_window.undo(redo=True)
+    main_window.saveAllData()
+    assert _maps(series, series.sections) == after
+
+    field, series = _reopen(main_window)
+    assert _maps(series, series.sections) == after
+    return after
+
+
+@pytest.mark.parametrize("entry", ["clean", "dirty"])
+@pytest.mark.parametrize("kept, typed", [("local", "local"), ("original", "original (2)")], ids=["name", "alias"])
+@pytest.mark.parametrize("where", ["shown", "flickered", "other"])
+def test_a_repeated_name_keeps_a_held_profile_its_file_lost(
+    lost, main_window, main_window_dialogs, monkeypatch, where, kept, typed, entry,
+):
+    """A held section's file loses a profile, and its name is typed again and again.
+
+    Each request is refused, with nothing written and no history, with or
+    without unsaved changes. The held copies and their series data keep the
+    profile, so the name stays taken. A free name typed next goes on every
+    section after it, without a save first, and Save, Undo, Redo and reopen
+    keep its value. The section the field does not hold is the control: its
+    file is the only copy, so the profile is gone.
+    """
+    snum = lost
+    field, series, expected = _held_and_lost(main_window, snum, kept, entry == "dirty")
+    files = _section_files(series)
+    held = {s.n: _pairs(s.bc_profiles) for s in (field.section, field.b_section)}
+    cache = {n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items()}
+    states = field.series_states
+
+    def history():
+        return (
+            len(states.undos), len(states.redos), len(series.log_set.all_logs),
+            dict(field.profile_adjustments), series.bc_profile, series.modified,
+            field.section.brightness, field.section.contrast,
+        )
+
+    start = history()
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, typed)
+
+    for _ in range(3):
+        boxes = len(main_window_dialogs.message_boxes)
+        main_window.incbr_act.trigger()
+        assert main_window_dialogs.message_boxes[boxes + 1:] == [REFUSAL]
+        assert _section_files(series) == files
+        assert history() == start
+        for section in (field.section, field.b_section):
+            assert _pairs(section.bc_profiles) == held[section.n]
+            assert series.data["sections"][section.n]["bc_profiles"] == section.bc_profiles
+        assert {
+            n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items() if n not in held
+        } == {n: v for n, v in cache.items() if n not in held}
+
+    _ask(monkeypatch, "free")
+    main_window.incbr_act.trigger()
+    assert main_window_dialogs.message_boxes[-1][0] == "Preserve Profile"
+    assert series.bc_profile == "free"
+    _check_through_reopen(main_window, snum, kept, expected, "free")
+
+
+@pytest.mark.parametrize("prior", ["none", "refused", "file"])
+@pytest.mark.parametrize(
+    "answer, kept",
+    [(QMessageBox.No, "original (backup)"), (QMessageBox.Yes, "original (copy)")],
+    ids=["backup", "copy"],
+)
+@pytest.mark.parametrize("where", ["shown", "flickered", "other"])
+def test_a_proposed_name_skips_a_held_profile_its_file_lost(
+    lost, main_window, main_window_dialogs, monkeypatch, where, answer, kept, prior,
+):
+    """The proposed backup or copy name is the one a held section's file lost.
+
+    The proposal skips it, as it does any name the open series lists, and
+    the held section keeps its value when the backup or copy is written,
+    though nothing was saved first. "refused" types the name first, and
+    "file" a name another section's file gained, and the name the file lost
+    stays taken after either refusal. The section the field does not hold is
+    the control: its file is the only copy, so the profile is gone, and once
+    a file-specific refusal has read that file the name is free.
+    """
+    suffix = "copy" if answer == QMessageBox.Yes else "backup"
+    snum = lost
+    field, series, expected = _held_and_lost(main_window, snum, kept, False)
+    if prior != "none":
+        typed = kept if prior == "refused" else "elsewhere"
+        if prior == "file":
+            last = max(series.sections)
+            _give_file_a_profile(series, last, typed, [7, 8])
+            expected[last] = [*expected[last], (typed, (7, 8))]
+        files = _section_files(series)
+        main_window_dialogs.message_box_response = QMessageBox.Yes
+        _ask(monkeypatch, typed)
+        main_window.incbr_act.trigger()
+        assert main_window_dialogs.message_boxes[-1] == (REFUSAL if prior == "refused" else (
+            "New Profile",
+            f'Section {last} already has a profile named "{typed}", '
+            "so the adjustment was not made.",
+        ))
+        assert _section_files(series) == files
+        assert not series.modified
+    main_window_dialogs.message_box_response = answer
+    proposed = _ask(monkeypatch)
+    # a file-specific refusal reads every file, and no section holds that profile now
+    name = kept if (where, prior) == ("other", "file") else f"original ({suffix} 2)"
+
+    main_window.incbr_act.trigger()
+
+    assert proposed == ([name] if answer == QMessageBox.Yes else [])
+    assert series.bc_profile == (name if answer == QMessageBox.Yes else ORIGINAL)
+    _check_through_reopen(main_window, snum, kept, expected, name)
+
+
+def test_a_section_in_keep_keeps_the_profiles_its_file_lost(sparse, main_window):
+    """Series.addBCProfile with the profiles a held copy has.
+
+    The name may not be one of them. Written, they come after the file's own,
+    with the new profile, or alone on a section without the source.
+    """
+    series = main_window.series
+    files = _section_files(series)
+    keep = {
+        A: {**series.loadSection(A).bc_profiles, "held-a": [1, 2]},
+        B: {**series.loadSection(B).bc_profiles, "held-b": [3, 4]},
+    }
+
+    assert series.addBCProfile("held-b", ORIGINAL, log_event=False, keep=keep) == [B]
+    assert _section_files(series) == files
+
+    assert series.addBCProfile("from-only-a", "only-a", log_event=False, keep=keep) == []
+    assert _maps(series, [A, B]) == {
+        A: [("only-a", (5, 6)), (ORIGINAL, (11, 12)), ("held-a", (1, 2)), ("from-only-a", (5, 6))],
+        B: [(ORIGINAL, (-3, 4)), ("only-b", (7, 8)), ("held-b", (3, 4))],
+    }
+    assert {n: b for n, b in _section_files(series).items() if n not in (A, B)} == {
+        n: b for n, b in files.items() if n not in (A, B)
+    }
 
 
 def test_a_section_without_the_source_is_left_as_it_is(sparse, main_window):
