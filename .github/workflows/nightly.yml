@@ -34,7 +34,9 @@ name: nightly
 on:
   schedule:
     # Due 00:17 UTC, after the US workday. Keep an odd minute to avoid
-    # the busy top of the hour. GitHub may start scheduled runs hours late.
+    # the busy top of the hour. From November 13 through December 13, 2026,
+    # 20 of 30 scheduled runs started between 06:00 and 09:00 UTC.
+    # The earliest start was 01:03 UTC and the latest was 21:32 UTC.
     - cron: "17 0 * * *"
   workflow_dispatch:
     inputs:
