@@ -3533,10 +3533,7 @@ class Series():
             ))
             taken = [snum for snum, keys in on_file.items() if name_taken(name, keys)]
             if taken:
-                for snum, keys in on_file.items():
-                    if set(keys) != set(self.data["sections"][snum]["bc_profiles"]):
-                        profiles = self.loadSection(snum).bc_profiles
-                        self.data["sections"][snum]["bc_profiles"] = profiles.copy()
+                self.cacheFileBCProfiles(on_file, on_file)
                 return taken
 
             for snum, section in self.enumerateSections(
@@ -3571,6 +3568,25 @@ class Series():
         if log_event:
             self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")
         return taken
+
+    def cacheFileBCProfiles(self, snums, on_file=None):
+        """Give the series data the brightness/contrast profiles these section files have.
+
+        A section file changed outside the open series can list other profile
+        names than the series data. Such a section gets its file's profiles
+        in the series data, so the next name picked is free. Nothing is
+        written.
+
+            Params:
+                snums (iterable): the section numbers
+                on_file (dict): section number : the profile names its file
+                    has, if already read (Series._fileBCProfileNames)
+        """
+        for snum in snums:
+            keys = on_file[snum] if on_file is not None else Series._fileBCProfileNames(self, snum)
+            if set(keys) != set(self.data["sections"][snum]["bc_profiles"]):
+                profiles = self.loadSection(snum).bc_profiles
+                self.data["sections"][snum]["bc_profiles"] = profiles.copy()
 
     @staticmethod
     def _fileBCProfileNames(series, snum : int) -> list:

@@ -733,6 +733,121 @@ def test_a_refused_held_section_keeps_a_profile_its_file_lost(
     assert _section_files(series) == files
 
 
+@pytest.mark.parametrize("unlocked", [False, True], ids=["saved", "unlocked-first"])
+@pytest.mark.parametrize("typed", ["elsewhere", "original (2)"], ids=["name", "alias"])
+@pytest.mark.parametrize("where", ["shown", "flickered", "other"])
+def test_a_typed_name_a_third_section_has_keeps_a_held_files_profile(
+    main_window, main_window_dialogs, monkeypatch, where, typed, unlocked,
+):
+    """A held section's file gains a name the series data lists on a third section.
+
+    The typed name is refused from the series data alone, before Preserve
+    Profile reads any file for the copy. The held sections get their files'
+    profiles all the same, so Unlock and Save keep the file's profile, and a
+    free name typed next goes on every section beside it. The refusal writes
+    nothing. A section the field does not hold is the control; "unlocked-first"
+    has unsaved changes before the file changes.
+    """
+    field = _hold_first(main_window)
+    series = main_window.series
+    third = max(series.sections)
+    snum = {"shown": field.section.n, "flickered": FIRST, "other": third - 1}[where]
+    # a profile named "original" is shown, on its section, as "original (2)"
+    known = series.loadSection(third)
+    known.bc_profiles["original" if typed == "original (2)" else typed] = [7, 8]
+    known.save()
+    if unlocked:
+        main_window.unlocksection_act.trigger()
+        assert series.modified
+    _give_file_a_profile(series, snum, typed, [45, -9])
+    if not unlocked:
+        main_window.saveToJser(notify=False)
+        assert _saved_rows(series)[snum][PROFILES][typed] == [45, -9]
+        assert not series.modified
+    before = _maps(series, series.sections)
+    files = _section_files(series)
+    held_numbers = {field.section.n, field.b_section.n}
+    others = {
+        n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items()
+        if n not in held_numbers
+    }
+    states = field.series_states
+
+    def history():
+        return (
+            len(states.undos), len(states.redos), len(series.log_set.all_logs),
+            dict(field.profile_adjustments), series.bc_profile,
+            field.section.brightness, field.section.contrast,
+        )
+
+    start = history()
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, typed)
+
+    main_window.incbr_act.trigger()
+
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert _section_files(series) == files
+    assert history() == start
+    # the held copies, their series data and their files list the same
+    # profiles; the series data of the other sections is as it was
+    for held in (field.section, field.b_section):
+        assert [(k, _value(v)) for k, v in held.bc_profiles.items()] == before[held.n]
+        assert series.data["sections"][held.n]["bc_profiles"] == held.bc_profiles
+    assert {n: series.data["sections"][n]["bc_profiles"] for n in others} == others
+
+    main_window.unlocksection_act.trigger()
+    main_window.saveToJser(notify=False)
+    assert _maps(series, series.sections) == before
+    assert _saved(series, [snum])[snum] == before[snum]
+
+    # a free name typed next goes on every section, after the file's profile
+    _ask(monkeypatch, "free")
+    main_window.incbr_act.trigger()
+    main_window.saveAllData()
+    assert series.bc_profile == "free"
+    after = _maps(series, series.sections)
+    assert _names(after) == {n: names + ["free"] for n, names in _names(before).items()}
+    assert dict(after[snum])[typed] == (45, -9)
+
+    field, series = _reopen(main_window)
+    assert _maps(series, series.sections) == after
+
+
+@pytest.mark.parametrize("typed", ["   ", None], ids=["blank", "cancel"])
+def test_a_blank_or_canceled_name_reads_no_section_file(
+    main_window, main_window_dialogs, monkeypatch, typed,
+):
+    """Only a typed name that is taken has the held sections' files read."""
+    field = _hold_first(main_window)
+    series = main_window.series
+    files = _section_files(series)
+    cache = {n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items()}
+    reads = []
+    read = Series._fileBCProfileNames
+
+    def spy(series, snum):
+        reads.append(snum)
+        return read(series, snum)
+
+    monkeypatch.setattr(Series, "_fileBCProfileNames", staticmethod(spy))
+    monkeypatch.setattr(
+        QInputDialog, "getText", lambda *args, **kwargs: (typed or "", typed is not None),
+    )
+    boxes = len(main_window_dialogs.message_boxes)
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    brightness = field.section.brightness
+
+    main_window.incbr_act.trigger()
+
+    assert reads == []
+    expected = [REFUSAL] if typed else []
+    assert main_window_dialogs.message_boxes[boxes + 1:] == expected
+    assert field.section.brightness == brightness
+    assert _section_files(series) == files
+    assert {n: dict(d["bc_profiles"]) for n, d in series.data["sections"].items()} == cache
+
+
 def test_a_section_without_the_source_is_left_as_it_is(sparse, main_window):
     """Only sections that have the source profile get the copy."""
     series = main_window.series

@@ -236,6 +236,12 @@ class FieldWidgetData(FieldWidgetObject):
                 return False
             name = name.strip()
             if not name or taken(name):
+                if name and not alignment:
+                    # The name can be taken on a section other than the held
+                    # ones while a held section's file gained a profile, as
+                    # below, that the next save would write the file without.
+                    # Before the message: a modal can open another series.
+                    self.keepFileBCProfiles(read=True)
                 QMessageBox.information(self, "New Profile", "Enter a new, nonempty profile name.")
                 return False
 
@@ -287,7 +293,7 @@ class FieldWidgetData(FieldWidgetObject):
         self.table_manager.updateSections(self.series.sections.keys())
         return True
 
-    def keepFileBCProfiles(self):
+    def keepFileBCProfiles(self, read=False):
         """Give the held sections the brightness/contrast profiles their files gained.
 
         After Preserve Profile is refused, the series data lists the profile
@@ -298,11 +304,19 @@ class FieldWidgetData(FieldWidgetObject):
         its own profiles and values, the displayed one included. Its series
         data gets the same profiles, so the next name picked is still free.
         Nothing is written: the file already has them.
+
+            Params:
+                read (bool): True to read the held sections' files first, for
+                    a refusal made from the series data alone
         """
-        for section in (self.section, self.b_section):
-            cached = None if section is None else self.series.data["sections"].get(section.n)
-            if cached is None:
-                continue
+        held = [
+            section for section in (self.section, self.b_section)
+            if section is not None and section.n in self.series.data["sections"]
+        ]
+        if read:
+            self.series.cacheFileBCProfiles({section.n for section in held})
+        for section in held:
+            cached = self.series.data["sections"][section.n]
             held = section.bc_profiles
             on_file = cached["bc_profiles"]
             if all(name in held for name in on_file):
