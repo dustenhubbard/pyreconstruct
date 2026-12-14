@@ -200,10 +200,32 @@ class FieldWidgetData(FieldWidgetObject):
         if self.series is not series:
             return False
 
+        # Sections need not list the same inactive brightness/contrast
+        # profiles, so a new name has to be free on every section, not only
+        # this one. The series data holds the names each section file has:
+        # names change only through a save, and a save that fails puts back
+        # the ones from before. A file changed outside the open series is
+        # caught by addBCProfile, which reads the files before writing.
+        names = set(profiles)
+        if not alignment:
+            for data in series.data["sections"].values():
+                keys = data["bc_profiles"]
+                names.update(keys)
+                # "original" is numbered beside the other names on its own
+                # section. Combining keys first can invent a label no one sees.
+                names.update(bc_profile_label(key, keys) for key in keys)
+
+        def taken(name):
+            # a brightness/contrast name may not be one the lists show
+            # ("original" is the "default" profile)
+            return name in names or (
+                not alignment and bc_profile_name_taken(name, profiles)
+            )
+
         suffix = "copy" if answer == QMessageBox.Yes else "backup"
         name = f"{shown} ({suffix})"
         index = 2
-        while name in profiles:
+        while taken(name):
             name = f"{shown} ({suffix} {index})"
             index += 1
         if answer == QMessageBox.Yes:
@@ -213,22 +235,51 @@ class FieldWidgetData(FieldWidgetObject):
             if not confirmed or self.series is not series:
                 return False
             name = name.strip()
-            # a brightness/contrast name may not be one the lists show
-            # ("original" is the "default" profile)
-            taken = name in profiles or (
-                not alignment and bc_profile_name_taken(name, profiles)
-            )
-            if not name or taken:
+            if not name or taken(name):
+                if name and not alignment:
+                    # The name can be taken on a section other than the held
+                    # ones while a held section's file gained a profile, as
+                    # below, that the next save would write the file without.
+                    # Before the message: a modal can open another series.
+                    self.keepFileBCProfiles(read=True)
                 QMessageBox.information(self, "New Profile", "Enter a new, nonempty profile name.")
                 return False
 
         self.mainwindow.saveAllData()
-        mapping = {profile: profile for profile in profiles}
-        mapping[name] = current
         if alignment:
+            mapping = {profile: profile for profile in profiles}
+            mapping[name] = current
             series.modifyAlignments(mapping, self.series_states)
         else:
-            series.modifyBCProfiles(mapping, self.series_states)
+            # added to each section's own profiles: a full mapping from this
+            # section would drop a profile only another section has. A held
+            # section keeps a profile its file lost: the reload below would
+            # drop it.
+            occupied = series.addBCProfile(
+                name, current, self.series_states,
+                name_taken=bc_profile_name_taken,
+                keep={
+                    section.n: section.bc_profiles
+                    for section in (self.section, self.b_section)
+                    if section is not None
+                },
+            )
+            if occupied:
+                # a section file changed outside this series since it opened.
+                # Before the message: a modal can open another series.
+                self.keepFileBCProfiles()
+                QMessageBox.information(
+                    self, "New Profile",
+                    f'Section {occupied[0]} already has a profile named "{name}", '
+                    "so the adjustment was not made.",
+                )
+                # No reload: nothing was written, and a reload would have the
+                # next save rewrite the held sections. (If a file gained the
+                # name after addBCProfile read them all, the sections written
+                # before it keep the profile, and refreshPassWrite has already
+                # reloaded the held copies as each was written.)
+                self.table_manager.updateSections(self.series.sections.keys())
+                return False
 
         if answer == QMessageBox.Yes:
             if alignment:
@@ -248,6 +299,42 @@ class FieldWidgetData(FieldWidgetObject):
             self.mainwindow.createContextMenus()
         self.table_manager.updateSections(self.series.sections.keys())
         return True
+
+    def keepFileBCProfiles(self, read=False):
+        """Give the held sections the brightness/contrast profiles their files gained.
+
+        After Preserve Profile is refused, the series data lists the profile
+        names each section file has (Series.addBCProfile). A held section read
+        before its file gained a profile does not have it, and the next save
+        of that section would write the file without it. So each held section
+        gets the profiles only its file has, in the file's order, and keeps
+        its own profiles and values, the displayed one included. Its series
+        data gets the same profiles, those its file lost included, so the next
+        name picked is still free. Nothing is written: the file already has
+        the ones it gained.
+
+            Params:
+                read (bool): True to read the held sections' files first, for
+                    a refusal made from the series data alone
+        """
+        held = [
+            section for section in (self.section, self.b_section)
+            if section is not None and section.n in self.series.data["sections"]
+        ]
+        if read:
+            self.series.cacheFileBCProfiles({section.n for section in held})
+        for section in held:
+            cached = self.series.data["sections"][section.n]
+            mine = section.bc_profiles
+            on_file = cached["bc_profiles"]
+            if not all(name in mine for name in on_file):
+                profiles = {name: mine.get(name, value) for name, value in on_file.items()}
+                profiles.update((name, value) for name, value in mine.items() if name not in profiles)
+                section.bc_profiles = profiles
+                cached["bc_profiles"] = profiles.copy()
+            elif not all(name in on_file for name in mine):
+                # the file lost a profile the held section has
+                cached["bc_profiles"] = mine.copy()
 
     def changeTform(self, new_tform):
         if new_tform.equals(self.section.tform):

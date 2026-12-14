@@ -1624,20 +1624,31 @@ class Section():
         if self.n not in self.series.sections:
             return
 
-        # update the series data
-        if update_series_data:
-            self.series.data.updateSection(self, update_traces=True)
-    
-        d = self.getDict()
-        # internal hidden working file -- write compact bytes to cut
-        # serialization cost and the bytes re-read on every saveJser
-        data = fast_dumps(d)
-        # Every section change saves the section left and the B section, and
-        # once anything in the series is edited it does so on every step. A
-        # section whose file already holds these bytes is not written again:
-        # reading the file to compare costs far less than writing it.
-        if not self._fileHolds(data):
-            self._writeFile(data)
+        # The series data gets this section's brightness/contrast profiles
+        # before the write. Their names have to stay as the file has them:
+        # Preserve Profile picks a name no section has from them. A write that
+        # fails puts back the profiles the series data had.
+        cached = self.series.data["sections"].get(self.n) if update_series_data else None
+        profiles = None if cached is None else cached["bc_profiles"]
+        try:
+            # update the series data
+            if update_series_data:
+                self.series.data.updateSection(self, update_traces=True)
+
+            d = self.getDict()
+            # internal hidden working file -- write compact bytes to cut
+            # serialization cost and the bytes re-read on every saveJser
+            data = fast_dumps(d)
+            # Every section change saves the section left and the B section, and
+            # once anything in the series is edited it does so on every step. A
+            # section whose file already holds these bytes is not written again:
+            # reading the file to compare costs far less than writing it.
+            if not self._fileHolds(data):
+                self._writeFile(data)
+        except BaseException:
+            if profiles is not None:
+                self.series.data["sections"][self.n]["bc_profiles"] = profiles
+            raise
 
         # The whole-section reconciliation, at the one non-per-frame point that
         # is already O(section). Per-mutation checking is targeted at the row
