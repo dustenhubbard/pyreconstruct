@@ -19,6 +19,29 @@ from PyReconstruct.modules.gui.dialog import (
     QuickDialog,
 )
 
+def endPointIndex(points : list, last : bool = False):
+    """The index of the point a z-trace's Find goes to, or None.
+
+    The first point is on the z-trace's lowest section and the last point
+    on its highest, the sections the list's Start and End columns show,
+    whichever way the z-trace was drawn. A section with several points
+    gives its earliest point for the first and its latest for the last.
+
+        Params:
+            points (list): the z-trace's (x, y, section) points
+            last (bool): True for the last point, False for the first
+        Returns:
+            (int): the index in points, or None for no points
+    """
+    if not points:
+        return None
+    sections = [snum for x, y, snum in points]
+    if last:
+        target = max(sections)
+        return len(sections) - 1 - sections[::-1].index(target)
+    return sections.index(min(sections))
+
+
 class ZtraceTableWidget(DataTable):
 
     FILTER_ATTRS = ("re_filters", "group_filters")
@@ -106,6 +129,15 @@ class ZtraceTableWidget(DataTable):
                 [
                     ("refilter_act", "Regex filter...", "", self.setREFilter),
                     ("groupfilter_act", "Group filter...", "", self.setGroupFilter)
+                ]
+            },
+            {
+                "attr_name": "findmenu",
+                "text": "Find",
+                "opts":
+                [
+                    ("findfirst_act", "Go to first point", "", self.findFirst),
+                    ("findlast_act", "Go to last point", "", self.findLast)
                 ]
             }
         ]
@@ -210,6 +242,57 @@ class ZtraceTableWidget(DataTable):
     def backspace(self):
         """Called when backspace is pressed."""
         self.mainwindow.field.deleteZtrace()
+
+    def mouseDoubleClickEvent(self, event):
+        """Go to the first point of the z-trace double-clicked.
+
+        The row is the one under the pointer, not the selection, so a
+        double-click on empty space below the rows goes nowhere.
+        """
+        row = self.table.rowAt(event.position().toPoint().y())
+        item = self.table.item(row, 0) if row >= 0 else None
+        if item is None:
+            return
+        self.goToPoint(item.text())
+
+    def findFirst(self):
+        """Go to the first point of the selected z-trace."""
+        name = self.getSelected(single=True)
+        if name:
+            self.goToPoint(name)
+
+    def findLast(self):
+        """Go to the last point of the selected z-trace."""
+        name = self.getSelected(single=True)
+        if name:
+            self.goToPoint(name, last=True)
+
+    def goToPoint(self, name : str, last : bool = False):
+        """Show the first or last point of a z-trace in the field.
+
+        The section change goes through the main window, as paging does,
+        so the section being left is saved first.
+
+            Params:
+                name (str): the name of the z-trace
+                last (bool): True for the last point, False for the first
+        """
+        mainwindow = self.mainwindow
+        series = self.series
+        ztrace = series.ztraces.get(name)
+        index = endPointIndex(ztrace.points, last) if ztrace else None
+        if index is None:
+            return
+        snum = ztrace.points[index][2]
+        if snum not in series.sections:
+            notify(f"Section {snum} of z-trace {name} is not in this series.")
+            return
+
+        mainwindow.changeSection(snum)
+        # the change is refused while a series opens or closes; the field
+        # then leaves the view as it is
+        if mainwindow.field.findZtracePoint(ztrace, index):
+            mainwindow.field.setFocus()
 
     # MENU-RELATED FUNCTIONS   
     

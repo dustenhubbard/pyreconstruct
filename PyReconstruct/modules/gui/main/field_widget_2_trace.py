@@ -6,7 +6,7 @@ from .context_menu_list import get_context_menu_list_trace
 
 from PySide6.QtWidgets import QInputDialog
 
-from PyReconstruct.modules.datatypes import Trace, Flag, Points
+from PyReconstruct.modules.datatypes import Trace, Flag, Points, Ztrace
 from PyReconstruct.modules.datatypes.trace import copyObjDefaults
 from PyReconstruct.modules.gui.dialog import (
     QuickDialog,
@@ -199,6 +199,55 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         self.generateView()
     
+    def pointFindWindow(self, x : float, y : float) -> list:
+        """The view window that Find centers on one point of the field.
+
+        Measure the span of the aligned image, so moving the image
+        relative to the origin does not change the zoom. Without an
+        image use the same default size as Find flag.
+        """
+        bounds = self.imageBounds()
+        span = 50
+        if bounds is not None:
+            left, bottom, right, top = bounds
+            span = max(right - left, top - bottom) or span
+
+        zoom = self.series.getOption("find_zoom")
+        # modifier for points: cap at 99% zoom
+        if zoom > 99:
+            zoom = 99
+        side = span * ((100 - zoom) / 100)
+        return [x - side / 2, y - side / 2, side, side]
+
+    def findZtracePoint(self, ztrace : Ztrace, index : int) -> bool:
+        """Center the view on one point of a z-trace and select the point.
+
+        The point must be on the section on screen. Its stored x and y are
+        section coordinates, so the section's transform maps it into the
+        field, as the trace layer does when it draws the point.
+
+            Params:
+                ztrace (Ztrace): the z-trace, as the series holds it
+                index (int): the index of the point in ztrace.points
+            Returns:
+                (bool): True if the view moved to the point
+        """
+        if not 0 <= index < len(ztrace.points):
+            return False
+        x, y, snum = ztrace.points[index]
+        if snum != self.section.n:
+            return False
+
+        self.series.window = self.pointFindWindow(*self.section.tform.map(x, y))
+
+        # the point becomes the only selection, if z-traces are shown
+        self.section.deselectAllTraces()
+        if self.series.getOption("show_ztraces") and not self.hide_trace_layer:
+            self.section.selected_ztraces = [(ztrace, index)]
+
+        self.generateView()
+        return True
+
     def findFlag(self, flag : Flag):
         """Find a flag on the current section"""
         # check if flag exists
