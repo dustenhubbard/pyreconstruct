@@ -51,6 +51,66 @@ ORG_MIGRATION_MARKER = "meta/migrated_from_khlab"
 # exactly what it always did.
 SHARED_APP = "PyReconstruct"
 
+# An absolute directory that replaces every settings store of this process:
+# each store becomes an INI file under it, and the user's own preferences are
+# neither read nor written. Tests export it to their subprocesses
+# (tests/qsettings_isolation.py); a probe or a scripted launch sets it to a
+# scratch directory. Unset, the stores are the native ones, as always.
+SETTINGS_DIR_ENV = "PYRECON_SETTINGS_DIR"
+
+
+class SettingsDirError(RuntimeError):
+    """PYRECON_SETTINGS_DIR is set but cannot hold the settings stores."""
+
+
+def _settings_dir():
+    """The replacement directory, or None when the variable is unset.
+
+    A set but unusable value raises rather than falling back to the native
+    stores: the caller asked to stay out of them.
+    """
+    root = os.environ.get(SETTINGS_DIR_ENV)
+    if root is None:
+        return None
+    if not os.path.isabs(root):
+        raise SettingsDirError(
+            f"{SETTINGS_DIR_ENV} must be an absolute directory, not {root!r}"
+        )
+    return root
+
+
+def _inside(path, root):
+    path = os.path.normcase(os.path.realpath(path))
+    root = os.path.normcase(os.path.realpath(root))
+    return path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _qsettings(organization, application):
+    """Build a raw settings handle. Every handle in the app is built here.
+
+    With PYRECON_SETTINGS_DIR unset this is ``QSettings(organization,
+    application)``, the native store. With it set, the store is the INI file
+    ``<dir>/<organization>/<application>.ini``. The four-argument IniFormat
+    constructor is used because on macOS the two-argument one stays native
+    whatever the default format and path say. Both scopes point at the
+    directory, so no fallback store is read from outside it.
+    """
+    from PySide6.QtCore import QSettings
+
+    root = _settings_dir()
+    if root is None:
+        return QSettings(organization, application)
+    ini = QSettings.Format.IniFormat
+    for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
+        QSettings.setPath(ini, scope, root)
+    settings = QSettings(ini, QSettings.Scope.UserScope, organization, application)
+    if not _inside(settings.fileName(), root):
+        raise SettingsDirError(
+            f"settings for {organization!r}/{application!r} resolve to "
+            f"{settings.fileName()}, outside {SETTINGS_DIR_ENV}={root}"
+        )
+    return settings
+
 
 def settings_app():
     """The application name of this flavor (``PyReconstruct Dev`` under the
@@ -167,13 +227,13 @@ def migrate_settings_once(app, legacy=None, destination=None):
     from PySide6.QtCore import QSettings
 
     if destination is None:
-        destination = QSettings(SETTINGS_ORG, app)
+        destination = _qsettings(SETTINGS_ORG, app)
     if _read_keys(destination) is None:
         return None
     if destination.contains(ORG_MIGRATION_MARKER):
         return False
     if legacy is None:
-        legacy = QSettings(LEGACY_SETTINGS_ORG, app)
+        legacy = _qsettings(LEGACY_SETTINGS_ORG, app)
     keys = _read_keys(legacy)
     if keys is None:
         return None
@@ -190,14 +250,12 @@ def migrate_settings_once(app, legacy=None, destination=None):
 
 
 def _copy_pending(app):
-    from PySide6.QtCore import QSettings
-
-    destination = QSettings(SETTINGS_ORG, app)
+    destination = _qsettings(SETTINGS_ORG, app)
     if _read_keys(destination) is None:
         return True
     if destination.contains(ORG_MIGRATION_MARKER):
         return False
-    keys = _read_keys(QSettings(LEGACY_SETTINGS_ORG, app))
+    keys = _read_keys(_qsettings(LEGACY_SETTINGS_ORG, app))
     return keys is None or bool(keys)
 
 
@@ -214,8 +272,6 @@ def _flavored_app(app):
 
 def store_copy_pending(app):
     """Hold automatic writes until this store and its Dev input are ready."""
-    from PySide6.QtCore import QSettings
-
     if _copy_pending(app):
         return True
     flavored = _flavored_app(app)
@@ -223,13 +279,13 @@ def store_copy_pending(app):
         return False
     if _copy_pending(flavored):
         return True
-    dev = QSettings(SETTINGS_ORG, flavored)
+    dev = _qsettings(SETTINGS_ORG, flavored)
     keys = _read_keys(dev)
     if keys is None:
         return True
     if dev.contains(FOLD_MARKER):
         return False
-    shared = QSettings(SETTINGS_ORG, app)
+    shared = _qsettings(SETTINGS_ORG, app)
     eligible = _fold_values(dev, shared, validate_list_layout=app != SHARED_APP)
     return next(eligible, None) is not None
 
@@ -298,11 +354,9 @@ class GuardedSettings:
     def _remember_removal(self, key):
         if not store_copy_pending(self._settings.applicationName()):
             return
-        from PySide6.QtCore import QSettings
-
         group = self._settings.group()
         absolute = "/".join(part for part in (group, key) if part)
-        root = QSettings(SETTINGS_ORG, self._settings.applicationName())
+        root = _qsettings(SETTINGS_ORG, self._settings.applicationName())
         removed = json.loads(root.value(_REMOVED_KEYS, "[]"))
         if absolute not in removed:
             removed.append(absolute)
@@ -315,13 +369,11 @@ class GuardedSettings:
 
 
 def guarded_settings(app, migrate=True):
-    from PySide6.QtCore import QSettings
-
     if migrate:
         migrate_settings_once(app)
         if app == SHARED_APP:
             fold_flavor_settings_once()
-    return GuardedSettings(QSettings(SETTINGS_ORG, app))
+    return GuardedSettings(_qsettings(SETTINGS_ORG, app))
 
 
 def settings_for(*keys):
@@ -493,17 +545,15 @@ def fold_flavor_settings_once(flavored=None, shared=None):
     if flavored is None:
         if settings_app() == SHARED_APP:
             return False
-        from PySide6.QtCore import QSettings
         stable_copy = migrate_settings_once(SHARED_APP)
         dev_copy = migrate_settings_once(settings_app())
         if stable_copy is None or dev_copy is None:
             return False
-        flavored = QSettings(*per_app_domain())
+        flavored = _qsettings(*per_app_domain())
     if flavored.contains(FOLD_MARKER):
         return False
     if shared is None:
-        from PySide6.QtCore import QSettings
-        shared = QSettings(*shared_domain())
+        shared = _qsettings(*shared_domain())
     _fold(flavored, shared, mark_always=True)
     return True
 
@@ -528,17 +578,15 @@ def fold_series_settings_once(code, flavored=None, shared=None):
     if flavored is None:
         if settings_app() == SHARED_APP:
             return False
-        from PySide6.QtCore import QSettings
         stable_copy = migrate_settings_once(series_app(SHARED_APP, code))
         dev_copy = migrate_settings_once(series_app(settings_app(), code))
         if stable_copy is None or dev_copy is None:
             return False
-        flavored = QSettings(SETTINGS_ORG, series_app(settings_app(), code))
+        flavored = _qsettings(SETTINGS_ORG, series_app(settings_app(), code))
     if flavored.contains(FOLD_MARKER):
         return False
     if shared is None:
-        from PySide6.QtCore import QSettings
-        shared = QSettings(SETTINGS_ORG, series_app(SHARED_APP, code))
+        shared = _qsettings(SETTINGS_ORG, series_app(SHARED_APP, code))
     return bool(_fold(
         flavored, shared, mark_always=False, validate_list_layout=True
     ))

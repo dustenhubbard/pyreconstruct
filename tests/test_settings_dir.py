@@ -1,0 +1,423 @@
+"""PYRECON_SETTINGS_DIR keeps a process's settings out of the user's own.
+
+The suite's redirect (`qsettings_isolation.py`) works by replacing the
+`QSettings` class in this process. A process that loads no `conftest.py` (a
+subprocess of a test, a script, a scripted launch of PyReconstruct) never gets
+it, and on macOS `HOME=` does not scope the native store either, so such a
+process read and wrote the user's real preferences, the stored username
+included.
+
+`constants/settings_domain.py` builds every settings handle, so it honors one
+variable: set, each store is an INI file under that directory; unset, the
+stores are the native ones, as always. The suite exports its isolation root in
+it, so its subprocesses inherit the redirect.
+
+No test here reads or writes a real store. The child processes either build a
+handle and stop before any read, or refuse to run on a tree without the
+variable.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+import uuid
+from pathlib import Path
+
+import pytest
+
+import qsettings_isolation as qi
+from PyReconstruct.modules.backend.settings_store import QSettingsStore
+from PyReconstruct.modules.constants import settings_domain as SD
+
+pytestmark = pytest.mark.skipif(
+    not qi.installed, reason="PySide6 is not installed, so there is no store"
+)
+
+#: The variable's name is the interface probes and launchers use, so it is
+#: spelled out here rather than imported.
+ENV = "PYRECON_SETTINGS_DIR"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / "parity_series.jser"
+
+
+def _inside(path, root):
+    path = os.path.realpath(path)
+    return path.startswith(os.path.realpath(root) + os.sep)
+
+
+@pytest.fixture
+def store_dir(qapp, tmp_path, monkeypatch):
+    """A settings directory of this test's own."""
+    root = tmp_path / "settings"
+    monkeypatch.setenv(ENV, str(root))
+    monkeypatch.delenv("PYRECON_APP_NAME", raising=False)
+    yield root
+    # The INI path is process-wide. Give the suite's redirect its root back
+    # before another test builds a handle.
+    real = qi._real_qsettings
+    for scope in (real.Scope.UserScope, real.Scope.SystemScope):
+        real.setPath(real.Format.IniFormat, scope, qi.isolation_root)
+
+
+@pytest.fixture
+def built(store_dir, monkeypatch):
+    """Every settings construction the code under test makes.
+
+    In this process a raw two-argument construction is the suite's own INI
+    class, which follows the same process-wide path into ``store_dir``, so the
+    file alone cannot tell a route that skipped the variable. The arguments can:
+    each route has to ask for the INI format itself.
+    """
+    import PySide6.QtCore as qtcore
+
+    calls = []
+
+    class Recording(qtcore.QSettings):
+        def __init__(self, *args):
+            calls.append(args)
+            super().__init__(*args)
+
+    monkeypatch.setattr(qtcore, "QSettings", Recording)
+    return calls
+
+
+def _all_ini(calls):
+    from PySide6.QtCore import QSettings
+
+    ini = QSettings.Format.IniFormat
+    return bool(calls) and all(len(args) == 4 and args[0] == ini for args in calls)
+
+
+def _child(script, env, timeout=120):
+    path = os.pathsep.join(filter(None, [str(REPO_ROOT), env.get("PYTHONPATH")]))
+    env = {**env, "PYTHONPATH": path, "QT_QPA_PLATFORM": "offscreen"}
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        capture_output=True, text=True, env=env, cwd=str(REPO_ROOT), timeout=timeout,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # progress output has no newline, so each answer starts its own line with "@"
+    return dict(
+        line[1:].split(" ", 1) for line in result.stdout.splitlines()
+        if line.startswith("@")
+    )
+
+
+def _flushed(root, org, app):
+    """The text of ``<root>/<org>/<app>.ini`` once Qt has written what this
+    process holds for the store, or "" when there is no such file."""
+    from PySide6.QtCore import QSettings
+
+    QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, org, app).sync()
+    path = Path(root) / org / f"{app}.ini"
+    return path.read_text() if path.is_file() else ""
+
+
+# A child that builds the first handle PyReconstruct asks for, prints where it
+# points, and exits before Qt reads or writes anything.
+FIRST_HANDLE = r"""
+    import PySide6.QtCore as qtcore
+
+    real = qtcore.QSettings
+
+    class FirstHandle(real):
+        def __init__(self, *args):
+            super().__init__(*args)
+            print("\n@FORMAT", self.format().name)
+            print("@PATH", self.fileName(), flush=True)
+            raise SystemExit(0)
+
+    qtcore.QSettings = FirstHandle
+    from PyReconstruct.modules.backend.settings_store import QSettingsStore
+    QSettingsStore().value({code!r}, "username", str)
+    raise SystemExit("no settings handle was built")
+"""
+
+
+# --- the suite and its subprocesses ---------------------------------------------
+
+
+def test_the_suite_exports_its_isolation_root():
+    assert os.environ[ENV] == qi.isolation_root
+    assert SD.SETTINGS_DIR_ENV == qi.SETTINGS_DIR_ENV == ENV
+
+
+@pytest.mark.parametrize("code", [None, "CHILDPROBE"])
+def test_a_child_process_of_the_suite_opens_settings_inside_the_isolation_root(code):
+    out = _child(FIRST_HANDLE.format(code=code), dict(os.environ))
+    assert out["FORMAT"] == "IniFormat"
+    assert _inside(out["PATH"], qi.isolation_root), (
+        f"a subprocess of the suite opens {out['PATH']}, outside the isolation "
+        f"root {qi.isolation_root}"
+    )
+
+
+def test_unset_a_child_process_opens_the_native_store():
+    """Ordinary launches are unchanged: no variable, the platform's store."""
+    env = {k: v for k, v in os.environ.items() if k != ENV}
+    out = _child(FIRST_HANDLE.format(code=None), env)
+    assert out["FORMAT"] == "NativeFormat"
+    assert not _inside(out["PATH"], qi.isolation_root)
+
+
+def test_a_child_process_reads_writes_and_reopens_its_own_directory(tmp_path):
+    """The username route end to end, in a process with no conftest: a read of
+    an empty store saves the login name, a write replaces it, and both are in
+    the directory's INI file after a reload of the settings module."""
+    root = tmp_path / "child-settings"
+    jser = tmp_path / "s.jser"
+    shutil.copy(FIXTURE, jser)
+    script = rf"""
+        import importlib, os
+        import PySide6.QtCore as qtcore
+
+        # Before anything else: a write, or a sync, on a store outside the
+        # directory ends the run instead, so a tree where some route skips
+        # the variable fails here without touching that store.
+        root = os.path.realpath(os.environ["PYRECON_SETTINGS_DIR"]) + os.sep
+        real = qtcore.QSettings
+
+        def refuse_outside(name):
+            original = getattr(real, name)
+
+            def guarded(self, *args, **kwargs):
+                path = os.path.realpath(self.fileName())
+                if not path.startswith(root):
+                    raise SystemExit(f"refused {{name}} on {{path}}")
+                return original(self, *args, **kwargs)
+
+            setattr(real, name, guarded)
+
+        for name in ("setValue", "remove", "clear", "sync"):
+            refuse_outside(name)
+
+        from PyReconstruct.modules.constants import settings_domain as SD
+
+        from PyReconstruct.modules.datatypes.series import Series
+        series = Series.openJser({str(jser)!r})
+        print("\n@READ", series.user)
+        series.user = "sentinel-written"
+        print("\n@AFTER", series.user)
+        series.close()
+
+        importlib.reload(SD)
+        from PyReconstruct.modules.backend.settings_store import QSettingsStore
+        print("\n@RELOADED", QSettingsStore().value(None, "username", str))
+        settings = SD._qsettings(SD.SETTINGS_ORG, SD.SHARED_APP)
+        settings.sync()
+        print("@FILE", settings.fileName())
+    """
+    env = {
+        **os.environ, ENV: str(root),
+        "LOGNAME": "sentinel-login", "USER": "sentinel-login",
+    }
+    env.pop("PYRECON_APP_NAME", None)
+    out = _child(script, env)
+
+    assert out["READ"] == "sentinel-login"
+    assert out["AFTER"] == "sentinel-written"
+    assert out["RELOADED"] == "sentinel-written"
+    shared = root / "PyReconstruct" / "PyReconstruct.ini"
+    assert os.path.realpath(out["FILE"]) == os.path.realpath(shared)
+    assert "username=sentinel-written" in shared.read_text()
+
+
+# --- unset: unchanged -------------------------------------------------------------
+
+
+def test_unset_every_handle_is_the_two_argument_native_construction(qapp, monkeypatch):
+    import PySide6.QtCore as qtcore
+
+    monkeypatch.delenv(ENV)
+    calls, paths = [], []
+
+    class Recording(qtcore.QSettings):
+        def __init__(self, *args):
+            calls.append(args)
+            super().__init__(*args)
+
+        @staticmethod
+        def setPath(*args):
+            paths.append(args)
+
+    monkeypatch.setattr(qtcore, "QSettings", Recording)
+    QSettingsStore().contains(None, "username")
+    QSettingsStore().contains("SER1", "backup_dir")
+    assert calls and all(len(args) == 2 for args in calls), calls
+    assert ("PyReconstruct", "PyReconstruct") in calls
+    assert paths == []
+
+
+# --- set: every store under the directory ------------------------------------------
+
+
+DOMAINS = [
+    (SD.SETTINGS_ORG, SD.SHARED_APP),
+    (SD.SETTINGS_ORG, "PyReconstruct Dev"),
+    (SD.LEGACY_SETTINGS_ORG, SD.SHARED_APP),
+    (SD.LEGACY_SETTINGS_ORG, "PyReconstruct Dev"),
+    (SD.SETTINGS_ORG, SD.series_app(SD.SHARED_APP, "SER1")),
+    (SD.SETTINGS_ORG, SD.series_app(SD.SHARED_APP, "a/b")),
+    (SD.SETTINGS_ORG, SD.series_app(SD.SHARED_APP, "a\0b")),
+    (SD.SETTINGS_ORG, SD.series_app(SD.SHARED_APP, "/../PyReconstruct-x")),
+    (SD.LEGACY_SETTINGS_ORG, SD.series_app("PyReconstruct Dev", "SER1")),
+]
+
+
+@pytest.mark.parametrize("org, app", DOMAINS)
+def test_every_domain_is_an_ini_file_under_the_directory(store_dir, org, app):
+    from PySide6.QtCore import QSettings
+
+    settings = SD._qsettings(org, app)
+    assert settings.format() == QSettings.Format.IniFormat
+    assert os.path.realpath(settings.fileName()) == os.path.realpath(
+        store_dir / org / f"{app}.ini"
+    )
+
+
+def test_the_fallback_stores_are_under_the_directory_too(store_dir):
+    """Qt also reads an organization-wide file and the system-wide files.
+    Those must not be the platform's own either. Asked of the real class,
+    because the suite's substitute always builds the user scope; only the
+    file name is read."""
+    real = qi._real_qsettings
+
+    SD._qsettings(SD.SETTINGS_ORG, SD.SHARED_APP)
+    ini = real.Format.IniFormat
+    for scope in (real.Scope.UserScope, real.Scope.SystemScope):
+        for app in (SD.SHARED_APP, ""):
+            path = real(ini, scope, SD.SETTINGS_ORG, app).fileName()
+            assert _inside(path, store_dir), (scope, app, path)
+
+
+def test_distinct_series_codes_keep_distinct_files(store_dir):
+    codes = ["SER1", "SER2", "a/b", "a\0b", "a//b", "x/./b", "/../PyReconstruct-SER1"]
+    files = {SD._qsettings(SD.SETTINGS_ORG, SD.series_app(SD.SHARED_APP, code)).fileName()
+             for code in codes}
+    shared = SD._qsettings(SD.SETTINGS_ORG, SD.SHARED_APP).fileName()
+    assert len(files) == len(codes) and shared not in files
+
+
+def test_a_write_lands_in_the_directory_and_not_in_the_suite_root(store_dir, built):
+    token = uuid.uuid4().hex
+    store = QSettingsStore()
+    store.set_value(None, "username", f"user-{token}")
+    store.set_value("SER1", "backup_dir", f"/one-{token}")
+    store.set_value("SER2", "backup_dir", f"/two-{token}")
+
+    reopened = QSettingsStore()
+    assert reopened.value(None, "username", str) == f"user-{token}"
+    assert reopened.value("SER1", "backup_dir", str) == f"/one-{token}"
+    assert reopened.value("SER2", "backup_dir", str) == f"/two-{token}"
+    org = SD.SETTINGS_ORG
+    assert f"username=user-{token}" in _flushed(store_dir, org, "PyReconstruct")
+    assert f"/one-{token}" in _flushed(store_dir, org, "PyReconstruct-SER1")
+    assert f"/two-{token}" in _flushed(store_dir, org, "PyReconstruct-SER2")
+    for path in Path(qi.isolation_root).rglob("*"):
+        if path.is_file():
+            assert token not in path.read_text(errors="replace"), path
+    assert _all_ini(built), built
+
+
+def test_the_series_username_reads_and_writes_the_directory(store_dir, built, tmp_path):
+    from PyReconstruct.modules.datatypes.series import Series
+
+    copy = tmp_path / "s.jser"
+    shutil.copy(FIXTURE, copy)
+    series = Series.openJser(str(copy))
+    try:
+        read = series.user
+        assert f"username={read}" in _flushed(store_dir, SD.SETTINGS_ORG, SD.SHARED_APP)
+        series.user = "sentinel-user"
+    finally:
+        series.close()
+    reopened = Series.openJser(str(copy))
+    try:
+        assert reopened.user == "sentinel-user"
+    finally:
+        reopened.close()
+    assert "username=sentinel-user" in _flushed(store_dir, SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert _all_ini(built), built
+
+
+def _write_ini(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text).lstrip())
+    return path.read_bytes()
+
+
+def test_migration_copies_from_the_legacy_store_in_the_directory(store_dir, built):
+    legacy = store_dir / "KHLab" / "PyReconstruct.ini"
+    before = _write_ini(legacy, """
+        [General]
+        username=sentinel-legacy
+    """)
+    assert QSettingsStore().value(None, "username", str) == "sentinel-legacy"
+    text = _flushed(store_dir, SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert "username=sentinel-legacy" in text and "migrated_from_khlab=true" in text
+    assert legacy.read_bytes() == before
+    assert _all_ini(built), built
+
+
+def test_the_dev_folds_read_and_mark_the_directory(store_dir, built, monkeypatch):
+    monkeypatch.setenv("PYRECON_APP_NAME", "PyReconstruct Dev")
+    pyr = store_dir / "PyReconstruct"
+    _write_ini(pyr / "PyReconstruct Dev.ini", """
+        [General]
+        fold_sentinel=from-dev
+    """)
+    _write_ini(pyr / "PyReconstruct Dev-SER1.ini", """
+        [General]
+        backup_dir=/sentinel/dev
+    """)
+    store = QSettingsStore()
+    assert store.value(None, "fold_sentinel", str) == "from-dev"
+    assert store.value("SER1", "backup_dir", str) == "/sentinel/dev"
+    for app in ("PyReconstruct Dev", "PyReconstruct Dev-SER1"):
+        assert "folded_into_shared=true" in _flushed(store_dir, SD.SETTINGS_ORG, app), app
+    assert "fold_sentinel=from-dev" in _flushed(store_dir, SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert _all_ini(built), built
+
+
+def test_a_removal_during_migration_is_remembered_in_the_directory(store_dir, built, monkeypatch):
+    # hold the copy open, as a store that cannot be read yet does
+    monkeypatch.setattr(SD, "_copy_pending", lambda app: True)
+    with SD.user_action():
+        QSettingsStore().remove(None, "removed_sentinel")
+    text = _flushed(store_dir, SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert "removed_during_migration" in text and "removed_sentinel" in text
+    assert _all_ini(built), built
+
+
+# --- set but unusable: refuse, never the native store -------------------------------
+
+
+@pytest.mark.parametrize("value", ["", "relative/settings", "~/settings"])
+def test_an_unusable_directory_raises_before_any_store_opens(qapp, monkeypatch, value):
+    import PySide6.QtCore as qtcore
+
+    monkeypatch.setenv(ENV, value)
+    built = []
+
+    class Recording(qtcore.QSettings):
+        def __init__(self, *args):
+            built.append(args)
+            super().__init__(*args)
+
+    monkeypatch.setattr(qtcore, "QSettings", Recording)
+    # matched by message, so a tree without the check fails here, not on a name
+    with pytest.raises(RuntimeError, match=f"{ENV} must be an absolute directory"):
+        QSettingsStore().value(None, "username", str)
+    with pytest.raises(RuntimeError, match=f"{ENV} must be an absolute directory"):
+        SD.settings_for("window/geometry")
+    assert built == []
+
+
+def test_an_app_name_that_leaves_the_directory_raises(store_dir, monkeypatch):
+    monkeypatch.setenv("PYRECON_APP_NAME", "../../escaped")
+    with pytest.raises(RuntimeError, match=f"outside {ENV}="):
+        SD.settings_for("window/geometry")
+    with pytest.raises(RuntimeError, match=f"outside {ENV}="):
+        QSettingsStore().value(None, "username", str)
+    assert not list(store_dir.parent.rglob("escaped*"))

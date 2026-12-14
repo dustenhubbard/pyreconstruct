@@ -129,6 +129,26 @@ and the log file, and a failed save prints its message.
 Exactly `1` enables it. Leave it unset for an ordinary launch — it suppresses
 dialogs a real user wants to see.
 
+### Keeping a script out of your own settings (`PYRECON_SETTINGS_DIR`)
+
+A script, a probe or a scripted launch that must not read or change your
+PyReconstruct preferences sets this to an absolute folder:
+
+```bash
+PYRECON_SETTINGS_DIR=/tmp/pyrecon-settings uv run PyReconstruct/run.py path/to/series.jser
+```
+
+Every settings store is then an INI file under that folder:
+`PyReconstruct/PyReconstruct.ini` for the shared preferences and
+`PyReconstruct/PyReconstruct-<code>.ini` for one series. A new folder starts
+empty, so the run sees the defaults and stores the login name as the username.
+`HOME=` does not do this: on macOS the native store ignores it.
+
+A relative or empty value stops PyReconstruct with an error instead of using
+your own settings. Unset, PyReconstruct uses the native stores as before. The
+test suite sets it for every subprocess of a test
+(`tests/qsettings_isolation.py`).
+
 ## 4. Run the tests
 
 The suite imports `gui.main` (PySide6), so it runs under the offscreen Qt
