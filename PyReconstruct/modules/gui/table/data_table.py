@@ -221,6 +221,9 @@ class DataTable(QDockWidget):
                 continue
             if attr == "re_filters" and not _compiles(value):
                 continue
+            # hiding no names is the default, so an empty one is usable
+            if attr == "re_exclude_filters" and value and not _compiles(value):
+                continue
             setattr(self, attr, value)
 
     def __init__(self, data_name : str, series : Series, mainwindow : QWidget, manager):

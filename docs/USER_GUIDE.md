@@ -1115,6 +1115,9 @@ the measurements **Count** (number of traces), **Flat area**, **Volume** and
 - The **Filter** menu has regex, group, tag, curation, configuration and host
   filters. **Filter ▸ Selected traces only** limits the list to the objects with
   a trace selected in the field, and the rows change with the selection.
+- **Filter ▸ Regex filter…** has a Show field and a Hide field. An object is
+  listed when its name matches a Show line and no Hide line. With Show empty,
+  Hide `d03` lists every object except `d03`.
 - **Find ▸ Go to first contour** and **Go to last contour** go to the object's
   first and last sections.
 - An object's curation status is blank, *Needs curation* or *Curated*; set it
