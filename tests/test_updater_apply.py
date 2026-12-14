@@ -638,6 +638,23 @@ def _full_disk(monkeypatch, install, how, armed_by=None):
     monkeypatch.setattr(os, "replace", write)
 
 
+def test_another_install_during_a_full_disk_restore_is_not_reported_as_the_backup(tmp_path, monkeypatch):
+    s = Setup(tmp_path, "macos")
+    old = os.path.join(s.staging, A.OLD)
+    _full_disk(monkeypatch, s.install, "while_empty")
+
+    def install_other_copy(src, dst):
+        if src == old:
+            shutil.copytree(s.new, dst)
+
+    s.world.rename_hook = install_other_copy
+    result = s.applier().run()
+    assert result["status"] == "error"
+    assert snapshot(s.install) == s.new_snap
+    assert snapshot(old) == s.old_snap
+    assert result["installed"] is None
+
+
 @pytest.mark.parametrize("how", ["once", "while_empty", "from_then_on"])
 @pytest.mark.parametrize("style", ["windows", "macos", "file"])
 def test_a_journal_that_cannot_be_written_after_the_swap_out_puts_the_old_version_back(

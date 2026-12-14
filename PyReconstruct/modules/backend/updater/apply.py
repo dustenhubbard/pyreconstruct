@@ -1538,7 +1538,9 @@ class Applier:
         """
         if self.install is None or os.path.lexists(self.install) or not os.path.lexists(self.old):
             return False
-        return self._restore_backup()
+        # Another install can take the path during a retry. Report the old
+        # version only if the backup also left staging.
+        return self._rename_until_done(self.old, self.install, "putting the old version back")
 
     def _wait_until_unused(self):
         """True once nothing runs from the install; False if something still does at ``lock_wait``.
