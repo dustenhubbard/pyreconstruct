@@ -1630,6 +1630,7 @@ def test_a_rollback_leaves_a_copy_the_user_keeps_open_for_the_next_run(win, cloc
     assert others[0] in win.world.alive and others[0] not in win.world.kills
     assert win.read("state.json")["step"] == "rb_kill"  # open, for the next run to finish
     waited = polls[-1] - polls[0]
+    assert polls[-2] - polls[0] < FAST.lock_wait, polls  # the previous poll was before the deadline
     assert FAST.lock_wait <= waited < 2 * FAST.lock_wait, polls  # gave up at lock_wait, not before or long after
 
     win.world.alive.pop(others[0])  # the user quits it
