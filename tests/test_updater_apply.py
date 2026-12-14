@@ -610,6 +610,103 @@ def test_moving_the_new_version_aside_keeps_trying(win):
         assert f.read().count("moving the new version aside, try") == 12
 
 
+def _full_disk(monkeypatch, install, how, armed_by=None):
+    """state.json writes fail with ENOSPC once the install path is empty.
+
+    ``once``: only the first such write. ``while_empty``: every write while the
+    path is empty. ``from_then_on``: every write after the first one failed.
+    With ``armed_by``, nothing fails until that path exists.
+    """
+    replace = os.replace
+    failed = []
+
+    def fails():
+        if failed and how == "from_then_on":
+            return True
+        if armed_by and not os.path.lexists(armed_by):
+            return False
+        if os.path.lexists(install) or (failed and how == "once"):
+            return False
+        failed.append(True)
+        return True
+
+    def write(src, dst):
+        if os.path.basename(dst) == A.STATE and fails():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", write)
+
+
+def test_another_install_during_a_full_disk_restore_is_not_reported_as_the_backup(tmp_path, monkeypatch):
+    s = Setup(tmp_path, "macos")
+    old = os.path.join(s.staging, A.OLD)
+    _full_disk(monkeypatch, s.install, "while_empty")
+
+    def install_other_copy(src, dst):
+        if src == old:
+            shutil.copytree(s.new, dst)
+
+    s.world.rename_hook = install_other_copy
+    result = s.applier().run()
+    assert result["status"] == "error"
+    assert snapshot(s.install) == s.new_snap
+    assert snapshot(old) == s.old_snap
+    assert result["installed"] is None
+
+
+@pytest.mark.parametrize("how", ["once", "while_empty", "from_then_on"])
+@pytest.mark.parametrize("style", ["windows", "macos", "file"])
+def test_a_journal_that_cannot_be_written_after_the_swap_out_puts_the_old_version_back(
+        tmp_path, can_symlink, monkeypatch, style, how):
+    s = Setup(tmp_path, style, links=can_symlink)
+    with monkeypatch.context() as m:
+        _full_disk(m, s.install, how)
+        result = s.applier().run()
+        assert snapshot(s.install) == s.old_snap
+        if how != "once":
+            assert result == {"status": "error", "installed": "old", "reason": mock.ANY}
+            assert "No space left on device" in result["reason"]
+        if how == "from_then_on":
+            for _ in range(2):  # recovery runs on the still full disk
+                assert s.applier().run()["status"] == "error"
+                assert snapshot(s.install) == s.old_snap
+    if how != "once":
+        # With space again, the next run closes the journal the full disk left open.
+        result = s.applier().run()
+    assert result["status"] == "interrupted"
+    assert s.world.launches == []
+    assert s.settled() == "old"
+    assert snapshot(s.new) == s.staged_snap
+    assert s.applier().run()["status"] == "updated"
+    assert s.settled() == "new"
+
+
+@pytest.mark.parametrize("how", ["once", "while_empty", "from_then_on"])
+def test_a_journal_that_cannot_be_written_during_a_rollback_puts_the_old_version_back(
+        win, monkeypatch, how):
+    win.world.healthy[NEW_V] = False
+    timings = replace(FAST, health=0.05)
+    with monkeypatch.context() as m:
+        # The disk fills after the new version is moved aside, before the old one is back.
+        _full_disk(m, win.install, how, armed_by=os.path.join(win.staging, "rejected"))
+        result = win.applier(timings=timings).run()
+        assert snapshot(win.install) == win.old_snap
+        if how != "once":
+            assert result == {"status": "error", "installed": "old", "reason": mock.ANY}
+        if how == "from_then_on":
+            for _ in range(2):
+                assert win.applier(timings=timings).run()["status"] == "error"
+                assert snapshot(win.install) == win.old_snap
+    if how != "once":
+        result = win.applier(timings=timings).run()
+    assert result["status"] == "rolled_back"
+    assert win.settled() == "old"
+    assert NEW_V in win.read("failed-versions.json")["versions"]
+    assert win.world.versions[max(win.world.versions)] == OLD_V  # relaunched last
+    assert [p for p in win.world.alive if win.world.versions.get(p) == NEW_V] == []
+
+
 def test_a_registry_error_never_rolls_back_the_update(win):
     win.world.registry_error = RuntimeError("not an OSError")
     assert win.applier().run()["status"] == "updated"
