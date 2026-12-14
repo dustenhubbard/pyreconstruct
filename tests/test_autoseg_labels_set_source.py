@@ -1,11 +1,8 @@
 """List ▸ Set autoseg labels checks a label group before saving it in the series.
 
-The picker saves the zarr folder and label group in the .jser, so it is the
-source everyone who opens the series reads. A group the Autoseg labels column
-cannot read is refused with the reason, the checks Locate makes (see
-local_copy_problem): the saved source, the copy located on this computer, the
-column's choice, the scan shown and both modified flags stay as they were.
-A group it can read is saved as before.
+Set and Locate check the folder and group metadata before the scan reads
+the label data. If the check fails, Set explains why and leaves the saved
+source, local copy, column visibility, scan and both modified flags alone.
 """
 import html
 import json
@@ -69,7 +66,7 @@ def _state(widget):
 
 
 def _break(fp, case):
-    """Make the group "labels" in fp one the column cannot read."""
+    """Make the folder or group metadata fail the picker check."""
     if case == "no raw":
         del zarr.open_group(fp, mode="a")["raw"]
     elif case == "unreadable":

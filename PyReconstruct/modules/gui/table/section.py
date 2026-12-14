@@ -277,10 +277,9 @@ class SectionTableWidget(DataTable):
     def setAutosegSource(self):
         """Pick the zarr and labels group the Autoseg labels column reads.
 
-        Asks the way Series > Import series data > From neuroglancer zarr labels does, for
-        one group, and shows the column if it is off. A group the column
-        cannot read (see local_copy_problem) is refused with the reason, and
-        the series keeps the source it has.
+        Check the folder and group metadata before replacing the saved
+        source. If the check fails, show the reason and keep the previous
+        choice. Otherwise show the column and start reading the label data.
         """
         zarr_fp = FileDialog.get("dir", self, "Select Zarr File")
         if not zarr_fp:

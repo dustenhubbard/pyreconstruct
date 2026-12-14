@@ -1162,14 +1162,16 @@ Four more columns are off until you turn them on in **List ▸ Set columns…**:
   that alignment. A transform set before this column existed shows "Unknown".
 - **Autoseg labels** says what the autoseg labels have on each section:
   "Labeled", "No labels", "Not in volume" (the section has no slice in them), or
-  "Unreadable" (the Zarr or its label group is no longer there). It reads the
+  "Unreadable" (the Zarr, group or label data can't be read). It reads the
   Zarr and label group of the series' last **Series ▸ Import series data ▸ From
   neuroglancer zarr labels…**, the first group when you import several at once.
-  **List ▸ Set autoseg labels…** picks another, and the choice saves with the
-  series. A label group the column can't read is refused with the reason, and
-  the series keeps the labels it had. The cells are blank until labels are imported or picked, and read
-  "Checking..." while PyReconstruct reads them, which can take longer over a
-  network share. **List ▸ Refresh** reads them again.
+  **List ▸ Set autoseg labels…** lets you pick another group. PyReconstruct
+  checks the folder and group metadata before saving your choice with the
+  series. If that check fails, it tells you why and keeps your previous choice.
+  The cells are blank until you import or pick labels. They read "Checking..."
+  while PyReconstruct reads the label data, which can take longer over a
+  network share. If the label data is damaged, a cell can read "Unreadable"
+  even when the group passed the check. **List ▸ Refresh** reads the labels again.
   The series saves the Zarr's folder as it was on the computer that set it. On
   another computer that folder is usually missing and the cells read
   "Unreadable". **List ▸ Locate autoseg labels on this computer…** shows the
