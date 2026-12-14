@@ -26,6 +26,7 @@ from tests.test_autoseg_labels_column import (  # noqa: F401  (fixture)
     labels_list,
 )
 from tests.test_autoseg_labels_relink import (  # noqa: F401  (fixture)
+    _locate,
     _show_column,
     _spoil,
     _stored,
@@ -219,11 +220,52 @@ def test_a_group_name_with_markup_is_shown_as_written(
 
     _pick(widget, gui_dialogs, monkeypatch, bad, name)
 
-    assert gui_dialogs.notices == [f"<pre>{html.escape(problem)}</pre>"]
+    assert gui_dialogs.notices == [f'<p style="white-space: pre-wrap">{html.escape(problem)}</p>']
     notice = QTextDocument()
     notice.setHtml(gui_dialogs.notices[-1])
     assert notice.toPlainText() == problem
+    notice.setTextWidth(360)
+    assert notice.idealWidth() <= notice.textWidth()
     assert _state(widget) == before
+
+
+@pytest.mark.parametrize("picker", ["set", "locate"])
+def test_the_refusal_shows_the_literal_group_name_with_html_entities(
+    relinked, gui_dialogs, tmp_path, monkeypatch, qtbot, picker  # noqa: F811  (fixture)
+):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QMessageBox
+
+    widget = relinked
+    name = "x&lt;5 &amp; 6"
+    sections = _first(widget.series)
+    good = _source(tmp_path, sections, name="good")
+    bad = _source(tmp_path, sections, name="bad", labels_dtype="f4")
+    for folder in (good, bad):
+        os.rename(os.path.join(folder, "labels"), os.path.join(folder, name))
+    widget.series.setAutosegLabelsSource(good, name)
+    _show_column(widget)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    before = _state(widget)
+    assert before["cells"][sections[0]] == LABELED
+
+    if picker == "set":
+        _pick(widget, gui_dialogs, monkeypatch, bad, name)
+    else:
+        _locate(widget, gui_dialogs, monkeypatch, bad)
+
+    assert _state(widget) == before
+    problem = local_copy_problem(bad, name, widget.series)
+    assert name in problem
+    # Inspect the rendered name. The message text alone can be correct
+    # even when Qt displays a different name.
+    notice, = gui_dialogs.notices
+    box = QMessageBox()
+    box.setText(notice)
+    label = box.findChild(QLabel, "qt_msgbox_label")
+    label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    label.setSelection(problem.index(name), len(name))
+    assert label.selectedText() == name
 
 
 def test_a_folder_that_cannot_be_listed_is_refused(working, gui_dialogs, tmp_path, monkeypatch):

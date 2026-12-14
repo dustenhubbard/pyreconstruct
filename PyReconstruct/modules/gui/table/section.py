@@ -33,8 +33,10 @@ from PyReconstruct.modules.datatypes.section import transformStampLocal
 
 def _notifyProblem(problem):
     """Show why a labels zarr was refused, with its folder and group names as written."""
-    # QMessageBox also guesses rich text from tags in a group name.
-    notify(f"<pre>{html.escape(problem)}</pre>" if "<" in problem else problem)
+    # Qt can interpret a literal &lt; in a name. Keep spaces and allow wrapping.
+    if "<" in problem or "&" in problem:
+        problem = f'<p style="white-space: pre-wrap">{html.escape(problem)}</p>'
+    notify(problem)
 
 
 class SectionTableWidget(DataTable):
