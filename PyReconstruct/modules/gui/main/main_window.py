@@ -4,6 +4,7 @@ from PyReconstruct.modules.constants.settings_domain import user_action
 
 import functools
 import gc
+import html
 import math
 import shutil
 import struct
@@ -49,6 +50,7 @@ from PyReconstruct.modules.constants.settings_domain import (
 )
 from PyReconstruct.modules.datatypes.series_owner import app_display_name
 from PyReconstruct.modules.gui.utils.app_icon import window_icon, apply_holiday_dock_icon
+from PyReconstruct.modules.backend.autoseg.conversions import label_import_problem
 
 # The newer version the launch check found and the user has not opened yet.
 # Per app (settings_domain.PER_APP_KEYS): the two flavors follow different
@@ -71,6 +73,14 @@ def windowGeometrySettings():
     side, and a shared blob would put one window exactly over the other.
     """
     return settings_for("window/geometry")
+
+
+def _notifyLabelProblem(problem):
+    """Show why a label group was refused, with its zarr and group names as written."""
+    # Qt can read a < or & in a name as markup. Keep spaces and allow wrapping.
+    if "<" in problem or "&" in problem:
+        problem = f'<p style="white-space: pre-wrap">{html.escape(problem)}</p>'
+    notify(problem)
 
 
 def _rangeText(values) -> str:
@@ -2464,7 +2474,7 @@ class MainWindow(QMainWindow):
         try:
             series = zarrToNewSeries(zarr_fp, label_groups, name)
         except ZarrRefused as e:
-            notify(str(e))
+            _notifyLabelProblem(str(e))
             return
 
         if not series:
@@ -4363,8 +4373,14 @@ class MainWindow(QMainWindow):
         if self.zarr_palette.cb.currentText != group_name:
             self.zarr_palette.cb.setCurrentText(group_name)
         self.series.zarr_overlay_group = group_name
+        # a labels layer with a chunk grid import refuses reads nothing, so it
+        # draws nothing (see ZarrLayer.loadZarrData): say why. It stays the
+        # overlay's group, so importing from the overlay refuses it too
         self.field.createZarrLayer()
         self.field.generateView()
+        layer = self.field.zarr_layer
+        if layer is not None and layer.problem:
+            _notifyLabelProblem(layer.problem)
     
     def removeZarrLayer(self):
         """Remove an existing zarr layer."""
@@ -4724,6 +4740,11 @@ class MainWindow(QMainWindow):
         group_name = self.series.zarr_overlay_group
 
         labels = None if all else self.field.zarr_layer.selected_ids
+
+        problem = label_import_problem(data_fp, group_name)
+        if problem:
+            _notifyLabelProblem(problem)
+            return
 
         # the import rewrites the section files and the field then reloads
         # from them, so an edit not yet written there has to be written first
@@ -6502,6 +6523,15 @@ class MainWindow(QMainWindow):
             return
         
         groups = response[0]
+
+        # a group whose chunk grid zarr may not read as stored imports
+        # nothing or fails part way, so every group is checked before any
+        # section is written
+        for group in groups:
+            problem = label_import_problem(zarr_fp, group)
+            if problem:
+                _notifyLabelProblem(problem)
+                return
 
         # the import rewrites the section files and the field then reloads
         # from them, so an edit not yet written there has to be written first
