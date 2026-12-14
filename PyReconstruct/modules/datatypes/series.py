@@ -890,6 +890,20 @@ def _sweepStaleSaveTemps(*folders):
             pass  # best-effort cleanup must never prevent opening a series
 
 
+def _taken(path : str) -> Optional[bool]:
+    """True if something has this name (a broken link too), False if nothing
+    does, None if the lookup failed. os.path.lexists says False for a failed
+    lookup as well, so it cannot tell a free name from one it could not check.
+    """
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
 def renamedSeriesFile(filename : str, old_name : str, new_name : str) -> str:
     """The filename with its series-name PREFIX swapped, else unchanged.
 
@@ -6665,7 +6679,9 @@ class Series():
         # undo never renames over a file that is there: if an earlier undo
         # failed, its file still holds that name, and renaming over it would
         # destroy a section. Such files stay under the name they have, and the
-        # error says which.
+        # error says which. A lookup that fails proves nothing: a name it
+        # cannot check is never renamed onto, and a file it leaves in doubt is
+        # named in the error too.
         staged = [
             (
                 os.path.join(self.hidden_dir, self.sections[old_snum]),
@@ -6690,11 +6706,18 @@ class Series():
                 f"the series folder: {', '.join(os.path.basename(f) for f in taken)}"
             )
         done = []
+        finished = 0  # how many moves in done are known to have happened
         try:
             for src, dst in moves:
                 # never rename over a file (a rename replaces it on macOS
-                # and Linux); the rollback below puts the done ones back
-                if os.path.lexists(dst):
+                # and Linux), nor onto a name that could not be checked (its
+                # lookup error is raised); the rollback below puts the done
+                # ones back
+                try:
+                    os.lstat(dst)
+                except FileNotFoundError:
+                    pass
+                else:
                     raise FileExistsError(
                         f"Reorder sections stopped: {os.path.basename(dst)} "
                         "is already in the series folder"
@@ -6703,26 +6726,56 @@ class Series():
                 # arrives just after the file moves still puts it back
                 done.append((src, dst))
                 os.rename(src, dst)
+                finished = len(done)
         except BaseException as exc:
             stranded = []
-            for src, dst in reversed(done):
-                if not os.path.lexists(dst):
-                    # this move never happened: its rename failed, or the
-                    # interrupt came before it (dst was free just before)
-                    continue
-                if os.path.lexists(src):
+            unsure = None
+            gone = set()  # names a later move took a file from, not undone
+            for i in reversed(range(len(done))):
+                src, dst = done[i]
+                if dst in gone:
+                    continue  # its file moved on, and is named below
+                if i >= finished:
+                    # The last move in done may never have happened: its
+                    # rename failed, or the interrupt came just before or after
+                    # it. dst was free before it, so a file there, or none left
+                    # at src, means it moved.
+                    moved = _taken(dst)
+                    if moved is None:
+                        left = _taken(src)
+                        moved = None if left is None else not left
+                    if moved is None:
+                        unsure = (src, dst)
+                        continue
+                    if not moved:
+                        continue
+                # never rename over a file: an undo that failed may have left
+                # its file there. A name that cannot be checked is not free.
+                if _taken(src) is False:
+                    try:
+                        os.rename(dst, src)
+                        continue
+                    except OSError:
+                        pass  # keep undoing the rest; the first error is raised
+                if _taken(dst) is not False:
                     stranded.append(dst)
-                    continue
-                try:
-                    os.rename(dst, src)
-                except OSError:
-                    # keep undoing the rest; the first error is the one raised
-                    if os.path.lexists(dst):
-                        stranded.append(dst)
+                    gone.add(src)
             if stranded:
                 exc.add_note(
                     "Reorder sections could not put these section files back: "
                     + ", ".join(sorted(os.path.basename(f) for f in stranded))
+                )
+            if unsure:
+                # the file's own name first: an earlier undo may have put it
+                # back there from src
+                src, dst = unsure
+                own = {b: a for a, b in done}.get(src, src)
+                names = [
+                    os.path.basename(f) for f in dict.fromkeys((own, src, dst))
+                ]
+                exc.add_note(
+                    "Reorder sections could not check where this section file "
+                    f"is: {', '.join(names[:-1])} or {names[-1]}"
                 )
             raise
 
