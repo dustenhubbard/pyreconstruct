@@ -64,7 +64,7 @@ def _compiles(patterns) -> bool:
     try:
         for pattern in patterns:
             re.compile(pattern)
-    except (re.error, OverflowError, RecursionError):
+    except (re.error, ValueError, OverflowError, RecursionError):
         return False
     return True
 

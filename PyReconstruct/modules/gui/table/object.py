@@ -1037,7 +1037,7 @@ class ObjectTableWidget(DataTable):
             [("multitext", sorted(self.re_exclude_filters))],
             [("plain_label", REGEX_FILTER_HELP)],
         ]
-        response, confirmed = QuickDialog.get(self, structure, "Regex Filters")
+        response, confirmed = QuickDialog.get(self, structure, "Regex Filters", scrollable=True)
         if not confirmed:
             return
 
@@ -1046,7 +1046,7 @@ class ObjectTableWidget(DataTable):
         try:
             for pattern in (*re_filters, *re_exclude_filters):
                 re.compile(pattern)
-        except (re.error, OverflowError, RecursionError) as error:
+        except (re.error, ValueError, OverflowError, RecursionError) as error:
             notify(f"Invalid regex filter {pattern!r}: {error}")
             return
         self.re_filters = re_filters

@@ -151,7 +151,7 @@ class InputField():
 class QuickDialog(QDialog):
 
     def __init__(self, parent, structure : list, title : str, grid=False,
-                 include_confirm=True, cancelable=True, spacing=1, *, exact_floats=False):
+                 include_confirm=True, cancelable=True, spacing=1, *, exact_floats=False, scrollable=False):
         """Create a quick dialog from a given structure.
         
             Params:
@@ -161,6 +161,7 @@ class QuickDialog(QDialog):
                 grid (bool): True if structure should be grid-style
                 spacing (int): the spacing between the widgets
                 exact_floats (bool): show enough digits to recover the original value
+            scrollable (bool): scroll long forms above the confirmation buttons
         """
         QDialog.__init__(self, parent)
 
@@ -177,6 +178,25 @@ class QuickDialog(QDialog):
             self.setAttribute(Qt.WA_DeleteOnClose)
 
         vlayout, self.inputs = getLayout(self, structure, grid, spacing, exact_floats=exact_floats)
+
+        if scrollable:
+            # The user can add rows after the dialog opens. Let the form grow
+            # inside the viewport while OK and Cancel stay in the outer layout.
+            form = QWidget()
+            vlayout.setContentsMargins(0, 0, 0, 0)
+            form.setLayout(vlayout)
+            scroll = QScrollArea(self)
+            scroll.setFrameShape(QScrollArea.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(form)
+            room = self.screen().availableGeometry()
+            hint = form.sizeHint()
+            width = hint.width() + scroll.verticalScrollBar().sizeHint().width()
+            scroll.setMinimumWidth(min(width, room.width() * 3 // 4))
+            scroll.setMinimumHeight(min(hint.height(), room.height() // 2))
+            vlayout = QVBoxLayout()
+            vlayout.setSpacing(spacing)
+            vlayout.addWidget(scroll)
 
         if include_confirm:
             self.setWindowTitle(title)
@@ -225,7 +245,7 @@ class QuickDialog(QDialog):
         else:
             return None, False
     
-    def get(parent : QWidget, structure : list, title="Dialog", grid=False, cancelable=True, spacing=1):
+    def get(parent : QWidget, structure : list, title="Dialog", grid=False, cancelable=True, spacing=1, *, scrollable=False):
         """Create a quick dialog and return the inputs.
         
             Params:
@@ -236,7 +256,10 @@ class QuickDialog(QDialog):
                 cancelable (bool): True if cancel button is present on dialog
                 spacing (int): the spacing between the widgets
         """
-        return QuickDialog(parent, structure, title, grid, cancelable=cancelable, spacing=spacing).exec()
+        return QuickDialog(
+            parent, structure, title, grid, cancelable=cancelable, spacing=spacing,
+            scrollable=scrollable,
+        ).exec()
 
 
 class QuickTabDialog(QuickDialog):
