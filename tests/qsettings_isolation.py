@@ -121,7 +121,8 @@ APP = "PyReconstruct"
 #: and any change to the store really is the suite's fault.
 STRICT_ENV = "PYRECON_TEST_STRICT_SETTINGS"
 
-#: Exported to every subprocess of the session (see `_install`). The literal
+#: Exported into the session's environment (see `_install`), so a subprocess
+#: that inherits the environment uses the isolation root too. The literal
 #: mirrors `SETTINGS_DIR_ENV` in constants/settings_domain.py, which this module
 #: does not import: it is installed before any PyReconstruct module loads.
 SETTINGS_DIR_ENV = "PYRECON_SETTINGS_DIR"

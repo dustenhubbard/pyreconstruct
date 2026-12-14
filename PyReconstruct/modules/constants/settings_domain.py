@@ -53,9 +53,10 @@ SHARED_APP = "PyReconstruct"
 
 # An absolute directory that replaces every settings store of this process:
 # each store becomes an INI file under it, and the user's own preferences are
-# neither read nor written. Tests export it to their subprocesses
-# (tests/qsettings_isolation.py); a probe or a scripted launch sets it to a
-# scratch directory. Unset, the stores are the native ones, as always.
+# neither read nor written. The test suite exports it, so a subprocess of a test
+# that inherits the environment uses it (tests/qsettings_isolation.py); a probe
+# or a scripted launch sets it to a new private folder. Unset, the stores are
+# the native ones, as always.
 SETTINGS_DIR_ENV = "PYRECON_SETTINGS_DIR"
 
 
@@ -66,8 +67,10 @@ class SettingsDirError(RuntimeError):
 def _settings_dir():
     """The replacement directory, or None when the variable is unset.
 
-    A set but unusable value raises rather than falling back to the native
-    stores: the caller asked to stay out of them.
+    A value that is empty, relative, or names something other than a
+    directory raises rather than falling back to the native stores: the caller
+    asked to stay out of them. A directory that does not exist yet is fine;
+    Qt creates it on the first write.
     """
     root = os.environ.get(SETTINGS_DIR_ENV)
     if root is None:
@@ -75,6 +78,19 @@ def _settings_dir():
     if not os.path.isabs(root):
         raise SettingsDirError(
             f"{SETTINGS_DIR_ENV} must be an absolute directory, not {root!r}"
+        )
+    # The deepest part of the path that exists must be a directory: a file
+    # there, or a broken link, leaves Qt a store it cannot write. The walk
+    # stops at the top, so a path on a missing drive is refused, not looped on.
+    existing = root
+    while not os.path.lexists(existing):
+        parent = os.path.dirname(existing)
+        if parent == existing:
+            break
+        existing = parent
+    if not os.path.isdir(existing):
+        raise SettingsDirError(
+            f"{SETTINGS_DIR_ENV} must be a directory, but {existing} is not one"
         )
     return root
 
@@ -92,14 +108,27 @@ def _qsettings(organization, application):
     application)``, the native store. With it set, the store is the INI file
     ``<dir>/<organization>/<application>.ini``. The four-argument IniFormat
     constructor is used because on macOS the two-argument one stays native
-    whatever the default format and path say. Both scopes point at the
-    directory, so no fallback store is read from outside it.
+    whatever the default format and path say.
+
+    Qt reads that file and the organization file ``<dir>/<organization>.ini``,
+    its fallback, while it builds the handle. Both scopes point at the
+    directory, and both files are checked before Qt is called: one that
+    resolves outside the directory, through ``..`` in a name or through a
+    link, raises instead.
     """
     from PySide6.QtCore import QSettings
 
     root = _settings_dir()
     if root is None:
         return QSettings(organization, application)
+    for name in (os.path.join(organization, application + ".ini"),
+                 organization + ".ini"):
+        path = os.path.join(root, name)
+        if not _inside(path, root):
+            raise SettingsDirError(
+                f"settings for {organization!r}/{application!r} resolve to "
+                f"{os.path.realpath(path)}, outside {SETTINGS_DIR_ENV}={root}"
+            )
     ini = QSettings.Format.IniFormat
     for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
         QSettings.setPath(ini, scope, root)

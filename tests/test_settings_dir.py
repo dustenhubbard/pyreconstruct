@@ -12,9 +12,11 @@ variable: set, each store is an INI file under that directory; unset, the
 stores are the native ones, as always. The suite exports its isolation root in
 it, so its subprocesses inherit the redirect.
 
-No test here reads or writes a real store. The child processes either build a
-handle and stop before any read, or refuse to run on a tree without the
-variable.
+No test here reads or writes a real store. A child process with the variable
+unset records the arguments of the first construction and stops before Qt is
+called. A child of the suite opens its first handle inside the isolation root
+and stops. The writing child refuses any construction, write or sync outside
+its own directory.
 """
 import os
 import shutil
@@ -114,8 +116,9 @@ def _flushed(root, org, app):
     return path.read_text() if path.is_file() else ""
 
 
-# A child that builds the first handle PyReconstruct asks for, prints where it
-# points, and exits before Qt reads or writes anything.
+# A child of the suite that builds the first handle PyReconstruct asks for,
+# prints where it points, and exits. Qt reads that store while it builds it, so
+# this only runs with the variable set: the store is in the isolation root.
 FIRST_HANDLE = r"""
     import PySide6.QtCore as qtcore
 
@@ -131,6 +134,29 @@ FIRST_HANDLE = r"""
     qtcore.QSettings = FirstHandle
     from PyReconstruct.modules.backend.settings_store import QSettingsStore
     QSettingsStore().value({code!r}, "username", str)
+    raise SystemExit("no settings handle was built")
+"""
+
+
+# A child with the variable unset: it prints the arguments of the first
+# construction PyReconstruct asks for, or of a setPath call, and exits before
+# Qt is called. Nothing in it opens a store, so it reads no one's preferences.
+FIRST_CALL = r"""
+    import PySide6.QtCore as qtcore
+
+    class FirstCall(qtcore.QSettings):
+        def __init__(self, *args):
+            print("\n@BUILT", repr(args), flush=True)
+            raise SystemExit(0)
+
+        @staticmethod
+        def setPath(*args):
+            print("\n@SETPATH", repr(args), flush=True)
+            raise SystemExit(0)
+
+    qtcore.QSettings = FirstCall
+    from PyReconstruct.modules.backend.settings_store import QSettingsStore
+    QSettingsStore().value(None, "username", str)
     raise SystemExit("no settings handle was built")
 """
 
@@ -153,12 +179,14 @@ def test_a_child_process_of_the_suite_opens_settings_inside_the_isolation_root(c
     )
 
 
-def test_unset_a_child_process_opens_the_native_store():
-    """Ordinary launches are unchanged: no variable, the platform's store."""
+def test_unset_a_child_process_asks_for_the_native_store():
+    """Ordinary launches are unchanged: no variable, the two-argument
+    construction of the platform's store, and no INI path is set. The child
+    stops before Qt builds anything."""
     env = {k: v for k, v in os.environ.items() if k != ENV}
-    out = _child(FIRST_HANDLE.format(code=None), env)
-    assert out["FORMAT"] == "NativeFormat"
-    assert not _inside(out["PATH"], qi.isolation_root)
+    out = _child(FIRST_CALL, env)
+    assert "SETPATH" not in out, out
+    assert out["BUILT"] == repr((SD.SETTINGS_ORG, SD.SHARED_APP))
 
 
 def test_a_child_process_reads_writes_and_reopens_its_own_directory(tmp_path):
@@ -191,6 +219,16 @@ def test_a_child_process_reads_writes_and_reopens_its_own_directory(tmp_path):
 
         for name in ("setValue", "remove", "clear", "sync"):
             refuse_outside(name)
+
+        # Qt reads a store while it builds it, so a construction that is not
+        # the directory's INI form ends the run before Qt is called.
+        class OnlyIni(real):
+            def __init__(self, *args):
+                if len(args) != 4 or args[0] != real.Format.IniFormat:
+                    raise SystemExit(f"refused a construction {{args!r}}")
+                super().__init__(*args)
+
+        qtcore.QSettings = OnlyIni
 
         from PyReconstruct.modules.constants import settings_domain as SD
 
@@ -414,10 +452,127 @@ def test_an_unusable_directory_raises_before_any_store_opens(qapp, monkeypatch, 
     assert built == []
 
 
-def test_an_app_name_that_leaves_the_directory_raises(store_dir, monkeypatch):
+def test_an_app_name_that_leaves_the_directory_raises(store_dir, built, monkeypatch):
     monkeypatch.setenv("PYRECON_APP_NAME", "../../escaped")
     with pytest.raises(RuntimeError, match=f"outside {ENV}="):
         SD.settings_for("window/geometry")
+    assert built == []
     with pytest.raises(RuntimeError, match=f"outside {ENV}="):
         QSettingsStore().value(None, "username", str)
+    # the shared store opened; the escaping one was never built
+    assert built and not [args for args in built if "escaped" in repr(args)], built
     assert not list(store_dir.parent.rglob("escaped*"))
+
+
+@pytest.mark.parametrize("kind", ["file", "under a file", "broken link"])
+def test_a_directory_that_is_not_one_raises_before_any_store_opens(
+        qapp, tmp_path, monkeypatch, kind):
+    """A regular file passed the absolute check once, and Qt then lost every
+    write to it. Refused like the other unusable values."""
+    import PySide6.QtCore as qtcore
+
+    blocker = tmp_path / "blocker"
+    if kind == "broken link":
+        blocker.symlink_to(tmp_path / "missing")
+        root = blocker
+    else:
+        blocker.write_text("sentinel-file")
+        root = blocker if kind == "file" else blocker / "settings"
+    monkeypatch.setenv(ENV, str(root))
+    built = []
+
+    class Recording(qtcore.QSettings):
+        def __init__(self, *args):
+            built.append(args)
+            super().__init__(*args)
+
+    monkeypatch.setattr(qtcore, "QSettings", Recording)
+    with pytest.raises(RuntimeError, match=f"{ENV} must be a directory"):
+        QSettingsStore().value(None, "username", str)
+    with pytest.raises(RuntimeError, match=f"{ENV} must be a directory"):
+        QSettingsStore().set_value(None, "username", "sentinel-lost")
+    assert built == []
+    if kind != "broken link":
+        assert blocker.read_text() == "sentinel-file"
+
+
+def test_a_path_of_which_nothing_exists_raises(qapp, monkeypatch):
+    """A path on a missing drive (Q:\\settings on Windows) has no existing
+    part, not even its top. It is refused; the walk up the path stops."""
+    real_lexists, real_isdir = os.path.lexists, os.path.isdir
+    calls = []
+
+    def nothing_exists(path):
+        calls.append(path)
+        # bounded, so a walk that never stops fails here instead of hanging
+        assert len(calls) < 100, calls[-3:]
+        return False
+
+    monkeypatch.setenv(ENV, os.path.join(os.path.abspath(os.sep), "missing", "settings"))
+    # os.path is shared with pytest, so the fakes are undone straight after
+    monkeypatch.setattr(SD.os.path, "lexists", nothing_exists)
+    monkeypatch.setattr(SD.os.path, "isdir", lambda path: False)
+    try:
+        with pytest.raises(RuntimeError, match=f"{ENV} must be a directory"):
+            SD._settings_dir()
+    finally:
+        monkeypatch.setattr(SD.os.path, "lexists", real_lexists)
+        monkeypatch.setattr(SD.os.path, "isdir", real_isdir)
+    assert len(calls) == 3, calls
+
+
+def test_a_directory_that_does_not_exist_yet_is_created_on_the_first_write(
+        store_dir, built, monkeypatch):
+    root = store_dir / "new" / "nested"
+    monkeypatch.setenv(ENV, str(root))
+    QSettingsStore().set_value(None, "username", "sentinel-new")
+    assert "username=sentinel-new" in _flushed(root, SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert _all_ini(built), built
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """A settings file next to the directory, holding a sentinel username."""
+    path = tmp_path / "outside.ini"
+    path.write_text("[General]\nusername=sentinel-outside\n")
+    return path
+
+
+# Each file Qt reads while it builds a shared-store handle, and the directory
+# of the store files: a link from any of them out of the directory.
+LINKS = [
+    (SD.SETTINGS_ORG, "PyReconstruct.ini"),
+    (SD.LEGACY_SETTINGS_ORG, "KHLab.ini"),
+    (SD.SETTINGS_ORG, "PyReconstruct/PyReconstruct.ini"),
+    (SD.LEGACY_SETTINGS_ORG, "KHLab/PyReconstruct.ini"),
+    (SD.SETTINGS_ORG, "PyReconstruct"),
+]
+
+
+@pytest.mark.parametrize("org, link", LINKS)
+def test_a_link_out_of_the_directory_raises_before_qt_reads_it(
+        store_dir, built, outside, org, link):
+    target = outside if link.endswith(".ini") else outside.parent
+    path = store_dir / link
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(target)
+    with pytest.raises(RuntimeError, match=f"outside {ENV}="):
+        SD._qsettings(org, SD.SHARED_APP)
+    assert built == []
+    with pytest.raises(RuntimeError, match=f"outside {ENV}="):
+        QSettingsStore().value(None, "username", str)
+    assert not [args for args in built if args[2] == org], built
+    assert "sentinel-outside" in outside.read_text()
+
+
+def test_the_organization_file_inside_the_directory_is_still_a_fallback(store_dir, built):
+    """Qt's own fallback order is kept for files in the directory: the
+    organization file supplies a key the application file lacks, also through
+    a link that stays inside."""
+    _write_ini(store_dir / "shared.ini", """
+        [General]
+        username=sentinel-organization
+    """)
+    (store_dir / "PyReconstruct.ini").symlink_to(store_dir / "shared.ini")
+    assert QSettingsStore().value(None, "username", str) == "sentinel-organization"
+    assert _all_ini(built), built
