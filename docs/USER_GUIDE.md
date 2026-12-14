@@ -1324,7 +1324,11 @@ place, then the one to align.
   **Series ▸ Options… ▸ User/Series**; the defaults are 5 and 250 on a 0 to 255
   scale. Display brightness and contrast don't affect it. When no reliable match
   is found, the section stays where it is and a message says why and what to
-  try.
+  try. On Windows, 1Password can use `Ctrl+\` for its own autofill shortcut,
+  and then PyReconstruct never receives the key. If that happens, choose the
+  command from the **Alignments** menu, or give it other keys in **Help ▸
+  Shortcuts list** ([Keyboard shortcuts](#13-keyboard-shortcuts)). You can also
+  change that shortcut in 1Password.
 
 ### Align by correlation, then propagate across a range
 
