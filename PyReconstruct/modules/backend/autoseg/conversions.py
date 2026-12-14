@@ -809,8 +809,8 @@ def getLabelsToObjectsData(data_fp: str, group: str, raw_attrs: dict = None, ser
 
     raw = get_zarr_array(data_zg, "raw")
     labels_array = get_zarr_array(data_zg, group)
-    # both refuse before any section starts: a chunk grid the import would
-    # read as empty (see check_label_grid), and several channels
+    # both refuse before any section starts: a chunk grid zarr may not read
+    # as stored (see check_label_grid), and several channels
     check_label_grid(labels_array, group)
     label_volume(labels_array)
     sections = (raw.attrs if raw_attrs is None else raw_attrs)["sections"]
@@ -1117,14 +1117,16 @@ class ZarrRefused(ValueError):
 
 
 def check_label_grid(labels_array, group):
-    """Refuse a labels array whose stored chunks the import would not find.
+    """Refuse a labels array whose chunk grid zarr may not read as stored.
 
-    zarr 2 opens an array's .zarray as written. With a chunk list that does
-    not match the shape, or a chunk separator other than "." or "/", it reads
-    every stored chunk as missing, so the import would make no traces and
-    report no error. This is the check the Section list's Autoseg labels column
-    makes (see chunk_grid_problem). It reads only metadata, so a sparse array,
-    with chunks never written, is fine.
+    zarr 2 opens an array's .zarray as written. A chunk list that does not
+    match the shape, a chunk length of 0, or a separator other than "." or
+    "/" can make it miss stored chunks, so the import makes no traces and
+    reports no error, or make a read fail. Some of these, such as a null
+    separator, zarr still reads; they are refused all the same, as the Section
+    list's Autoseg labels column refuses them (see chunk_grid_problem). It
+    reads only metadata, so a sparse array, with chunks never written, is
+    fine.
 
     Params:
         labels_array: a zarr labels array, opened but not read
@@ -1143,9 +1145,10 @@ def label_import_problem(data_fp, group):
     """Why label import would refuse a group's chunk grid, or None.
 
     The import menus ask this for each group before they write any section,
-    so one damaged group stops the import before any group is imported. A zarr
-    or group that cannot be opened is not checked here: the import reports
-    that error itself.
+    so one group with a damaged chunk grid stops the import before any group
+    is imported. Only the chunk grid is checked. A zarr or group that cannot
+    be opened gives None here and is left to the import, which skips some of
+    these and fails on others, possibly after importing the groups before it.
 
     Params:
         data_fp (str): the zarr folder
@@ -1400,7 +1403,7 @@ def zarrToNewSeries(zarr_fp : str, label_groups : list, name : str):
     ## by section, before anything is written: a (1, z, y, x) raw is its one
     ## channel, and several channels are refused
     volume = raw_volume(raw)
-    ## and a label group whose stored chunks the import would not find
+    ## and a label group whose chunk grid zarr may not read as stored
     for label_group in label_groups:
         if label_group in ng_zarr:
             check_label_grid(get_zarr_array(ng_zarr, label_group), label_group)

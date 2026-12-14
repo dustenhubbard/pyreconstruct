@@ -4373,14 +4373,14 @@ class MainWindow(QMainWindow):
         if self.zarr_palette.cb.currentText != group_name:
             self.zarr_palette.cb.setCurrentText(group_name)
         self.series.zarr_overlay_group = group_name
+        # a labels layer with a chunk grid import refuses reads nothing, so it
+        # draws nothing (see ZarrLayer.loadZarrData): say why. It stays the
+        # overlay's group, so importing from the overlay refuses it too
         self.field.createZarrLayer()
         self.field.generateView()
-        # labels whose stored chunks zarr cannot find draw as blank: say why
         layer = self.field.zarr_layer
-        if layer is not None and layer.is_labels:
-            problem = label_import_problem(self.series.zarr_overlay_fp, group_name)
-            if problem:
-                _notifyLabelProblem(problem)
+        if layer is not None and layer.problem:
+            _notifyLabelProblem(layer.problem)
     
     def removeZarrLayer(self):
         """Remove an existing zarr layer."""
@@ -6524,8 +6524,9 @@ class MainWindow(QMainWindow):
         
         groups = response[0]
 
-        # a group whose stored chunks the import would not find imports
-        # nothing, so every group is checked before any section is written
+        # a group whose chunk grid zarr may not read as stored imports
+        # nothing or fails part way, so every group is checked before any
+        # section is written
         for group in groups:
             problem = label_import_problem(zarr_fp, group)
             if problem:

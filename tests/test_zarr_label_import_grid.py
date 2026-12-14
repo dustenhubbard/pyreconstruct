@@ -1,13 +1,15 @@
-"""Label import refuses a chunk grid it would read as empty.
+"""Label import and the overlay refuse a chunk grid zarr may not read as stored.
 
 zarr 2 opens an array's .zarray as written. With a chunk list shorter than
-the shape, or a chunk separator other than "." or "/", it reads every stored
-chunk as missing. The import then made no traces, said nothing, marked the
-series modified and saved the group as the Autoseg labels source; the
-overlay drew it blank, and importing from the overlay said it worked. Each
-import now checks the grid of every group first and shows the reason before
-any section is written. Grids zarr writes on purpose (a last chunk past the
-end, chunks in folders, chunks never written) still import.
+the shape, or a chunk separator other than "." or "/", it misses stored
+chunks. The import then made no traces, said nothing, marked the series
+modified and saved the group as the Autoseg labels source, and importing from
+the overlay said it worked. The overlay drew the group blank away from the
+labels, and over them failed to draw at all, on every repaint; a chunk of 0
+failed to draw too. Each import now checks the grid of every group first and
+shows the reason before any section is written, and the overlay reads nothing
+from such a group and says why. Grids zarr writes on purpose (a last chunk
+past the end, chunks in folders, chunks never written) still import.
 """
 import hashlib
 import json
@@ -31,6 +33,9 @@ DAMAGED = {
     ),
     "chunk separator x": (
         "dimension_separator", "x", "its chunk separator is 'x'",
+    ),
+    "a chunk of 0": (
+        "chunks", [1, 0, 50], "its chunks are (1, 0, 50) for a shape of (1, 100, 100)",
     ),
 }
 
@@ -375,32 +380,122 @@ def test_after_a_refusal_undo_and_a_good_import_work_and_are_saved(
     assert source == (os.path.abspath(good), "labels_x")
 
 
+@pytest.fixture
+def slot_errors(monkeypatch):
+    """What a slot raised, recorded instead of the app's error report."""
+    seen = []
+    monkeypatch.setattr(
+        sys, "excepthook", lambda kind, value, tb: seen.append(kind.__name__)
+    )
+    return seen
+
+
+def _show_labels(window, fp, group):
+    """Open the overlay over the labels and pick group in its group box.
+
+    The fixture view lies away from the labels, where the overlay reads
+    nothing, so the field is first moved over them.
+    """
+    window.series.window = [0, 0, 0.4, 0.4]  # the labels' raw window
+    window.field.generateView()
+    if getattr(window, "zarr_palette", None) is None or window.series.zarr_overlay_fp != fp:
+        window.setZarrLayer(fp)
+    window.zarr_palette.cb.setCurrentText(group)  # fires the box's own signal
+    return window.field.zarr_layer
+
+
+def _square_pixel(window, layer):
+    """The screen pixel over the middle of the label square."""
+    field = window.field
+    wxmin, wymin, sx, sy = layer._screenGrid(field.pixmap_dim, window.series.window)
+    return int((30.5 - wxmin) * sx), int((30.5 - wymin) * sy)
+
+
 @pytest.mark.gui
 @pytest.mark.parametrize("case", DAMAGED)
-def test_the_overlay_says_why_it_is_blank_and_its_import_refuses(
-    window, main_window_dialogs, imports, tmp_path, case
+def test_a_damaged_overlay_in_view_draws_nothing_says_why_and_imports_nothing(
+    window, main_window_dialogs, imports, slot_errors, tmp_path, case
 ):
     snum = _draw(window)
     window.saveToJser()
-    fp = _zarr(tmp_path, snum)
-    _damage(fp, "labels_x", case)
+    fp = _zarr(tmp_path, snum, group="seg_good")
+    _zarr(tmp_path, snum, group="seg_bad")
+    _damage(fp, "seg_bad", case)
 
-    window.setZarrLayer(fp)
-    window.zarr_palette.cb.setCurrentText("labels_x")  # the overlay's group box
+    # a good group first, drawn over the labels
+    good = _show_labels(window, fp, "seg_good")
+    pixel = _square_pixel(window, good)
+    assert good.getID(*pixel) == 7
+    assert good.getPresentIds() == [7]
+    assert main_window_dialogs.notices == []
 
-    # zarr finds no stored chunk, so the slice it draws holds no label
-    layer = window.field.zarr_layer
-    assert layer is not None and layer.is_labels
-    assert not np.any(np.asarray(layer.zarr[layer.placement.slice_index(snum)]))
-    assert main_window_dialogs.notices == [_problem(case)]
+    # then the damaged one: it reads nothing, on this paint or the next
+    bad = _show_labels(window, fp, "seg_bad")
+    assert slot_errors == []
+    assert main_window_dialogs.notices == [_problem(case, "seg_bad")]
+    assert window.series.zarr_overlay_group == "seg_bad"
+    assert bad.zarr is None
+    window.field.generateView()
+    assert bad.generateZarrLayer(window.field.section, window.field.pixmap_dim, window.series.window) is None
+    assert bad.getID(*pixel) is None
+    assert bad.getPresentIds() == []
 
-    main_window_dialogs.notices.clear()
+    # both imports from the overlay refuse it, and neither takes seg_good
     before = _state(window)
-    window.importLabels(all=True)
-
-    assert main_window_dialogs.notices == [_problem(case)]
+    main_window_dialogs.notices.clear()
+    window.zarr_palette.bttn.click()  # Import Contours
+    window.importLabels(all=False)  # Import labels, on the selected IDs
+    assert main_window_dialogs.notices == [_problem(case, "seg_bad")] * 2
     assert imports == []
     assert _state(window) == before
+    assert slot_errors == []
+
+    # the good group again draws and imports its labels
+    main_window_dialogs.notices.clear()
+    good = _show_labels(window, fp, "seg_good")
+    assert good.getID(*pixel) == 7
+    window.zarr_palette.bttn.click()
+    assert main_window_dialogs.notices == ["Labels imported successfully."]
+    assert imports == [("seg_good", snum)]
+    assert _area(window.field.section) == AREA
+    assert slot_errors == []
+
+
+@pytest.mark.gui
+def test_an_image_overlay_is_not_checked_as_labels(
+    window, main_window_dialogs, slot_errors, tmp_path
+):
+    snum = window.series.current_section
+    fp = _zarr(tmp_path, snum)
+    zg = zarr.open_group(fp, mode="a")
+    for name in ("image", "image_short"):
+        zg.create_dataset(
+            name, shape=(3, 1, 100, 100), chunks=(3, 1, 50, 50), dtype=np.uint8,
+        )[:] = 200
+    meta = os.path.join(fp, "image_short", ".zarray")
+    with open(meta, encoding="utf-8") as f:
+        short = json.load(f)
+    short["chunks"] = [3, 1, 50]
+    with open(meta, "w", encoding="utf-8") as f:
+        json.dump(short, f)
+
+    # an image grid the label check would refuse is not refused, here in
+    # the fixture view, away from the image
+    window.setZarrLayer(fp)
+    window.zarr_palette.cb.setCurrentText("image_short")
+    layer = window.field.zarr_layer
+    assert not layer.is_labels and layer.problem is None
+    assert layer.zarr is not None
+    window.zarr_palette.cb.setCurrentText("")  # no group, before the view moves
+
+    # and an image in view draws as before
+    layer = _show_labels(window, fp, "image")
+    assert not layer.is_labels and layer.problem is None
+    assert layer.generateZarrLayer(
+        window.field.section, window.field.pixmap_dim, window.series.window
+    ) is not None
+    assert main_window_dialogs.notices == []
+    assert slot_errors == []
     window.removeZarrLayer()
 
 
