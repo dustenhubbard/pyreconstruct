@@ -6699,11 +6699,17 @@ class Series():
                         f"Reorder sections stopped: {os.path.basename(dst)} "
                         "is already in the series folder"
                     )
-                os.rename(src, dst)
+                # noted before the rename, so an interrupt (Ctrl+C) that
+                # arrives just after the file moves still puts it back
                 done.append((src, dst))
+                os.rename(src, dst)
         except BaseException as exc:
             stranded = []
             for src, dst in reversed(done):
+                if not os.path.lexists(dst):
+                    # this move never happened: its rename failed, or the
+                    # interrupt came before it (dst was free just before)
+                    continue
                 if os.path.lexists(src):
                     stranded.append(dst)
                     continue
