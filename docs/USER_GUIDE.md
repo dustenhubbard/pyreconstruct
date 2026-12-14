@@ -1166,7 +1166,8 @@ Four more columns are off until you turn them on in **List ▸ Set columns…**:
   Zarr and label group of the series' last **Series ▸ Import series data ▸ From
   neuroglancer zarr labels…**, the first group when you import several at once.
   **List ▸ Set autoseg labels…** picks another, and the choice saves with the
-  series. The cells are blank until labels are imported or picked, and read
+  series. A label group the column can't read is refused with the reason, and
+  the series keeps the labels it had. The cells are blank until labels are imported or picked, and read
   "Checking..." while PyReconstruct reads them, which can take longer over a
   network share. **List ▸ Refresh** reads them again.
   The series saves the Zarr's folder as it was on the computer that set it. On

@@ -1334,14 +1334,20 @@ def test_a_damaged_grid_never_replaces_a_working_copy_and_reads_unreadable(
     shown([UNREADABLE] * 3)
     assert _stored(store) == chosen
 
-    # List ▸ Set autoseg labels... saves a damaged zarr in the series: Unreadable
+    # List ▸ Set autoseg labels... refuses a damaged zarr: the series keeps its source
+    saved = (series.autosegLabelsSource(), series.modified, main_window.windowTitle())
     for case in ("two chunk lengths", "chunk separator", "chunks in folders, separator empty"):
         bad = _source(tmp_path, snums, name=case.replace(" ", "_").replace(",", ""))
         _spoil(bad, case)
         dialogs.responses.append((["labels"], True))
         dialogs.file_responses.append(bad)
         first.autosegsource_act.trigger()
-        assert series.autosegLabelsReadSource() == (bad, "labels")
+        assert dialogs.notices[-1] == _problem(case)
+        assert (
+            series.autosegLabelsSource(), series.modified, main_window.windowTitle()
+        ) == saved
+        assert series.autosegLabelsReadSource() == (good, "labels")
+        assert _stored(store) == chosen
         shown([UNREADABLE] * 3)
 
 
