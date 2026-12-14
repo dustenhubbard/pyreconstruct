@@ -25,7 +25,8 @@ that move folders look at what is actually on disk rather than trusting the
 journal alone, because a process can die between a rename and the journal
 write that records it. The one window this cannot close is the moment between
 the two renames, when neither version sits at the install path; the next run
-closes it by renaming the backup back.
+closes it by renaming the backup back. A run that cannot write the journal at
+all (a full disk) renames the backup back before it gives up.
 
 Staging layout, ``<parent>/.<AppName>-update/``::
 
@@ -1376,9 +1377,12 @@ class Applier:
         """An unexpected error: treat it like a crash and let recovery decide from the disk."""
         self._log("error:\n" + tb)
         if self.state.get("errors", 0) >= 1:
-            # Recovery hit an error too. Leave the journal open for the next run.
+            # Recovery hit an error too. Leave the journal open for the next run,
+            # but not the install path empty: a journal write that keeps failing
+            # (a full disk) would stop the next run before its restore as well.
             self._log("second error; leaving the journal for the next run")
-            return {"status": "error", "installed": None, "reason": tb.strip().splitlines()[-1]}
+            installed = "old" if self._restore_if_empty() else None
+            return {"status": "error", "installed": installed, "reason": tb.strip().splitlines()[-1]}
         self.state["errors"] = self.state.get("errors", 0) + 1
         step = self.state.get("step")
         if step in FORWARD[FORWARD.index("registry"):FORWARD.index("cleanup")]:
@@ -1523,6 +1527,18 @@ class Applier:
             self.state["installed"] = "old"
             return True
         return False
+
+    def _restore_if_empty(self):
+        """old/ -> install when nothing is at the install path, with no journal write. True once it is back.
+
+        Both renames that empty the install path (install -> old/ in the swap,
+        install -> rejected/ in a rollback) leave old/ as the version to put
+        back. The journal on disk still names the step before, and recovery
+        from it reaches the same end.
+        """
+        if self.install is None or os.path.lexists(self.install) or not os.path.lexists(self.old):
+            return False
+        return self._restore_backup()
 
     def _wait_until_unused(self):
         """True once nothing runs from the install; False if something still does at ``lock_wait``.
