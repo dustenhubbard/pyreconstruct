@@ -10,13 +10,18 @@ def _names(widget):
     return [model.index(row, 0).data() for row in range(model.rowCount())]
 
 
+def _answer(widget, filters):
+    """The dialog's answer: the Object list's also has the names to hide."""
+    return [filters, []] if widget.name == "object" else [filters]
+
+
 @pytest.fixture(params=["trace", "object"])
 def regex_list(request, main_window, gui_dialogs, qapp):
     field = main_window.field
     field.changeSection(44)
     field.openList(list_type=request.param)
     widget = field.table_manager.tables[request.param][0]
-    gui_dialogs.responses.append(([["d03"]], True))
+    gui_dialogs.responses.append((_answer(widget, ["d03"]), True))
     widget.setREFilter()
     qapp.processEvents()
     assert _names(widget) == ["d03"]
@@ -41,7 +46,7 @@ def test_invalid_regex_preserves_filter_and_rows(
     rows = _names(widget)
     table.selectRow(0)
     assert [index.data() for index in table.selectionModel().selectedRows()] == ["d03"]
-    gui_dialogs.responses.append(([filters], True))
+    gui_dialogs.responses.append((_answer(widget, filters), True))
 
     widget.setREFilter()
 
@@ -63,7 +68,7 @@ def test_invalid_regex_preserves_filter_and_rows(
 @pytest.mark.parametrize("filters", [[], ["d##"], ["d03", "d03p12"]])
 def test_valid_regex_rebuilds_filtered_rows(regex_list, gui_dialogs, filters, qapp):
     widget = regex_list
-    gui_dialogs.responses.append(([filters], True))
+    gui_dialogs.responses.append((_answer(widget, filters), True))
 
     widget.setREFilter()
 
@@ -97,12 +102,12 @@ def test_canceled_regex_preserves_filter_and_rows(regex_list, gui_dialogs):
 
 def test_invalid_regex_is_rejected_when_no_rows_match(regex_list, gui_dialogs, qapp):
     widget = regex_list
-    gui_dialogs.responses.append(([["no_matching_object"]], True))
+    gui_dialogs.responses.append((_answer(widget, ["no_matching_object"]), True))
     widget.setREFilter()
     qapp.processEvents()
     assert _names(widget) == []
     table = widget.table
-    gui_dialogs.responses.append(([["["]], True))
+    gui_dialogs.responses.append((_answer(widget, ["["]), True))
 
     widget.setREFilter()
 

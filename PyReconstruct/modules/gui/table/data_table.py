@@ -64,7 +64,7 @@ def _compiles(patterns) -> bool:
     try:
         for pattern in patterns:
             re.compile(pattern)
-    except (re.error, OverflowError, RecursionError):
+    except (re.error, ValueError, OverflowError, RecursionError):
         return False
     return True
 
@@ -220,6 +220,9 @@ class DataTable(QDockWidget):
             if attr in self.FILTER_CHOICES and value not in self.FILTER_CHOICES[attr]:
                 continue
             if attr == "re_filters" and not _compiles(value):
+                continue
+            # hiding no names is the default, so an empty one is usable
+            if attr == "re_exclude_filters" and value and not _compiles(value):
                 continue
             setattr(self, attr, value)
 
