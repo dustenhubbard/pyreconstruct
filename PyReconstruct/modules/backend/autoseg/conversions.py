@@ -17,6 +17,7 @@ from PyReconstruct.modules.backend.view.trace_layer import labelIds
 from PyReconstruct.modules.backend.threading import ThreadPoolProgBar
 from PyReconstruct.modules.calc import reducePoints
 
+from .label_presence import chunk_grid_problem
 from .palette import AUTOSEG_TRACE_PREFIX, DEFAULT_AUTOSEG_PALETTE, palette_color
 from .placement import label_placement
 
@@ -808,7 +809,10 @@ def getLabelsToObjectsData(data_fp: str, group: str, raw_attrs: dict = None, ser
 
     raw = get_zarr_array(data_zg, "raw")
     labels_array = get_zarr_array(data_zg, group)
-    label_volume(labels_array)  # refuses several channels before any section starts
+    # both refuse before any section starts: a chunk grid the import would
+    # read as empty (see check_label_grid), and several channels
+    check_label_grid(labels_array, group)
+    label_volume(labels_array)
     sections = (raw.attrs if raw_attrs is None else raw_attrs)["sections"]
 
     resolution_z = get_label_resolutions(labels_array, raw, series, raw_attrs)[0][0]
@@ -1112,6 +1116,55 @@ class ZarrRefused(ValueError):
     """
 
 
+def check_label_grid(labels_array, group):
+    """Refuse a labels array whose stored chunks the import would not find.
+
+    zarr 2 opens an array's .zarray as written. With a chunk list that does
+    not match the shape, or a chunk separator other than "." or "/", it reads
+    every stored chunk as missing, so the import would make no traces and
+    report no error. This is the check the Section list's Autoseg labels column
+    makes (see chunk_grid_problem). It reads only metadata, so a sparse array,
+    with chunks never written, is fine.
+
+    Params:
+        labels_array: a zarr labels array, opened but not read
+        group (str): the label group, named in the message
+    Raises:
+        ZarrRefused: what is wrong, for a person to read
+    """
+    problem = chunk_grid_problem(labels_array)
+    if problem:
+        raise ZarrRefused(
+            f"The label group {group} in this zarr cannot be read: {problem}."
+        )
+
+
+def label_import_problem(data_fp, group):
+    """Why label import would refuse a group's chunk grid, or None.
+
+    The import menus ask this for each group before they write any section,
+    so one damaged group stops the import before any group is imported. A zarr
+    or group that cannot be opened is not checked here: the import reports
+    that error itself.
+
+    Params:
+        data_fp (str): the zarr folder
+        group (str): the label group in it
+    """
+    try:
+        data_zg = zarr.open(data_fp, "r")
+        if group not in data_zg:
+            return None
+        labels_array = get_zarr_array(data_zg, group)
+    except Exception:
+        return None
+    try:
+        check_label_grid(labels_array, group)
+    except ZarrRefused as refused:
+        return str(refused)
+    return None
+
+
 def label_volume(labels_array):
     """A labels array as (z, y, x), the way import and the overlay index it.
 
@@ -1347,6 +1400,10 @@ def zarrToNewSeries(zarr_fp : str, label_groups : list, name : str):
     ## by section, before anything is written: a (1, z, y, x) raw is its one
     ## channel, and several channels are refused
     volume = raw_volume(raw)
+    ## and a label group whose stored chunks the import would not find
+    for label_group in label_groups:
+        if label_group in ng_zarr:
+            check_label_grid(get_zarr_array(ng_zarr, label_group), label_group)
 
     ## Get true mag
     true_mag = get_true_mag(raw)
