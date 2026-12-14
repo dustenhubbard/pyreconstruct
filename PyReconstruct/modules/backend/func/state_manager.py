@@ -1746,6 +1746,42 @@ class SeriesStates():
         for snum in series_state.undo_lens:
             self[snum].current_state.host_links = record
 
+    def checkpoint(self):
+        """What rollBack needs to take back the next series action: taken
+        before the action adds its step."""
+        return (
+            len(self.undos),
+            self.undos[-1].renames[1] if self.undos else None,
+            list(self.redos),
+            {snum: list(states.redo_states)
+             for snum, states in self.section_states_dict.items()},
+        )
+
+    def rollBack(self, checkpoint):
+        """Take back the steps added since the checkpoint, for an action that
+        failed and put its sections back as they were (Series.importTraces).
+
+        Each section the action recorded goes back to the state it had
+        before, and the redo steps the action cleared come back: nothing
+        they would redo has changed.
+
+            Params:
+                checkpoint: as returned by checkpoint()
+        """
+        count, renames_end, redos, section_redos = checkpoint
+        while len(self.undos) > count:
+            state = self.undos.pop()
+            for snum, length in state.undo_lens.items():
+                states = self.section_states_dict.get(snum)
+                if states is not None and len(states.undo_states) == length:
+                    states.current_state = states.undo_states.pop()
+        if self.undos:
+            self.undos[-1].renames[1] = renames_end
+        self.redos = redos
+        for snum, kept in section_redos.items():
+            if snum in self.section_states_dict:
+                self.section_states_dict[snum].redo_states = kept
+
     def clear(self):
         """Clear all state tracking."""
         for snum in self.section_states_dict:

@@ -32,6 +32,7 @@ from .objects import Objects
 from .default_settings import default_settings, default_series_settings
 from .host_tree import HostTree
 from .filters import passesFilters
+from .trace_import_rollback import TraceImportRollback
 from . import collector, lazy_sections, local_stores, store_open, store_recovery, store_save
 
 from PyReconstruct.modules.calc import centroid, traceGeometry
@@ -6173,85 +6174,93 @@ class Series():
             other.getFullHistory()
         )
 
-        ## Supress logging for object creation.
-        ##
-        ## This must be restored even if the import raises: leaving it set turns
-        ## off object create/delete logging for the REST OF THE SESSION, and the
-        ## resulting holes in the log then corrupt the divergence detection of
-        ## every later import. A crash part way through a merge is bad enough
-        ## without it silently making the next merge unsafe too.
-        self.data.supress_logging = True
+        ## A failed import puts back everything it changed in this series:
+        ## the sections it wrote, the attributes, the history and the undo
+        ## step (TraceImportRollback), so the next Save keeps none of it
+        with TraceImportRollback(self, series_states) as rollback:
+            ## Supress logging for object creation.
+            ##
+            ## This must be restored even if the import raises: leaving it set turns
+            ## off object create/delete logging for the REST OF THE SESSION, and the
+            ## resulting holes in the log then corrupt the divergence detection of
+            ## every later import. A crash part way through a merge is bad enough
+            ## without it silently making the next merge unsafe too.
+            self.data.supress_logging = True
 
-        try:
-            for snum, section in self.enumerateSections(
-                message="Importing traces...",
-                series_states=series_states,
-                writes_after=True,
-            ):
-                ## Skip if section not requested or does not exist in other series
-                in_srange = srange is None or snum in range(*srange)
-                skip = not in_srange or snum not in other.sections
+            try:
+                for snum, section in self.enumerateSections(
+                    message="Importing traces...",
+                    series_states=series_states,
+                    writes_after=True,
+                ):
+                    ## Skip if section not requested or does not exist in other series
+                    in_srange = srange is None or snum in range(*srange)
+                    skip = not in_srange or snum not in other.sections
 
-                if skip:
-                    continue
+                    if skip:
+                        continue
 
-                o_section = other.loadSection(snum)  # other section
-                histories_param = histories if check_history else None  # skip history if checking is not requested
+                    o_section = other.loadSection(snum)  # other section
+                    histories_param = histories if check_history else None  # skip history if checking is not requested
 
-                section.importTraces(
-                    o_section,
-                    regex_filters,
-                    group_filters,
-                    threshold,
-                    flag_conflicts,
-                    histories_param,
-                    keep_above,
-                    keep_below,
-                    dt_str
+                    rollback.keep(section)
+                    try:
+                        section.importTraces(
+                            o_section,
+                            regex_filters,
+                            group_filters,
+                            threshold,
+                            flag_conflicts,
+                            histories_param,
+                            keep_above,
+                            keep_below,
+                            dt_str
+                        )
+                    finally:
+                        rollback.changed(section)
+            finally:
+                ## Un-supress logging for object creation
+                self.data.supress_logging = False
+
+            ## Restrict object if with group filters
+            restrict_to = []  # empty = no additional restrictions
+        
+            if group_filters:
+
+                other_groups = other.object_groups.getGroupDict()
+            
+                for gf in group_filters:
+                    restrict_to += other_groups[gf]
+
+            ## Import ALL object attributes
+            if import_obj_attrs:
+            
+                self.importObjectGroups(other, regex_filters, group_filters)
+                self.importHostTree(other, regex_filters, restrict_to)
+                self.importObjAttrs(other, regex_filters, restrict_to)
+                self.importUserCols(other, regex_filters, restrict_to)
+                self.importTagSets(other)
+
+                ## The sections were recorded before the links came in
+                if series_states is not None:
+                    series_states.recordLinksMade()
+
+            ## Import history
+            if log_event:
+            
+                self.addLog(None, None, "Begin importing traces from another series")
+
+                histories.importLogs(
+                    self,
+                    traces=True,
+                    ztraces=False,
+                    srange=srange,
+                    regex_filters=regex_filters
                 )
-        finally:
-            ## Un-supress logging for object creation
-            self.data.supress_logging = False
-
-        ## Restrict object if with group filters
-        restrict_to = []  # empty = no additional restrictions
+            
+                self.addLog(None, None, "Finish importing traces from another series")
         
-        if group_filters:
-
-            other_groups = other.object_groups.getGroupDict()
-            
-            for gf in group_filters:
-                restrict_to += other_groups[gf]
-
-        ## Import ALL object attributes
-        if import_obj_attrs:
-            
-            self.importObjectGroups(other, regex_filters, group_filters)
-            self.importHostTree(other, regex_filters, restrict_to)
-            self.importObjAttrs(other, regex_filters, restrict_to)
-            self.importUserCols(other, regex_filters, restrict_to)
-            self.importTagSets(other)
-
-            ## The sections were recorded before the links came in
-            if series_states is not None:
-                series_states.recordLinksMade()
-
-        ## Import history
-        if log_event:
-            
-            self.addLog(None, None, "Begin importing traces from another series")
-
-            histories.importLogs(
-                self,
-                traces=True,
-                ztraces=False,
-                srange=srange,
-                regex_filters=regex_filters
-            )
-            
-            self.addLog(None, None, "Finish importing traces from another series")
-        
-        self.save()
+            self.save()
     
     def importZtraces(self, other, regex_filters : list = [], import_attrs : bool = True, series_states=None, log_event=True):
         """Import all the ztraces from another series.
