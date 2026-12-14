@@ -621,7 +621,12 @@ def _install():
         guards.append(watched)
     guard = guards[0]
 
-    isolation_root = tempfile.mkdtemp(prefix="pyrecon-qsettings-")
+    # Resolved: PyReconstruct resolves the exported directory before it gives
+    # Qt the path (constants/settings_domain.py), so the files it opens are
+    # spelled from the resolved one. On macOS the temporary folder is under
+    # /var, a link to /private/var, and the prefix checks below compare
+    # spellings.
+    isolation_root = os.path.realpath(tempfile.mkdtemp(prefix="pyrecon-qsettings-"))
     # One directory per session would otherwise accumulate forever, and the
     # session-end guard message quotes the path, so this has to run after it:
     # atexit is later than any pytest hook.

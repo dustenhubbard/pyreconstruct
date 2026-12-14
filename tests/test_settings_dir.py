@@ -118,14 +118,22 @@ def _flushed(root, org, app):
 
 # A child of the suite that builds the first handle PyReconstruct asks for,
 # prints where it points, and exits. Qt reads that store while it builds it, so
-# this only runs with the variable set: the store is in the isolation root.
+# the child stops before Qt is called unless it inherited the isolation root and
+# the construction is the INI form that root's path applies to.
 FIRST_HANDLE = r"""
+    import os
     import PySide6.QtCore as qtcore
 
     real = qtcore.QSettings
+    inherited = os.environ.get("PYRECON_SETTINGS_DIR")
+    print("\n@INHERITED", inherited, flush=True)
+    if inherited != {root!r}:
+        raise SystemExit(f"inherited {{inherited!r}}, not the isolation root")
 
     class FirstHandle(real):
         def __init__(self, *args):
+            if len(args) != 4 or args[0] != real.Format.IniFormat:
+                raise SystemExit(f"refused a construction {{args!r}}")
             super().__init__(*args)
             print("\n@FORMAT", self.format().name)
             print("@PATH", self.fileName(), flush=True)
@@ -167,11 +175,16 @@ FIRST_CALL = r"""
 def test_the_suite_exports_its_isolation_root():
     assert os.environ[ENV] == qi.isolation_root
     assert SD.SETTINGS_DIR_ENV == qi.SETTINGS_DIR_ENV == ENV
+    # resolved, as PyReconstruct resolves it, so the suite's prefix checks and
+    # the files PyReconstruct opens agree (on macOS /var links to /private/var)
+    assert os.path.realpath(qi.isolation_root) == qi.isolation_root
 
 
 @pytest.mark.parametrize("code", [None, "CHILDPROBE"])
 def test_a_child_process_of_the_suite_opens_settings_inside_the_isolation_root(code):
-    out = _child(FIRST_HANDLE.format(code=code), dict(os.environ))
+    script = FIRST_HANDLE.format(code=code, root=qi.isolation_root)
+    out = _child(script, dict(os.environ))
+    assert out["INHERITED"] == qi.isolation_root
     assert out["FORMAT"] == "IniFormat"
     assert _inside(out["PATH"], qi.isolation_root), (
         f"a subprocess of the suite opens {out['PATH']}, outside the isolation "
@@ -576,3 +589,124 @@ def test_the_organization_file_inside_the_directory_is_still_a_fallback(store_di
     (store_dir / "PyReconstruct.ini").symlink_to(store_dir / "shared.ini")
     assert QSettingsStore().value(None, "username", str) == "sentinel-organization"
     assert _all_ini(built), built
+
+
+# --- one spelling: the file checked is the file Qt opens -----------------------------
+
+
+def test_a_link_then_dotdot_in_the_directory_is_resolved_once(store_dir, monkeypatch):
+    """``alias/../settings`` spells two folders when ``alias`` is a link: Qt
+    folds the ``..`` out of the spelling, and the file system follows the link
+    first. Each holds a username here. The checks, both of Qt's paths and the
+    handle's file all name the folder the file system reaches: the username
+    comes from it, the new one is written to it, and the other folder's files
+    are left as they were."""
+    import PySide6.QtCore as qtcore
+
+    base = store_dir.parent / "spelled"
+    (base / "physical" / "child").mkdir(parents=True)
+    (base / "alias").symlink_to(base / "physical" / "child")
+    reached = Path(os.path.realpath(base / "physical" / "settings"))
+    folded = base / "settings"
+    _write_ini(reached / "PyReconstruct" / "PyReconstruct.ini", """
+        [General]
+        username=sentinel-reached
+    """)
+    folded_files = {
+        path: _write_ini(path, f"""
+            [General]
+            username=sentinel-folded-{index}
+        """)
+        for index, path in enumerate([folded / "PyReconstruct" / "PyReconstruct.ini",
+                                      folded / "PyReconstruct.ini"])
+    }
+    monkeypatch.setenv(ENV, str(base / "alias" / ".." / "settings"))
+
+    parent, built, paths = qtcore.QSettings, [], []
+
+    class Recording(parent):
+        def __init__(self, *args):
+            built.append(args)
+            super().__init__(*args)
+
+        @staticmethod
+        def setPath(*args):
+            paths.append(args[-1])
+            parent.setPath(*args)
+
+    monkeypatch.setattr(qtcore, "QSettings", Recording)
+    handle = SD._qsettings(SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert handle.fileName() == str(reached / "PyReconstruct" / "PyReconstruct.ini")
+    assert QSettingsStore().value(None, "username", str) == "sentinel-reached"
+    QSettingsStore().set_value(None, "username", "sentinel-written")
+    assert "username=sentinel-written" in _flushed(reached, SD.SETTINGS_ORG, SD.SHARED_APP)
+    assert paths and set(paths) == {str(reached)}, paths
+    assert _all_ini(built), built
+    for path, before in folded_files.items():
+        assert path.read_bytes() == before, path
+
+
+# Names Qt would read as another file than the one they spell. None is a name
+# PyReconstruct gives a series (series_app); an app name comes from
+# PYRECON_APP_NAME.
+FOLDED_NAMES = ["via/../chosen", "via/./chosen", "via//chosen", "/chosen", ""]
+
+
+@pytest.mark.parametrize("name", FOLDED_NAMES)
+def test_a_name_qt_would_read_as_another_file_raises_before_qt_reads_it(
+        store_dir, built, monkeypatch, name):
+    folder = store_dir / "PyReconstruct"
+    (folder / "nested" / "sub").mkdir(parents=True)
+    (folder / "via").symlink_to(folder / "nested" / "sub")
+    sentinels = {
+        path: _write_ini(path, """
+            [General]
+            username=sentinel-chosen
+        """)
+        for path in (folder / "chosen.ini", folder / "nested" / "chosen.ini")
+    }
+    message = "need both names" if not name else "which Qt would open as"
+    monkeypatch.setenv("PYRECON_APP_NAME", name)
+    with pytest.raises(RuntimeError, match=message):
+        SD._qsettings(SD.SETTINGS_ORG, name)
+    with pytest.raises(RuntimeError, match=message):
+        SD.settings_for("window/geometry")
+    assert built == []
+    for path, before in sentinels.items():
+        assert path.read_bytes() == before, path
+
+
+def test_a_name_qt_folds_onto_a_link_out_raises_before_qt_reads_it(
+        store_dir, built, outside, monkeypatch):
+    """``via/../chosen`` spells ``nested/chosen.ini`` through the link and is
+    ``chosen.ini`` to Qt, which here links out of the directory."""
+    folder = store_dir / "PyReconstruct"
+    (folder / "nested" / "sub").mkdir(parents=True)
+    (folder / "via").symlink_to(folder / "nested" / "sub")
+    (folder / "chosen.ini").symlink_to(outside)
+    monkeypatch.setenv("PYRECON_APP_NAME", "via/../chosen")
+    with pytest.raises(RuntimeError, match=f"outside {ENV}="):
+        SD.settings_for("window/geometry")
+    assert built == []
+    assert "sentinel-outside" in outside.read_text()
+
+
+@pytest.mark.parametrize("reported, message", [
+    ("another file inside", "opened .*other.ini, not "),
+    ("a file outside", f"outside {ENV}="),
+])
+def test_the_file_of_the_handle_must_be_the_file_checked(
+        store_dir, outside, monkeypatch, reported, message):
+    """The check after Qt builds the handle, on its own: a handle whose file
+    is not the one checked before Qt is refused, inside the directory or out."""
+    import PySide6.QtCore as qtcore
+
+    other = store_dir / "PyReconstruct" / "other.ini" if "inside" in reported else outside
+
+    class Misreporting(qtcore.QSettings):
+        def fileName(self):
+            return str(other)
+
+    monkeypatch.setattr(qtcore, "QSettings", Misreporting)
+    with pytest.raises(RuntimeError, match=message):
+        SD._qsettings(SD.SETTINGS_ORG, SD.SHARED_APP)

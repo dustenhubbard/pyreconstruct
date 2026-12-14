@@ -406,6 +406,12 @@ def test_startup_does_not_report_a_store_it_could_not_save(qapp, monkeypatch,
             super().__init__(org, W.APP)
 
     monkeypatch.setattr(QtCore, "QSettings", Unwritable)
+    # The double answers every request with that other store. With
+    # PYRECON_SETTINGS_DIR set, PyReconstruct refuses a handle whose file is
+    # not the one it asked for (constants/settings_domain.py), so this runs
+    # where the double stands in: the variable unset, the suite's redirect
+    # still in place.
+    monkeypatch.delenv("PYRECON_SETTINGS_DIR")
     try:
         assert F.reset_whats_new_popup_startup(current="1.24.0") is False
     finally:

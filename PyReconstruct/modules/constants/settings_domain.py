@@ -71,6 +71,12 @@ def _settings_dir():
     directory raises rather than falling back to the native stores: the caller
     asked to stay out of them. A directory that does not exist yet is fine;
     Qt creates it on the first write.
+
+    The directory is returned resolved, with every link and ``..`` in it
+    followed the way the file system follows them. Qt folds ``..`` out of the
+    path it is given before the file system sees it, so ``link/../settings``
+    would be one folder to Qt and another to the checks. Resolved once, it is
+    the same folder to both.
     """
     root = os.environ.get(SETTINGS_DIR_ENV)
     if root is None:
@@ -92,7 +98,7 @@ def _settings_dir():
         raise SettingsDirError(
             f"{SETTINGS_DIR_ENV} must be a directory, but {existing} is not one"
         )
-    return root
+    return os.path.realpath(root)
 
 
 def _inside(path, root):
@@ -112,31 +118,56 @@ def _qsettings(organization, application):
 
     Qt reads that file and the organization file ``<dir>/<organization>.ini``,
     its fallback, while it builds the handle. Both scopes point at the
-    directory, and both files are checked before Qt is called: one that
-    resolves outside the directory, through ``..`` in a name or through a
-    link, raises instead.
+    resolved directory, and both files are checked before Qt is called, as
+    Qt will spell them. One that resolves outside the directory, through
+    ``..`` in a name or through a link, raises instead. So does a name Qt
+    would read as another file than the one it spells: an empty name, or one
+    with an empty, ``.`` or ``..`` part (``series_app`` gives no series code
+    such a name). The handle Qt returns is checked once more: its file must be
+    the one checked.
     """
     from PySide6.QtCore import QSettings
 
     root = _settings_dir()
     if root is None:
         return QSettings(organization, application)
-    for name in (os.path.join(organization, application + ".ini"),
-                 organization + ".ini"):
-        path = os.path.join(root, name)
-        if not _inside(path, root):
+    if not organization or not application:
+        raise SettingsDirError(
+            f"settings for {organization!r}/{application!r} need both names "
+            f"under {SETTINGS_DIR_ENV}={root}"
+        )
+    # As Qt spells them: the directory it is given, then the names.
+    files = (root + os.sep + organization + os.sep + application + ".ini",
+             root + os.sep + organization + ".ini")
+    for path in files:
+        # Qt folds ".", ".." and doubled separators out of the spelling
+        # before the file system follows a link in it: this is the file it
+        # opens.
+        opened = os.path.normpath(path)
+        if not _inside(opened, root):
             raise SettingsDirError(
                 f"settings for {organization!r}/{application!r} resolve to "
-                f"{os.path.realpath(path)}, outside {SETTINGS_DIR_ENV}={root}"
+                f"{os.path.realpath(opened)}, outside {SETTINGS_DIR_ENV}={root}"
+            )
+        if os.path.normcase(opened) != os.path.normcase(path):
+            raise SettingsDirError(
+                f"settings for {organization!r}/{application!r} name {path}, "
+                f"which Qt would open as {opened}, under {SETTINGS_DIR_ENV}={root}"
             )
     ini = QSettings.Format.IniFormat
     for scope in (QSettings.Scope.UserScope, QSettings.Scope.SystemScope):
         QSettings.setPath(ini, scope, root)
     settings = QSettings(ini, QSettings.Scope.UserScope, organization, application)
-    if not _inside(settings.fileName(), root):
+    opened = settings.fileName()
+    if not _inside(opened, root):
         raise SettingsDirError(
             f"settings for {organization!r}/{application!r} resolve to "
-            f"{settings.fileName()}, outside {SETTINGS_DIR_ENV}={root}"
+            f"{opened}, outside {SETTINGS_DIR_ENV}={root}"
+        )
+    if os.path.normcase(os.path.normpath(opened)) != os.path.normcase(files[0]):
+        raise SettingsDirError(
+            f"settings for {organization!r}/{application!r} opened {opened}, "
+            f"not {files[0]}, under {SETTINGS_DIR_ENV}={root}"
         )
     return settings
 
