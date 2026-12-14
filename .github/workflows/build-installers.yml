@@ -392,9 +392,26 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
           security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$KEYCHAIN"
           security import "$RUNNER_TEMP/devid.p12" -P "$MACOS_CERT_PASSWORD" -f pkcs12 -k "$KEYCHAIN" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           rm -f "$RUNNER_TEMP/devid.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
+          # Put the signing keychain first and keep the rest of the user's
+          # search list. `security` prints one path a line, indented and in
+          # double quotes. Each line is read whole and loses only that outer
+          # indent and those two quotes, so a path with a space, a quote or a
+          # glob character stays one argument. A failed read stops the job
+          # rather than set a search list with only the signing keychain.
+          SEARCH_LIST="$(security list-keychains -d user)" \
+            || { echo "::error::could not read the keychain search list"; exit 1; }
+          KEEP=()
+          while IFS= read -r LINE; do
+            LINE="${LINE#"${LINE%%[![:space:]]*}"}"
+            LINE="${LINE#\"}"
+            LINE="${LINE%\"}"
+            if [ -n "$LINE" ] && [ "$LINE" != "$KEYCHAIN" ]; then
+              KEEP+=("$LINE")
+            fi
+          done <<< "$SEARCH_LIST"
+          security list-keychains -d user -s "$KEYCHAIN" "${KEEP[@]}"
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/ { print $2; exit }')"
           [ -n "$IDENTITY" ] || { echo "::error::no Developer ID Application identity in the certificate"; exit 1; }
           echo "IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
