@@ -11,7 +11,6 @@ in double quotes. No keychain, certificate or download is touched.
 The format is the one `security` prints for ordinary paths. How it prints a
 path that holds a double quote is assumed: the path as is, between the quotes.
 """
-import os
 import shutil
 import subprocess
 import sys
@@ -24,15 +23,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "build-installers.yml"
 END = "--end-of-call--"
 
+BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("bash") is None,
+    sys.platform == "win32" or BASH is None,
     reason="a bash step",
 )
 
 # The import step has no `shell:`, so GitHub runs it as `bash -e {0}` with the
 # bash on the runner's PATH. The self-hosted Mac may find the system's Bash 3.2.
-BASHES = [shutil.which("bash")]
-if Path("/bin/bash").exists() and Path("/bin/bash").resolve() != Path(BASHES[0]).resolve():
+BASHES = [str(Path(BASH).resolve())] if BASH else []
+if BASHES and Path("/bin/bash").exists() and str(Path("/bin/bash").resolve()) not in BASHES:
     BASHES.append("/bin/bash")
 
 
@@ -68,6 +68,10 @@ def _stand_ins(tmp_path):
     for name, text in tools.items():
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
+    for name in ("cat", "awk", "rm"):
+        tool = shutil.which(name, path="/usr/bin:/bin")
+        assert tool, name
+        (bin_dir / name).symlink_to(tool)
     return bin_dir
 
 
@@ -90,8 +94,9 @@ def _run(tmp_path, bash, script, listed=(), list_fails=False, secrets=True, flag
     runner_temp.mkdir(exist_ok=True)
     (tmp_path / "list").write_text("".join(f'    "{p}"\n' for p in listed))
     env = dict(
-        os.environ,
-        PATH=f"{_stand_ins(tmp_path)}{os.pathsep}{os.environ['PATH']}",
+        # Bash starts in tmp_path. Its full path can contain a colon, which
+        # would split PATH and let the real signing tools run.
+        PATH=_stand_ins(tmp_path).name,
         RUNNER_TEMP=str(runner_temp),
         GITHUB_OUTPUT=str(tmp_path / "output"),
         GITHUB_ENV=str(tmp_path / "env"),
@@ -100,7 +105,6 @@ def _run(tmp_path, bash, script, listed=(), list_fails=False, secrets=True, flag
         MACOS_CERT_P12="bm90LWEtY2VydGlmaWNhdGU=" if secrets else "",
         MACOS_CERT_PASSWORD="not-a-password" if secrets else "",
     )
-    env.pop("STUB_LIST_FAILS", None)
     if list_fails:
         env["STUB_LIST_FAILS"] = "1"
     result = subprocess.run([bash, *flags, "-c", script], env=env, cwd=tmp_path,
@@ -110,6 +114,24 @@ def _run(tmp_path, bash, script, listed=(), list_fails=False, secrets=True, flag
 
 def _set_calls(calls):
     return [c for c in calls if c[:4] == ["list-keychains", "-d", "user", "-s"]]
+
+
+@pytest.mark.parametrize("bash", BASHES)
+def test_signing_tools_stay_local_even_with_a_colon_in_the_path(tmp_path, bash, monkeypatch):
+    work = tmp_path / "with:colon"
+    work.mkdir()
+    # Ask Bash where it would look without running any of the tools.
+    other = tmp_path / "unrelated"
+    other.touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    script = """
+        for tool in security openssl base64 curl; do
+            [[ $(command -v "$tool") -ef "bin/$tool" ]] || exit 1
+        done
+        ! command -v unrelated
+    """
+    result, _, _ = _run(work, bash, script)
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize("bash", BASHES)
