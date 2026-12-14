@@ -690,10 +690,15 @@ class GuardedWrite:
     """
 
     def __init__(self, series, write, recover):
+        from . import working_baseline
+
         self.series = series
         self.write = write
         self.recover = recover
         self.recovered = None
+        # the folder's record as the save began, with no store: a record that
+        # goes during the save still guards it (working_baseline.py)
+        self.baseline = None if heldStore(series) is not None else working_baseline.expected(series)
 
     def __call__(self, f):
         self.write(f)
@@ -713,8 +718,11 @@ class GuardedWrite:
                     return
                 expected = {expected}
             else:
-                # no store: the working folder's record of its .jser
+                # no store: the working folder's record of its .jser, or the
+                # one the save began with if it is gone
                 expected = working_baseline.expected(self.series)
+                if expected is None:
+                    expected = self.baseline
                 if expected is None:
                     return
             try:
@@ -905,19 +913,19 @@ def writeJser(series, *, recover=False):
             # and the working folder's record of its .jser (working_baseline.py)
             if working_baseline.kept(series):
                 written["digest"] = digest or working_baseline.digestOf(f)
-                working_baseline.noteWriting(series, written["digest"])
+                written["noted"] = working_baseline.noteWriting(series, written["digest"])
 
         try:
             guarded = GuardedWrite(series, write, recover)
             _atomicWrite(jser_fp, guarded)
             if guarded.recovered:
                 # the file at jser_fp is another writer's
-                working_baseline.dropWriting(series, written.get("digest"))
+                working_baseline.dropWriting(series, written.get("digest"), written.get("noted", False))
                 return guarded.recovered
         except BaseException as e:
             # no .jser was put in place: nothing may be known as this one
             _noteWriting(store, None)
-            working_baseline.dropWriting(series, written.get("digest"))
+            working_baseline.dropWriting(series, written.get("digest"), written.get("noted", False))
             if isinstance(e, OSError):
                 series._surfaceSaveError(jser_fp, e)
             raise

@@ -418,7 +418,9 @@ def resumed(series, notifier=None):
     noted in the log. `notifier` tells; None is the series' own. What it
     tells says the working folder was resumed: the .jser on disk did not open.
     The series keeps its working folder's record (working_baseline.py), with
-    a store or without.
+    a store or without. A store whose .jser is not the one that record names
+    is not taken: the folder wrote the .jser after the store did, so the file
+    on disk, which the store holds, is another writer's.
     """
     from . import working_baseline
     working_baseline.follow(series)
@@ -442,8 +444,22 @@ def resumed(series, notifier=None):
             if done:
                 kept = in_place = None
         elif state == AHEAD or held.holdsJser(digest):
-            store_save.attach(series, held)
-            held = None
+            if not working_baseline.disowns(
+                series, digest if digest is not None else working_baseline.heldSha(held)
+            ):
+                store_save.attach(series, held)
+                held = None
+            elif state == AHEAD:
+                # the folder wrote the .jser after the store's Save, and the
+                # file on disk is not the folder's: the folder's record guards
+                # it, and the store's Save is kept aside, untouched
+                done = _writtenOut(held)
+                kept, in_place = _keepAside(held, notifier, resumed=True)
+                held = None
+                if done:
+                    kept = in_place = None
+            # else the store holds only a .jser the folder wrote past: it
+            # stays for the next open, and the folder's record guards the Save
     except store_open.StoreUnavailable as e:
         store_open._unavailable(jser_fp, e)
     finally:

@@ -2081,16 +2081,18 @@ class Series():
             # the working folder's record of its .jser (working_baseline.py)
             baseline = own and working_baseline.kept(self)
             hasher = store_save.JserHasher() if own and (store_save.heldStore(self) or baseline) else None
-            # the sha256 of the file this write puts in place
+            # the sha256 of the file this write puts in place, and whether
+            # this write added its note (an earlier one is not its to take back)
             new_digest = None
+            noted = False
             try:
                 # atomic: the previous .jser stays intact until the new one is complete
                 def write(f):
-                    nonlocal new_digest
+                    nonlocal new_digest, noted
                     write_jser(hasher.wrap(f) if hasher else f, sections, tail, splice=splice)
                     if baseline:
                         new_digest = hasher.digest() or working_baseline.digestOf(f)
-                        working_baseline.noteWriting(self, new_digest)
+                        noted = working_baseline.noteWriting(self, new_digest)
 
                 try:
                     if not own or not store_save.guardsJser(self):
@@ -2102,13 +2104,13 @@ class Series():
                             # the file at jser_fp is another writer's: the
                             # record still names the folder's last one
                             if baseline:
-                                working_baseline.dropWriting(self, new_digest)
+                                working_baseline.dropWriting(self, new_digest, noted)
                             if close:
                                 self.close()
                             return guarded.recovered
                 except BaseException:
                     if baseline:
-                        working_baseline.dropWriting(self, new_digest)
+                        working_baseline.dropWriting(self, new_digest, noted)
                     raise
             except OSError as e:
                 self._saveFailed(jser_fp, e)
@@ -2576,6 +2578,10 @@ class Series():
             # still open, so it stays usable in the window. Deleting the
             # files in place could stop with some sections gone.
             closing_dir = _closingDir(self.hidden_dir)
+            # the folder's record of its .jser, named while the folder is at
+            # its path: an open may make a new folder there once it is moved
+            # (working_baseline.py)
+            record = working_baseline.retiring(self)
             os.rename(self.hidden_dir, closing_dir)
 
             # Nothing the series reads is under its name now, so it is closed
@@ -2584,8 +2590,8 @@ class Series():
             # nothing is written into it, and nothing in PyReconstruct removes
             # it later, so the log names it for the user.
             self.closed = True
-            # the folder's record of its .jser goes with it (working_baseline.py)
-            working_baseline.forget(self)
+            # the folder's record of its .jser goes with it
+            working_baseline.forget(self, record)
             shutil.rmtree(closing_dir, ignore_errors=True)
             if os.path.lexists(closing_dir):
                 local_stores.log_note(
