@@ -9,10 +9,11 @@ the next Save kept them (fork #1352).
 
 `TraceImportRollback` keeps what the import changes so that a failure can put
 it back: a copy of each section file, made just before the import first
-changes the section, and the series attributes and history the import adds
-to. The section files go to a temporary folder outside the working folder.
-Memory use depends on the series attributes and history, the undo checkpoint,
-and the paths and changed names kept for each section.
+changes the section, what the trace id issuer knew of that file, and the
+series attributes and history the import adds to. The section files go to a
+temporary folder outside the working folder. Memory use depends on the series
+attributes and history, the undo checkpoint, and the paths, changed names and
+issuer record kept for each section.
 """
 
 import os
@@ -53,6 +54,8 @@ class TraceImportRollback():
         self.sections = {}
         # section number -> the section file the copy was made from
         self.paths = {}
+        # section number -> what the trace id issuer held for that file
+        self.ids = {}
         # each attribute the import adds to, and how to keep it. A stand-in
         # series in a test has only some of them, and keeps those it has
         self.attrs = {
@@ -89,6 +92,9 @@ class TraceImportRollback():
         shutil.copyfile(section.filepath, self._copy(section.n))
         self.paths[section.n] = section.filepath
         self.sections[section.n] = set()
+        issuer = getattr(self.series, "trace_id_issuer", None)
+        if issuer is not None:
+            self.ids[section.n] = issuer.sectionRecord(section.n)
 
     def changed(self, section):
         """Note the names the import changed on a section it was given."""
@@ -101,23 +107,36 @@ class TraceImportRollback():
     def restore(self, exc : BaseException):
         """Put the series back as it was before the import.
 
-        Each section file goes back from its copy, and is then saved again
-        through Section.save, which brings the series data, the trace ids and
-        the window's copies of the section into step with the file. A file
-        that cannot go back keeps its copy, and the error names both.
+        The attributes go back first: the series data measures a trace with
+        its object's alignment. Each section file then goes back from its
+        copy, byte for byte, and is not saved again. The issuer gets back
+        what it knew of the file, the series data is measured again from it,
+        and the window reloads its copies. A file that cannot go back keeps
+        its copy, and the error names both.
 
             Params:
                 exc (BaseException): the error that stopped the import
         """
-        series = self.series
         if self.series_states is not None:
             self.series_states.rollBack(self.undo)
         try:
+            self._restoreAttributes(copy=True)
             self._restoreSections(exc)
         finally:
-            # last, over anything the sections' saves changed
-            for attr, value in self.attrs.items():
-                setattr(series, attr, value)
+            # last, over anything measuring the sections changed
+            self._restoreAttributes()
+
+    def _restoreAttributes(self, copy=False):
+        """Give the series back the attributes kept before the import.
+
+            Params:
+                copy (bool): True to give copies, and keep the originals for
+                    a later call
+        """
+        for attr, value in self.attrs.items():
+            if copy:
+                value = KEPT_ATTRIBUTES[attr](value)
+            setattr(self.series, attr, value)
 
     def _restoreSections(self, exc : BaseException):
         """Put back the section files, and the series data read from them."""
@@ -145,13 +164,18 @@ class TraceImportRollback():
                 lost.append(snum)
                 return None
             os.remove(copy)
+            # the bytes are the ones the issuer knew before the import: its
+            # record for them gives the traces their ids back, and the load
+            # does not take the file for one changed outside this session
+            if snum in self.ids:
+                series.trace_id_issuer.putBackSectionRecord(snum, self.ids[snum])
             section = series.loadSection(snum)
             # names the import added are cleared from the series data too
             section.modified_contours |= self.sections[snum]
             return section
 
-        # what these saves log or change in the attributes, restore() puts
-        # back after them
+        # what measuring changes in the attributes, restore() puts back
+        # after it
         try:
             for snum, section in series.enumerateSections(
                 message="Undoing the import...",
@@ -159,7 +183,12 @@ class TraceImportRollback():
                 load=load,
             ):
                 if section is not None:
-                    section.save()
+                    # the file already holds what it held: a save would write
+                    # it again, rounding rows the import never touched
+                    series.data.updateSection(
+                        section, update_traces=True, log_events=False,
+                    )
+                    series.passWroteSection(section)
         except BaseException as stopped:
             exc.add_note(f"Putting back the sections stopped: {stopped!r}")
             lost.extend(n for n in self.sections if os.path.exists(self._copy(n)))

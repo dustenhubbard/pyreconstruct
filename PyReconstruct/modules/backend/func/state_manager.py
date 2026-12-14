@@ -1748,39 +1748,53 @@ class SeriesStates():
 
     def checkpoint(self):
         """What rollBack needs to take back the next series action: taken
-        before the action adds its step."""
+        before the action adds its step. For each section, whether its
+        states were started, its current state, how many undo steps it had
+        and its redo steps."""
         return (
             len(self.undos),
             self.undos[-1].renames[1] if self.undos else None,
             list(self.redos),
-            {snum: list(states.redo_states)
-             for snum, states in self.section_states_dict.items()},
+            {
+                snum: (
+                    states.initialized,
+                    states.current_state,
+                    len(states.undo_states),
+                    list(states.redo_states),
+                )
+                for snum, states in self.section_states_dict.items()
+            },
         )
 
     def rollBack(self, checkpoint):
         """Take back the steps added since the checkpoint, for an action that
         failed and put its sections back as they were (Series.importTraces).
 
-        Each section the action recorded goes back to the state it had
-        before, and the redo steps the action cleared come back: nothing
-        they would redo has changed.
+        Every section goes back to the states it had at the checkpoint,
+        whether or not the action got as far as naming the section in its
+        series step (addSectionUndo): an action stopped inside
+        SectionStates.addState has already pushed a step there. The steps
+        from before the action stay, and the redo steps the action cleared
+        come back: nothing they would redo has changed.
 
             Params:
                 checkpoint: as returned by checkpoint()
         """
-        count, renames_end, redos, section_redos = checkpoint
-        while len(self.undos) > count:
-            state = self.undos.pop()
-            for snum, length in state.undo_lens.items():
-                states = self.section_states_dict.get(snum)
-                if states is not None and len(states.undo_states) == length:
-                    states.current_state = states.undo_states.pop()
+        count, renames_end, redos, sections = checkpoint
+        del self.undos[count:]
         if self.undos:
             self.undos[-1].renames[1] = renames_end
         self.redos = redos
-        for snum, kept in section_redos.items():
-            if snum in self.section_states_dict:
-                self.section_states_dict[snum].redo_states = kept
+        for snum, (initialized, current, length, redo_states) in sections.items():
+            states = self.section_states_dict.get(snum)
+            if states is None:
+                continue
+            # a section first seen by the action starts again from its file
+            # (put back) the next time it is used
+            states.initialized = initialized
+            states.current_state = current
+            del states.undo_states[length:]
+            states.redo_states = redo_states
 
     def clear(self):
         """Clear all state tracking."""
