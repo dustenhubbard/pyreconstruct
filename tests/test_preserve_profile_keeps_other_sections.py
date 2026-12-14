@@ -572,6 +572,167 @@ def test_a_name_a_section_file_shows_unannounced_is_refused(
     assert _section_files(series) == files
 
 
+def _hold_first(main_window):
+    """Show the first section and flicker back: the field holds both."""
+    main_window.changeSection(FIRST)
+    main_window.flickerSections()
+    field = main_window.field
+    assert field.b_section.n == FIRST and field.section.n != FIRST
+    return field
+
+
+def _names(maps):
+    return {n: [k for k, v in m] for n, m in maps.items()}
+
+
+@pytest.mark.parametrize("where", ["shown", "flickered", "other"])
+@pytest.mark.parametrize("answer", [QMessageBox.No, QMessageBox.Yes], ids=["backup", "copy"])
+def test_a_refused_name_on_a_held_section_survives_unlock_and_save(
+    main_window, main_window_dialogs, monkeypatch, answer, where,
+):
+    """The proposed name is given to a section file the field read before.
+
+    The field's copies of the shown and flickered-away sections are written
+    on the next save. After the refusal they have the file's profile too, so
+    Unlock and Save keep it, and asked again, a free name goes on every
+    section beside it. A section the field does not hold is the control.
+    """
+    field = _hold_first(main_window)
+    series = main_window.series
+    snum = {"shown": field.section.n, "flickered": FIRST, "other": max(series.sections)}[where]
+    suffix = "copy" if answer == QMessageBox.Yes else "backup"
+    occupied = f"original ({suffix})"
+    _give_file_a_profile(series, snum, occupied, [45, -9])
+    main_window.saveToJser(notify=False)
+    assert _saved_rows(series)[snum][PROFILES][occupied] == [45, -9]
+    before = _maps(series, series.sections)
+    files = _section_files(series)
+    states = field.series_states
+
+    def history():
+        return (
+            len(states.undos), len(states.redos), len(series.log_set.all_logs),
+            dict(field.profile_adjustments), series.bc_profile,
+            field.section.brightness, field.section.contrast,
+        )
+
+    start = history()
+    main_window_dialogs.message_box_response = answer
+    proposed = _ask(monkeypatch)
+
+    main_window.incbr_act.trigger()
+
+    assert main_window_dialogs.message_boxes[-1] == (
+        "New Profile",
+        f'Section {snum} already has a profile named "{occupied}", '
+        "so the adjustment was not made.",
+    )
+    assert proposed == ([occupied] if answer == QMessageBox.Yes else [])
+    assert _section_files(series) == files
+    assert history() == start
+    # the held copies, their series data and their files list the same profiles
+    for held in (field.section, field.b_section):
+        assert [(k, _value(v)) for k, v in held.bc_profiles.items()] == before[held.n]
+        assert series.data["sections"][held.n]["bc_profiles"] == held.bc_profiles
+
+    main_window.unlocksection_act.trigger()
+    assert not field.section.align_locked
+    main_window.saveToJser(notify=False)
+    assert _maps(series, series.sections) == before
+    assert _saved(series, [snum])[snum] == before[snum]
+
+    # asked again, a free name goes on every section, after the file's profile
+    name = f"original ({suffix} 2)"
+    main_window.incbr_act.trigger()
+    main_window.saveAllData()
+    assert proposed[1:] == ([name] if answer == QMessageBox.Yes else [])
+    assert series.bc_profile == (name if answer == QMessageBox.Yes else ORIGINAL)
+    after = _maps(series, series.sections)
+    assert _names(after) == {n: names + [name] for n, names in _names(before).items()}
+    assert dict(after[snum])[occupied] == (45, -9)
+
+    main_window.undo()
+    main_window.saveAllData()
+    undone = _maps(series, series.sections)
+    assert _names(undone) == _names(before)
+    assert dict(undone[snum])[occupied] == (45, -9)
+    main_window.undo(redo=True)
+    main_window.saveAllData()
+    assert _maps(series, series.sections) == after
+
+    field, series = _reopen(main_window)
+    assert _maps(series, series.sections) == after
+
+
+def test_a_refused_name_a_held_section_file_shows_survives_unlock_and_save(
+    main_window, main_window_dialogs, monkeypatch,
+):
+    """The flickered-away section's file gains "original", shown as "original (2)"."""
+    field = _hold_first(main_window)
+    series = main_window.series
+    _give_file_a_profile(series, FIRST, "original", [87, -36])
+    before = _maps(series, series.sections)
+    files = _section_files(series)
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch, "original (2)")
+
+    main_window.incbr_act.trigger()
+
+    assert main_window_dialogs.message_boxes[-1] == (
+        "New Profile",
+        f'Section {FIRST} already has a profile named "original (2)", '
+        "so the adjustment was not made.",
+    )
+    assert _section_files(series) == files
+    assert field.b_section.bc_profiles["original"] == [87, -36]
+    # the field lists it now, so the name is refused before anything
+    main_window.incbr_act.trigger()
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert _section_files(series) == files
+
+    main_window.unlocksection_act.trigger()
+    field, series = _reopen(main_window)
+    assert _maps(series, series.sections) == before
+
+
+def test_a_refused_held_section_keeps_a_profile_its_file_lost(
+    hidden, main_window, main_window_dialogs, monkeypatch,
+):
+    """The flickered-away section's file loses "only-first" and gains the proposed name.
+
+    The held section keeps "only-first" after the file's profiles, and its
+    series data lists the same, so a typed "only-first" is still refused
+    rather than copied over that section's value.
+    """
+    field = _hold_first(main_window)
+    series = main_window.series
+    path = Path(series.getwdir()) / series.sections[FIRST]
+    data = json.loads(path.read_bytes())
+    del data[PROFILES]["only-first"]
+    data[PROFILES]["original (copy)"] = [45, -9]
+    path.write_text(json.dumps(data))
+    files = _section_files(series)
+    main_window_dialogs.message_box_response = QMessageBox.Yes
+    _ask(monkeypatch)
+
+    main_window.incbr_act.trigger()
+
+    assert main_window_dialogs.message_boxes[-1] == (
+        "New Profile",
+        f'Section {FIRST} already has a profile named "original (copy)", '
+        "so the adjustment was not made.",
+    )
+    held = field.b_section.bc_profiles
+    assert list(held) == [ORIGINAL, "original (backup)", "original (copy)", "only-first"]
+    assert held["original (copy)"] == [45, -9] and held["only-first"] == [5, 6]
+    assert series.data["sections"][FIRST]["bc_profiles"] == held
+
+    _ask(monkeypatch, "only-first")
+    main_window.incbr_act.trigger()
+    assert main_window_dialogs.message_boxes[-1] == REFUSAL
+    assert _section_files(series) == files
+
+
 def test_a_section_without_the_source_is_left_as_it_is(sparse, main_window):
     """Only sections that have the source profile get the copy."""
     series = main_window.series

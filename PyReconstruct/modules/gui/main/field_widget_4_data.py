@@ -252,7 +252,9 @@ class FieldWidgetData(FieldWidgetObject):
                 name_taken=bc_profile_name_taken,
             )
             if occupied:
-                # a section file changed outside this series since it opened
+                # a section file changed outside this series since it opened.
+                # Before the message: a modal can open another series.
+                self.keepFileBCProfiles()
                 QMessageBox.information(
                     self, "New Profile",
                     f'Section {occupied[0]} already has a profile named "{name}", '
@@ -284,6 +286,31 @@ class FieldWidgetData(FieldWidgetObject):
             self.mainwindow.createContextMenus()
         self.table_manager.updateSections(self.series.sections.keys())
         return True
+
+    def keepFileBCProfiles(self):
+        """Give the held sections the brightness/contrast profiles their files gained.
+
+        After Preserve Profile is refused, the series data lists the profile
+        names each section file has (Series.addBCProfile). A held section read
+        before its file gained a profile does not have it, and the next save
+        of that section would write the file without it. So each held section
+        gets the profiles only its file has, in the file's order, and keeps
+        its own profiles and values, the displayed one included. Its series
+        data gets the same profiles, so the next name picked is still free.
+        Nothing is written: the file already has them.
+        """
+        for section in (self.section, self.b_section):
+            cached = None if section is None else self.series.data["sections"].get(section.n)
+            if cached is None:
+                continue
+            held = section.bc_profiles
+            on_file = cached["bc_profiles"]
+            if all(name in held for name in on_file):
+                continue
+            profiles = {name: held.get(name, value) for name, value in on_file.items()}
+            profiles.update((name, value) for name, value in held.items() if name not in profiles)
+            section.bc_profiles = profiles
+            cached["bc_profiles"] = profiles.copy()
 
     def changeTform(self, new_tform):
         if new_tform.equals(self.section.tform):
