@@ -121,6 +121,12 @@ APP = "PyReconstruct"
 #: and any change to the store really is the suite's fault.
 STRICT_ENV = "PYRECON_TEST_STRICT_SETTINGS"
 
+#: Exported into the session's environment (see `_install`), so a subprocess
+#: that inherits the environment uses the isolation root too. The literal
+#: mirrors `SETTINGS_DIR_ENV` in constants/settings_domain.py, which this module
+#: does not import: it is installed before any PyReconstruct module loads.
+SETTINGS_DIR_ENV = "PYRECON_SETTINGS_DIR"
+
 # Populated by `_install()`; None means Qt was not importable and there is
 # nothing to isolate (see the ImportError branch).
 isolation_root = None
@@ -615,7 +621,12 @@ def _install():
         guards.append(watched)
     guard = guards[0]
 
-    isolation_root = tempfile.mkdtemp(prefix="pyrecon-qsettings-")
+    # Resolved: PyReconstruct resolves the exported directory before it gives
+    # Qt the path (constants/settings_domain.py), so the files it opens are
+    # spelled from the resolved one. On macOS the temporary folder is under
+    # /var, a link to /private/var, and the prefix checks below compare
+    # spellings.
+    isolation_root = os.path.realpath(tempfile.mkdtemp(prefix="pyrecon-qsettings-"))
     # One directory per session would otherwise accumulate forever, and the
     # session-end guard message quotes the path, so this has to run after it:
     # atexit is later than any pytest hook.
@@ -638,6 +649,10 @@ def _install():
     _install_tripwire(_real_qsettings, _isolated_qsettings, isolation_root)
     _rebound_modules = _rebind(_real_qsettings, _isolated_qsettings)
     qtcore.QSettings = _isolated_qsettings
+    # A subprocess of a test loads no conftest, so none of the above reaches
+    # it. PyReconstruct itself honors this variable (constants/settings_domain.py),
+    # so a child that runs the app's code keeps its stores under the root too.
+    os.environ[SETTINGS_DIR_ENV] = isolation_root
 
     # Refuse to run unisolated. A silent failure here is the whole problem this
     # module was written about, so it is an exception at collection time.
@@ -665,6 +680,12 @@ def verify_isolated():
             "PySide6.QtCore.QSettings is not the isolated subclass any more, so "
             "the suite can reach the real user settings. Something rebound it "
             f"(now {qtcore.QSettings!r})."
+        )
+    if os.environ.get(SETTINGS_DIR_ENV) != isolation_root:
+        raise RuntimeError(
+            f"{SETTINGS_DIR_ENV} is {os.environ.get(SETTINGS_DIR_ENV)!r}, not the "
+            f"isolation root {isolation_root}, so a subprocess of the suite can "
+            "reach the real user settings."
         )
     for organization in ORGANIZATIONS:
         for application in (APP, f"{APP} Dev", f"{APP}-isolationselfcheck",
