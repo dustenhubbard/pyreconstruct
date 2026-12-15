@@ -1,0 +1,1 @@
+- **Moving the pointer, changing sections and finishing traces are faster.**
