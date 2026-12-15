@@ -790,6 +790,15 @@ class MainWindow(QMainWindow):
         ## Check alignment in alignment submenu
         self.changeAlignment(self.series.alignment)
 
+        ## A rebuilt menubar starts with every new action enabled, and the
+        ## last checkActions ran on the actions it replaced. A series opened
+        ## in place (the field is reused, so nothing redraws after this) or
+        ## Clear recents left Undo, Redo, Cut, Copy and Paste on with nothing
+        ## to act on until the next redraw, and their keys fired. This runs
+        ## on every rebuild once the window has its actions; the very first
+        ## open is synced by the redraw when the window first shows.
+        self.checkActions()
+
         ## The macOS Dev bar at the top of the screen reuses actions from
         ## both builds (selectall_act lives in the field menu), so it is
         ## rebuilt after the last of them; this also ends every createMenuBar
