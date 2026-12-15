@@ -259,15 +259,18 @@ class ZtraceTableWidget(DataTable):
         self.goToPoint(item.text())
 
     def findFirst(self):
-        """Go to the first point of the selected z-trace."""
+        """Go to the first point of the selected z-trace.
+
+        None means no row or several rows; an empty name is a z-trace.
+        """
         name = self.getSelected(single=True)
-        if name:
+        if name is not None:
             self.goToPoint(name)
 
     def findLast(self):
         """Go to the last point of the selected z-trace."""
         name = self.getSelected(single=True)
-        if name:
+        if name is not None:
             self.goToPoint(name, last=True)
 
     def goToPoint(self, name : str, last : bool = False):

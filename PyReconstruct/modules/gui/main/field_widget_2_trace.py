@@ -227,9 +227,10 @@ class FieldWidgetTrace(FieldWidgetBase):
         field, as the trace layer does when it draws the point.
 
         The point is selected only where the field draws it. Focus mode
-        draws no z-traces, so there the focused object stays selected and
-        no z-trace or flag is: the next nudge cannot move a point that is
-        not on the screen.
+        draws no z-traces, so there the selection is the focused object's
+        traces on this section and nothing else (selectFocusedObject): the
+        next nudge cannot move a point, flag or other object that is not on
+        the screen.
 
             Params:
                 ztrace (Ztrace): the z-trace, as the series holds it
@@ -246,9 +247,8 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.series.window = self.pointFindWindow(*self.section.tform.map(x, y))
 
         if self.focus_mode:
-            # keep the focused object's traces; z-traces and flags are hidden
-            self.section.selected_ztraces = []
-            self.section.selected_flags = []
+            # the focused object only; z-traces and flags are hidden
+            self.selectFocusedObject()
         else:
             # the point becomes the only selection, if z-traces are shown
             self.section.deselectAllTraces()

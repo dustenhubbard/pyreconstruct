@@ -7,8 +7,10 @@ section (the Start column) and the last on its highest (the End column),
 whichever way the z-trace was drawn. The field changes section through the
 main window, centers the view on the point mapped by that section's transform,
 and selects the point where it draws it. In focus mode, which draws no
-z-traces, the focused object stays selected and the next nudge moves it, not
-the hidden point. A double-click goes nowhere unless it lands on a cell.
+z-traces, the focused object's traces on that section are selected, on a
+section the field kept loaded too, and the next nudge moves them, not the
+hidden point or another object. A double-click goes nowhere unless it lands
+on a cell. An empty name is a z-trace like any other.
 
 Driven against a real `MainWindow`, `FieldWidget` and `ZtraceTableWidget` over
 a writable copy of the fixture series, with real double-clicks on the list.
@@ -404,6 +406,41 @@ def test_find_with_two_selected_asks_for_one(ztrace_list, gui_dialogs):
     assert window.series.current_section == section
 
 
+def test_find_goes_to_a_ztrace_with_an_empty_name_from_a_saved_file(
+    main_window, gui_dialogs
+):
+    """The file and the list keep a z-trace whose name is empty. Both Find
+    commands go to its points, as they do for the name "0"; an empty name is
+    not the same as no selection."""
+    window = main_window
+    a, b, c = _sections(window)
+    for name in ("", "0"):
+        window.series.ztraces[name] = Ztrace(
+            name, (50, 150, 0), [(5.0, 4.0, c), (3.0, 4.0, a)]
+        )
+    window.seriesModified(True)
+    window.saveToJser(notify=False)
+    window.openSeries(jser_fp=window.series.jser_fp, query_prev=False)
+    QApplication.processEvents()
+    series = window.series
+    assert {"", "0"} <= set(series.ztraces)
+    widget = _open_list(window)
+
+    for name in ("", "0"):
+        row = _row(widget, name)
+        end = widget.table.visualItemRect(widget.table.item(row, 2)).center()
+        QTest.mouseClick(widget.table.viewport(), Qt.LeftButton, Qt.NoModifier, end)
+        QApplication.processEvents()
+        assert widget.getSelected(single=True) == name
+
+        widget.findlast_act.trigger()
+        _assert_at(window, series.ztraces[name], 0)       # c, the End section
+        widget.findfirst_act.trigger()
+        _assert_at(window, series.ztraces[name], 1)       # a, the Start section
+
+    assert gui_dialogs.notices == []
+
+
 def test_find_after_a_row_is_inserted_above_the_selection(ztrace_list):
     window, widget, _ = ztrace_list
     _select(widget, "up")
@@ -639,6 +676,222 @@ def test_double_click_in_focus_mode_drops_a_hidden_selection(
     assert here.points == [(5.0, 6.0, n)]
     assert (flag.x, flag.y) == (7.0, 8.0)
     assert [tuple(p) for p in _focused(field)[0].points] != object_before
+
+
+OTHER = "ztrace_find_other"
+OTHER_SQUARE = [(400, 300), (500, 300), (500, 200), (400, 200)]
+
+
+def _points(section, name):
+    return [[tuple(p) for p in t.points] for t in section.tracesAsList() if t.name == name]
+
+
+def _flat(traces):
+    return [c for points in traces for p in points for c in p]
+
+
+def _focus_with_a_cached_section(window, widget, cached_selection, page,
+                                 focus_on_cached=True):
+    """Focus mode, with the section the field came from cached as the B section.
+
+    On the section shown first, OTHER is traced, and the focused object too
+    if focus_on_cached; cached_selection says what is selected there: "other"
+    (OTHER and a flag) or "none". A real Page Up or Page Down then goes one
+    section, where the focused object is traced and selected, and a real X
+    turns on focus mode. A z-trace "back" runs between the two sections.
+
+        Returns:
+            (tuple): the cached section, the section shown, the flag
+    """
+    field = window.field
+    series = window.series
+    cached = field.section.n
+    if focus_on_cached:
+        field.section.addTrace(_focus_trace(SQUARE), log_event=False)
+    other = Trace(OTHER, (0, 0, 255), True)
+    other.points = list(OTHER_SQUARE)
+    field.section.addTrace(other, log_event=False)
+    flag = Flag("cached", 7.0, 8.0, cached, (255, 255, 0))
+    field.section.addFlag(flag, log_event=False)
+    for name in (FOCUS, OTHER):
+        series.setAttr(name, "locked", False)
+    field.section.deselectAllTraces()
+    if cached_selection == "other":
+        field.section.selected_traces = [other]
+        field.section.selected_flags = [flag]
+    field.saveState()                       # as drawing them would
+
+    field.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(field, page)
+    QApplication.processEvents()
+    shown = field.section.n
+    assert shown != cached and field.b_section.n == cached
+
+    field.section.addTrace(_focus_trace(SQUARE), log_event=False)
+    field.section.selected_traces = _focused(field)
+    field.saveState()
+    window.checkActions()
+    QTest.keyClick(field, Qt.Key_X)
+    QApplication.processEvents()
+    assert field.focus_mode == FOCUS and field.b_section.n == cached
+
+    series.ztraces["back"] = Ztrace(
+        "back", (255, 0, 0), [(5.0, 6.0, min(cached, shown)), (5.0, 6.0, max(cached, shown))]
+    )
+    widget.updateData({"back"})
+    return cached, shown, flag
+
+
+def _go_back(widget, route):
+    if route == "double-click":
+        _double_click_name(widget, "back")     # to the first point
+    else:
+        _select(widget, "back")
+        (widget.findfirst_act if route == "first" else widget.findlast_act).trigger()
+
+
+# Find ▸ Go to first point and a double-click go to the lower section, so the
+# cached one is below (Page Up from it); Go to last point, above (Page Down).
+ROUTES = [("first", Qt.Key_PageUp), ("double-click", Qt.Key_PageUp), ("last", Qt.Key_PageDown)]
+
+
+@pytest.mark.parametrize("cached_selection", ["other", "none"])
+@pytest.mark.parametrize("route, page", ROUTES)
+def test_find_in_focus_mode_back_to_a_cached_section_selects_the_focused_object(
+    ztrace_list, local_series_settings, route, page, cached_selection
+):
+    window, widget, _ = ztrace_list
+    local_series_settings(window).setOption("show_ztraces", True)
+    field = window.field
+    cached, shown, flag = _focus_with_a_cached_section(
+        window, widget, cached_selection, page
+    )
+    back = list(window.series.ztraces["back"].points)
+
+    _go_back(widget, route)
+
+    assert field.section.n == window.series.current_section == cached
+    assert field.b_section.n == shown
+    assert field.focus_mode == FOCUS
+    assert field.section.selected_traces == _focused(field) != []
+    assert field.section.selected_ztraces == []
+    assert field.section.selected_flags == []
+    assert QApplication.focusWidget() is field
+    focus_before = _points(field.section, FOCUS)
+    other_before = _points(field.section, OTHER)
+
+    _press_right(window)
+
+    focus_moved = _points(field.section, FOCUS)
+    assert focus_moved != focus_before
+    assert _points(field.section, OTHER) == other_before
+    assert (flag.x, flag.y) == (7.0, 8.0)
+
+    window.undo_act.trigger()
+    QApplication.processEvents()
+    assert _points(field.section, FOCUS) == focus_before
+    window.redo_act.trigger()
+    QApplication.processEvents()
+    assert _points(field.section, FOCUS) == focus_moved
+
+    window.saveToJser(notify=False)
+    window.openSeries(jser_fp=window.series.jser_fp, query_prev=False)
+    QApplication.processEvents()
+    reopened = window.series
+    saved = reopened.loadSection(cached)
+    assert _flat(_points(saved, FOCUS)) == pytest.approx(_flat(focus_moved))
+    assert _points(saved, OTHER) == other_before
+    (saved_flag,) = [f for f in saved.flags if f.name == "cached"]
+    assert (saved_flag.x, saved_flag.y) == (7.0, 8.0)
+    assert [tuple(p) for p in reopened.ztraces["back"].points] == back
+
+
+def test_find_in_focus_mode_on_the_same_section_selects_the_focused_object(
+    ztrace_list, local_series_settings
+):
+    """Another object selected on this section in focus mode, as a split or
+    Select all leaves it: a double-click on a z-trace here selects the
+    focused object instead, and the nudge moves only that."""
+    window, widget, _ = ztrace_list
+    local_series_settings(window).setOption("show_ztraces", True)
+    series = window.series
+    field = window.field
+    n = field.section.n
+    series.ztraces["here"] = Ztrace("here", (0, 0, 255), [(5.0, 6.0, n)])
+    widget.updateData({"here"})
+    other = Trace(OTHER, (0, 0, 255), True)
+    other.points = list(OTHER_SQUARE)
+    field.section.addTrace(other, log_event=False)
+    series.setAttr(OTHER, "locked", False)
+    _focus_on_an_object(window)
+    field.section.selected_traces = [
+        t for t in field.section.tracesAsList() if t.name == OTHER
+    ]
+    other_before = _points(field.section, OTHER)
+
+    _double_click_name(widget, "here")
+
+    assert field.section.n == n and field.focus_mode == FOCUS
+    assert field.section.selected_traces == _focused(field) != []
+    focus_before = _points(field.section, FOCUS)
+    _press_right(window)
+    assert _points(field.section, OTHER) == other_before
+    assert _points(field.section, FOCUS) != focus_before
+
+
+def test_find_in_focus_mode_back_to_a_cached_section_without_the_object(
+    ztrace_list, local_series_settings
+):
+    """The focused object is not traced on the cached section: nothing there
+    is selected, and the other object's old selection does not come back."""
+    window, widget, _ = ztrace_list
+    local_series_settings(window).setOption("show_ztraces", True)
+    field = window.field
+    cached, shown, flag = _focus_with_a_cached_section(
+        window, widget, "other", Qt.Key_PageUp, focus_on_cached=False
+    )
+
+    _go_back(widget, "first")
+
+    assert field.section.n == cached and field.focus_mode == FOCUS
+    assert _focused(field) == []
+    assert field.section.selected_traces == []
+    assert field.section.selected_ztraces == []
+    assert field.section.selected_flags == []
+
+
+def test_find_in_focus_mode_leaves_a_hidden_trace_of_the_object_alone(
+    ztrace_list, local_series_settings
+):
+    """A hidden trace of the focused object on the cached section is not
+    selected, as Find trace leaves hidden traces out, so the nudge moves only
+    the trace on the screen."""
+    window, widget, _ = ztrace_list
+    local_series_settings(window).setOption("show_ztraces", True)
+    field = window.field
+    hidden = _focus_trace([(x + 300, y) for x, y in SQUARE])
+    hidden.hidden = True
+    field.section.addTrace(hidden, log_event=False)
+    cached, shown, flag = _focus_with_a_cached_section(
+        window, widget, "none", Qt.Key_PageUp
+    )
+
+    _go_back(widget, "first")
+
+    assert field.section.n == cached
+    (shown_trace,) = [t for t in _focused(field) if not t.hidden]
+    (hidden_trace,) = [t for t in _focused(field) if t.hidden]
+    assert field.section.selected_traces == [shown_trace]
+    hidden_before = [tuple(p) for p in hidden_trace.points]
+    shown_before = [tuple(p) for p in shown_trace.points]
+
+    _press_right(window)
+
+    (hidden_after,) = [t for t in _focused(field) if t.hidden]
+    (shown_after,) = [t for t in _focused(field) if not t.hidden]
+    assert [tuple(p) for p in hidden_after.points] == hidden_before
+    assert [tuple(p) for p in shown_after.points] != shown_before
 
 
 # --- edits and saving ----------------------------------------------------------

@@ -1208,7 +1208,7 @@ in 3D and in groups, changes its alignment, and deletes.
 - **Find ▸ Go to first point** and **Go to last point** go to the z-trace's point
   on its **Start** or **End** section, whichever way it was drawn. The field
   centers on the point and, when z-traces are shown, selects it. In focus mode,
-  which hides z-traces, the focused object stays selected instead.
+  which hides z-traces, the focused object is selected instead.
 
 ![The Z-trace list docked to the left of the field, with the name, start, end and distance of each z-trace.](assets/images/user-guide/09-ztrace-list.png)
 
