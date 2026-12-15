@@ -705,6 +705,31 @@ class FieldWidgetBase:
         self.roi_dropped = dropped
         return dropped
 
+    def selectFocusedObject(self) -> None:
+        """Make the focused object's traces on this section the selection.
+
+        Focus mode's one selection rule, wherever the field arrives at a
+        section: one read from disk, the cached B section that paging or
+        flicker swaps back in, or a Find on the section shown. Whatever else
+        that section had selected goes. Focus mode draws no z-traces or
+        flags, and a trace of another object kept from before is not the one
+        the user is editing, so the next nudge could move any of them unseen.
+        A trace nobody can see is not selected either, as Find trace does.
+        The ROI box drops the traces outside it on the next redraw.
+        """
+        # The layer hides both the traces listed when the section loaded
+        # and any later additions whose object is now in a hidden group.
+        hidden_names = self.section.groupHiddenNames()
+        hidden_traces = set(self.section.traces_group_hide)
+        self.section.selected_traces = [
+            t for t in self.section.tracesAsList()
+            if t.name == self.focus_mode
+            and not t.hidden and not self.hide_trace_layer
+            and t.name not in hidden_names and t not in hidden_traces
+        ]
+        self.section.selected_ztraces = []
+        self.section.selected_flags = []
+
     def focusHintText(self) -> str:
         """The focus mode label's text, naming the live `focus_act` shortcut."""
         act = getattr(self.mainwindow, "focus_act", None)
@@ -921,16 +946,17 @@ class FieldWidgetBase:
             self.section_layer = new_section_layer
             self.series.current_section = new_section_num
 
-            # clear selected traces
-            if self.focus_mode:
-                obj_traces = [t for t in self.section.tracesAsList() if t.name == self.focus_mode]
-                self.section.selected_traces = obj_traces
-            else:
-                self.section.selected_traces = []
+            # clear selected traces (focus mode selects its object below)
+            self.section.selected_traces = []
 
             # the next change is most often one more step the same way:
             # read that section's image while this one is on the screen
             self.readAheadImage(new_section_num - self.b_section.n)
+
+        # in focus mode the focused object is the selection on every section,
+        # the swapped-in B section too, which kept its selection from before
+        if self.focus_mode:
+            self.selectFocusedObject()
 
         # create section undo/redo state object if needed
         states = self.series_states[new_section_num]

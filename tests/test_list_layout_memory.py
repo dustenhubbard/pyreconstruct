@@ -75,7 +75,7 @@ def test_layout_roundtrips_docked_tabs_and_a_tiny_float(qapp, dock_mainwindow):
     floater = open_list(manager, "ztrace", qapp)
     floater.setFloating(True)
     settle(qapp)
-    floater.resize(150, 140)                     # a user's tiny list
+    floater.resize(200, 140)                     # a user's tiny list
     settle(qapp)
 
     layout = manager.captureLayout()
@@ -94,8 +94,25 @@ def test_layout_roundtrips_docked_tabs_and_a_tiny_float(qapp, dock_mainwindow):
 
     zt = fresh.tables["ztrace"][0]
     assert zt.isFloating()
-    assert zt.width() == 150                     # the saved size, not the
+    assert zt.width() == 200                     # the saved size, not the
     assert zt.height() == 140                    # first-float default
+
+
+def test_saved_narrow_ztrace_list_grows_only_to_fit_its_menu(qapp, dock_mainwindow):
+    """A list saved before Find could be narrower than the current menu."""
+    manager = _manager(dock_mainwindow)
+    open_list(manager, "ztrace", qapp)
+    layout = manager.captureLayout()
+    layout["open"][0].update(floating=True, geometry=[40, 40, 150, 140])
+
+    fresh = _manager(dock_mainwindow)
+    fresh.restoreLayout(layout, dock_mainwindow.section)
+    settle(qapp)
+
+    zt = fresh.tables["ztrace"][0]
+    assert zt.isFloating()
+    assert zt.width() == max(150, zt.main_widget.menuBar().sizeHint().width() + 8)
+    assert zt.height() == 140
 
 
 def test_collapsed_layout_comes_back_collapsed(qapp, dock_mainwindow):
