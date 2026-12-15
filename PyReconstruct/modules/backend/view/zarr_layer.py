@@ -27,6 +27,7 @@ class ZarrLayer():
                 series (Series): the series object
         """
         self.series = series
+        self.problem = None
         if self.series.zarr_overlay_fp:
             self.loadZarrData()
         else:
@@ -36,6 +37,8 @@ class ZarrLayer():
         """Load the relevant data from the zarr file."""
         # here, not at the top: conversions imports this package
         from PyReconstruct.modules.backend.autoseg.conversions import (
+            ZarrRefused,
+            check_label_grid,
             get_label_offset,
             get_label_resolutions,
             get_true_mag,
@@ -57,7 +60,19 @@ class ZarrLayer():
         # labels are read as (z, y, x), so a (1, z, y, x) label array is
         # its one channel; an image keeps its channels
         self.is_labels = is_label_array(overlay)
-        self.zarr = label_volume(overlay) if self.is_labels else overlay
+
+        # labels with a chunk grid label import refuses (see check_label_grid)
+        # can fail to draw, or draw as blank, so nothing reads them: the layer
+        # draws nothing and has no IDs, and keeps the reason for the notice
+        if self.is_labels:
+            try:
+                check_label_grid(overlay, self.series.zarr_overlay_group)
+            except ZarrRefused as refused:
+                self.problem = str(refused)
+        if self.problem:
+            self.zarr = None
+        else:
+            self.zarr = label_volume(overlay) if self.is_labels else overlay
 
         # where the overlay sits, worked out the way label import places
         # the traces it makes, so each label is drawn where it imports
@@ -110,7 +125,7 @@ class ZarrLayer():
                 pix_x (int): the x coord in screen pixels
                 pix_y (int): the y coord in screen pixels
         """
-        if not self.is_labels:
+        if not self.is_labels or self.zarr is None:
             return None
         
         # check if the section is within the range
@@ -161,7 +176,7 @@ class ZarrLayer():
         when this is not a label overlay or the current section falls outside
         the overlay's z-range.
         """
-        if not self.is_labels:
+        if not self.is_labels or self.zarr is None:
             return []
         bz = self.zarr.shape[0]
         z = self.placement.slice_index(self.section.n)

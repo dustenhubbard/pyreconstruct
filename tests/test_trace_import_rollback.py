@@ -26,6 +26,7 @@ import pytest
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series, Trace
 from PyReconstruct.modules.datatypes import store_open
+from PyReconstruct.modules.datatypes.host_tree import HostTree
 from PyReconstruct.modules.datatypes.log import LogSetPair
 from PyReconstruct.modules.datatypes.section import Section
 from PyReconstruct.modules.datatypes.tag_sets import MODE_ONE
@@ -761,3 +762,503 @@ def test_an_undo_step_cut_short_is_taken_back(pair, stop, history):
         saved.pop("history")
         content.pop("history")
     assert saved == content
+
+
+# An import that checks the two histories brings in the other series'
+# deletions. When the other series is a copy of this one that later removed
+# an object, the import removes that object's traces here too, and an object
+# it empties is still linked (ObjectIds.drop keeps its id). A failed import
+# must give the traces back the ids the links join, on every section.
+
+# an object deleted here before the import: its link to IMPORTED stays,
+# out of sight, for an undo of the delete
+GONE = "gone"
+
+FAILURES = {
+    # the other series' section 1 file is gone from its working folder
+    "a section missing": FileNotFoundError,
+    # a user column with no options: importUserCols raises TypeError, after
+    # every section is written
+    "a user column": TypeError,
+}
+
+REMOVALS = {
+    "nothing": None,
+    "the traveler, deleted": (MINE, "delete"),
+    "the traveler, traces removed": (MINE, "remove"),
+    "the host, deleted": (IMPORTED, "delete"),
+    "the host, traces removed": (IMPORTED, "remove"),
+}
+
+
+def _shared_history(here, tmp_path, removal, failure):
+    """A copy of here, as the other series: it removed an object (deleted
+    it, or removed its traces section by section, both logged) and is
+    saved and opened again. Returns it, and what puts its failure right."""
+    path = str(tmp_path / "shared_history.jser")
+    here.saveJser(path)
+    other = Series.openJser(path, progress=NullProgressReporter)
+    other.setProgressReporter(NullProgressReporter)
+    if removal is not None:
+        name, how = removal
+        if how == "delete":
+            other.deleteObjects([name])
+        else:
+            for snum in other.sections:
+                section = other.loadSection(snum)
+                for trace in list(section.contours.get(name, [])):
+                    section.removeTrace(trace)
+                section.save()
+    if failure == "a user column":
+        other.user_columns = {**other.user_columns, "no options": None}
+    other.saveJser(path, close=True)
+    other = Series.openJser(path, progress=NullProgressReporter)
+    other.setProgressReporter(NullProgressReporter)
+    if failure == "a section missing":
+        missing = other.presentSection(1)
+        os.rename(missing, missing + ".away")
+
+        def put_right():
+            os.rename(missing + ".away", missing)
+    else:
+        def put_right():
+            other.user_columns = {
+                k: v for k, v in other.user_columns.items() if k != "no options"
+            }
+    return other, put_right
+
+
+def _identity(series):
+    """The object id of each name's traces on each section, and what the
+    host tree keeps and shows for each name, as plain data."""
+    tree = series.host_tree
+    names = (MINE, IMPORTED, GONE)
+    return {
+        "placed": dict(series.data.object_ids.placed),
+        "hosts": tree.getDict(),
+        "kept": {name: tree.keptIds(name) for name in names},
+        "visible": {name: tree.visibleIds(name) for name in names},
+    }
+
+
+def _ids_are_sound(series):
+    """Each placement's id belongs to its name, and no two names share one."""
+    registry = series.data.object_ids
+    by_name = {}
+    for (snum, name), oid in registry.placed.items():
+        assert registry.name_of[oid] == name
+        by_name.setdefault(name, set()).add(oid)
+    seen = set()
+    for oids in by_name.values():
+        assert not oids & seen
+        seen |= oids
+
+
+@pytest.mark.parametrize("failure", list(FAILURES))
+@pytest.mark.parametrize("removal", list(REMOVALS))
+def test_a_failed_import_keeps_the_ids_and_links_of_what_it_emptied(
+        pair, tmp_path, removal, failure):
+    """MINE is hosted by IMPORTED here, and so was GONE, deleted since. The
+    import brings in the removal of MINE or IMPORTED and then fails. Each
+    section's traces have the ids they had, the host tree is as before,
+    with GONE's link still out of sight, and MINE's link is in the next
+    Save. Tried again, the import goes through, and the ids are sound: a
+    new object gets an id of its own."""
+    here, unused, path = pair
+    _draw(here, 2, GONE, offset=7)
+    here.setObjHosts([MINE, GONE], [IMPORTED])
+    here.deleteObjects([GONE])
+    other, put_right = _shared_history(here, tmp_path, REMOVALS[removal], failure)
+    try:
+        registry, tree = here.data.object_ids, here.host_tree.copy()
+        before, files, content = _identity(here), _files(here), _content(here)
+        assert before["hosts"] == {MINE: [IMPORTED]}
+        # both links are there, GONE's out of sight
+        assert len(HostTree({}, here).linksLostSince(tree)) == 2
+
+        with pytest.raises(FAILURES[failure]):
+            here.importTraces(other)
+
+        assert here.data.object_ids is registry
+        assert here.host_tree.holdsIds(registry)
+        assert _identity(here) == before
+        # the same links, those out of sight too
+        assert here.host_tree.linksLostSince(tree) == set()
+        assert tree.linksLostSince(here.host_tree) == set()
+        assert _files(here) == files
+        assert _content(here) == content
+        here.saveJser(path)
+        assert _saved(path) == content
+
+        put_right()
+        here.importTraces(other)
+        _ids_are_sound(here)
+        issued = set(registry.name_of)
+        _draw(here, 1, "new_object", offset=9)
+        assert registry.peek(1, "new_object") not in issued
+        _ids_are_sound(here)
+    finally:
+        other.close()
+
+
+def test_each_section_gets_back_its_own_id(pair, tmp_path):
+    """MINE has two ids here, as an undo on one section can leave a name
+    (object_ids.py): the MINE on section 2 is a newer object than the one
+    on section 0, and only the one on section 0 is hosted by IMPORTED. The
+    import empties MINE and fails late. The host tree keeps both ids, and
+    the newest is the one a name's next traces would take; each section
+    gets back its own, and section 0's MINE keeps its link."""
+    here, unused, path = pair
+    here.setObjHosts([MINE], [IMPORTED])
+    registry = here.data.object_ids
+    registry.place(2, MINE, registry.issue(MINE))
+    assert registry.peek(0, MINE) != registry.peek(2, MINE)
+    other, put_right = _shared_history(here, tmp_path, (MINE, "remove"), "a user column")
+    try:
+        before, tree, content = _identity(here), here.host_tree.copy(), _content(here)
+        assert before["hosts"] == {MINE: [IMPORTED]}
+        with pytest.raises(TypeError):
+            here.importTraces(other)
+        assert _identity(here) == before
+        assert here.host_tree.linksLostSince(tree) == set()
+        assert _content(here) == content
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("history", ["undo", "redo"])
+def test_earlier_undo_steps_still_find_the_ids_after_a_failed_import(pair, tmp_path, history):
+    """An earlier import is in the undo history (to undo, or undone and to
+    redo). A failed import that emptied MINE leaves the ids those steps
+    name in place: undo and redo move the traces, and MINE stays hosted by
+    IMPORTED in each state."""
+    from PyReconstruct.modules.backend.func.state_manager import SeriesStates
+
+    here, first_source, path = pair
+    here.setObjHosts([MINE], [IMPORTED])
+    states = SeriesStates(here)
+    origin = _state(here)
+    here.importTraces(first_source, check_history=False, series_states=states)
+    if history == "redo":
+        states.undoState()
+    recorded = _history(states, here)
+    other, put_right = _shared_history(
+        here, tmp_path, (MINE, "remove"), "a user column",
+    )
+    try:
+        before, files = _state(here), _files(here)
+        identity = _identity(here)
+        with pytest.raises(TypeError):
+            here.importTraces(other, series_states=states)
+        assert _identity(here) == identity
+        assert _history(states, here) == recorded
+        _assert_as_before(here, before, files)
+    finally:
+        other.close()
+
+    def traces(state):
+        return state["sections"], state["objects"]
+
+    if history == "undo":
+        states.undoState()
+        assert traces(_state(here)) == traces(origin)
+        assert here.host_tree.getDict() == {MINE: [IMPORTED]}
+        states.undoState(redo=True)
+        assert traces(_state(here)) == traces(before)
+    else:
+        states.undoState(redo=True)
+        assert _state(here)["sections"][1][0] == {IMPORTED: 1}
+        assert here.host_tree.getDict() == {MINE: [IMPORTED]}
+        states.undoState()
+        assert traces(_state(here)) == traces(before)
+    assert here.host_tree.getDict() == {MINE: [IMPORTED]}
+    _ids_are_sound(here)
+
+
+# Putting the series back can fail too. A step that fails gets a note on the
+# import's error, which is still the one raised; the other steps still run;
+# a section file is put back whatever measuring does after; and a copy is
+# removed only once its file is back, so a note names every section left
+# with its copy and where it is.
+
+class _ItemsFail(dict):
+    """The kept object attributes, whose copy to measure with fails once."""
+    armed = None
+
+    def items(self):
+        if _ItemsFail.armed and _ItemsFail.armed[0]:
+            _ItemsFail.armed = None
+            raise MemoryError("injected: copying the object attributes")
+        return super().items()
+
+
+def _fails_when(armed, calls, error, nth=1):
+    """A side effect that raises error on the nth call once armed."""
+    def side_effect(*args, **kwargs):
+        if not armed[0]:
+            return None
+        calls.append(args)
+        if len(calls) == nth:
+            raise error
+        return None
+    return side_effect
+
+
+RECOVERY = {
+    # before any file goes back
+    "the undo history": MemoryError("injected: undo history"),
+    "the reader ahead": OSError("injected: reader ahead"),
+    # the files
+    "the first file": OSError("injected: first file"),
+    "a later file": OSError("injected: later file"),
+    "an unreadable copy": PermissionError("injected: unreadable copy"),
+    "the first file, interrupted": KeyboardInterrupt("injected: interrupted"),
+    "the trace ids": MemoryError("injected: trace ids"),
+    # measuring the files put back
+    "the copy to measure with": None,
+    "measuring the first section": MemoryError("injected: measuring"),
+    "measuring a later section": MemoryError("injected: measuring later"),
+    "the window's copies": RuntimeError("injected: window"),
+    # all of it
+    "everything": RuntimeError("injected: everything"),
+}
+# the sections whose copies are kept (the import wrote 0 and 1)
+KEPT = {
+    "the first file": [0], "a later file": [1], "an unreadable copy": [0],
+    "the first file, interrupted": [0], "everything": [0, 1],
+}
+
+
+@pytest.mark.parametrize("stage", list(RECOVERY))
+def test_a_step_of_putting_back_that_fails_keeps_the_error_and_the_copies(
+        pair, monkeypatch, stage):
+    """The import writes sections 0 and 1, and section 2 of the other
+    series will not read (for the copy to measure with, the import instead
+    fails after it has taken the other series' attributes). Then a step of
+    putting the series back fails. As in the measurements test above, the
+    other series pins IMPORTED to an alignment that scales section 0 by 3."""
+    import PyReconstruct.modules.datatypes.series as series_module
+    from PyReconstruct.modules.backend.func.state_manager import SeriesStates
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    from PyReconstruct.modules.datatypes.section_read_ahead import READ_AHEAD
+    from PyReconstruct.modules.datatypes.trace_id import TraceIDIssuer
+    from PyReconstruct.modules.datatypes.transform import Transform
+
+    here, other, path = pair
+    section = here.loadSection(0)
+    section.tforms["large"] = Transform([3, 0, 0, 0, 3, 0])
+    section.save()
+    here.setAttr(IMPORTED, "alignment", None)
+    other.setAttr(IMPORTED, "alignment", "large")
+    states = SeriesStates(here)
+    made = []
+    mkdtemp = trace_import_rollback.tempfile.mkdtemp
+    monkeypatch.setattr(
+        trace_import_rollback.tempfile, "mkdtemp",
+        lambda *a, **k: made.append(mkdtemp(*a, **k)) or made[-1],
+    )
+    primary = OSError("injected section read failure")
+    armed = [False]
+    load = other.loadSection
+
+    def read(n):
+        if n == 2:
+            armed[0] = True
+            raise primary
+        return load(n)
+
+    if stage == "the copy to measure with":
+        real_columns = Series.importUserCols
+
+        def late(series, *args, **kwargs):
+            real_columns(series, *args, **kwargs)
+            if series is here:
+                armed[0] = True
+                raise primary
+
+        monkeypatch.setattr(Series, "importUserCols", late)
+    else:
+        monkeypatch.setattr(other, "loadSection", read)
+    error, calls = RECOVERY[stage], []
+    if stage == "the undo history":
+        monkeypatch.setattr(states, "rollBack", _fails_when(armed, calls, error))
+    elif stage == "the reader ahead":
+        monkeypatch.setattr(READ_AHEAD, "stop", _fails_when(armed, calls, error))
+    elif stage in ("the first file", "a later file", "the first file, interrupted"):
+        write = series_module._atomicWrite
+
+        def refuses(fp, data):
+            if armed[0] and callable(data):
+                calls.append(fp)
+                if len(calls) == (2 if stage == "a later file" else 1):
+                    raise error
+            return write(fp, data)
+
+        monkeypatch.setattr(series_module, "_atomicWrite", refuses)
+    elif stage == "the trace ids":
+        real = TraceIDIssuer.putBackSectionRecord
+
+        def put_back(issuer, snum, record):
+            _fails_when(armed, calls, error)()
+            return real(issuer, snum, record)
+
+        monkeypatch.setattr(TraceIDIssuer, "putBackSectionRecord", put_back)
+    elif stage == "the copy to measure with":
+        init = trace_import_rollback.TraceImportRollback.__init__
+
+        def keeping(rollback, *args, **kwargs):
+            init(rollback, *args, **kwargs)
+            rollback.attrs["obj_attrs"] = _ItemsFail(rollback.attrs["obj_attrs"])
+            _ItemsFail.armed = armed
+
+        monkeypatch.setattr(trace_import_rollback.TraceImportRollback, "__init__", keeping)
+    elif stage.startswith("measuring"):
+        update = here.data.updateSection
+
+        def updating(*args, **kwargs):
+            _fails_when(armed, calls, error, 2 if "later" in stage else 1)()
+            return update(*args, **kwargs)
+
+        monkeypatch.setattr(here.data, "updateSection", updating)
+    elif stage == "the window's copies":
+        wrote = here.passWroteSection
+
+        def passing(section):
+            _fails_when(armed, calls, error)()
+            return wrote(section)
+
+        monkeypatch.setattr(here, "passWroteSection", passing)
+    elif stage == "an unreadable copy":
+        # A permission error can prevent both opening the copy and
+        # checking its existence. The bytes are still there.
+        exists = os.path.exists
+
+        def unreadable(path):
+            return armed[0] and made and path == os.path.join(made[0], "0")
+
+        def read_copy(path, *args, **kwargs):
+            if unreadable(path):
+                raise error
+            return open(path, *args, **kwargs)
+
+        monkeypatch.setattr(trace_import_rollback, "open", read_copy, raising=False)
+        monkeypatch.setattr(os.path, "exists", lambda path: not unreadable(path) and exists(path))
+    elif stage == "everything":
+        monkeypatch.setattr(
+            trace_import_rollback.TraceImportRollback, "_restoreSections",
+            lambda rollback, exc: (_ for _ in ()).throw(error),
+        )
+    files, content = _files(here), _content(here)
+    alignment = here.getAttr(IMPORTED, "alignment")
+
+    with pytest.raises(OSError) as raised:
+        here.importTraces(other, check_history=False, series_states=states)
+
+    assert raised.value is primary
+    notes = "\n".join(getattr(raised.value, "__notes__", []))
+    secondary = error if error is not None else MemoryError("injected: copying the object attributes")
+    assert repr(secondary) in notes
+    assert len(made) == 1
+    kept = KEPT.get(stage, [])
+    if kept:
+        assert (
+            "The import could not put back these sections; their files from "
+            f"before the import are in {made[0]}: " + ", ".join(map(str, kept))
+        ) in notes
+        assert sorted(os.listdir(made[0])) == [str(snum) for snum in kept]
+        for snum in kept:
+            with open(os.path.join(made[0], str(snum)), "rb") as f:
+                assert hashlib.sha256(f.read()).hexdigest() == files[here.sections[snum]]
+        shutil.rmtree(made[0])
+        back = {here.sections[snum] for snum in here.sections if snum not in kept}
+        assert {n: d for n, d in _files(here).items() if n in back} == {
+            n: d for n, d in files.items() if n in back
+        }
+        return
+    # nothing is kept, and every file is back as it was
+    assert "could not put back these sections" not in notes
+    assert here.getAttr(IMPORTED, "alignment") == alignment
+    assert not os.path.exists(made[0])
+    assert _files(here) == files
+    if not stage.startswith("measuring") and stage != "the window's copies":
+        assert _content(here) == content
+    here.saveJser(path, close=True)
+    assert _saved(path) == content
+
+
+def test_measuring_again_leaves_the_object_attributes_as_they_were(pair):
+    """IMPORTED here is set to an alignment that section 0 has and section 2
+    does not, after its trace on section 2 was measured, and section 0 is
+    measured with it. Measuring a section clears an alignment the section
+    lacks (SeriesData.sectionTransform). The import changes IMPORTED on
+    section 2 and fails late; measuring section 2 again clears the
+    alignment of the attributes it measures with, and the series keeps the
+    one it had."""
+    from PyReconstruct.modules.datatypes.transform import Transform
+
+    here, other, path = pair
+    section = here.loadSection(0)
+    section.tforms["large"] = Transform([3, 0, 0, 0, 3, 0])
+    section.save()
+    _draw(here, 2, IMPORTED, offset=SHIFT)
+    here.setAttr(IMPORTED, "alignment", "large")
+    section = here.loadSection(0)
+    section.modified_contours.add(IMPORTED)
+    section.save()
+    assert here.data.getFlatArea(IMPORTED) == pytest.approx(10.0)
+    other.user_columns = {"no options": None}
+    content = _content(here)
+
+    with pytest.raises(TypeError):
+        here.importTraces(other, check_history=False)
+
+    assert here.getAttr(IMPORTED, "alignment") == "large"
+    assert _content(here) == content
+
+
+def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
+    """Copying section 1 fails part-way (a full disk), which stops the
+    import, and section 0 then will not go back. The note names section 0
+    alone, and the folder holds its copy and nothing else."""
+    import PyReconstruct.modules.datatypes.series as series_module
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+
+    here, other, path = pair
+    made = []
+    mkdtemp = trace_import_rollback.tempfile.mkdtemp
+    monkeypatch.setattr(
+        trace_import_rollback.tempfile, "mkdtemp",
+        lambda *a, **k: made.append(mkdtemp(*a, **k)) or made[-1],
+    )
+    primary = OSError("injected: disk full while copying")
+    copyfile = trace_import_rollback.shutil.copyfile
+
+    def cut_short(src, dst):
+        if dst.endswith(os.sep + "1"):
+            with open(dst, "wb") as f:
+                f.write(b"part of a copy")
+            raise primary
+        return copyfile(src, dst)
+
+    write = series_module._atomicWrite
+
+    def refuses(fp, data):
+        if callable(data):
+            raise OSError("injected: restore failure")
+        return write(fp, data)
+
+    monkeypatch.setattr(trace_import_rollback.shutil, "copyfile", cut_short)
+    files = _files(here)
+    with patch.object(series_module, "_atomicWrite", refuses), pytest.raises(OSError) as raised:
+        here.importTraces(other, check_history=False)
+
+    assert raised.value is primary
+    notes = "\n".join(getattr(raised.value, "__notes__", []))
+    assert (
+        "The import could not put back these sections; their files from "
+        f"before the import are in {made[0]}: 0"
+    ) in notes
+    assert sorted(os.listdir(made[0])) == ["0"]
+    with open(os.path.join(made[0], "0"), "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == files[here.sections[0]]
+    shutil.rmtree(made[0])

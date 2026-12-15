@@ -121,3 +121,58 @@ def test_an_import_stopped_part_way_leaves_the_window_as_it_was(
     assert IMPORTED not in _names(window, first)
     assert IMPORTED not in _names(window, second)
     assert MINE in _names(window, first)
+
+
+HOST = "rollback_host"
+TRAVELER = "rollback_traveler"
+
+
+@pytest.mark.parametrize("deleted", [None, HOST, TRAVELER])
+def test_an_import_stopped_part_way_keeps_a_host_link(
+        window, main_window_dialogs, monkeypatch, tmp_path, deleted):
+    """TRAVELER is hosted by HOST. The other series is a copy of this one
+    that then deleted one of them, so the import, checking the histories
+    (the dialog's default), removes it here too. Its second section file is
+    gone. After the error the window shows both objects and the link, and
+    so does the series saved and opened again."""
+    import PyReconstruct.modules.gui.main.main_window as mw
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+
+    series = window.series
+    first, second = sorted(series.sections)[:2]
+    window.changeSection(first)
+    _draw(window, HOST)
+    _draw(window, TRAVELER, offset=0.5)
+    series.setObjHosts([TRAVELER], [HOST])
+    window.saveAllData()
+    source = str(tmp_path / "source.jser")
+    series.saveJser(source)
+    if deleted:
+        with Series.openJser(source, progress=NullProgressReporter) as other:
+            other.setProgressReporter(NullProgressReporter)
+            other.deleteObjects([deleted])
+            other.saveJser(source)
+
+    def choose(dialog):
+        missing = tmp_path / ".source" / f"source.{second}"
+        missing.rename(missing.with_suffix(".away"))
+        return {"traces": [None, [], [], 0.95, True, True, True, "self", ""]}, True
+
+    monkeypatch.setattr(mw.FileDialog, "get", lambda *a, **k: source)
+    monkeypatch.setattr(mw.ImportSeriesDialog, "exec", choose)
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda t, e, tb: raised.append(t))
+
+    def seen(s):
+        return [s.data.getCount(name) for name in (HOST, TRAVELER)], s.getObjHosts(TRAVELER)
+
+    assert seen(series) == ([1, 1], [HOST])
+    window.importfromseries_act.trigger()
+
+    assert raised == [FileNotFoundError]
+    assert seen(series) == ([1, 1], [HOST])
+    window.saveAllData()
+    saved = str(tmp_path / "saved.jser")
+    series.saveJser(saved)
+    with Series.openJser(saved, progress=NullProgressReporter) as reopened:
+        assert seen(reopened) == ([1, 1], [HOST])

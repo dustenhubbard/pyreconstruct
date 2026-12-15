@@ -49,13 +49,25 @@ def invert_object_rows(row_names : list, selected : set):
     return [r for r, name in enumerate(row_names) if name not in selected]
 
 
+# shown under the two lists of the Regex Filters dialog
+REGEX_FILTER_HELP = (
+    "Each line is a regular expression that must match the whole name.\n"
+    "# stands for one digit. Leave Show empty to start from every name.\n"
+    "A name that matches a Hide line is hidden, even if it matches Show.\n"
+    "\n"
+    "Show d##  →  d01 and d02, but not d01sp01\n"
+    "Hide d03  →  every name except d03\n"
+    "Show d.*  and  Hide .*sp.*  →  names starting with d, without sp"
+)
+
+
 class ObjectTableWidget(DataTable):
 
     # the selected traces filter is saved too, as a mode: its names follow
     # the field's selection (TableManager.newTable fills them in)
     FILTER_ATTRS = (
-        "re_filters", "tag_filters", "group_filters", "config_filters",
-        "cr_status_filter", "cr_user_filters", "user_col_filters",
+        "re_filters", "re_exclude_filters", "tag_filters", "group_filters",
+        "config_filters", "cr_status_filter", "cr_user_filters", "user_col_filters",
         "host_filters", "direct_hosts_only",
     )
     
@@ -72,6 +84,8 @@ class ObjectTableWidget(DataTable):
         """
         # set the filter defaults
         self.re_filters = set([".*"])
+        # names that match any of these are hidden, whatever re_filters shows
+        self.re_exclude_filters = set()
         self.tag_filters = set()
         self.group_filters = set()
         self.config_filters = {
@@ -321,7 +335,9 @@ class ObjectTableWidget(DataTable):
 
     def updateTitle(self):
         """Update the title of the table."""
-        is_regex = tuple(self.re_filters) != (".*",)
+        is_regex = (
+            tuple(self.re_filters) != (".*",) or bool(self.re_exclude_filters)
+        )
         is_tag = bool(self.tag_filters)
         is_group = bool(self.group_filters)
         is_cr = dict(self.columns)["Curate"] and (
@@ -623,8 +639,10 @@ class ObjectTableWidget(DataTable):
             if obj_config not in req_configs and obj_config is not None:
                 return False
             
-        ## Check regex
+        ## Check regex: shown names, then hidden names, which win
         if not passesFilters(name, self.re_filters):
+            return False
+        if self.re_exclude_filters and passesFilters(name, self.re_exclude_filters):
             return False
 
         # check hosts
@@ -1011,23 +1029,28 @@ class ObjectTableWidget(DataTable):
         self.updateData(changed)
 
     def setREFilter(self):
-        """Set a new regex filter for the list."""
+        """Set the names the list shows and the names it hides."""
         structure = [
-            ["Enter the regex filter(s) below"],
-            [("multitext", self.re_filters)]
+            ["Show names that match any of these:"],
+            [("multitext", sorted(self.re_filters))],
+            ["Hide names that match any of these:"],
+            [("multitext", sorted(self.re_exclude_filters))],
+            [("plain_label", REGEX_FILTER_HELP)],
         ]
-        response, confirmed = QuickDialog.get(self, structure, "Regex Filters")
+        response, confirmed = QuickDialog.get(self, structure, "Regex Filters", scrollable=True)
         if not confirmed:
             return
-        
+
         re_filters = {s.replace("#", "[0-9]") for s in (response[0] or [".*"])}
+        re_exclude_filters = {s.replace("#", "[0-9]") for s in response[1]}
         try:
-            for pattern in re_filters:
+            for pattern in (*re_filters, *re_exclude_filters):
                 re.compile(pattern)
-        except (re.error, OverflowError, RecursionError) as error:
+        except (re.error, ValueError, OverflowError, RecursionError) as error:
             notify(f"Invalid regex filter {pattern!r}: {error}")
             return
         self.re_filters = re_filters
+        self.re_exclude_filters = re_exclude_filters
 
         # call through manager to update self
         self.manager.recreateTable(self)

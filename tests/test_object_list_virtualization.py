@@ -57,6 +57,7 @@ class RealObjectSource:
         self.static_columns = ["Name"]
         self.columns = columns if columns is not None else series.getOption("object_columns")
         self.re_filters = {".*"}
+        self.re_exclude_filters = set()
         self.tag_filters = set()
         self.group_filters = set()
         self.config_filters = {"closed": True, "open": True, "mixed": True}

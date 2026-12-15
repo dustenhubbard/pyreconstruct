@@ -33,7 +33,7 @@ from .default_settings import default_settings, default_series_settings
 from .host_tree import HostTree
 from .filters import passesFilters
 from .trace_import_rollback import TraceImportRollback
-from . import collector, lazy_sections, local_stores, store_open, store_recovery, store_save
+from . import collector, lazy_sections, local_stores, store_open, store_recovery, store_save, working_baseline
 
 from PyReconstruct.modules.calc import centroid, traceGeometry
 
@@ -1462,7 +1462,7 @@ class Series():
 
     @staticmethod
     @_collectorPaused()
-    def _unpackJser(fp : str, progress=None, notifier=None, store=None, hashed=False):
+    def _unpackJser(fp : str, progress=None, notifier=None, store=None, hashed=False, baseline=False):
         """openJser with no working folder to resume: write one, and build the series.
 
             Params:
@@ -1471,6 +1471,8 @@ class Series():
                     and the object list's numbers from this store instead of
                     from the .jser (store_open.py); None reads the .jser
                 hashed (bool): hash the bytes read from the .jser
+                baseline (bool): the switch is on: the working folder records
+                    the bytes it was opened from (working_baseline.py)
             Returns:
                 (Series, dict, str): the series, or None if the user declined
                     the object merge or cancelled; the contour-name collisions
@@ -1494,7 +1496,7 @@ class Series():
                 source, collisions = store.source(), {}
             else:
                 source, collisions = (
-                    Series._readJserForOpen(fp, notifier, hashed) if hashed
+                    Series._readJserForOpen(fp, notifier, True) if hashed or baseline
                     else Series._readJserForOpen(fp, notifier)
                 )
         except BaseException:
@@ -1757,6 +1759,11 @@ class Series():
             # the series data is complete here, as after the refresh in
             # __init__: a displayed profile no section has is repointed now
             series._repointBCProfile()
+            if baseline:
+                working_baseline.follow(series)
+                working_baseline.record(
+                    series, source.sha256 if store is None else working_baseline.heldSha(store)
+                )
             opened = True
 
         except BaseException as e:
@@ -1800,7 +1807,7 @@ class Series():
                 raise _notPutBack(fp, os.path.join(sdir, f".{sname}"), kept, failure)
 
         _sweepStaleSaveTemps(sdir, hidden_dir)
-        return series, collisions, (source.sha256 if store is None else None)
+        return series, collisions, (source.sha256 if store is None and hashed else None)
 
     def saveJser(self, save_fp : str = None, close : bool = False, *, recover_conflict=False):
         """Save the jser file, refusing a second save while one is running.
@@ -2072,24 +2079,45 @@ class Series():
             splice = JserSplice(index)
             # the series' own file, with a local store: hashed as it is written
             own = jser_fp == self.jser_fp
-            hasher = store_save.JserHasher() if own and store_save.heldStore(self) else None
+            # the working folder's record of its .jser (working_baseline.py)
+            baseline = own and working_baseline.kept(self)
+            hasher = store_save.JserHasher() if own and (store_save.heldStore(self) or baseline) else None
+            # the sha256 of the file this write puts in place, and whether
+            # this write added its note (an earlier one is not its to take back)
+            new_digest = None
+            noted = False
             try:
                 # atomic: the previous .jser stays intact until the new one is complete
                 def write(f):
+                    nonlocal new_digest, noted
                     write_jser(hasher.wrap(f) if hasher else f, sections, tail, splice=splice)
+                    if baseline:
+                        new_digest = hasher.digest() or working_baseline.digestOf(f)
+                        noted = working_baseline.noteWriting(self, new_digest)
 
-                if not own or not store_save.guardsJser(self):
-                    _atomicWrite(jser_fp, write)
-                else:
-                    guarded = store_save.GuardedWrite(self, write, close or recover_conflict)
-                    _atomicWrite(jser_fp, guarded)
-                    if guarded.recovered:
-                        if close:
-                            self.close()
-                        return guarded.recovered
+                try:
+                    if not own or not store_save.guardsJser(self):
+                        _atomicWrite(jser_fp, write)
+                    else:
+                        guarded = store_save.GuardedWrite(self, write, close or recover_conflict)
+                        _atomicWrite(jser_fp, guarded)
+                        if guarded.recovered:
+                            # the file at jser_fp is another writer's: the
+                            # record still names the folder's last one
+                            if baseline:
+                                working_baseline.dropWriting(self, new_digest, noted)
+                            if close:
+                                self.close()
+                            return guarded.recovered
+                except BaseException:
+                    if baseline:
+                        working_baseline.dropWriting(self, new_digest, noted)
+                    raise
             except OSError as e:
                 self._saveFailed(jser_fp, e)
                 raise
+            if baseline:
+                working_baseline.record(self, new_digest)
             # A save to another path (a backup) leaves the index on the
             # series' own file, which that save did not touch.
             if own:
@@ -2551,6 +2579,10 @@ class Series():
             # still open, so it stays usable in the window. Deleting the
             # files in place could stop with some sections gone.
             closing_dir = _closingDir(self.hidden_dir)
+            # the folder's record of its .jser, named while the folder is at
+            # its path: an open may make a new folder there once it is moved
+            # (working_baseline.py)
+            record = working_baseline.retiring(self)
             os.rename(self.hidden_dir, closing_dir)
 
             # Nothing the series reads is under its name now, so it is closed
@@ -2559,6 +2591,8 @@ class Series():
             # nothing is written into it, and nothing in PyReconstruct removes
             # it later, so the log names it for the user.
             self.closed = True
+            # the folder's record of its .jser goes with it
+            working_baseline.forget(self, record)
             shutil.rmtree(closing_dir, ignore_errors=True)
             if os.path.lexists(closing_dir):
                 local_stores.log_note(
@@ -3490,6 +3524,148 @@ class Series():
                 elif old_p in old_profiles and new_p not in old_profiles:
                     self.addLog(None, None, f"Rename brightness/contrast profile {old_p} to {new_p}")
     
+    def addBCProfile(self, name : str, source : str, series_states=None, log_event=True, name_taken=None, keep=None):
+        """Add a brightness/contrast profile to every section, copied from another.
+
+        Sections need not list the same inactive profiles, so each section
+        keeps its own profiles, values and order, and gets the new one after
+        them. A section that lacks the source is left as it is. Rebuilding
+        every section from one section's names, as modifyBCProfiles does for
+        the profile dialog, would drop a profile only other sections have.
+
+        The caller picks the name from the series data, which a section file
+        changed outside the open series does not match. So every section
+        file's names are read first, and if any section already has the name,
+        nothing is written and no undo state or log is added: the sections
+        whose files list other names than the series data get their files'
+        profiles in the series data, so the next name picked is free, and the
+        sections with the name are returned.
+
+        A section in keep also has the profiles of keep that its file lost,
+        after the file's own: the name may not be one of them, and they are
+        written with the new profile. A section that lacks the source then
+        gets them alone.
+
+            Params:
+                name (str): the new profile
+                source (str): the profile whose values each section copies
+                series_states (SeriesStates): the series undo states from the GUI
+                log_event (bool): True if event should be logged
+                name_taken (callable): name_taken(name, keys) is True if a
+                    section with these profile keys cannot take the name. By
+                    default, a name is taken when it is one of the keys.
+                keep (dict): section number : the profiles the GUI holds for
+                    that section, which a file changed outside the open series
+                    can have lost
+            Returns:
+                (list): the sections that already had the name, in order;
+                    empty when the profile was added
+        """
+        if name_taken is None:
+            def name_taken(name, keys):
+                return name in keys
+        keep = {} if keep is None else keep
+
+        def kept(snum, profiles):
+            # the profiles, then the ones only keep has
+            lost = {k: v for k, v in keep.get(snum, {}).items() if k not in profiles}
+            return {**profiles, **lost} if lost else profiles
+
+        # one series step, as in modifyBCProfiles
+        with self.seriesStep(
+            "in the middle of changing its brightness/contrast profiles"
+        ):
+            # the names alone, without building each Section
+            on_file = dict(self.enumerateSections(
+                message="Checking brightness/contrast profiles...",
+                writes_after=True,
+                load=Series._fileBCProfileNames,
+            ))
+            taken = [
+                snum for snum, keys in on_file.items()
+                if name_taken(name, [*keys, *(k for k in keep.get(snum, ()) if k not in keys)])
+            ]
+            if taken:
+                self.cacheFileBCProfiles(on_file, on_file)
+                return taken
+
+            for snum, section in self.enumerateSections(
+                message="Modifying brightness/contrast profiles...",
+                series_states=series_states,
+                breakable=False,
+                writes_after=log_event,
+            ):
+                profiles = section.bc_profiles
+                old_profiles = kept(snum, profiles)
+                if name_taken(name, old_profiles):
+                    # The file changed after the check above. Left as it is:
+                    # the sections already written keep the new profile and
+                    # their undo state.
+                    self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
+                    taken.append(snum)
+                    continue
+                new_profiles = old_profiles.copy()
+                if source in old_profiles:
+                    new_profiles[name] = deepcopy(old_profiles[source])
+                elif old_profiles is profiles:
+                    continue
+                section.bc_profiles = new_profiles
+                try:
+                    section.save()
+                finally:
+                    # Section.save leaves the series data with the profiles
+                    # it wrote, or puts back the ones from before a write that
+                    # failed. A hook can raise after the write.
+                    # bc_profiles trips none of SeriesIterator's trackers.
+                    if series_states is not None and name in self.data["sections"][snum]["bc_profiles"]:
+                        series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+
+        if log_event:
+            self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")
+        return taken
+
+    def cacheFileBCProfiles(self, snums, on_file=None):
+        """Give the series data the brightness/contrast profiles these section files have.
+
+        A section file changed outside the open series can list other profile
+        names than the series data. Such a section gets its file's profiles
+        in the series data, so the next name picked is free. Nothing is
+        written.
+
+            Params:
+                snums (iterable): the section numbers
+                on_file (dict): section number : the profile names its file
+                    has, if already read (Series._fileBCProfileNames)
+        """
+        for snum in snums:
+            keys = on_file[snum] if on_file is not None else Series._fileBCProfileNames(self, snum)
+            if set(keys) != set(self.data["sections"][snum]["bc_profiles"]):
+                profiles = self.loadSection(snum).bc_profiles
+                self.data["sections"][snum]["bc_profiles"] = profiles.copy()
+
+    @staticmethod
+    def _fileBCProfileNames(series, snum : int) -> list:
+        """The brightness/contrast profile names a section file loads with.
+
+        Reads the file without building the Section: the profiles' keys, and
+        "default" where Section.updateJSON adds it to a file with no profiles
+        or with the brightness and contrast of an older version.
+
+            Params:
+                series (Series): the series
+                snum (int): the section number
+        """
+        # a stub is filled first, as loadSection does (lazy_sections.py)
+        with open(series.presentSection(snum), "rb") as f:
+            data = fast_loads(f.read())
+        profiles = data.get("brightness_contrast_profiles")
+        names = list(profiles) if isinstance(profiles, dict) else []
+        missing = "brightness_contrast_profiles" not in data
+        legacy = "brightness" in data and "contrast" in data
+        if "default" not in names and (missing or legacy):
+            names.append("default")
+        return names
+
     def getZValues(self):
         """Return z-coordinates for each section.
 

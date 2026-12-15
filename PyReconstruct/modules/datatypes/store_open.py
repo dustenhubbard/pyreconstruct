@@ -215,15 +215,15 @@ def openJser(fp : str, progress=None, notifier=None):
     if held is None:
         # work kept in other stores is named all the same
         store_recovery.tellKept(notifier, fp)
-        return Series._unpackJser(fp, progress, notifier)[0]
+        return Series._unpackJser(fp, progress, notifier, baseline=True)[0]
     try:
         try:
             # a Save the .jser lacks is offered, or kept aside (store_recovery.py)
             held = store_recovery.atOpen(held, notifier)
             if held is None:
-                return Series._unpackJser(fp, progress, notifier)[0]
+                return Series._unpackJser(fp, progress, notifier, baseline=True)[0]
             if held.opens_save or held.holdsJser():
-                series = Series._unpackJser(fp, progress, notifier, store=held)[0]
+                series = Series._unpackJser(fp, progress, notifier, store=held, baseline=True)[0]
                 if series is not None:
                     store_save.attach(series, held)
                     held = None
@@ -237,10 +237,12 @@ def openJser(fp : str, progress=None, notifier=None):
                     store_recovery.tell(notifier, store_recovery.unreadSaveText(fp))
                 held.close()
                 held = None
-            return Series._unpackJser(fp, progress, notifier)[0]
+            return Series._unpackJser(fp, progress, notifier, baseline=True)[0]
         # the open hashes the bytes it decodes, so the store keeps the hash of
         # what went into it, whatever happens to the file meanwhile
-        series, collisions, digest = Series._unpackJser(fp, progress, notifier, hashed=True)
+        series, collisions, digest = Series._unpackJser(
+            fp, progress, notifier, hashed=True, baseline=True
+        )
         if series is not None:
             factory = progress if progress is not None else _default_progress_reporter_factory()
             reporter = factory(text=f"Keeping a local copy of {series.name} for faster opening...")

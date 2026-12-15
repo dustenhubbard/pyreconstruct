@@ -1,2 +1,2 @@
-- **A failed import from another series no longer leaves some traces imported.**
-  The series keeps the traces and history it had before the import.
+- **A failed import of traces from another series no longer leaves some of them imported.**
+  The series keeps the traces, hosts and history it had before.

@@ -30,6 +30,15 @@ from PyReconstruct.modules.backend.autoseg.label_presence import (
 from PyReconstruct.modules.datatypes import Series, Section
 from PyReconstruct.modules.datatypes.section import transformStampLocal
 
+
+def _notifyProblem(problem):
+    """Show why a labels zarr was refused, with its folder and group names as written."""
+    # Qt can interpret a literal &lt; in a name. Keep spaces and allow wrapping.
+    if "<" in problem or "&" in problem:
+        problem = f'<p style="white-space: pre-wrap">{html.escape(problem)}</p>'
+    notify(problem)
+
+
 class SectionTableWidget(DataTable):
 
     def __init__(self, series : Series, mainwindow : QWidget, manager):
@@ -270,8 +279,9 @@ class SectionTableWidget(DataTable):
     def setAutosegSource(self):
         """Pick the zarr and labels group the Autoseg labels column reads.
 
-        Asks the way Series > Import series data > From neuroglancer zarr labels does, for
-        one group, and shows the column if it is off.
+        Check the folder and group metadata before replacing the saved
+        source. If the check fails, show the reason and keep the previous
+        choice. Otherwise show the column and start reading the label data.
         """
         zarr_fp = FileDialog.get("dir", self, "Select Zarr File")
         if not zarr_fp:
@@ -279,7 +289,11 @@ class SectionTableWidget(DataTable):
         if not zarr_fp.endswith("zarr"):
             notify("Selected file is not a valid zarr.")
             return
-        groups = label_groups(zarr_fp)
+        try:
+            groups = label_groups(zarr_fp)
+        except OSError:
+            notify("PyReconstruct cannot read this folder.")
+            return
         if not groups:
             notify("This zarr has no label groups.")
             return
@@ -296,8 +310,13 @@ class SectionTableWidget(DataTable):
         response, confirmed = QuickDialog.get(self, structure, "Autoseg Labels")
         if not confirmed:
             return
+        group = response[0]
+        problem = local_copy_problem(zarr_fp, group, self.series)
+        if problem:
+            _notifyProblem(problem)
+            return
 
-        self.series.setAutosegLabelsSource(zarr_fp, response[0])
+        self.series.setAutosegLabelsSource(zarr_fp, group)
         self.mainwindow.seriesModified(True)
         self._autosegLabelsChanged()
 
@@ -345,8 +364,7 @@ class SectionTableWidget(DataTable):
         # a folder that fails keeps the copy read now, if there is one
         problem = local_copy_problem(zarr_fp, group, self.series)
         if problem:
-            # QMessageBox also guesses rich text from tags in a group name.
-            notify(f"<pre>{html.escape(problem)}</pre>" if "<" in problem else problem)
+            _notifyProblem(problem)
             return
         with user_action():
             self.series.setAutosegLabelsLocalFolder(zarr_fp)

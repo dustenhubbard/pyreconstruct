@@ -46,7 +46,8 @@ When the window resumes a working folder after a crash (`resumed`), the
 series takes its store if the store holds its .jser or a Save the .jser
 lacks. The folder is newer than the store, so the next Save takes every
 section file in it that differs from the store, an inserted or a deleted
-section with them.
+section with them. A store set aside or kept in place then is told as at an
+open, but what opened is the resumed folder, not the .jser on disk.
 """
 
 import errno
@@ -262,14 +263,17 @@ def _sendBack(db_fp : str, kept : str):
     )
 
 
-def _keepAside(held, notifier) -> tuple:
-    """(set-aside file, None), or (None, store file) if the store stayed where it was."""
+def _keepAside(held, notifier, resumed=False) -> tuple:
+    """(set-aside file, None), or (None, store file) if the store stayed where it was.
+
+    `resumed`: the series opened from its resumed working folder (`resumed`).
+    """
     db_fp = held.store.db_fp
     try:
         return setAside(held), None
     except NotSentBack as e:
         # never hidden, even for a store written out
-        tell(notifier, notSentBackText(held.jser_fp, e))
+        tell(notifier, notSentBackText(held.jser_fp, e, resumed))
         return e.kept, None
     except store_open.StoreUnavailable as e:
         store_open._unavailable(held.jser_fp, e)
@@ -411,8 +415,15 @@ def resumed(series, notifier=None):
     every section's numbers and key. A store in another state is set aside
     (CHANGED, UNREADABLE) or left for the next open (CLEAN but not of this
     .jser). Nothing here stops the resume: a store that cannot be used is
-    noted in the log. `notifier` tells; None is the series' own.
+    noted in the log. `notifier` tells; None is the series' own. What it
+    tells says the working folder was resumed: the .jser on disk did not open.
+    The series keeps its working folder's record (working_baseline.py), with
+    a store or without. A store whose .jser is not the one that record names
+    is not taken: the folder wrote the .jser after the store did, so the file
+    on disk, which the store holds, is another writer's.
     """
+    from . import working_baseline
+    working_baseline.follow(series)
     if notifier is None:
         notifier = series._notifier()
     jser_fp = series.jser_fp
@@ -428,19 +439,33 @@ def resumed(series, notifier=None):
             finishWrite(held, digest)
         if state in (CHANGED, UNREADABLE):
             done = _writtenOut(held)
-            kept, in_place = _keepAside(held, notifier)
+            kept, in_place = _keepAside(held, notifier, resumed=True)
             held = None
             if done:
                 kept = in_place = None
         elif state == AHEAD or held.holdsJser(digest):
-            store_save.attach(series, held)
-            held = None
+            if not working_baseline.disowns(
+                series, digest if digest is not None else working_baseline.heldSha(held)
+            ):
+                store_save.attach(series, held)
+                held = None
+            elif state == AHEAD:
+                # the folder wrote the .jser after the store's Save, and the
+                # file on disk is not the folder's: the folder's record guards
+                # it, and the store's Save is kept aside, untouched
+                done = _writtenOut(held)
+                kept, in_place = _keepAside(held, notifier, resumed=True)
+                held = None
+                if done:
+                    kept = in_place = None
+            # else the store holds only a .jser the folder wrote past: it
+            # stays for the next open, and the folder's record guards the Save
     except store_open.StoreUnavailable as e:
         store_open._unavailable(jser_fp, e)
     finally:
         if held is not None:
             held.close()
-    tellKept(notifier, jser_fp, kept, state, in_place)
+    tellKept(notifier, jser_fp, kept, state, in_place, resumed=True)
 
 
 def _writtenOut(held) -> bool:
@@ -465,10 +490,11 @@ def tell(notifier, message : str):
     _asker(notifier).notify(message)
 
 
-def tellKept(notifier, jser_fp : str, kept=None, state=None, in_place=None):
+def tellKept(notifier, jser_fp : str, kept=None, state=None, in_place=None, resumed=False):
     """Tell of the store set aside or kept in place at this open, if any, and
     of every store with work no .jser has: this .jser's set-aside stores, and
-    the stores whose .jser is gone. The scans never stop an open."""
+    the stores whose .jser is gone. The scans never stop an open. `resumed`:
+    the series opened from its resumed working folder, not the .jser."""
     try:
         others = [fp for fp in setAsideStores(jser_fp) if fp != kept]
     except Exception as e:
@@ -481,7 +507,7 @@ def tellKept(notifier, jser_fp : str, kept=None, state=None, in_place=None):
         stranded = []
     if kept is None and in_place is None and not others and not stranded:
         return
-    tell(notifier, setAsideText(jser_fp, kept, state, others, in_place, stranded))
+    tell(notifier, setAsideText(jser_fp, kept, state, others, in_place, stranded, resumed))
 
 
 ## ---------------------------------------------------------------------------
@@ -512,26 +538,39 @@ def offerText(held) -> str:
     )
 
 
+def _opened(name : str, resumed : bool) -> str:
+    """What the user has open: the .jser as it is on disk, or the working
+    folder resumed after a crash (`resumed`), which the .jser does not hold."""
+    if resumed:
+        return f"The working folder of {name} was resumed, not {name} as it is on disk."
+    return f"{name} opens as it is on disk."
+
+
 def _exportLine(fp : str) -> str:
     return f'To write it to a new .jser, run:\n  PyReconstruct {EXPORT_OPTION} "{fp}"'
 
 
-def setAsideText(jser_fp : str, kept, state, others=(), in_place=None, stranded=()) -> str:
+def setAsideText(jser_fp : str, kept, state, others=(), in_place=None, stranded=(), resumed=False) -> str:
     name = _seriesName(jser_fp)
+    opened = _opened(name, resumed)
     parts = []
     if in_place is not None and _WINDOWS:
         # setAside moves no store with work no .jser has on Windows
         parts.append(
             f"Work saved on this computer that {name} does not have is kept where "
-            f"it is, untouched, in:\n  {in_place}\n{name} opens as it is on disk. "
+            f"it is, untouched, in:\n  {in_place}\n{opened} "
             "On Windows that work stays there until it is written out.\n\n"
             + _exportLine(in_place)
         )
     elif in_place is not None:
+        if resumed:
+            again = f"{opened} The next open of {name} tries again."
+        else:
+            again = f"{name} opens as it is on disk, and its next open tries again."
         parts.append(
             f"Work saved on this computer that {name} does not have could not be "
             f"set aside just now. It is kept where it is, untouched, in:\n  {in_place}\n"
-            f"{name} opens as it is on disk, and its next open tries again.\n\n"
+            f"{again}\n\n"
             + _exportLine(in_place)
         )
     if kept is not None:
@@ -547,7 +586,7 @@ def setAsideText(jser_fp : str, kept, state, others=(), in_place=None, stranded=
             why = f"Work saved on this computer for {name} could not be opened as it is. It"
         parts.append(
             f"{why} is kept aside, untouched, in:\n  {kept}\n"
-            f"{name} opens as it is on disk.\n\n" + _exportLine(kept)
+            f"{opened}\n\n" + _exportLine(kept)
         )
     if others:
         listed = "\n".join(f"  {fp}" for fp in others)
@@ -566,14 +605,14 @@ def setAsideText(jser_fp : str, kept, state, others=(), in_place=None, stranded=
     return "\n\n".join(parts)
 
 
-def notSentBackText(jser_fp : str, err : NotSentBack) -> str:
+def notSentBackText(jser_fp : str, err : NotSentBack, resumed=False) -> str:
     name = _seriesName(jser_fp)
     left = "\n".join(f"  {fp}" for fp in err.left)
     return (
         f"Work saved on this computer for {name} was set aside in:\n  {err.kept}\n"
         "Another program wrote it as it moved, and it could not be put back "
         f"beside what that program left:\n{left}\n({err.err})\n"
-        f"Both are kept as they are. {name} opens as it is on disk."
+        f"Both are kept as they are. {_opened(name, resumed)}"
     )
 
 

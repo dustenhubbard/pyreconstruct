@@ -1115,6 +1115,9 @@ the measurements **Count** (number of traces), **Flat area**, **Volume** and
 - The **Filter** menu has regex, group, tag, curation, configuration and host
   filters. **Filter ▸ Selected traces only** limits the list to the objects with
   a trace selected in the field, and the rows change with the selection.
+- **Filter ▸ Regex filter…** has a Show field and a Hide field. An object is
+  listed when its name matches a Show line and no Hide line. With Show empty,
+  Hide `d03` lists every object except `d03`.
 - **Find ▸ Go to first contour** and **Go to last contour** go to the object's
   first and last sections.
 - An object's curation status is blank, *Needs curation* or *Curated*; set it
@@ -1162,13 +1165,16 @@ Four more columns are off until you turn them on in **List ▸ Set columns…**:
   that alignment. A transform set before this column existed shows "Unknown".
 - **Autoseg labels** says what the autoseg labels have on each section:
   "Labeled", "No labels", "Not in volume" (the section has no slice in them), or
-  "Unreadable" (the Zarr or its label group is no longer there). It reads the
+  "Unreadable" (the Zarr, group or label data can't be read). It reads the
   Zarr and label group of the series' last **Series ▸ Import series data ▸ From
   neuroglancer zarr labels…**, the first group when you import several at once.
-  **List ▸ Set autoseg labels…** picks another, and the choice saves with the
-  series. The cells are blank until labels are imported or picked, and read
-  "Checking..." while PyReconstruct reads them, which can take longer over a
-  network share. **List ▸ Refresh** reads them again.
+  **List ▸ Set autoseg labels…** lets you pick another group. PyReconstruct
+  checks the folder and group metadata before saving your choice with the
+  series. If that check fails, it tells you why and keeps your previous choice.
+  The cells are blank until you import or pick labels. They read "Checking..."
+  while PyReconstruct reads the label data, which can take longer over a
+  network share. If the label data is damaged, a cell can read "Unreadable"
+  even when the group passed the check. **List ▸ Refresh** reads the labels again.
   The series saves the Zarr's folder as it was on the computer that set it. On
   another computer that folder is usually missing and the cells read
   "Unreadable". **List ▸ Locate autoseg labels on this computer…** shows the
@@ -1321,7 +1327,11 @@ place, then the one to align.
   **Series ▸ Options… ▸ User/Series**; the defaults are 5 and 250 on a 0 to 255
   scale. Display brightness and contrast don't affect it. When no reliable match
   is found, the section stays where it is and a message says why and what to
-  try.
+  try. On Windows, 1Password can use `Ctrl+\` for its own autofill shortcut,
+  and then PyReconstruct never receives the key. If that happens, choose the
+  command from the **Alignments** menu, or give it other keys in **Help ▸
+  Shortcuts list** ([Keyboard shortcuts](#13-keyboard-shortcuts)). You can also
+  change that shortcut in 1Password.
 
 ### Align by correlation, then propagate across a range
 

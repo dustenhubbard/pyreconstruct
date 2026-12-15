@@ -9,13 +9,20 @@ the next Save kept them (fork #1352).
 
 `TraceImportRollback` keeps what the import changes so that a failure can put
 it back: a copy of each section file, made just before the import first
-changes the section, what the trace id issuer knew of that file, and the
-series attributes and history the import adds to. The section files go to a
-temporary folder outside the working folder. Memory use depends on the series
-attributes and history, the undo checkpoint, and the paths, changed names and
-issuer record kept for each section.
+changes the section, what the trace id issuer knew of that file, the object
+id of each name on it, and the series attributes and history the import adds
+to. The section files go to a temporary folder outside the working folder.
+Memory use depends on the series attributes and history, the undo
+checkpoint, and the paths, changed names, issuer record and object ids kept
+for each section.
+
+Putting back is done in steps, and a step that fails does not stop the
+others or hide the import's error: the error gets a note for it. A copy is
+removed only once its file is back, so a section that could not go back keeps
+its copy, and a note says where it is.
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -54,8 +61,16 @@ class TraceImportRollback():
         self.sections = {}
         # section number -> the section file the copy was made from
         self.paths = {}
+        # the sections whose files restore() put back
+        self.back = set()
         # section number -> what the trace id issuer held for that file
         self.ids = {}
+        # section number -> {name: object id} of the names with traces there.
+        # An import can empty an object (history it brings deletes its
+        # traces), and the id the host tree then keeps is not in the tree
+        # kept here; the restored traces take these ids back, so the links
+        # and undo steps that name them still find them
+        self.oids = {}
         # each attribute the import adds to, and how to keep it. A stand-in
         # series in a test has only some of them, and keeps those it has
         self.attrs = {
@@ -70,10 +85,15 @@ class TraceImportRollback():
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        """Put the series back if the import raised, then drop the copies."""
+        """Put the series back if the import raised, then drop the copies
+        that are no longer needed. The import's error is the one raised."""
         try:
             if exc is not None:
-                self.restore(exc)
+                try:
+                    self.restore(exc)
+                except BaseException as stopped:
+                    exc.add_note(f"Undoing the import stopped: {stopped!r}")
+                    self._keepCopies(exc)
         finally:
             self.close()
         return False
@@ -89,12 +109,24 @@ class TraceImportRollback():
             return
         if self.folder is None:
             self.folder = tempfile.mkdtemp(prefix="pyreconstruct-import-")
-        shutil.copyfile(section.filepath, self._copy(section.n))
+        try:
+            shutil.copyfile(section.filepath, self._copy(section.n))
+        except BaseException:
+            # a part copy is no copy: never listed as one, or left behind
+            with contextlib.suppress(OSError):
+                os.remove(self._copy(section.n))
+            raise
         self.paths[section.n] = section.filepath
         self.sections[section.n] = set()
         issuer = getattr(self.series, "trace_id_issuer", None)
         if issuer is not None:
             self.ids[section.n] = issuer.sectionRecord(section.n)
+        registry = self._objectIds()
+        if registry is not None:
+            self.oids[section.n] = {
+                name: oid for name in section.contours
+                if (oid := registry.peek(section.n, name)) is not None
+            }
 
     def changed(self, section):
         """Note the names the import changed on a section it was given."""
@@ -104,42 +136,68 @@ class TraceImportRollback():
     def _copy(self, snum : int) -> str:
         return os.path.join(self.folder, str(snum))
 
+    def _objectIds(self):
+        """The series' object id registry, or None for a stand-in series."""
+        return getattr(getattr(self.series, "data", None), "object_ids", None)
+
     def restore(self, exc : BaseException):
         """Put the series back as it was before the import.
 
-        The attributes go back first: the series data measures a trace with
-        its object's alignment. Each section file then goes back from its
-        copy, byte for byte, and is not saved again. The issuer gets back
-        what it knew of the file, the series data is measured again from it,
-        and the window reloads its copies. A file that cannot go back keeps
-        its copy, and the error names both.
+        In steps, each of which goes on when one before it failed, with a
+        note on the error for each that did: the undo history; each section
+        file from its copy, byte for byte, with what the issuer knew of it;
+        the series data, measured again from the files put back with the
+        object attributes from before the import (the series data measures
+        a trace with its object's alignment), each name's traces taking the
+        object id they had; and last the attributes and history from before
+        the import, over anything measuring changed. A file that cannot go
+        back keeps its copy, and a note names both.
 
             Params:
                 exc (BaseException): the error that stopped the import
         """
         if self.series_states is not None:
-            self.series_states.rollBack(self.undo)
+            self._step(exc, "the undo history", self.series_states.rollBack, self.undo)
         try:
-            self._restoreAttributes(copy=True)
             self._restoreSections(exc)
         finally:
-            # last, over anything measuring the sections changed
-            self._restoreAttributes()
+            self._restoreAttributes(exc)
 
-    def _restoreAttributes(self, copy=False):
-        """Give the series back the attributes kept before the import.
+    @staticmethod
+    def _step(exc : BaseException, what : str, step, *args) -> bool:
+        """Run one step of putting the series back. If it fails, the
+        import's error gets a note, and False is returned."""
+        try:
+            step(*args)
+        except BaseException as failed:
+            exc.add_note(f"Undoing the import could not put back {what}: {failed!r}")
+            return False
+        return True
 
-            Params:
-                copy (bool): True to give copies, and keep the originals for
-                    a later call
-        """
+    def _restoreAttributes(self, exc : BaseException):
+        """Give the series back the attributes kept before the import."""
         for attr, value in self.attrs.items():
-            if copy:
-                value = KEPT_ATTRIBUTES[attr](value)
-            setattr(self.series, attr, value)
+            self._step(exc, attr, setattr, self.series, attr, value)
+
+    def _measuringAttributes(self, exc : BaseException):
+        """Give the series the object attributes from before the import to
+        measure the sections with. Measuring can clear an object's
+        alignment, so the series gets a copy of them two levels deep (an
+        attribute is set or cleared whole: Series.setAttr), and the kept
+        ones go back last. If that copy fails, it measures with the kept
+        ones."""
+        kept = self.attrs.get("obj_attrs")
+        if kept is None:
+            return
+
+        def measuring():
+            self.series.obj_attrs = {name: dict(attrs) for name, attrs in kept.items()}
+
+        if not self._step(exc, "a copy of the object attributes to measure with", measuring):
+            self.series.obj_attrs = kept
 
     def _restoreSections(self, exc : BaseException):
-        """Put back the section files, and the series data read from them."""
+        """Put back the section files, then the series data read from them."""
         series = self.series
         # a closed series' working folder is no longer this series' to write
         if not self.sections or getattr(series, "closed", False) is True:
@@ -148,57 +206,86 @@ class TraceImportRollback():
         from .series import _atomicWrite
         from .section_read_ahead import READ_AHEAD
 
-        # Windows cannot replace a file the speculative reader holds open
-        READ_AHEAD.stop()
-        lost = []
+        # Windows cannot replace a file the speculative reader holds open;
+        # if it will not stop, each file below is still tried
+        self._step(exc, "the section files: the reader ahead would not stop", READ_AHEAD.stop)
 
-        def load(series, snum):
-            copy = self._copy(snum)
+        # the bytes first, each file on its own, whatever measuring does
+        # after: once a file is back, its copy is no longer needed
+        failed = None
+        for snum in sorted(self.sections):
             try:
-                with open(copy, "rb") as src:
+                with open(self._copy(snum), "rb") as src:
                     _atomicWrite(
                         self.paths[snum],
                         lambda dst: shutil.copyfileobj(src, dst),
                     )
-            except OSError:
-                lost.append(snum)
-                return None
-            os.remove(copy)
+            except BaseException as error:
+                failed = failed or (snum, error)
+                continue
+            self.back.add(snum)
+            # if this fails, the copy goes with the folder, unlisted
+            with contextlib.suppress(OSError):
+                os.remove(self._copy(snum))
             # the bytes are the ones the issuer knew before the import: its
-            # record for them gives the traces their ids back, and the load
+            # record for them gives the traces their ids back, and a load
             # does not take the file for one changed outside this session
             if snum in self.ids:
-                series.trace_id_issuer.putBackSectionRecord(snum, self.ids[snum])
+                self._step(
+                    exc, f"the trace ids of section {snum}",
+                    series.trace_id_issuer.putBackSectionRecord, snum, self.ids[snum],
+                )
+        if failed is not None:
+            exc.add_note(f"Putting back section {failed[0]} failed: {failed[1]!r}")
+            self._keepCopies(exc)
+
+        registry = self._objectIds()
+
+        def load(series, snum):
             section = series.loadSection(snum)
             # names the import added are cleared from the series data too
             section.modified_contours |= self.sections[snum]
+            # each name's traces take back the object id they had, which
+            # the links and undo steps name: an id the import emptied is
+            # neither placed nor kept by the host tree from before
+            if registry is not None:
+                for name, oid in self.oids.get(snum, {}).items():
+                    if len(section.contours.get(name, ())):
+                        registry.place(snum, name, oid)
             return section
 
+        self._measuringAttributes(exc)
         # what measuring changes in the attributes, restore() puts back
         # after it
         try:
             for snum, section in series.enumerateSections(
                 message="Undoing the import...",
-                section_numbers=sorted(self.sections),
+                section_numbers=sorted(self.back),
                 load=load,
             ):
-                if section is not None:
-                    # the file already holds what it held: a save would write
-                    # it again, rounding rows the import never touched
-                    series.data.updateSection(
-                        section, update_traces=True, log_events=False,
-                    )
-                    series.passWroteSection(section)
+                # the file already holds what it held: a save would write it
+                # again, rounding rows the import never touched
+                series.data.updateSection(
+                    section, update_traces=True, log_events=False,
+                )
+                series.passWroteSection(section)
         except BaseException as stopped:
-            exc.add_note(f"Putting back the sections stopped: {stopped!r}")
-            lost.extend(n for n in self.sections if os.path.exists(self._copy(n)))
-        if lost:
-            exc.add_note(
-                "The import could not put back these sections; their files "
-                f"from before the import are in {self.folder}: "
-                + ", ".join(str(n) for n in sorted(set(lost)))
-            )
-            self.folder = None  # kept: the only copy
+            exc.add_note(f"Measuring the sections put back stopped: {stopped!r}")
+
+    def _keepCopies(self, exc : BaseException):
+        """Keep the copies of the sections whose files are not back, and say
+        where they are."""
+        if self.folder is None or len(self.back) == len(self.sections):
+            return
+        # keep() recorded only complete copies. A failed lookup can make
+        # one look absent. Protect the folder before building the note.
+        folder, self.folder = self.folder, None
+        left = sorted(self.sections.keys() - self.back)
+        exc.add_note(
+            "The import could not put back these sections; their files "
+            f"from before the import are in {folder}: "
+            + ", ".join(str(snum) for snum in left)
+        )
 
     def close(self):
         """Remove the copies, unless restore kept them."""

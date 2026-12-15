@@ -40,6 +40,45 @@ FAST = A.Timings(pid_exit=2, selftest=5, health=2, lock_retry=0.05, lock_wait=0.
                  kill_wait=0.5, interval=0.01, poll=0.01, backoff_max=0.04)
 
 
+class Overslept(BaseException):
+    """The helper slept past a test's limit. BaseException, so no handler in apply.py can catch it."""
+
+
+class Clock:
+    """``time`` as apply.py sees it in a test on the clock fixture: its sleeps take no real time.
+
+    The fake platform changes only when the helper polls it, so the helper's own
+    sleeps are all that should move its deadlines, never how fast the machine
+    runs (fork #1320). Each sleep moves this clock on by exactly what was asked.
+    A helper still sleeping at ``limit`` fails the test rather than hanging it.
+    Everything else is the real ``time``.
+    """
+
+    def __init__(self, limit=3600.0):
+        self.now = 0.0
+        self.limit = limit
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.now > self.limit:
+            raise Overslept(f"the helper slept past {self.limit} s of test time")
+        time.sleep(0)  # let other threads and signals in, as a real sleep would
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """apply.py on a ``Clock`` for this one test. The real-process tests keep the real clock."""
+    c = Clock()
+    monkeypatch.setattr(A, "time", c)
+    return c
+
+
 def _can_symlink(tmp_path_factory):
     probe = tmp_path_factory.mktemp("probe")
     try:
@@ -995,7 +1034,7 @@ def test_locked_install_defers_then_offers_the_installer(win):
         _untouched(win)  # carried files were taken back out of new/
 
 
-def test_lock_that_clears_is_retried(win):
+def test_lock_that_clears_is_retried(win, clock):
     tries = []
 
     def hook(src, dst):
@@ -1009,7 +1048,7 @@ def test_lock_that_clears_is_retried(win):
     assert len(tries) == 3
 
 
-def test_lock_held_by_a_process_is_waited_out(win):
+def test_lock_held_by_a_process_is_waited_out(win, clock):
     """Past the plain retry window, a process still running from the folder keeps it waiting.
 
     The worker starts after the helper's check that nothing runs from the
@@ -1055,7 +1094,7 @@ def test_a_second_running_copy_defers_the_swap(tmp_path):
     assert other in s.world.alive
 
 
-def test_a_second_copy_that_quits_is_waited_for(tmp_path):
+def test_a_second_copy_that_quits_is_waited_for(tmp_path, clock):
     s = Setup(tmp_path, "macos")
     other = s.world.spawn(s.exe(s.install))
     polls = []
@@ -1531,12 +1570,13 @@ def test_build_tree_round_trips_through_verify(tmp_path, can_symlink):
 
 # --- Wired to the app's quit (fork #435, step 5) ------------------------------------
 
-def _user_copy(s, quits_after=None):
+def _user_copy(s, clock, quits_after=None):
     """Start a copy the way the user would, once the new version is in and launched.
 
     It writes its own health report. Once the helper has stopped what it
     launched, the user's copy quits after ``quits_after`` more polls, or never.
-    Returns the list its pid lands in.
+    Returns the list its pid lands in, and the list of ``clock`` times of the
+    helper's polls from then on.
     """
     others, polls = [], []
 
@@ -1545,22 +1585,30 @@ def _user_copy(s, quits_after=None):
             others.append(s.world.spawn(os.path.join(s.install, "PyReconstruct.exe")))
             A.write_health(s.staging, NEW_V, others[0])
         launched = [p for p, v in s.world.versions.items() if v == NEW_V]
-        if others and quits_after is not None and set(launched) <= set(s.world.kills):
-            polls.append(1)
-            if len(polls) > quits_after:
+        if others and set(launched) <= set(s.world.kills):
+            polls.append(clock.now)
+            if quits_after is not None and len(polls) > quits_after:
                 s.world.alive.pop(others[0], None)
 
     s.world.on_poll = on_poll
-    return others
+    return others, polls
 
 
-def test_a_rollback_waits_for_a_copy_the_user_started_and_never_stops_it(win):
+@pytest.mark.parametrize("quits_after", [3, 15])  # soon, and late: 0.15 s of the 0.2 s lock_wait
+def test_a_rollback_waits_for_a_copy_the_user_started_and_never_stops_it(win, clock, quits_after):
     """Only the copy this run launched may say the new version started, and only that copy is stopped.
 
     The user's copy may hold unsaved work. The rollback waits for it to quit.
     """
     win.world.healthy[NEW_V] = False  # the launched copy never reports
-    others = _user_copy(win, quits_after=3)
+    others, _ = _user_copy(win, clock, quits_after=quits_after)
+    open_when_moved_aside = []
+
+    def moving(src, dst):
+        if dst == os.path.join(win.staging, A.REJECTED):
+            open_when_moved_aside.append(others[0] in win.world.alive)
+
+    win.world.rename_hook = moving
 
     result = win.applier().run()
 
@@ -1568,18 +1616,22 @@ def test_a_rollback_waits_for_a_copy_the_user_started_and_never_stops_it(win):
     [launched] = [p for p, v in win.world.versions.items() if v == NEW_V]
     assert launched in win.world.kills
     assert others[0] not in win.world.kills
+    assert open_when_moved_aside == [False]  # the new version moved aside only after the user quit
     assert win.settled() == "old"
 
 
-def test_a_rollback_leaves_a_copy_the_user_keeps_open_for_the_next_run(win):
+def test_a_rollback_leaves_a_copy_the_user_keeps_open_for_the_next_run(win, clock):
     win.world.healthy[NEW_V] = False
-    others = _user_copy(win)  # never quits while this helper runs
+    others, polls = _user_copy(win, clock)  # never quits while this helper runs
 
     result = win.applier().run()
 
     assert result["status"] == "busy" and result["installed"] == "new", result
     assert others[0] in win.world.alive and others[0] not in win.world.kills
     assert win.read("state.json")["step"] == "rb_kill"  # open, for the next run to finish
+    waited = polls[-1] - polls[0]
+    assert polls[-2] - polls[0] < FAST.lock_wait, polls  # the previous poll was before the deadline
+    assert FAST.lock_wait <= waited < 2 * FAST.lock_wait, polls  # gave up at lock_wait, not before or long after
 
     win.world.alive.pop(others[0])  # the user quits it
     assert win.applier().run()["status"] == "rolled_back"

@@ -110,6 +110,9 @@ def names(widget):
 
 
 def respond(widget, dialogs, method, response):
+    if method == "setREFilter" and widget.name == "object":
+        # the Object list's dialog also has the names to hide; none here
+        response = (*response, [])
     dialogs.responses.append((response, True))
     getattr(widget, method)()
 
