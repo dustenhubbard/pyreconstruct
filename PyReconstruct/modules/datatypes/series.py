@@ -904,6 +904,60 @@ def _taken(path : str) -> Optional[bool]:
     return True
 
 
+def _holding(before : os.stat_result, names) -> list:
+    """The names among these that may hold the file os.lstat gave before.
+
+    If a lookup shows the file itself (same device and inode, size and
+    modification time), that name alone. Otherwise every name a lookup does not
+    rule out: one rules itself out when nothing has it, or when what has it
+    differs in size or modification time, which a rename never changes. A
+    failed lookup leaves a name in, and so does a file of the same size and
+    time without the same inode: some file systems have no inode numbers, or
+    give a renamed file a new one.
+    """
+    maybe = []
+    for name in names:
+        try:
+            now = os.lstat(name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            maybe.append(name)
+            continue
+        if (now.st_size, now.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            continue  # another file
+        if before.st_ino and (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino):
+            return [name]
+        maybe.append(name)
+    return maybe
+
+
+def _return(before : os.stat_result, name : str, own : str) -> bool:
+    """Rename a section file straight back to its own name, from the name it
+    has now. Only when a lookup now shows the file itself there (the same
+    device, inode number, size and modification time as before the moves; a
+    file system without inode numbers cannot show it) and nothing has its own
+    name. True if it was renamed.
+    """
+    if name == own or not before.st_ino:
+        return False
+    try:
+        now = os.lstat(name)
+    except OSError:
+        return False
+    if (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != (
+        before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
+    ):
+        return False
+    if _taken(own) is not False:
+        return False
+    try:
+        os.rename(name, own)
+    except OSError:
+        return False
+    return True
+
+
 def renamedSeriesFile(filename : str, old_name : str, new_name : str) -> str:
     """The filename with its series-name PREFIX swapped, else unchanged.
 
@@ -6681,25 +6735,38 @@ class Series():
         # destroy a section. Such files stay under the name they have, and the
         # error says which. A lookup that fails proves nothing: a name it
         # cannot check is never renamed onto, and a file it leaves in doubt is
-        # named in the error too.
+        # named in the error too. Nor does a name another file takes while the
+        # moves run: each section file is known by its lookup from before, and
+        # one that file keeps from its temporary name goes straight back to
+        # its own name when a lookup shows it and that name is free.
         staged = [
             (
+                old_snum,
                 os.path.join(self.hidden_dir, self.sections[old_snum]),
                 os.path.join(self.hidden_dir, f"{self.name}.{new_snum}.temp"),
             )
             for old_snum, new_snum in d.items()
         ]
-        moves = staged + [(temp, temp[:-len(".temp")]) for _, temp in staged]
+        moves = staged + [
+            (snum, temp, temp[:-len(".temp")]) for snum, _, temp in staged
+        ]
         # Nothing moves unless every file is where the index says and no
         # temporary name is taken: a file under a temporary name can be the
-        # only copy of a section, left by a reorder that could not undo.
-        missing = [src for src, _ in staged if not os.path.lexists(src)]
+        # only copy of a section, left by a reorder that could not undo. Each
+        # file's lookup is kept, to know it again if a name is reused.
+        found = {}
+        missing = []
+        for snum, src, _ in staged:
+            try:
+                found[snum] = os.lstat(src)
+            except OSError:
+                missing.append(src)
         if missing:
             raise FileNotFoundError(
                 "Reorder sections changed no files; these section files are "
                 f"missing: {', '.join(os.path.basename(f) for f in missing)}"
             )
-        taken = [temp for _, temp in staged if os.path.lexists(temp)]
+        taken = [temp for _, _, temp in staged if os.path.lexists(temp)]
         if taken:
             raise FileExistsError(
                 "Reorder sections changed no files; these names are already in "
@@ -6708,7 +6775,7 @@ class Series():
         done = []
         finished = 0  # how many moves in done are known to have happened
         try:
-            for src, dst in moves:
+            for snum, src, dst in moves:
                 # never rename over a file (a rename replaces it on macOS
                 # and Linux), nor onto a name that could not be checked (its
                 # lookup error is raised); the rollback below puts the done
@@ -6724,59 +6791,83 @@ class Series():
                     )
                 # noted before the rename, so an interrupt (Ctrl+C) that
                 # arrives just after the file moves still puts it back
-                done.append((src, dst))
+                done.append((snum, src, dst))
                 os.rename(src, dst)
                 finished = len(done)
         except BaseException as exc:
-            stranded = []
-            unsure = None
-            gone = set()  # names a later move took a file from, not undone
+            own = {snum: src for snum, src, _ in staged}
+            # where each moved file is, by its section: the name its last
+            # finished move gave it, or the names it may have
+            place = {}
+            kept_out: list[tuple[int, str]] = []
             for i in reversed(range(len(done))):
-                src, dst = done[i]
-                if dst in gone:
-                    continue  # its file moved on, and is named below
+                if i == len(staged) - 1:
+                    # The numbered files have now moved back to temporary
+                    # names where possible. A file whose temporary name was
+                    # taken may have its own number free only now. Return it
+                    # before another section needs the number it occupies.
+                    # A file whose own number another kept-out file holds
+                    # waits until that file has gone back, so each is tried
+                    # once, in that order. Files that hold each other's
+                    # numbers in a cycle are never tried: no name the undo
+                    # may use is free for them, and they are named below.
+                    holding = {name for _, name in kept_out}
+                    waiting = {own[section]: (section, name) for section, name in kept_out}
+                    ready = [
+                        (section, name) for section, name in kept_out
+                        if own[section] not in holding
+                    ]
+                    while ready:
+                        section, name = ready.pop()
+                        if _return(found[section], name, own[section]):
+                            place[section] = [own[section]]
+                            if name in waiting:
+                                ready.append(waiting[name])
+                snum, src, dst = done[i]
                 if i >= finished:
                     # The last move in done may never have happened: its
                     # rename failed, or the interrupt came just before or after
-                    # it. dst was free before it, so a file there, or none left
-                    # at src, means it moved.
-                    moved = _taken(dst)
-                    if moved is None:
-                        left = _taken(src)
-                        moved = None if left is None else not left
-                    if moved is None:
-                        unsure = (src, dst)
-                        continue
-                    if not moved:
-                        continue
+                    # it. Another file can have taken either name since, so
+                    # only a lookup that finds this file, or rules a name out,
+                    # tells where it is.
+                    place[snum] = _holding(found[snum], (src, dst)) or [src, dst]
+                else:
+                    place.setdefault(snum, [dst])
+                if place[snum] != [dst]:
+                    # a later move took the file on and could not undo, or
+                    # where it is is in doubt: its earlier moves stay, and it
+                    # is named below
+                    continue
                 # never rename over a file: an undo that failed may have left
                 # its file there. A name that cannot be checked is not free.
-                if _taken(src) is False:
+                held = _taken(src)
+                if held is False:
                     try:
                         os.rename(dst, src)
-                        continue
+                        place[snum] = [src]
                     except OSError:
                         pass  # keep undoing the rest; the first error is raised
-                if _taken(dst) is not False:
-                    stranded.append(dst)
-                    gone.add(src)
+                elif held and src != own[snum]:
+                    # Leave the other file alone. Check this section's
+                    # identity and original name between the two phases.
+                    kept_out.append((snum, dst))
+            stranded = sorted(
+                (os.path.basename(names[0]), snum)
+                for snum, names in place.items()
+                if len(names) == 1 and names[0] != own[snum]
+            )
             if stranded:
                 exc.add_note(
                     "Reorder sections could not put these section files back: "
-                    + ", ".join(sorted(os.path.basename(f) for f in stranded))
+                    + ", ".join(f"{name} (section {snum})" for name, snum in stranded)
                 )
-            if unsure:
-                # the file's own name first: an earlier undo may have put it
-                # back there from src
-                src, dst = unsure
-                own = {b: a for a, b in done}.get(src, src)
-                names = [
-                    os.path.basename(f) for f in dict.fromkeys((own, src, dst))
-                ]
-                exc.add_note(
-                    "Reorder sections could not check where this section file "
-                    f"is: {', '.join(names[:-1])} or {names[-1]}"
-                )
+            for snum, names in sorted(place.items()):
+                if len(names) > 1:
+                    exc.add_note(
+                        "Reorder sections could not check where the file of "
+                        f"section {snum} is: "
+                        + " or ".join(os.path.basename(f) for f in names)
+                    )
             raise
 
         # update the ztraces
