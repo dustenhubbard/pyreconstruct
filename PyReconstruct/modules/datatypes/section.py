@@ -736,6 +736,9 @@ class Section():
             prepared = readSection(self.filepath, n)
         section_data = prepared.data
         stored_ids = prepared.stored_ids
+        if not prepared.had_mag:
+            # a working file with no mag takes the series' (Series.missingMag)
+            section_data["mag"] = series.missingMag()
 
         self.src = Section.imageName(section_data["src"])
         self.bc_profiles = section_data["brightness_contrast_profiles"]

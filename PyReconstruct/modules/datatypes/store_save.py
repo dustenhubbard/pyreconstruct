@@ -18,7 +18,8 @@ Two ways to save, picked by `saveMode` (an internal value, not a setting):
     store.
 
 The store holds each section as an open of the .jser just saved writes it
-(an open migrates every section it reads: Section.updateJSON). For nearly
+(an open migrates every section it reads: Section.updateJSON, and gives a
+section with no mag the one its other sections use: seriesMag). For nearly
 every section that is its working file, byte for byte. A store-only Save
 keeps only sections for which it is, so the .jser written from the store is
 the file today's Save writes from the working folder, and it splices the same
@@ -167,7 +168,7 @@ def closing(series):
 ## keys
 ## ---------------------------------------------------------------------------
 
-def openedSection(raw : bytes, snum : int, section_data=None):
+def openedSection(raw : bytes, snum : int, section_data=None, missing_mag=None):
     """The section an open of a .jser that holds these working-file bytes writes.
 
     What Series._unpackJser does to a section it reads from a .jser, but for
@@ -176,16 +177,23 @@ def openedSection(raw : bytes, snum : int, section_data=None):
 
         Params:
             section_data (dict): `raw` already parsed, changed here; or None
+            missing_mag (float): for a section with no mag, the one that open
+                gives it, from the other sections of the .jser (seriesMag);
+                None leaves Section.updateJSON's default
     """
-    from .section import Section
+    from .section import Section, hasMag
 
     if section_data is None:
         section_data = fast_loads(raw)
+    fill = missing_mag is not None and isinstance(section_data, dict) and not hasMag(section_data)
     stored_ids : dict = {}
     if Section.updateJSON(section_data, snum, stored_ids=stored_ids):
         return None
     if stored_ids:
         Section.reattachTraceIDs(section_data, stored_ids)
+    if fill:
+        # after updateJSON, as that open sets it
+        section_data["mag"] = missing_mag
     return section_data
 
 
@@ -374,6 +382,7 @@ def _commit(series, held, keys : dict, tail : dict, written):
     """
     from . import store_open
     from .hybrid_store import packSection
+    from .section import hasMag
 
     store = held.store
     wdir = series.getwdir()
@@ -384,11 +393,21 @@ def _commit(series, held, keys : dict, tail : dict, written):
     # the sections the store must take: a working file that changed, or one
     # the store does not hold as the next open writes it
     changed = {}
+    # snum -> the mag of each working file read here; None for one with no
+    # mag, which an open of the .jser gives the other sections' (seriesMag)
+    mags : dict = {}
+    # snum -> (raw, key unchanged) of each working file with no mag, set once
+    # every section's mag is known
+    no_mag : dict = {}
     for snum in sorted(series.sections):
         stored = stored_keys.get(snum)
+        unchanged = alike = False
         if stored is not None and stored[0] == keys[snum]:
+            unchanged = True
             _, alike, working = stored
-            if alike and (written is not None or working):
+            if alike and working:
+                # its stored bytes are its working file, so it has a mag:
+                # every stored section has one
                 continue
             if written is None:
                 # held as an open writes it, so the .jser written from it
@@ -399,7 +418,20 @@ def _commit(series, held, keys : dict, tail : dict, written):
         if section_digest(raw) != keys[snum]:
             raise NotKept(f"the working file of section {snum} changed while it was saved")
         try:
-            opened = openedSection(raw, snum)
+            section_data = fast_loads(raw)
+        except ValueError as e:
+            raise NotKept(f"the working file of section {snum} could not be read ({e})") from e
+        if isinstance(section_data, dict):
+            if not hasMag(section_data):
+                mags[snum] = None
+                no_mag[snum] = (raw, unchanged)
+                continue
+            mags[snum] = section_data["mag"]
+        if unchanged and alike:
+            # held as an open of the .jser writes it
+            continue
+        try:
+            opened = openedSection(raw, snum, section_data)
         except ValueError as e:
             raise NotKept(f"the working file of section {snum} could not be read ({e})") from e
         if opened is None:
@@ -408,6 +440,24 @@ def _commit(series, held, keys : dict, tail : dict, written):
         if written is None and data != raw:
             raise NotKept(f"an open would write section {snum} otherwise than it is saved")
         changed[snum] = (opened, data, data == raw)
+    if no_mag:
+        # held with the mag an open of the .jser this Save writes gives it,
+        # worked out again at every Save: another section's mag may change
+        stored_mags = _storedMags(store)
+        missing_mag = _jserMag(series, mags, stored_mags)
+        for snum, (raw, unchanged) in no_mag.items():
+            if written is None:
+                raise NotKept(f"an open would write section {snum} otherwise than it is saved")
+            if unchanged and stored_keys[snum][1] and stored_mags.get(snum) == missing_mag:
+                continue
+            try:
+                opened = openedSection(raw, snum, missing_mag=missing_mag)
+            except ValueError as e:
+                raise NotKept(f"the working file of section {snum} could not be read ({e})") from e
+            if opened is None:
+                raise NotKept(f"an open would rename objects in section {snum}")
+            changed[snum] = (opened, fast_dumps(opened), False)
+        changed = dict(sorted(changed.items()))
     dropped = sorted(set(stored_keys) - set(series.sections))
 
     series_bytes = fast_dumps(tail["series"])
@@ -464,6 +514,31 @@ def _commit(series, held, keys : dict, tail : dict, written):
             store.setMeta(META_DIRTY, 1)
             store.setMeta(META_SAVED, _now())
             store.setMeta(META_WRITTEN_OUT, None)
+
+
+def _storedMags(store) -> dict:
+    """snum -> the mag of each section the store holds, as saved."""
+    from . import store_open
+
+    return {snum: header.get("mag") for snum, header in store_open._headers(store)}
+
+
+def _jserMag(series, mags : dict, stored_mags : dict) -> float:
+    """The mag an open of the .jser a Save writes gives a section with none.
+
+    seriesMag of the mags of its other sections in section order, as
+    Series._unpackJser reads them: `mags` for the working files a Save read
+    (None for one with no mag), the stored mag for each other section, whose
+    stored bytes are its working file (`_commit`).
+    """
+    from .section import seriesMag
+
+    found = []
+    for snum in sorted(series.sections):
+        mag = mags[snum] if snum in mags else stored_mags.get(snum)
+        if mag is not None:
+            found.append(mag)
+    return seriesMag(found)
 
 
 def _asOpened(index, store):
