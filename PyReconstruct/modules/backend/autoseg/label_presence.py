@@ -11,7 +11,6 @@ Each chunk is read at most once, and its answer is used for every slice it
 covers.
 """
 
-import itertools
 import json
 import math
 import numbers
@@ -71,6 +70,55 @@ def stored_chunks(array):
     return found
 
 
+def row_chunks(counts, zaxis, zc):
+    """The coords of every chunk in chunk row zc along zaxis, in C order.
+
+    Yields one coords at a time and holds only the current one, so a grid
+    that declares billions of chunks across costs nothing before the first.
+    itertools.product would copy every axis into a tuple first.
+
+    Params:
+        counts (list): the number of chunks along each axis
+        zaxis (int): the slice axis
+        zc (int): the chunk index along zaxis
+    """
+    axes = [i for i in range(len(counts)) if i != zaxis]
+    if any(counts[i] < 1 for i in axes):
+        return
+    coords = [0] * len(counts)
+    coords[zaxis] = zc
+    while True:
+        yield tuple(coords)
+        for i in reversed(axes):
+            coords[i] += 1
+            if coords[i] < counts[i]:
+                break
+            coords[i] = 0
+        else:
+            return
+
+
+def stored_rows(stored, counts, zaxis):
+    """{chunk index along zaxis: its stored chunks in C order}, within the grid.
+
+    The same chunks, in the same order, that row_chunks gives with every
+    chunk not stored left out. A listed name outside the grid is not a chunk
+    of the array.
+
+    Params:
+        stored (set): coords from stored_chunks
+        counts (list): the number of chunks along each axis
+        zaxis (int): the slice axis
+    """
+    rows = {}
+    for coords in stored:
+        if all(0 <= c < n for c, n in zip(coords, counts)):
+            rows.setdefault(coords[zaxis], []).append(coords)
+    for row in rows.values():
+        row.sort()
+    return rows
+
+
 def section_slices(placement, depth):
     """{section: label slice} for each section with a slice in the array.
 
@@ -103,9 +151,12 @@ def scan_label_slices(array, placement, report=None, canceled=None):
     zaxis = array.ndim - 3
     depth = array.shape[zaxis]
     zchunk = array.chunks[zaxis]
-    grid = [range(-(-n // c)) for n, c in zip(array.shape, array.chunks)]
+    counts = [-(-n // c) for n, c in zip(array.shape, array.chunks)]
     empty_fill = array.fill_value in (0, None)
     other_axes = tuple(i for i in range(array.ndim) if i != zaxis)
+
+    def stopped():
+        return canceled is not None and canceled.is_set()
 
     slices = section_slices(placement, depth)
     states = {
@@ -113,26 +164,28 @@ def scan_label_slices(array, placement, report=None, canceled=None):
     }
     if report and states:
         report(dict(states))
+    if stopped():
+        return states
 
-    stored = stored_chunks(array)
+    # with a fill of 0 only a stored chunk can hold a label, so when the
+    # folder lists them the scan walks those and never the whole grid
+    stored = stored_chunks(array) if empty_fill else None
+    rows = None if stored is None else stored_rows(stored, counts, zaxis)
     by_chunk = {}
     for snum, zi in slices.items():
         by_chunk.setdefault(zi // zchunk, {})[snum] = zi - (zi // zchunk) * zchunk
 
     for zc in sorted(by_chunk):
+        if stopped():
+            return states
         wanted = by_chunk[zc]  # {section: slice within the chunk}
         open_slices = set(wanted.values())
         failed = False
-        lists = list(grid)
-        lists[zaxis] = [zc]
-        for coords in itertools.product(*lists):
-            if canceled is not None and canceled.is_set():
+        row = rows.get(zc, ()) if rows is not None else row_chunks(counts, zaxis, zc)
+        for coords in row:
+            if stopped():
                 return states
-            present = (
-                coords in stored if stored is not None
-                else chunk_stored(array, coords)
-            )
-            if not present and empty_fill:
+            if rows is None and empty_fill and not chunk_stored(array, coords):
                 continue
             try:
                 block = np.asarray(array.blocks[coords])
