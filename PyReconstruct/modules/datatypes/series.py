@@ -1135,6 +1135,8 @@ class Series():
 
     ## The section numbers whose working file is still a stub (lazy_sections.py)
     _lazy : "set | frozenset" = frozenset()
+    ## The mag a section whose working file has none takes, once read (missingMag)
+    _missing_mag : Optional[float] = None
 
     def __init__(self, filepath : str, sections : dict, get_series_data=True):
         """Load the series file.
@@ -3154,6 +3156,40 @@ class Series():
         """Fill every stub in the working folder (presentSection)."""
         for snum in sorted(self._lazy):
             self.presentSection(snum)
+
+    def missingMag(self) -> float:
+        """The mag for a section whose working file has none: the one the
+        other sections use (seriesMag), as an open of a .jser gives it.
+
+        Read from the working files of the sections that have a mag, in
+        section order, the first time a section with none is read, and kept
+        for the series: every section with none takes the same value, and no
+        file is written. A stub (lazy_sections.py) is read from its source
+        without filling it, and a section that cannot be read is passed over;
+        its own load says why.
+        """
+        if self._missing_mag is None:
+            mags = []
+            for snum in sorted(self.sections):
+                try:
+                    stubbed = lazy_sections.workingSection(self, snum)
+                    if stubbed is not None:
+                        section_data = stubbed[1]()
+                    else:
+                        with open(os.path.join(self.getwdir(), self.sections[snum]), "rb") as f:
+                            section_data = fast_loads(f.read())
+                except (OSError, ValueError, RecursionError):
+                    continue
+                if isinstance(section_data, dict) and hasMag(section_data):
+                    mags.append(section_data["mag"])
+                section_data = None
+            self._missing_mag = seriesMag(mags)
+        return self._missing_mag
+
+    def fillMissingMag(self, section_data):
+        """Give section data read from a working file with no mag missingMag."""
+        if isinstance(section_data, dict) and not hasMag(section_data):
+            section_data["mag"] = self.missingMag()
 
     def loadSection(self, section_num : int) -> Section:
         """Load a section object.

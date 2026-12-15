@@ -33,7 +33,7 @@ from PyReconstruct.modules.constants import fast_loads
 
 from .columnar_store import coordinatesFromRow
 from .flag import Flag
-from .section import Section, TransformsDict, skipReason
+from .section import Section, TransformsDict, hasMag, skipReason
 from .trace import normalizeObjectName
 from .trace_id import canonicalJSON, firstDerivedID, sectionFileDigest
 from .transform import Transform
@@ -151,6 +151,7 @@ def readSectionRows(n : int, series) -> Optional[SectionRows]:
     with open(series.presentSection(n), "rb") as f:
         raw = f.read()
     section_data = fast_loads(raw)
+    series.fillMissingMag(section_data)
     stored_ids : dict = {}
     Section.updateJSON(section_data, n, stored_ids=stored_ids)
     coordinates = plainCoordinates(section_data["contours"])
@@ -278,6 +279,9 @@ def readFileRows(fp : Union[str, bytes], n : int, alignments):
         with open(fp, "rb") as f:
             raw = f.read()
     section_data = fast_loads(raw)
+    ## the series' mag for a file with none is read in the series' process
+    ## (_rowsFromWorker, Series.missingMag)
+    had_mag = not isinstance(section_data, dict) or hasMag(section_data)
     stored_ids : dict = {}
     Section.updateJSON(section_data, n, stored_ids=stored_ids)
     contours = section_data["contours"]
@@ -312,7 +316,7 @@ def readFileRows(fp : Union[str, bytes], n : int, alignments):
     ## pickled here, so this process receives one block of bytes while a
     ## first open is still unpacking, and decodes it when the pass takes it
     return pickle.dumps((sectionFileDigest(raw), section_data, stored_ids,
-                         row_jsons, first_ids, (closed, geometries)),
+                         row_jsons, first_ids, (closed, geometries), had_mag),
                         protocol=pickle.HIGHEST_PROTOCOL)
 
 
@@ -320,7 +324,9 @@ def _rowsFromWorker(n : int, series, result) -> Optional[SectionRows]:
     """The SectionRows of a `readFileRows` result, its ids registered as
     `readSectionRows` registers them, or None (and the issuer untouched) if
     an object would be measured with an alignment the worker did not use."""
-    digest, section_data, stored_ids, row_jsons, first_ids, measured = pickle.loads(result)
+    digest, section_data, stored_ids, row_jsons, first_ids, measured, had_mag = pickle.loads(result)
+    if not had_mag:
+        section_data["mag"] = series.missingMag()
     rows = SectionRows(n, section_data, None)
     geometries = measured[1]
     for name, contour_rows in rows.contours.items():
