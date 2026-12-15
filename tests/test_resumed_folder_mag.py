@@ -5,7 +5,8 @@ sections use (seriesMag; test_new_series_calibration.py). A working folder
 resumed after a crash is read from its files instead, and a section file there
 with no mag (one edited by hand) takes the same value: from the other working
 files, the same for every section that has none, whichever loader reads it. A
-section that has a mag keeps it, and the open writes no file for it.
+section that has a mag keeps it. Resuming can fill a local store stub,
+but leaves the existing section data alone.
 """
 
 import json
@@ -106,13 +107,14 @@ def test_a_resumed_section_with_no_mag_takes_the_series_mag(qapp, tmp_path, stor
         assert _loaded(series) == expected
         # read again, the same
         assert _loaded(series) == _listed(series) == expected
-        # the open wrote no section file
+        # the complete working files were left alone
         assert {k: v for k, v in _files(fp).items() if k in files} == files
     finally:
         series.close()
 
 
-def test_a_resumed_section_with_no_mag_saves_and_reopens_with_it(qapp, tmp_path, store):
+@pytest.mark.parametrize("rewrite", [False, True], ids=["untouched", "rewritten"])
+def test_a_resumed_section_with_no_mag_saves_and_reopens_with_it(qapp, tmp_path, store, rewrite):
     fp = _crashed(tmp_path, [0.0031, NONE, 0.0011, 0.0011])
     expected = [0.0031, 0.0011, 0.0011, 0.0011]
     working = _folder(fp)
@@ -123,23 +125,35 @@ def test_a_resumed_section_with_no_mag_saves_and_reopens_with_it(qapp, tmp_path,
 
     series = Series.openJser(str(fp))
     try:
-        assert _loaded(series) == expected
+        assert (store_save.heldStore(series) is not None) == (store == "on")
+        assert _loaded(series) == _listed(series) == expected
+        if rewrite:
+            series.loadSection(1).save()
         series.saveJser()
     finally:
+        # A resumed series normally leaves the working folder for the window.
+        # Remove it on close so the next open has to use the saved data.
+        series.leave_open = False
         series.close()
+    assert not working.exists()
 
     # the saved mags are unchanged, and the one with none opens as before
     saved = [s for s in json.loads(fp.read_text())["sections"] if s]
     assert [saved[n]["mag"] for n in (0, 2, 3)] == [0.0031, 0.0011, 0.0011]
-    assert saved[1].get("mag", 0.0011) == 0.0011
+    if rewrite:
+        assert saved[1]["mag"] == expected[1]
+    else:
+        assert "mag" not in saved[1]
     reopened = Series.openJser(str(fp))
     try:
+        assert (store_save.heldStore(reopened) is not None) == (store == "on")
         assert _loaded(reopened) == _listed(reopened) == expected
         for snum, name in reopened.sections.items():
             data = json.loads(Path(reopened.presentSection(snum)).read_text())
             assert data["contours"] == contours[name]
     finally:
         reopened.close()
+    assert not working.exists()
 
 
 def test_workers_give_a_resumed_section_with_no_mag_the_series_mag(qapp, tmp_path, monkeypatch):
