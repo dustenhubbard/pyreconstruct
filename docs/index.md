@@ -80,7 +80,7 @@ Inspect object measurements and work with large autosegmented series in the `.js
 
 ## Install
 
-Download the current stable release, **v1.26.0**, for your computer.
+Download the current stable release, **v1.26.0**, for your computer. [Release notes](releases/1.26.0/index.html)
 
 </div>
 <div class="pr-downloads" markdown>
