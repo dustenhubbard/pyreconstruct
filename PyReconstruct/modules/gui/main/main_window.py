@@ -39,7 +39,7 @@ from PyReconstruct.modules.backend.func.window_geometry import (
 from .status_readout import FieldStatusReadout
 from .update_notice import UpdateNotice
 from . import mac_menubar
-from PyReconstruct.modules.gui.utils import appearance
+from PyReconstruct.modules.gui.utils import appearance, bc_profile_name_taken
 from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
@@ -4161,13 +4161,24 @@ class MainWindow(QMainWindow):
                     modified = True
                     break
             if modified:
+                # The dialog checked new names against this section only. A
+                # name another section already has, or shows ("original" is
+                # the "default" profile), would replace that section's values.
+                occupied = self.series.takenBCProfileNames(
+                    profiles_dict, bc_profiles, name_taken=bc_profile_name_taken,
+                )
+                if occupied:
+                    # Before the message: a modal can open another series.
+                    self.field.keepFileBCProfiles()
+                    self.refuseBCProfileName(*occupied[0])
+                    return
                 # Applied before the reload: field.reload() refreshes the
                 # brightness/contrast palette, which reads
                 # field.section.brightness, which indexes bc_profiles by
                 # series.bc_profile. Leaving the pointer on a renamed or deleted
                 # profile until after the reload raised KeyError.
                 new_profile = remappedBCProfile(self.series.bc_profile, profiles_dict)
-                self.series.modifyBCProfiles(
+                occupied = self.series.modifyBCProfiles(
                     profiles_dict,
                     series_states=self.field.series_states,
                 )
@@ -4177,12 +4188,36 @@ class MainWindow(QMainWindow):
                 # reload replaces it.
                 self.series.bc_profile = new_profile
                 self.field.reload()
+                if occupied:
+                    # a section file gained a new name after the check
+                    self.field.keepFileBCProfiles()
+                    self.refuseBCProfileName(occupied[0], None)
         
         if profile_name:
             self.field.changeBCProfile(profile_name)
         elif modified:
             self.field.changeBCProfile(self.series.bc_profile)
             
+    def refuseBCProfileName(self, snum : int, name):
+        """Say a section already has a name the profile dialog gave a profile.
+
+            Params:
+                snum (int): the section
+                name (str): the name, or None if the edit was made on the
+                    other sections
+        """
+        if name is None:
+            text = (
+                f"Section {snum} already has a profile with a new name, "
+                "so its profiles were not changed."
+            )
+        else:
+            text = (
+                f'Section {snum} already has a profile named "{name}", '
+                "so the profiles were not changed."
+            )
+        QMessageBox.information(self, "Brightness/Contrast Profiles", text)
+
     def calibrateMag(self, trace_lengths : dict = None):
         """Calibrate the pixel size for the series.
         
