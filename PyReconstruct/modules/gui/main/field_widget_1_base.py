@@ -839,8 +839,9 @@ class FieldWidgetBase:
         # the "Series alignment" submenu and its <name>_alignment_act actions are
         # built from series.alignments at createContextMenus() time, so an undo
         # that adds or removes an alignment leaves the submenu listing a name the
-        # sections no longer carry
-        alignments_before = set(self.series.alignments)
+        # sections no longer carry. Every name a section has: the sections
+        # can disagree (Series.alignmentNames)
+        alignments_before = self.series.alignmentNames()
         groups_before = set(self.series.object_groups.getGroupList())
 
         series = self.series
@@ -860,7 +861,7 @@ class FieldWidgetBase:
         # rebuild only when the set of names actually changed: the submenu is one
         # of ~200 actions createContextMenus() recreates, and most series undos
         # (traces, groups, attributes) leave the alignments alone
-        if set(self.series.alignments) != alignments_before:
+        if self.series.alignmentNames() != alignments_before:
             self.mainwindow.createContextMenus()
 
         # the Groups menu, as undoState does: a series undo can bring back a

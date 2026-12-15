@@ -3494,7 +3494,109 @@ class Series():
                     self.addLog(None, None, f"Create alignment {new_a} from {old_a}")
                 elif old_a in old_tforms and new_a not in old_tforms:
                     self.addLog(None, None, f"Rename alignment {old_a} to {new_a}")
-    
+
+    def addAlignment(self, name : str, source : str, series_states=None, log_event=True):
+        """Add an alignment to every section, copied from another.
+
+        Each section keeps its own alignments, their transforms, change times
+        and order, and gets the new one after them: its own transform of the
+        source and the time that one last changed. A section that lacks the
+        source is left as it is. Rebuilding every section from one section's
+        names (modifyAlignments) drops an alignment only other sections have,
+        such as the ones a section inserted later lacks.
+
+        The caller picks the name from the series data, which a section file
+        changed outside the open series does not match. So every section
+        file's names are read first, and if any section already has the name,
+        nothing is written and no undo state or log is added: the sections
+        whose files list other names than the series data get their files'
+        alignments in the series data, so the next name picked is free, and
+        the sections with the name are returned.
+
+            Params:
+                name (str): the new alignment
+                source (str): the alignment whose transform each section copies
+                series_states (SeriesStates): the series undo states from the GUI
+                log_event (bool): True if event should be logged
+            Returns:
+                (list): the sections that already had the name, in order;
+                    empty when the alignment was added
+        """
+        # one series step, as in modifyAlignments
+        with self.seriesStep("in the middle of changing its alignments"):
+            # the names alone, without building each Section
+            on_file = dict(self.enumerateSections(
+                message="Checking alignments...",
+                writes_after=True,
+                load=Series._fileAlignmentNames,
+            ))
+            taken = [snum for snum, keys in on_file.items() if name in keys]
+            if taken:
+                for snum, keys in on_file.items():
+                    if set(keys) != set(self.data["sections"][snum]["tforms"]):
+                        self.data["sections"][snum]["tforms"] = self.loadSection(snum).tforms.copy()
+                return taken
+
+            # every name some section has survives, so an object or z-trace
+            # pinned to one only other sections have keeps it, and one pinned
+            # to a name no section has is still cleared (remapStoredAlignments)
+            names = {key: key for keys in on_file.values() for key in keys}
+            names[name] = source
+            for i, (snum, section) in enumerate(self.enumerateSections(
+                message="Modifying alignments...",
+                series_states=series_states,
+                breakable=False,
+                writes_after=log_event,
+            )):
+                if i == 0:
+                    # inside the loop, as in modifyAlignments: the series undo
+                    # state is saved when the first section comes out
+                    self.remapStoredAlignments(names)
+                tforms = section.tforms
+                if name in tforms:
+                    # The file changed after the check above. Left as it is:
+                    # the sections already written keep the new alignment and
+                    # their undo state.
+                    self.data["sections"][snum]["tforms"] = tforms.copy()
+                    taken.append(snum)
+                    continue
+                if source not in tforms:
+                    continue
+                # after the section's own alignments
+                section.setAlignmentTransform(name, tforms[source].copy())
+                # the change time goes with the matrix, as a copy in
+                # modifyAlignments does, not the time of this copy
+                stamps = dict(section.tform_changed or {})
+                stamps.pop(name, None)
+                if source in stamps:
+                    stamps[name] = stamps[source]
+                section.tform_changed = stamps
+                section.save()
+
+        if log_event:
+            self.addLog(None, None, f"Create alignment {name} from {source}")
+        return taken
+
+    @staticmethod
+    def _fileAlignmentNames(series, snum : int) -> list:
+        """The alignment names a section file loads with.
+
+        Reads the file without building the Section: the transforms' keys,
+        and "no-alignment", which every loaded section has.
+
+            Params:
+                series (Series): the series
+                snum (int): the section number
+        """
+        # a stub is filled first, as loadSection does (lazy_sections.py)
+        with open(series.presentSection(snum), "rb") as f:
+            data = fast_loads(f.read())
+        tforms = data.get("tforms")
+        names = list(tforms) if isinstance(tforms, dict) else []
+        if "no-alignment" not in names:
+            names.insert(0, "no-alignment")
+        return names
+
     def modifyBCProfiles(self, profiles_dict : dict, series_states=None, log_event=True):
         """Modify the series's brightness/contrast profiles.
 
@@ -8879,6 +8981,38 @@ class Series():
         else:
             
             return {group: True for group in groups}
+
+    def alignmentNames(self) -> set:
+        """Every alignment name a section has.
+
+        Series.alignments raises when the sections disagree, as they do after
+        a section is inserted into a series with more than one alignment
+        (Section.new gives it "default" alone). An alignment backup or copy
+        keeps each section's own alignments (addAlignment), so the window's
+        alignment menu and its series undo read the names here.
+        """
+        names = set()
+        for section_data in self.data["sections"].values():
+            names.update(section_data["tforms"])
+        return names
+
+    def sectionsWithoutAlignment(self, name : str) -> list:
+        """The sections that lack an alignment, in order.
+
+        A name in alignmentNames is taken, for a new name and for an
+        object's pin, but the series can show it only when every section
+        has it: the field and the lists read each section's transform in
+        the series alignment. "no-alignment" is on every section.
+
+            Params:
+                name (str): the alignment
+        """
+        if name == "no-alignment":
+            return []
+        return sorted(
+            snum for snum, section_data in self.data["sections"].items()
+            if name not in section_data["tforms"]
+        )
 
     @property
     def alignments(self):
