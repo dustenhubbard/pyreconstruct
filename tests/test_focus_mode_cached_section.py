@@ -18,6 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.datatypes import Flag, Trace, Ztrace
+from PyReconstruct.modules.gui.main import field_widget_4_data
 
 pytestmark = pytest.mark.gui
 
@@ -162,7 +163,9 @@ def test_out_of_focus_mode_the_cached_section_keeps_its_selection(main_window):
 
 
 @pytest.mark.parametrize("hidden_by", ["toggle", "group_name", "loaded_traces"])
-def test_paging_back_does_not_select_the_focused_object_in_a_hidden_group(main_window, hidden_by):
+def test_paging_back_does_not_select_the_focused_object_in_a_hidden_group(
+    main_window, hidden_by, monkeypatch
+):
     """Hiding a group while in focus mode must keep its traces out of a nudge."""
     window = main_window
     field = window.field
@@ -211,10 +214,19 @@ def test_paging_back_does_not_select_the_focused_object_in_a_hidden_group(main_w
     field.generateView()
     assert not field.section_layer.trace_visibile_p(traces[0])
     selected = list(field.section.selected_traces)
-    _key(window, Qt.Key_Right)
+    # With no trace selected, Right tries to move the locked section.
+    # Record the notice here so it does not wait for input.
+    notices = []
+    before_tform = field.section.tform.copy()
+    with monkeypatch.context() as patch:
+        patch.setattr(field_widget_4_data, "notify", notices.append)
+        _key(window, Qt.Key_Right)
+    after_tform = field.section.tform.copy()
 
     window.saveToJser(notify=False)
     window.openSeries(jser_fp=series.jser_fp, query_prev=False)
     QApplication.processEvents()
     assert _points(window.series.loadSection(cached), FOCUS) == before
     assert selected == []
+    assert len(notices) == 1 and notices[0].startswith("Unlock the section")
+    assert after_tform.equals(before_tform)
