@@ -3701,6 +3701,10 @@ class Series():
         written with the new profile. A section that lacks the source then
         gets them alone.
 
+        A section goes in the undo step once its file has the new profile. If
+        a write fails before any section is written, Undo and Redo stay as
+        they were.
+
             Params:
                 name (str): the new profile
                 source (str): the profile whose values each section copies
@@ -3744,36 +3748,45 @@ class Series():
                 self.cacheFileBCProfiles(on_file, on_file)
                 return taken
 
-            for snum, section in self.enumerateSections(
-                message="Modifying brightness/contrast profiles...",
-                series_states=series_states,
-                breakable=False,
-                writes_after=log_event,
-            ):
-                profiles = section.bc_profiles
-                old_profiles = kept(snum, profiles)
-                if name_taken(name, old_profiles):
-                    # The file changed after the check above. Left as it is:
-                    # the sections already written keep the new profile and
-                    # their undo state.
-                    self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
-                    taken.append(snum)
-                    continue
-                new_profiles = old_profiles.copy()
-                if source in old_profiles:
-                    new_profiles[name] = deepcopy(old_profiles[source])
-                elif old_profiles is profiles:
-                    continue
-                section.bc_profiles = new_profiles
-                try:
-                    section.save()
-                finally:
-                    # Section.save leaves the series data with the profiles
-                    # it wrote, or puts back the ones from before a write that
-                    # failed. A hook can raise after the write.
-                    # bc_profiles trips none of SeriesIterator's trackers.
-                    if series_states is not None and name in self.data["sections"][snum]["bc_profiles"]:
-                        series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+            # A write that fails before any section is written leaves Undo and
+            # Redo as they were: the series state the pass adds, which clears
+            # Redo, is taken back (SeriesStates.withdrawState).
+            kept_redo = None if series_states is None else series_states.keepRedo()
+            try:
+                for snum, section in self.enumerateSections(
+                    message="Modifying brightness/contrast profiles...",
+                    series_states=series_states,
+                    breakable=False,
+                    writes_after=log_event,
+                ):
+                    profiles = section.bc_profiles
+                    old_profiles = kept(snum, profiles)
+                    if name_taken(name, old_profiles):
+                        # The file changed after the check above. Left as it is:
+                        # the sections already written keep the new profile and
+                        # their undo state.
+                        self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
+                        taken.append(snum)
+                        continue
+                    new_profiles = old_profiles.copy()
+                    if source in old_profiles:
+                        new_profiles[name] = deepcopy(old_profiles[source])
+                    elif old_profiles is profiles:
+                        continue
+                    section.bc_profiles = new_profiles
+                    try:
+                        section.save()
+                    finally:
+                        # Section.save leaves the series data with the profiles
+                        # it wrote, or puts back the ones from before a write that
+                        # failed. A hook can raise after the write.
+                        # bc_profiles trips none of SeriesIterator's trackers.
+                        if series_states is not None and name in self.data["sections"][snum]["bc_profiles"]:
+                            series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+            except BaseException:
+                if kept_redo is not None:
+                    series_states.withdrawState(kept_redo)
+                raise
 
         if log_event:
             self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")

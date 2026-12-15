@@ -255,15 +255,21 @@ class FieldWidgetData(FieldWidgetObject):
             # section would drop a profile only another section has. A held
             # section keeps a profile its file lost: the reload below would
             # drop it.
-            occupied = series.addBCProfile(
-                name, current, self.series_states,
-                name_taken=bc_profile_name_taken,
-                keep={
-                    section.n: section.bc_profiles
-                    for section in (self.section, self.b_section)
-                    if section is not None
-                },
-            )
+            states = self.series_states
+            undo_count = len(states.undos)
+            try:
+                occupied = series.addBCProfile(
+                    name, current, states,
+                    name_taken=bc_profile_name_taken,
+                    keep={
+                        section.n: section.bc_profiles
+                        for section in (self.section, self.b_section)
+                        if section is not None
+                    },
+                )
+            except BaseException:
+                self.bcProfileWriteFailed(series, states, undo_count)
+                raise
             if occupied:
                 # a section file changed outside this series since it opened.
                 # Before the message: a modal can open another series.
@@ -299,6 +305,29 @@ class FieldWidgetData(FieldWidgetObject):
             self.mainwindow.createContextMenus()
         self.table_manager.updateSections(self.series.sections.keys())
         return True
+
+    def bcProfileWriteFailed(self, series, states, undo_count):
+        """Show what a Preserve Profile copy or backup that raised left.
+
+        The error skips the reload and the adjustment after it, so the slider
+        a user moved is put back on the section's values. Sections written
+        before the error keep the new profile and are in a new undo step
+        (Series.addBCProfile): the series is marked modified and Undo is
+        enabled now. A failure before any write leaves no step, so the
+        series stays as clean or modified as it was.
+
+            Params:
+                series (Series): the series the copy or backup began on
+                states (SeriesStates): its undo states
+                undo_count (int): the number of series undos before it began
+        """
+        if self.series is not series or self.series_states is not states:
+            return
+        self.mainwindow.mouse_palette.updateBC()
+        state = states.undos[-1] if len(states.undos) > undo_count else None
+        # a step with no section in it changes nothing
+        if state is not None and (state.bc_profiles or state.undo_lens):
+            self.mainwindow.seriesModified(True)
 
     def keepFileBCProfiles(self, read=False):
         """Give the held sections the brightness/contrast profiles their files gained.

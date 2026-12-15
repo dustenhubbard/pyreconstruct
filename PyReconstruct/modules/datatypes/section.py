@@ -1633,6 +1633,8 @@ class Section():
         # fails puts back the profiles the series data had.
         cached = self.series.data["sections"].get(self.n) if update_series_data else None
         profiles = None if cached is None else cached["bc_profiles"]
+        # the bytes of the write started below, if one is
+        writing = None
         try:
             # update the series data
             if update_series_data:
@@ -1647,10 +1649,25 @@ class Section():
             # section whose file already holds these bytes is not written again:
             # reading the file to compare costs far less than writing it.
             if not self._fileHolds(data):
+                writing = data
                 self._writeFile(data)
-        except BaseException:
-            if profiles is not None:
-                self.series.data["sections"][self.n]["bc_profiles"] = profiles
+        except BaseException as error:
+            # A write can raise after the file was replaced: a network share
+            # can report an error for a rename it carried out, and Ctrl+C can
+            # land just as the rename returns. The file then has these bytes,
+            # so the save is finished as after any write and the error raised
+            # after it: the series data keeps the profiles written, which
+            # Preserve Profile reads to put the section in its undo step, and
+            # a pass and the field see the section as written.
+            if writing is None or not self._replacedAnyway(writing):
+                if profiles is not None:
+                    self.series.data["sections"][self.n]["bc_profiles"] = profiles
+                raise
+            try:
+                self._afterWrite(writing)
+            except BaseException:
+                # the write's error is the one raised
+                raise error
             raise
 
         # The whole-section reconciliation, at the one non-per-frame point that
@@ -1708,6 +1725,14 @@ class Section():
         # itself, a point moved below the 7-place rounding, a trace hidden
         # through Section and shown again outside it). Nothing cheaper than
         # the rebuild sees all of those.
+        self._afterWrite(data)
+
+    def _afterWrite(self, data : bytes):
+        """Finish a save once the section file holds these bytes.
+
+            Params:
+                data (bytes): the bytes the file holds
+        """
         self._rebuildColumnarStoreForSave()
 
         # before the hook below: a field copy it reloads gets these same ids
@@ -1716,6 +1741,21 @@ class Section():
         # inside a pass over the section files, the field refreshes its own
         # copies of this section from the file now (Series.passWroteSection)
         self.series.passWroteSection(self)
+
+    def _replacedAnyway(self, data : bytes) -> bool:
+        """True if a write of these bytes that raised replaced the file anyway.
+
+        The file is read back (_fileHolds). A file that cannot be read, or
+        holds other bytes, counts as not replaced, as does an error reading
+        it, so the write's own error is the one raised.
+
+            Params:
+                data (bytes): the bytes the write had
+        """
+        try:
+            return self._fileHolds(data)
+        except BaseException:
+            return False
 
     def _fileHolds(self, data : bytes) -> bool:
         """True if the section file holds exactly these bytes.
