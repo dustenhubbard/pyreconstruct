@@ -3908,10 +3908,26 @@ class MainWindow(QMainWindow):
                 alignment (str): the alignment to switch to
                 overwrite (bool): change the alignment even if the name is the same
         """
+        current_alignment = self.series.alignment
+        # The menu lists every name a section has (Series.alignmentNames),
+        # and a section inserted later has "default" alone. Shown, a name
+        # some section lacks raised KeyError where that section's transform
+        # was read. Refused before anything changes, its checkmark too.
+        missing = self.series.sectionsWithoutAlignment(new_alignment)
+        if missing and (overwrite or new_alignment != current_alignment):
+            for name in (new_alignment, current_alignment):
+                action = getattr(self, f"{name}_alignment_act", None)
+                if action is not None:
+                    action.setChecked(name == current_alignment)
+            notify(
+                f'Section {missing[0]} has no alignment named "{new_alignment}", '
+                "so the alignment was not changed."
+            )
+            return
+
         attr = getattr(self, f"{new_alignment}_alignment_act")
         attr.setChecked(True)
 
-        current_alignment = self.series.alignment
         if overwrite or new_alignment != current_alignment:
             attr = getattr(self, f"{current_alignment}_alignment_act")  # generated from createContextMenu
             attr.setChecked(False)

@@ -21,6 +21,8 @@ the fixture series before the fix: the `KeyError` surfaces first from
 `customExcepthook` swallows it and the widget repaints. Qt logs
 "QWidget::repaint: Recursive repaint detected" and the window spins raising the
 same exception, indefinitely. It is a hang, not a cosmetic stale label.
+`changeAlignment` now refuses a name any section lacks before it changes
+anything, with a notice, so a stale entry left behind some other way is safe.
 
 The undo path is the right place to fix it because both entry points that can
 change the alignment set share it, and the forward direction is already covered
@@ -133,20 +135,22 @@ def test_every_alignment_the_submenu_offers_after_an_undo_can_be_selected(
             window.field.reload()
 
 
-def test_selecting_a_stale_submenu_entry_raises(main_window):
+def test_selecting_a_stale_submenu_entry_is_refused(main_window, main_window_dialogs):
     """Why a stale entry is not cosmetic, pinned without relying on undo.
 
     The staleness is built by hand here (create an alignment, rebuild the menus,
     then drop it from the sections and *do not* rebuild), which is exactly the
-    state the series-wide undo used to leave behind. Selecting it then reaches
-    `Section.tform` through `field.reload()` and raises.
+    state the series-wide undo used to leave behind. Selecting it used to reach
+    `Section.tform` through `field.reload()` and raise KeyError, with the name
+    already assigned, so every later paint raised too.
 
-    Note that a name that never existed raises `AttributeError` earlier, at
-    `getattr(self, f"{name}_alignment_act")`. Only a name that once had an action
-    gets as far as the transform lookup, which is why the stale case is the one
-    worth pinning and why the fix belongs in the undo path rather than in a guard
-    inside `changeAlignment` (a guard there would silently swallow a legitimate
-    switch).
+    The undo path rebuilds the menu, so the entry is not stale after an undo.
+    The alignment menu now also lists names only some sections have (an
+    inserted section has "default" alone), so `changeAlignment` refuses a name
+    any section lacks, before it changes anything, and says why. It is not
+    swallowed: the notice names the section, and the series stays on an
+    alignment every section can show. A switch every section can show still
+    goes ahead (test_alignment_backup_keeps_other_sections.py).
     """
     window = main_window
     valid = window.series.alignment
@@ -159,14 +163,20 @@ def test_selecting_a_stale_submenu_entry_raises(main_window):
 
     assert "stale_probe" not in window.field.section.tforms
     assert "stale_probe" in submenu_entries(window)
+    snum = min(window.series.sections)
 
-    with pytest.raises(KeyError):
-        window.changeAlignment("stale_probe")
+    window.changeAlignment("stale_probe")
 
-    # leave the field renderable: the failed switch had already assigned the
-    # name, and every later paint would raise on it
-    window.series.alignment = valid
+    assert main_window_dialogs.notices == [
+        f'Section {snum} has no alignment named "stale_probe", '
+        "so the alignment was not changed."
+    ]
+    # nothing changed, and the field can still be drawn
+    assert window.series.alignment == valid
+    assert getattr(window, f"{valid}_alignment_act").isChecked()
+    assert not window.stale_probe_alignment_act.isChecked()
     window.field.reload()
+    assert window.field.section.tform.equals(window.field.section.tforms[valid])
 
 
 def test_a_series_undo_that_leaves_the_alignments_alone_rebuilds_nothing(

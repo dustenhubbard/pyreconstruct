@@ -201,16 +201,17 @@ class FieldWidgetData(FieldWidgetObject):
             return False
 
         # Sections need not list the same inactive brightness/contrast
-        # profiles, so a new name has to be free on every section, not only
-        # this one. The series data holds the names each section file has:
-        # names change only through a save, and a save that fails puts back
-        # the ones from before. A file changed outside the open series is
-        # caught by addBCProfile, which reads the files before writing.
+        # profiles, and a section inserted later lacks alignments the others
+        # have, so a new name has to be free on every section, not only this
+        # one. The series data holds the names each section file has: names
+        # change only through a save, and a save that fails puts back the
+        # ones from before. A file changed outside the open series is caught
+        # by addBCProfile or addAlignment, which read the files before writing.
         names = set(profiles)
-        if not alignment:
-            for data in series.data["sections"].values():
-                keys = data["bc_profiles"]
-                names.update(keys)
+        for data in series.data["sections"].values():
+            keys = data["tforms" if alignment else "bc_profiles"]
+            names.update(keys)
+            if not alignment:
                 # "original" is numbered beside the other names on its own
                 # section. Combining keys first can invent a label no one sees.
                 names.update(bc_profile_label(key, keys) for key in keys)
@@ -247,9 +248,19 @@ class FieldWidgetData(FieldWidgetObject):
 
         self.mainwindow.saveAllData()
         if alignment:
-            mapping = {profile: profile for profile in profiles}
-            mapping[name] = current
-            series.modifyAlignments(mapping, self.series_states)
+            # added to each section's own alignments: a full mapping from this
+            # section would drop an alignment only another section has
+            occupied = series.addAlignment(name, current, self.series_states)
+            if occupied:
+                # a section file changed outside this series since it opened
+                QMessageBox.information(
+                    self, "New Profile",
+                    f'Section {occupied[0]} already has an alignment named "{name}", '
+                    "so the adjustment was not made.",
+                )
+                # No reload: nothing was written (see the profiles below)
+                self.table_manager.updateSections(self.series.sections.keys())
+                return False
         else:
             # added to each section's own profiles: a full mapping from this
             # section would drop a profile only another section has. A held

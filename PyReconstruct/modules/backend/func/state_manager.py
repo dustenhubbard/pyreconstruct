@@ -1871,6 +1871,17 @@ class SeriesStates():
             # restored sections with the attributes from before the step.
             # The series refuses such a save while the loop runs
             with self.series.seriesStep():
+                # Saving each restored section measures its traces in the
+                # series alignment. Undoing an alignment copy that was made
+                # current (Preserve Profile, Yes) takes the copy off the
+                # sections before applySeriesAttributes below selects the
+                # alignment they still have, and the first save raised
+                # KeyError. So that alignment is selected first when every
+                # section has it now. When the step brings it back (the redo
+                # of a copy), the one selected now stays until then.
+                alignment = state.series_attrs["alignment"]
+                if not self.series.sectionsWithoutAlignment(alignment):
+                    self.series.alignment = alignment
                 for snum, section in self.series.enumerateSections(
                     message=("Re" if redo else "Un") + "doing action...",
                     section_numbers=sections,
