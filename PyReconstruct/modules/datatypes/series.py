@@ -904,23 +904,18 @@ def _taken(path : str) -> Optional[bool]:
     return True
 
 
-def _holding(before : os.stat_result, names) -> list:
-    """The names among these that may hold the file os.lstat gave before.
+def _looked_up(before : os.stat_result, names) -> tuple[list, bool]:
+    """The names among these that may hold the file os.lstat gave before, one
+    lookup of each at most, and whether a lookup showed the file itself.
 
     If a lookup shows the file itself (same device and inode, size and
-    modification time), that name alone. Otherwise every name a lookup does not
-    rule out: one rules itself out when nothing has it, or when what has it
-    differs in size or modification time, which a rename never changes. A
-    failed lookup leaves a name in, and so does a file of the same size and
-    time without the same inode: some file systems have no inode numbers, or
-    give a renamed file a new one.
-    """
-    return _looked_up(before, names)[0]
-
-
-def _looked_up(before : os.stat_result, names) -> tuple[list, bool]:
-    """_holding's names, one lookup of each at most, and whether a lookup
-    showed the file itself: then the list is that one name, which holds it.
+    modification time), that name alone and True, with no lookup of the names
+    after it. Otherwise every name a lookup does not rule out, and False: one
+    rules itself out when nothing has it, or when what has it differs in size
+    or modification time, which a rename never changes. A failed lookup leaves
+    a name in, and so does a file of the same size and time without the same
+    inode: some file systems have no inode numbers, or give a renamed file a
+    new one. Such a name only may hold the file.
     """
     maybe = []
     for name in names:
@@ -957,19 +952,23 @@ def _shows(before : os.stat_result, name : str) -> bool:
 
 def _moved(before : os.stat_result, src : str, dst : str) -> Optional[bool]:
     """Whether os.rename(src, dst) moved the file os.lstat gave before, when
-    it raised an OSError: some file systems report an error after the file
-    has moved, so the error alone does not tell.
+    it raised, or was interrupted just before or after it ran: some file
+    systems report an error after the file has moved, so the error alone does
+    not tell.
 
     True if a lookup shows the file itself at dst and not at src. False if one
-    shows it at src and not at dst, or rules out dst (see _holding), so src is
-    the only name it can have. None otherwise: a file that only may be at dst
-    (no inode numbers, a failed lookup, another file of the same size and
+    shows it at src and not at dst, or rules out dst (see _looked_up), so src
+    is the only name it can have. None otherwise: a file that only may be at
+    dst (no inode numbers, a failed lookup, another file of the same size and
     time, or the file under both names) is never taken to have moved.
 
     Each name is looked up once (_shows), and if neither lookup shows the
     file, once more (_looked_up): at most four lookups, none repeated after
-    that. The second pair counts as the first does: one may fail and the next
-    show the file itself.
+    that. In the second pair one lookup may fail and the next show the file
+    itself, which counts as in the first. Unlike the first, the second pair
+    stops at the first name that shows the file, src before dst: a file under
+    both names, which the first pair leaves in doubt, comes out False when
+    both lookups of the first pair failed. Neither takes it to have moved.
     """
     shown = [name for name in (src, dst) if _shows(before, name)]
     if not shown:
@@ -7232,6 +7231,9 @@ class Series():
         # its own name when a lookup shows it and that name is free. An undo
         # whose rename raises may still have moved its file: a lookup must show
         # where it is before the undo goes on from there or frees its old name.
+        # The same holds for the move the error stopped: its file is renamed
+        # back only from where a lookup shows the file itself, never from a
+        # name that only may hold it.
         staged = [
             (
                 old_snum,
@@ -7326,9 +7328,18 @@ class Series():
                     # The last move in done may never have happened: its
                     # rename failed, or the interrupt came just before or after
                     # it. Another file can have taken either name since, so
-                    # only a lookup that finds this file, or rules a name out,
-                    # tells where it is.
-                    place[snum] = _holding(found[snum], (src, dst)) or [src, dst]
+                    # only a lookup that shows this file itself at dst says it
+                    # moved there and is renamed back (_moved). A file at dst
+                    # that only may be it (no inode numbers, a failed lookup,
+                    # another file of the same size and time) stays where it
+                    # is, and the error names both names for its section.
+                    moved = _moved(found[snum], src, dst)
+                    if moved:
+                        place[snum] = [dst]
+                    elif moved is False:
+                        place[snum] = [src]
+                    else:
+                        place[snum] = [src, dst]
                 else:
                     place.setdefault(snum, [dst])
                 if place[snum] != [dst]:
