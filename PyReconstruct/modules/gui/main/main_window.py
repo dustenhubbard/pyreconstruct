@@ -12,7 +12,7 @@ import traceback
 from contextlib import contextmanager
 
 from shiboken6 import isValid
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, QTimer
 
 from .main_imports import *
 
@@ -456,6 +456,9 @@ class MainWindow(QMainWindow):
         self.shortcuts_widget       =  None
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
+        self._step_target           =  None   # where queued section steps lead
+        self._step_timer            =  None   # moves there once the queue is read
+        self._stepping              =  False
         self.restart_mainwindow     =  False
         self._updater_pool          =  None   # in-flight update guard
         self._pending_installer     =  None   # launched on the accepted close
@@ -2891,8 +2894,11 @@ class MainWindow(QMainWindow):
         
         # end the field pending events
         self.field.endPendingEvents()
-        # scroll left over from before the change does not carry past it
+        # scroll left over from before the change does not carry past it,
+        # and a change from elsewhere drops section steps not yet made
         self.wheel_steps.navigated()
+        if not self._stepping:
+            self._step_target = None
         # save data
         if save:
             self.saveAllData()
@@ -3252,6 +3258,55 @@ class MainWindow(QMainWindow):
         if target_i != section_number_i:
             self.changeSection(section_numbers[target_i])
     
+    def stepSection(self, down=False, count=1, wheel=False):
+        """Move count sections for a key or the mouse wheel, joining queued steps.
+
+        Loading a section takes long enough that keys and wheel notches
+        queue up behind it, and drawing every section in turn left the view
+        seconds behind a held key or a fast wheel. A step only sets where
+        to go; a zero timer, which fires once the queued input is read,
+        then moves there in one change. A step with nothing queued behind
+        it moves as before, one event loop pass later.
+
+            Params:
+                down (bool): the direction to move
+                count (int): the number of sections to move, stopping at the ends
+                wheel (bool): the step came from the wheel, which keeps its
+                    leftover scroll; any other step drops it
+        """
+        if not wheel:
+            self.wheel_steps.navigated()
+        section_numbers = sorted(self.series.sections)
+        start = self._step_target
+        if start not in self.series.sections:
+            start = self.series.current_section
+        i = section_numbers.index(start)
+        i = max(i - count, 0) if down else min(i + count, len(section_numbers) - 1)
+        self._step_target = section_numbers[i]
+        if self._step_timer is None:
+            self._step_timer = QTimer(self)
+            self._step_timer.setSingleShot(True)
+            self._step_timer.timeout.connect(self.applySectionSteps)
+        if not self._step_timer.isActive():
+            self._step_timer.start(0)
+
+    def applySectionSteps(self):
+        """Move to where the queued section steps lead (see stepSection)."""
+        if self._step_timer is not None:
+            self._step_timer.stop()
+        target, self._step_target = self._step_target, None
+        if (target is None or self.series is None
+                or target not in self.series.sections
+                or target == self.series.current_section):
+            return
+        # the wheel's leftover scroll was kept, or dropped, when each step came
+        self._stepping = True
+        try:
+            with self.wheel_steps.moving():
+                self.changeSection(target)
+        finally:
+            self._stepping = False
+
     def wheelEvent(self, event):
         """Called when mouse scroll is used."""
         # every event is read first, so the swipe is followed wherever it goes;
@@ -3299,8 +3354,7 @@ class MainWindow(QMainWindow):
                         and self.series.getOption("reverse_trackpad_scroll")):
                     steps = -steps
                 # change the section, keeping the scroll left over
-                with self.wheel_steps.moving():
-                    self.incrementSection(down=steps < 0, count=abs(steps))
+                self.stepSection(down=steps < 0, count=abs(steps), wheel=True)
 
     def changeEvent(self, event):
         """Overwritten: a window that is no longer active drops pending scroll."""
