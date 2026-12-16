@@ -932,29 +932,55 @@ def _holding(before : os.stat_result, names) -> list:
     return maybe
 
 
-def _return(before : os.stat_result, name : str, own : str) -> bool:
-    """Rename a section file straight back to its own name, from the name it
-    has now. Only when a lookup now shows the file itself there (the same
-    device, inode number, size and modification time as before the moves; a
-    file system without inode numbers cannot show it) and nothing has its own
-    name. True if it was renamed.
+def _shows(before : os.stat_result, name : str) -> bool:
+    """True if a lookup of this name now shows the file os.lstat gave before:
+    the same device, inode number, size and modification time. A file system
+    without inode numbers cannot show it, and a failed lookup shows nothing.
     """
-    if name == own or not before.st_ino:
+    if not before.st_ino:
         return False
     try:
         now = os.lstat(name)
     except OSError:
         return False
-    if (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != (
+    return (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == (
         before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
-    ):
+    )
+
+
+def _moved(before : os.stat_result, src : str, dst : str) -> Optional[bool]:
+    """Whether os.rename(src, dst) moved the file os.lstat gave before, when
+    it raised an OSError: some file systems report an error after the file
+    has moved, so the error alone does not tell.
+
+    True if a lookup shows the file itself at dst and not at src. False if one
+    shows it at src and not at dst, or rules out dst (see _holding), so src is
+    the only name it can have. None otherwise: a file that only may be at dst
+    (no inode numbers, a failed lookup, another file of the same size and
+    time, or the file under both names) is never taken to have moved.
+    """
+    shown = [name for name in (src, dst) if _shows(before, name)]
+    if shown == [dst]:
+        return True
+    if shown == [src] or (not shown and _holding(before, (src, dst)) == [src]):
+        return False
+    return None
+
+
+def _return(before : os.stat_result, name : str, own : str) -> Optional[bool]:
+    """Rename a section file straight back to its own name, from the name it
+    has now. Only when a lookup now shows the file itself there (_shows) and
+    nothing has its own name. True if it was renamed, False if not, and None
+    if the rename raised and where the file is now is in doubt (_moved).
+    """
+    if name == own or not _shows(before, name):
         return False
     if _taken(own) is not False:
         return False
     try:
         os.rename(name, own)
     except OSError:
-        return False
+        return _moved(before, name, own)
     return True
 
 
@@ -6738,7 +6764,9 @@ class Series():
         # named in the error too. Nor does a name another file takes while the
         # moves run: each section file is known by its lookup from before, and
         # one that file keeps from its temporary name goes straight back to
-        # its own name when a lookup shows it and that name is free.
+        # its own name when a lookup shows it and that name is free. An undo
+        # whose rename raises may still have moved its file: a lookup must show
+        # where it is before the undo goes on from there or frees its old name.
         staged = [
             (
                 old_snum,
@@ -6817,12 +6845,17 @@ class Series():
                         (section, name) for section, name in kept_out
                         if own[section] not in holding
                     ]
+                    # A return that raised but a lookup shows done frees the
+                    # name all the same; one in doubt frees nothing.
                     while ready:
                         section, name = ready.pop()
-                        if _return(found[section], name, own[section]):
+                        moved = _return(found[section], name, own[section])
+                        if moved:
                             place[section] = [own[section]]
                             if name in waiting:
                                 ready.append(waiting[name])
+                        elif moved is None:
+                            place[section] = [name, own[section]]
                 snum, src, dst = done[i]
                 if i >= finished:
                     # The last move in done may never have happened: its
@@ -6844,9 +6877,16 @@ class Series():
                 if held is False:
                     try:
                         os.rename(dst, src)
-                        place[snum] = [src]
                     except OSError:
-                        pass  # keep undoing the rest; the first error is raised
+                        # keep undoing the rest; the first error is raised.
+                        # The rename may have moved the file all the same.
+                        moved = _moved(found[snum], dst, src)
+                    else:
+                        moved = True
+                    if moved:
+                        place[snum] = [src]
+                    elif moved is None:
+                        place[snum] = [dst, src]
                 elif held and src != own[snum]:
                     # Leave the other file alone. Check this section's
                     # identity and original name between the two phases.

@@ -853,7 +853,11 @@ def test_copy_of_the_section_file_under_a_name_of_its_move_is_not_taken_for_it(
     notes = error_notes(raised)
     after = section_files(directory)
     assert after[copy] == after[where] == before["files"][own]
-    assert os.lstat(directory / copy).st_ino != os.lstat(directory / where).st_ino
+    # the copy has the file's size and modification time (shutil.copy2 keeps
+    # them), which is what makes it look like the file without inode numbers
+    copied, kept = os.lstat(directory / copy), os.lstat(directory / where)
+    assert (copied.st_size, copied.st_mtime_ns) == (kept.st_size, kept.st_mtime_ns)
+    assert copied.st_ino != kept.st_ino
     if not inodes:
         assert notes == f"Reorder sections could not check where the file of section 2 is: {src} or {dst}"
     elif where == own:
@@ -1192,6 +1196,517 @@ def test_kept_out_file_whose_own_number_could_not_be_checked_is_not_tried_again(
         **reused,
     }
     assert sorted(tries) == [("s.2", "s.1", True), ("s.4", "s.3", False)]
+
+
+def undo_reports_an_error(patch, directory, forward, undo, when, then=None, first="fails"):
+    """forward and undo each pick one rename in the series folder, by its
+    number (counted from 1) or its (source, target) names. The forward one
+    fails before it moves anything (first="fails", OSError) or is interrupted
+    just after it moves its file (first="interrupted", Ctrl+C). The undo one,
+    made after it, raises OSError before it moves anything (when="before") or
+    after it has moved the file (when="after"): some file systems report an
+    error for a rename they made. then(directory), if given, runs just before
+    that error. Returns (renames, the first error)."""
+    original = os.rename
+    calls, started, settled = [], [], []
+    raised = (
+        OSError(errno.EIO, "injected rename failure")
+        if first == "fails" else KeyboardInterrupt()
+    )
+
+    def picks(choice, pair):
+        return len(calls) == choice if isinstance(choice, int) else pair == choice
+
+    def rename(src, dst, *args, **kwargs):
+        if Path(src).parent != directory:
+            return original(src, dst, *args, **kwargs)
+        pair = (Path(src).name, Path(dst).name)
+        calls.append(pair)
+        if not started and picks(forward, pair):
+            started.append(len(calls))
+            if first == "interrupted":
+                original(src, dst, *args, **kwargs)
+            raise raised
+        if started and not settled and picks(undo, pair):
+            settled.append(len(calls))
+            if when == "after":
+                original(src, dst, *args, **kwargs)
+            if then:
+                then(directory)
+            raise OSError(errno.EIO, "injected undo failure", src)
+        return original(src, dst, *args, **kwargs)
+
+    patch.setattr(os, "rename", rename)
+    return calls, raised
+
+
+UNDO_CASES = [
+    (shape, at, first, undo, when)
+    for shape, d in MAPS.items()
+    for at in (2, len(d) + 1, 2 * len(d))  # first phase, second, last move
+    for first in ("fails", "interrupted")
+    for undo in range(1, at + (first == "interrupted"))  # every undo made
+    for when in ("before", "after")
+]
+
+
+@pytest.mark.parametrize(
+    "shape, at, first, undo, when",
+    UNDO_CASES,
+    ids=[f"{s}-{a}-{f}-undo{u}-{w}" for s, a, f, u, w in UNDO_CASES],
+)
+def test_undo_that_reports_an_error_goes_by_where_a_lookup_shows_its_file(
+    opened, tmp_path, monkeypatch, shape, at, first, undo, when
+):
+    """A move fails or is interrupted, and one of the renames that undo the
+    moves made then raises OSError, before it moves its file or after. A
+    lookup shows which. A file that moved goes on back to its own name: every
+    section is back, each move made is undone once, no note, and Reorder
+    sections works when tried again. A file that did not move stays, named with
+    its section; so does the file of the section whose own number it holds, at
+    its temporary name. The bytes of each section are where the note says and
+    nothing else is in the folder. The error raised is the first one, and
+    trying again refuses and changes nothing."""
+    path, series = opened(shape)
+    d = MAPS[shape]
+    name = series.name
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    files = section_files(directory)
+    with monkeypatch.context() as patch:
+        calls, raised = undo_reports_an_error(
+            patch, directory, at, at + undo, when, first=first
+        )
+        with pytest.raises(type(raised)) as info:
+            series.reorderSections(dict(d))
+    assert info.value is raised
+    own = {n: f"{name}.{n}" for n in d}
+    left, target = calls[at + undo - 1]  # the undo, from left back to target
+    snum = next(n for n in d if left in (f"{name}.{d[n]}.temp", f"{name}.{d[n]}"))
+    assert target in (own[snum], f"{name}.{d[snum]}.temp")
+    kept = {}
+    if when == "before":
+        if left != own[snum]:
+            kept[left] = snum
+        holder = next((n for n in d if own[n] == left and n != snum), None)
+        if holder is not None:
+            kept[f"{name}.{d[holder]}.temp"] = holder
+    assert stranded(raised) == kept
+    assert "could not check" not in error_notes(raised)
+    expected = {
+        **{entry: data for entry, data in files.items() if entry not in own.values()},
+        **{own[n]: files[own[n]] for n in d if n not in kept.values()},
+        **{where: files[own[n]] for where, n in kept.items()},
+    }
+    assert section_files(directory) == expected
+    assert series.sections == before["sections"]
+    if kept:
+        with pytest.raises(OSError, match="changed no files"):
+            series.reorderSections(dict(d))
+        assert section_files(directory) == expected
+        return
+    if when == "after":
+        made = at if first == "interrupted" else at - 1
+        assert len(calls) == at + made
+    assert not error_notes(raised)
+    assert state(series) == before
+    assert recovered_state(path, series, tmp_path) == before
+    series.reorderSections(dict(d))
+    assert_reordered(series, d, before)
+
+
+def test_undo_that_moves_the_file_then_reports_an_error_puts_section_3_back(
+    opened, tmp_path, monkeypatch
+):
+    """Close the gap left by section 1. Section 4's move on from s.3.temp to
+    s.3 fails before it moves anything. Undoing section 3's move, from s.2 back
+    to s.2.temp, moves the file and then reports an error. Section 3's file
+    then goes on back to s.3: the error raised is the first one, with no note;
+    s.2 still holds section 2; a fresh open of the working folder finds
+    sections 0, 2, 3 and 4 and places every z-trace; and Reorder sections then
+    works, saves and reopens. (The undo took its error for the file not having
+    moved: section 3's file stayed at s.2.temp, the note named s.2, which holds
+    section 2, and recovery found 0, 2 and 4.)"""
+    path, series = opened("gap")
+    d = MAPS["gap"]
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    wanted = (directory / "s.3").read_bytes()
+    with monkeypatch.context() as patch:
+        calls, first = undo_reports_an_error(
+            patch, directory, ("s.3.temp", "s.3"), ("s.2", "s.2.temp"), "after"
+        )
+        with pytest.raises(OSError) as caught:
+            series.reorderSections(dict(d))
+    assert caught.value is first
+    assert not error_notes(first)
+    assert [f.name for f in directory.iterdir() if f.read_bytes() == wanted] == ["s.3"]
+    assert series.loadSection(2).src == before["images"][2]
+    assert state(series) == before
+    assert sorted(recovered_and_drawn(path, series, tmp_path)["sections"]) == [0, 2, 3, 4]
+    series.reorderSections(dict(d))
+    assert_reordered(series, d, before)
+    series.saveJser()
+    series.close()
+    reopened = reopen(path)
+    try:
+        assert {n: reopened.loadSection(n).src for n in reopened.sections} == {
+            d[n]: src for n, src in before["images"].items()
+        }
+        assert reopened.current_section == d[before["current"]]
+    finally:
+        reopened.close()
+
+
+def unreadable_after(patch, names):
+    """From the call on, every lookup (os.lstat) of these names in the series
+    folder fails with EIO. Returns the call, which takes the folder."""
+    lookup = os.lstat
+    broken = []
+
+    def lstat(path, *args, **kwargs):
+        if (
+            isinstance(path, (str, os.PathLike))
+            and broken and Path(path) in broken
+        ):
+            raise OSError(errno.EIO, "injected lookup failure", path)
+        return lookup(path, *args, **kwargs)
+
+    patch.setattr(os, "lstat", lstat)
+    return lambda directory: broken.extend(directory / name for name in names)
+
+
+def replaced_by_a_copy(name, made):
+    """Another writer moves the file at this name aside and puts a copy of it
+    there, with the same size and modification time but its own inode. The
+    copy's inode goes in made."""
+
+    def replace(directory):
+        os.replace(directory / name, directory / "moved-by-another-writer")
+        shutil.copy2(directory / "moved-by-another-writer", directory / name)
+        made.append(os.lstat(directory / name).st_ino)
+
+    return replace
+
+
+def another_file_at(name, data):
+    """Another writer puts a file with these bytes at this name."""
+
+    def write(directory):
+        (directory / name).write_bytes(data)
+    return write
+
+
+def linked(name, to):
+    """The file at name gets a second name, to (a hard link)."""
+    return lambda directory: os.link(directory / name, directory / to)
+
+
+GAP_UNDO = ("no-inodes", "copy", "unreadable-to", "unreadable-from", "both-names", "occupant", "own-taken")
+
+
+@pytest.mark.parametrize("case", GAP_UNDO)
+def test_undo_that_reports_an_error_moves_on_only_from_where_a_lookup_shows_the_file(
+    opened, monkeypatch, case
+):
+    """As in test_undo_that_moves_the_file_then_reports_an_error_puts_section_3_back,
+    the undo moves section 3's file from s.2 to s.2.temp and reports an error,
+    and then:
+
+    no-inodes: lookups give no inode numbers, so none can show the file.
+    copy: another writer moves the file aside and leaves a copy at s.2.temp.
+    unreadable-to: lookups of s.2.temp fail.
+    both-names: the file is also at s.2 (a hard link).
+    In these four the file only may be at s.2.temp: nothing moves it, and the
+    note says it is at s.2 or s.2.temp. (With both names, section 2's file
+    stays at s.1.temp, named, as s.2 is taken.)
+
+    unreadable-from: lookups of s.2 fail.
+    occupant: another file takes s.2.
+    own-taken: another file takes s.3.
+    In these three a lookup shows the file at s.2.temp. It goes on to s.3,
+    unless another file has s.3, when it stays at s.2.temp, named. Section 2's
+    file stays at s.1.temp, named, when s.2 cannot be checked or is taken.
+
+    The error raised is the first one, no file is written over or moved but
+    as said, and trying again refuses and changes nothing."""
+    _, series = opened("gap")
+    directory = Path(series.hidden_dir)
+    files = section_files(directory)
+    foreign = foreign_section(directory, series.name)
+    copies = []
+    if case == "both-names":
+        try:
+            os.link(directory / "s.0", directory / "probe")
+        except (OSError, NotImplementedError):
+            pytest.skip("no hard links here")
+        os.unlink(directory / "probe")
+    with monkeypatch.context() as patch:
+        then = {
+            "copy": lambda: replaced_by_a_copy("s.2.temp", copies),
+            "unreadable-to": lambda: unreadable_after(patch, ["s.2.temp"]),
+            "unreadable-from": lambda: unreadable_after(patch, ["s.2"]),
+            "both-names": lambda: linked("s.2.temp", "s.2"),
+            "occupant": lambda: another_file_at("s.2", foreign),
+            "own-taken": lambda: another_file_at("s.3", foreign),
+        }.get(case, lambda: None)()
+        calls, first = undo_reports_an_error(
+            patch, directory, ("s.3.temp", "s.3"), ("s.2", "s.2.temp"), "after", then
+        )
+        if case == "no-inodes":
+            without_inodes(patch, directory)
+        with pytest.raises(OSError) as caught:
+            series.reorderSections(dict(MAPS["gap"]))
+    assert caught.value is first
+    unsure = "Reorder sections could not check where the file of section 3 is: s.2 or s.2.temp"
+    section_2_out = "Reorder sections could not put these section files back: s.1.temp (section 2)"
+    other = {
+        entry: data for entry, data in files.items()
+        if entry not in ("s.0", "s.2", "s.3", "s.4")
+    }
+    rest = {**other, **{n: files[n] for n in ("s.0", "s.2", "s.4")}}
+    expected = {
+        "no-inodes": ([unsure], {**rest, "s.2.temp": files["s.3"]}),
+        "copy": ([unsure], {
+            **rest, "s.2.temp": files["s.3"], "moved-by-another-writer": files["s.3"],
+        }),
+        "unreadable-to": ([unsure], {**rest, "s.2.temp": files["s.3"]}),
+        "both-names": ([section_2_out, unsure], {
+            **other, "s.0": files["s.0"], "s.4": files["s.4"], "s.1.temp": files["s.2"],
+            "s.2": files["s.3"], "s.2.temp": files["s.3"],
+        }),
+        "unreadable-from": ([section_2_out], {
+            **other, "s.0": files["s.0"], "s.3": files["s.3"], "s.4": files["s.4"],
+            "s.1.temp": files["s.2"],
+        }),
+        "occupant": ([section_2_out], {
+            **other, "s.0": files["s.0"], "s.3": files["s.3"], "s.4": files["s.4"],
+            "s.1.temp": files["s.2"], "s.2": foreign,
+        }),
+        "own-taken": (
+            ["Reorder sections could not put these section files back: s.2.temp (section 3)"],
+            {**rest, "s.2.temp": files["s.3"], "s.3": foreign},
+        ),
+    }[case]
+    assert (getattr(first, "__notes__", []), section_files(directory)) == expected
+    if case == "copy":
+        assert os.lstat(directory / "s.2.temp").st_ino == copies[0]
+    if case == "both-names":
+        assert os.lstat(directory / "s.2").st_ino == os.lstat(directory / "s.2.temp").st_ino
+    with pytest.raises(OSError, match="changed no files"):
+        series.reorderSections(dict(MAPS["gap"]))
+    assert section_files(directory) == expected[1]
+
+
+def return_reports_an_error(series, index, ats, pair, when, then=None):
+    """As interrupt_with_names_taken, inserting at index; then the straight
+    return named by pair (source, target) raises OSError, before it moves the
+    file (when="before") or after (when="after"), and then(directory), if
+    given, runs just before that error. Returns (renames, raised, {reused name:
+    its bytes}, the returns the undo tried)."""
+    directory = Path(series.hidden_dir)
+    with pytest.MonkeyPatch.context() as patch:
+        calls, raised, reused = reuse_names(patch, directory, ats)
+        inner = os.rename
+        failed = []
+
+        def rename(src, dst, *args, **kwargs):
+            if (Path(src).name, Path(dst).name) == pair and not failed:
+                failed.append(pair)
+                if when == "after":
+                    inner(src, dst, *args, **kwargs)
+                if then:
+                    then(directory)
+                raise OSError(errno.EIO, "injected return failure", src)
+            return inner(src, dst, *args, **kwargs)
+
+        patch.setattr(os, "rename", rename)
+        tries = record_returns(patch)
+        with pytest.raises(KeyboardInterrupt) as info:
+            series.insertSection(index, "new.tif", 0.001, 0.05, save=False)
+    assert info.value is raised
+    assert failed == [pair]
+    return calls, raised, reused, tries
+
+
+DIRECT_CASES = ("before", "after", "occupant", "unreadable", "copy")
+
+
+@pytest.mark.parametrize("case", DIRECT_CASES)
+def test_straight_return_that_reports_an_error_frees_its_name_only_if_a_lookup_shows_it(
+    opened, tmp_path, case
+):
+    """Insert at 3 shifts sections 3 and 4 up. Other files take s.4.temp and
+    s.5.temp just after section 3's and section 4's files move on to s.4 and
+    s.5, then Ctrl+C. Section 3's file goes straight back from s.4 to s.3,
+    which frees s.4 for section 4's file. That return raises OSError:
+
+    before: it moved nothing. Section 3's file stays at s.4, section 4's is not
+    tried and stays at s.5, and the new section's stays at s.3.temp; the note
+    names each with its section.
+    after: it moved the file. A lookup shows it at s.3, so s.4 is free, section
+    4's file goes back, and so does the new section's: every file is back, no
+    note, and a fresh open finds every section and places every z-trace.
+    occupant: it moved the file, and another file takes s.4 at once. Section
+    4's file is tried, finds s.4 taken, and stays at s.5, named.
+    unreadable: it moved the file, and lookups of s.3 fail. copy: it moved the
+    file, and another writer moves it aside and leaves a copy at s.3. In both
+    the file only may be at s.3: s.4 is not taken to be free, section 4's file
+    is not tried, and the note says section 3's file is at s.4 or s.3.
+
+    Each return is tried once. The other files keep their bytes, nothing is
+    written over, and trying again refuses and changes nothing."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    files = section_files(directory)
+    foreign = foreign_section(directory, series.name)
+    copies = []
+    with pytest.MonkeyPatch.context() as patch:
+        then = {
+            "occupant": lambda: another_file_at("s.4", foreign),
+            "unreadable": lambda: unreadable_after(patch, ["s.3"]),
+            "copy": lambda: replaced_by_a_copy("s.3", copies),
+        }.get(case, lambda: None)()
+        _, raised, reused, tries = return_reports_an_error(
+            series, 3, (10, 11), ("s.4", "s.3"), "before" if case == "before" else "after", then
+        )
+    if case == "after":
+        assert tries == [("s.4", "s.3", True), ("s.5", "s.4", True)]
+        assert not error_notes(raised)
+        assert section_files(directory) == {**files, **reused}
+        expected = dict(before, temporary=sorted(reused))
+        assert state(series) == expected
+        assert recovered_and_drawn(path, series, tmp_path) == expected
+        return
+    after = section_files(directory)
+    assert json.loads(after["s.3.temp"])["src"] == "new.tif"
+    unsure = "Reorder sections could not check where the file of section 3 is: s.4 or s.3"
+    notes, tried, placed = {
+        "before": (
+            ["Reorder sections could not put these section files back: "
+             "s.3.temp (section 5), s.4 (section 3), s.5 (section 4)"],
+            [("s.4", "s.3", False)],
+            {"s.4": files["s.3"]},
+        ),
+        "occupant": (
+            ["Reorder sections could not put these section files back: "
+             "s.3.temp (section 5), s.5 (section 4)"],
+            [("s.4", "s.3", True), ("s.5", "s.4", False)],
+            {"s.3": files["s.3"], "s.4": foreign},
+        ),
+        "unreadable": (
+            ["Reorder sections could not put these section files back: "
+             "s.3.temp (section 5), s.5 (section 4)", unsure],
+            [("s.4", "s.3", None)],
+            {"s.3": files["s.3"]},
+        ),
+        "copy": (
+            ["Reorder sections could not put these section files back: "
+             "s.3.temp (section 5), s.5 (section 4)", unsure],
+            [("s.4", "s.3", None)],
+            {"s.3": files["s.3"], "moved-by-another-writer": files["s.3"]},
+        ),
+    }[case]
+    assert getattr(raised, "__notes__", []) == notes
+    assert tries == tried
+    kept = {name: data for name, data in files.items() if name not in ("s.3", "s.4")}
+    assert after == {
+        **kept, **placed, "s.5": files["s.4"], "s.3.temp": after["s.3.temp"], **reused,
+    }
+    if case == "copy":
+        assert os.lstat(directory / "s.3").st_ino == copies[0]
+    with pytest.raises(OSError, match="changed no files"):
+        series.insertSection(3, "new.tif", 0.001, 0.05)
+    assert section_files(directory) == after
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_chain_goes_on_only_after_a_return_a_lookup_shows(opened, tmp_path, when):
+    """Inserting at 0, other files take s.2.temp, s.3.temp and s.4.temp, so
+    sections 1, 2 and 3 go straight back in a chain, each freeing the next
+    number. The first return, s.2 to s.1, raises OSError. After it moved the
+    file, a lookup shows it at s.1: the chain goes on and every file is back,
+    with no note. Before it moved anything, it stops there: no other return is
+    tried, sections 1, 2 and 3 stay on the numbers they moved to and section
+    4 at s.5.temp, and the note names each with its section."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    files = section_files(directory)
+    _, raised, reused, tries = return_reports_an_error(
+        series, 0, (8, 9, 10), ("s.2", "s.1"), when
+    )
+    if when == "after":
+        assert tries == [("s.2", "s.1", True), ("s.3", "s.2", True), ("s.4", "s.3", True)]
+        assert not error_notes(raised)
+        assert section_files(directory) == {**files, **reused}
+        expected = dict(before, temporary=sorted(reused))
+        assert state(series) == expected
+        assert recovered_and_drawn(path, series, tmp_path) == expected
+        return
+    assert tries == [("s.2", "s.1", False)]
+    assert stranded(raised) == {"s.2": 1, "s.3": 2, "s.4": 3, "s.5.temp": 4}
+    assert "could not check" not in error_notes(raised)
+    assert section_files(directory) == {
+        **{entry: data for entry, data in files.items() if entry not in (
+            "s.0", "s.1", "s.2", "s.3", "s.4"
+        )},
+        "s.0": files["s.0"], "s.2": files["s.1"], "s.3": files["s.2"],
+        "s.4": files["s.3"], "s.5.temp": files["s.4"], **reused,
+    }
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_insert_at_1_whose_return_moves_the_file_then_reports_an_error_frees_s_2(
+    opened, tmp_path, monkeypatch, late
+):
+    """Insert at 1 shifts sections 1 to 4 up. Just after section 1's and
+    section 2's files move on to s.2 and s.3, other files take s.2.temp and
+    s.3.temp, and the move to s.3 reports an error after moving. Section 1's
+    file goes straight back from s.2 to s.1, which frees s.2 for section 2's.
+    With late, that return moves the file and then reports an error: a lookup
+    shows the file at s.1, so section 2's file still goes back. Both returns are
+    made in either case, the error raised is the first one, with no note,
+    every section file is back under its own name, the other files keep their
+    bytes, and a fresh open finds every section. (The undo took the return's
+    error for the file not having moved: s.2 stayed empty, section 2's file at
+    s.3 and section 3's at s.4.temp, and the note put section 1 at s.2.)"""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    old = [(directory / f"s.{n}").read_bytes() for n in range(5)]
+    real = os.rename
+    first = OSError(errno.EIO, "forward")
+    seen = []
+
+    def move(a, b):
+        pair = Path(a).name, Path(b).name
+        real(a, b)
+        if pair in [("s.2.temp", "s.2"), ("s.3.temp", "s.3")]:
+            with open(a, "xb") as f:
+                f.write(b"keep")
+            if pair[1] == "s.3":
+                raise first
+        if pair[0] in ("s.2", "s.3") and pair[1] in ("s.1", "s.2"):
+            seen.append(pair)
+            if late and pair[1] == "s.1":
+                raise OSError(errno.EIO, "direct return")
+
+    with monkeypatch.context() as p:
+        p.setattr(os, "rename", move)
+        with pytest.raises(OSError) as caught:
+            series.insertSection(1, "new.tif", 0.001, 0.05, save=False)
+    assert caught.value is first
+    assert all((directory / f"s.{n}.temp").read_bytes() == b"keep" for n in (2, 3))
+    assert seen == [("s.2", "s.1"), ("s.3", "s.2")]
+    assert not error_notes(first)
+    assert [
+        [f.name for f in directory.iterdir() if f.read_bytes() == data] for data in old
+    ] == [[f"s.{n}"] for n in range(5)]
+    expected = dict(before, temporary=["s.2.temp", "s.3.temp"])
+    assert state(series) == expected
+    assert recovered_and_drawn(path, series, tmp_path) == expected
 
 
 # Close the gap between sections 0 and 2.
@@ -1636,6 +2151,104 @@ def test_section_list_reorder_puts_back_a_file_kept_from_its_temporary_name(
     renumbered = {d[n]: src for n, src in by_number.items()}
     assert {n: series.loadSection(n).src for n in series.sections} == renumbered
     window.saveToJser()
+
+    monkeypatch.setattr(mw, "unsavedNotify", lambda *args, **kwargs: True)
+    window.openSeries(jser_fp=str(crash / series_jser.name))
+    recovered = window.series
+    assert recovered is not series
+    assert Path(recovered.hidden_dir) == crash / directory.name
+    assert recovered.getOption("show_ztraces")
+    assert {n: recovered.loadSection(n).src for n in recovered.sections} == by_number
+    assert {
+        name: [tuple(point) for point in trace.points]
+        for name, trace in recovered.ztraces.items()
+    } == points
+    assert window.field.section.n == 3
+    for n in sorted(recovered.sections)[:4]:
+        window.changeSection(n)
+        window.field.generateView()
+        assert window.field.section.n == n
+
+
+@pytest.mark.gui
+def test_section_list_reorder_whose_undo_moves_a_file_then_reports_an_error(
+    main_window, gui_dialogs, series_jser, monkeypatch, tmp_path
+):
+    """Through the Section list: Reorder sections, the last move fails before
+    it moves anything, and undoing section 2's move on from s.1.temp to s.1
+    moves the file back to s.1.temp and then reports an error. Section 2's file
+    still goes back under s.2, with no note. The working folder as a crash
+    leaves it is recovered in the window (Yes to the unsaved version) with
+    z-traces shown: every section draws, with its own image and points. In the
+    first window, trying again renumbers the sections, and that survives Save
+    and reopening."""
+    from PyReconstruct.modules.datatypes.ztrace import Ztrace
+    from PyReconstruct.modules.gui.main import main_window as mw
+    from test_object_ids_field import _unlock_sections
+    from test_section_renumber_unsaved import open_section_table
+
+    window = main_window
+    _unlock_sections(window)
+    series = window.series
+    series.deleteSections([1])
+    series.data.refresh()
+    series.ztraces["across_gap"] = Ztrace("across_gap", (255, 0, 255), [(1.5, 1.7, 0), (1.8, 1.9, 2), (2.0, 2.4, 3)])
+    window.changeSection(3)
+    window.saveToJser()
+    directory = Path(series.hidden_dir)
+    by_number = {n: series.loadSection(n).src for n in series.sections}
+    points = {
+        name: [tuple(point) for point in trace.points]
+        for name, trace in series.ztraces.items()
+    }
+    d = {snum: i for i, snum in enumerate(sorted(series.sections))}
+    widget = open_section_table(window)
+    count = len(series.sections)
+    temp, final = f"{series.name}.1.temp", f"{series.name}.1"
+    with monkeypatch.context() as patch:
+        calls, first = undo_reports_an_error(
+            patch, directory, 2 * count, (final, temp), "after"
+        )
+        with pytest.raises(OSError, match="injected rename failure") as info:
+            widget.reorderSections()
+    assert info.value is first and not error_notes(first)
+    assert calls[count + 1] == (temp, final)  # section 2's move on to s.1
+    assert (final, temp) in calls[2 * count:]
+    assert not (directory / temp).exists() and not (directory / final).exists()
+    assert {n: series.loadSection(n).src for n in series.sections} == by_number
+    assert window.field.section.n == 3 and series.current_section == 3
+
+    # the working folder and saved file as a crash would leave them (the
+    # heartbeat file is old by then)
+    crash = tmp_path / "crash"
+    crash.mkdir()
+    shutil.copy2(series_jser, crash / series_jser.name)
+    shutil.copytree(directory, crash / directory.name)
+    for entry in (crash / directory.name).iterdir():
+        if entry.name.isdigit():
+            entry.rename(entry.with_name(str(int(entry.name) - 3600)))
+
+    widget.reorderSections()
+    renumbered = {d[n]: src for n, src in by_number.items()}
+    assert {n: series.loadSection(n).src for n in series.sections} == renumbered
+    assert window.field.section.n == d[3] and series.current_section == d[3]
+    window.saveToJser()
+    saved = tmp_path / "saved"
+    saved.mkdir()
+    shutil.copy2(series_jser, saved / series_jser.name)
+    reopened = reopen(saved / series_jser.name)
+    try:
+        assert {n: reopened.loadSection(n).src for n in reopened.sections} == renumbered
+        assert {
+            name: [tuple(point) for point in trace.points]
+            for name, trace in reopened.ztraces.items()
+        } == {
+            name: [(x, y, d[snum]) for x, y, snum in pts]
+            for name, pts in points.items()
+        }
+        assert reopened.current_section == d[3]
+    finally:
+        reopened.close()
 
     monkeypatch.setattr(mw, "unsavedNotify", lambda *args, **kwargs: True)
     window.openSeries(jser_fp=str(crash / series_jser.name))
