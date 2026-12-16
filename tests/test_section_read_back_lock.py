@@ -12,6 +12,11 @@ backoff. A file it can read is checked; one that stays locked, holds other
 bytes or fails to read for another reason still counts as not replaced, and
 the write's own error is raised in every case.
 
+The field reads the sections it holds again as the pass writes them. If that
+read is refused, the held copy is the pass's own, which has what the file
+has, so Save or a section change afterwards writes the change again instead of
+the copy from before it.
+
 The faults are made in-process: the real replace runs and then an error is
 raised, and opening the section file through the section module is refused
 a given number of times. No network volume is used.
@@ -202,7 +207,7 @@ def test_call_with_retry_retries_only_locks():
 
 
 # ---------------------------------------------------------------------------
-# Brightness/Contrast Profiles (hub 688): Undo, Redo, paging, retry, reopen
+# Brightness/Contrast Profiles: Undo, Redo, paging, retry, reopen
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
@@ -372,7 +377,7 @@ def test_the_profile_dialog_assumes_nothing_of_a_file_that_stays_locked(
 
 
 # ---------------------------------------------------------------------------
-# Preserve Profile (hub 689): the held section's backup and its Redo
+# Preserve Profile: the held section's backup and its Redo
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("hit", [0, SHOWN, FAR])
@@ -414,3 +419,139 @@ def test_preserve_profile_steps_a_section_read_once_the_lock_clears(
     assert _saved(series) == partial
     assert _files(series) == partial
     assert series.bc_profile == profile
+
+
+# ---------------------------------------------------------------------------
+# A held section whose file cannot be read again after the pass writes it
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def _refused_reload(monkeypatch, path):
+    """Refuse the first read of the section file at path once its bytes change.
+
+    The pass writes the file, and the field's read of it right after is
+    refused (a lock), so the held copy cannot be read again.
+    """
+    from PyReconstruct.modules.datatypes import section_read_ahead as reader
+
+    target = str(Path(path).resolve())
+    before = Path(path).read_bytes()
+    state = SimpleNamespace(
+        error=PermissionError(errno.EACCES, "Permission denied", str(path)), refused=0,
+    )
+
+    def refusing_open(file, *args, **kwargs):
+        if (
+            not state.refused and isinstance(file, (str, os.PathLike))
+            and str(Path(file).resolve()) == target
+            and Path(file).read_bytes() != before
+        ):
+            state.refused += 1
+            raise state.error
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(reader, "open", refusing_open, raising=False)
+    yield state
+
+
+def _hold(main_window, held):
+    """Display SHOWN, holding SHOWN + 1 as the flickered-away section; give
+    the held section the fault, and mark the series clean."""
+    main_window.changeSection(SHOWN + 1)
+    main_window.changeSection(SHOWN)
+    field = main_window.field
+    assert (field.section.n, field.b_section.n) == (SHOWN, SHOWN + 1)
+    main_window.seriesModified(False)
+    copy = field.section if held == "shown" else field.b_section
+    return copy.n
+
+
+def _held_copy(main_window, snum):
+    field = main_window.field
+    return field.section if field.section.n == snum else field.b_section
+
+
+@pytest.mark.parametrize("then", ["save", "page"])
+@pytest.mark.parametrize("held", ["shown", "flickered"])
+@pytest.mark.parametrize("edit, active", [("rename", True), ("delete", False)])
+def test_the_profile_dialog_keeps_a_written_section_whose_reload_is_refused(
+    profiles, main_window, main_window_dialogs, monkeypatch, edit, active, held, then,
+):
+    """The file has the new profiles, but the held copy could not be read
+    again: Save and a section change write the new profiles, not the copy
+    from before the edit."""
+    series, field = main_window.series, main_window.field
+    if active:
+        field.changeBCProfile(TONE)
+    hit = _hold(main_window, held)
+    files = _files(series)
+    button, typed, edited = EDITS[edit]
+    _dialog(monkeypatch, button, typed)
+    path = Path(series.getwdir()) / series.sections[hit]
+
+    with monkeypatch.context() as patch, _refused_reload(patch, path) as fault:
+        with pytest.raises(OSError) as raised:
+            main_window.changeBCProfiles()
+    assert raised.value is fault.error and fault.refused == 1
+
+    written = {n for n in series.sections if n <= hit}
+    partial = {n: edited(p) if n in written else p for n, p in files.items()}
+    assert _files(series) == partial
+    assert _cache(series) == partial
+    assert set(field.series_states.undos[-1].bc_profiles) == written
+    # the held copy has what its file has
+    assert _pairs(_held_copy(main_window, hit).bc_profiles) == partial[hit]
+    assert series.modified and main_window.undo_act.isEnabled()
+
+    if then == "save":
+        main_window.saveToJser(notify=False)
+        assert _saved(series) == partial
+        main_window.openSeries(jser_fp=series.jser_fp, query_prev=False)
+        series = main_window.series
+        assert _files(series) == partial
+        assert _pairs(main_window.field.section.bc_profiles) == partial[SHOWN]
+    else:
+        # paging away saves both held copies first
+        main_window.changeSection(FAR)
+        assert _files(series) == partial
+        assert _cache(series) == partial
+        main_window.changeSection(hit)
+        assert _pairs(main_window.field.section.bc_profiles) == partial[hit]
+        main_window.undo_act.trigger()
+        assert _files(series) == files
+
+
+@pytest.mark.parametrize("then", ["save", "page"])
+@pytest.mark.parametrize("held", ["shown", "flickered"])
+def test_preserve_profile_keeps_a_written_section_whose_reload_is_refused(
+    main_window, main_window_dialogs, monkeypatch, held, then,
+):
+    series, field = main_window.series, main_window.field
+    hit = _hold(main_window, held)
+    start = _files(series)
+    main_window_dialogs.message_box_response = QMessageBox.No
+    path = Path(series.getwdir()) / series.sections[hit]
+
+    with monkeypatch.context() as patch, _refused_reload(patch, path) as fault:
+        with pytest.raises(OSError) as raised:
+            field.setBrightness(25)
+    assert raised.value is fault.error and fault.refused == 1
+
+    numbers = sorted(series.sections)
+    written = [n for n in numbers if n <= hit]
+    partial = _files(series)
+    assert [n for n in numbers if NAME in dict(partial[n])] == written
+    assert _cache(series) == partial
+    assert _pairs(_held_copy(main_window, hit).bc_profiles) == partial[hit]
+
+    if then == "save":
+        main_window.saveToJser(notify=False)
+        assert _saved(series) == partial
+        main_window.openSeries(jser_fp=series.jser_fp, query_prev=False)
+        assert _files(main_window.series) == partial
+    else:
+        main_window.changeSection(FAR)
+        assert _files(series) == partial
+        assert _cache(series) == partial
+        main_window.undo()
+        assert _files(series) == start
