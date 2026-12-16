@@ -360,19 +360,31 @@ SECTION_MAPS = {
     "raw with no slices": lambda s: [],
 }
 
-#: (labels resolution, or None for none, raw resolution) with unusable z
-#: spacing. A zero or missing labels z size is raw's (see Z_SHARED).
+NAN = float("nan")
+
+#: (labels resolution, or None for none, raw resolution, labels z offset)
+#: with unusable z spacing. A zero or missing labels z size is raw's (see
+#: Z_SHARED). Placing labels divides the offset by the z size: a float
+#: offset over an oversized integer, or any offset over NaN, raises there.
 Z_SIZES = {
-    "labels z size below 0": ([-50, 2, 2], [50, 2, 2]),
-    "oversized spacing": ([10**309, 2, 2], [50, 2, 2]),
-    "labels z size below 0 over raw below 0": ([-50, 2, 2], [-50, 2, 2]),
-    "raw z size below 0, labels sharing it": ([0, 2, 2], [-50, 2, 2]),
-    "oversized raw spacing, labels sharing it": ([0, 2, 2], [10**309, 2, 2]),
-    "raw z size below 0, labels with no size": (None, [-50, 2, 2]),
+    "labels z size below 0": ([-50, 2, 2], [50, 2, 2], 50),
+    "oversized spacing": ([10**309, 2, 2], [50, 2, 2], 0),
+    "oversized spacing, offset 0.0": ([10**309, 2, 2], [50, 2, 2], 0.0),
+    "labels z size NaN": ([NAN, 2, 2], [50, 2, 2], 0),
+    "labels z size NaN, offset 0.0": ([NAN, 2, 2], [50, 2, 2], 0.0),
+    "labels z size below 0 over raw below 0": ([-50, 2, 2], [-50, 2, 2], 50),
+    "raw z size below 0, labels sharing it": ([0, 2, 2], [-50, 2, 2], 50),
+    "oversized raw spacing, labels sharing it": ([0, 2, 2], [10**309, 2, 2], 0),
+    "oversized raw spacing, labels sharing it, offset 0.0": (
+        [0, 2, 2], [10**309, 2, 2], 0.0,
+    ),
+    "raw z size NaN, labels sharing it": ([0, 2, 2], [NAN, 2, 2], 0),
+    "raw z size NaN, labels sharing it, offset 0.0": ([0, 2, 2], [NAN, 2, 2], 0.0),
+    "raw z size below 0, labels with no size": (None, [-50, 2, 2], 50),
 }
 
 #: the Z_SIZES cases whose labels give no z size of their own
-Z_SHARED = [case for case, (labels, _) in Z_SIZES.items() if not labels or labels[0] == 0]
+Z_SHARED = [case for case, (labels, *_) in Z_SIZES.items() if not labels or labels[0] == 0]
 
 
 def _replace_labels(fp, shape, dtype, **more):
@@ -449,9 +461,7 @@ def _spoil(fp, case, labeled=False):
             raw.attrs.update(attrs)
         raw.attrs["sections"] = SECTION_MAPS[case](list(raw.attrs["sections"]))
     elif case in Z_SIZES:
-        labels, raw = Z_SIZES[case]
-        # A zero offset can still be divided by an oversized integer.
-        offset = 0 if "oversized" in case else 50
+        labels, raw, offset = Z_SIZES[case]
         group["labels"].attrs["offset"] = [offset, 0, 0]
         if labels is None:
             del group["labels"].attrs["resolution"]
@@ -765,6 +775,42 @@ def test_a_copy_that_cannot_stand_in_is_refused(tmp_path, case):
         assert problem.startswith("The label group labels in this zarr does not hold labels.")
     if case.startswith("no ") and case[3:] in PLACEMENT:
         assert problem.startswith("The raw group in this zarr does not say where the labels sit.")
+
+
+NO_PLACEMENT = (
+    "The raw group in this zarr does not say where the labels sit. It needs "
+    "the window, sections and true_mag that PyReconstruct writes when it "
+    "exports a series."
+)
+
+
+@pytest.mark.parametrize("z_size", ["usable", "NaN"])
+@pytest.mark.parametrize("raw_error", [
+    *(f"no {name}" for name in PLACEMENT), "sections a number",
+])
+def test_raw_that_cannot_place_the_labels_is_named_before_the_z_size(
+    tmp_path, raw_error, z_size
+):
+    """The z size is checked before placing, but after raw's own fields."""
+    fp = _source(tmp_path, [0, 1, 2], name="bad")
+    if z_size == "NaN":
+        _spoil(fp, "labels z size NaN, offset 0.0")
+    if raw_error == "sections a number":
+        zarr.open_group(fp, mode="a")["raw"].attrs["sections"] = 3
+    else:
+        _spoil(fp, raw_error)
+
+    assert local_copy_problem(fp, "labels") == NO_PLACEMENT
+    assert scan_source(fp, "labels") == ({}, False)
+
+
+def test_an_offset_placing_cannot_divide_still_blames_raw(tmp_path):
+    """A NaN z offset over a usable z size fails in placing, as it did."""
+    fp = _source(tmp_path, [0, 1, 2], name="bad")
+    zarr.open_group(fp, mode="a")["labels"].attrs["offset"] = [NAN, 0, 0]
+
+    assert local_copy_problem(fp, "labels") == NO_PLACEMENT
+    assert scan_source(fp, "labels") == ({}, False)
 
 
 @pytest.mark.parametrize("case, labeled", [
