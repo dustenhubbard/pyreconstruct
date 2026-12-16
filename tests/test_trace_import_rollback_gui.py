@@ -176,3 +176,287 @@ def test_an_import_stopped_part_way_keeps_a_host_link(
     series.saveJser(saved)
     with Series.openJser(saved, progress=NullProgressReporter) as reopened:
         assert seen(reopened) == ([1, 1], [HOST])
+
+
+# Putting the series back can stop part-way too. The import writes the
+# section shown and the flickered-away one, and the window reads its copies of
+# them again from what it wrote. Then the other series' third section will not
+# read, and undoing the import puts both files back, but one of the two will
+# not read again, will not measure, or the window fails to read it again. The
+# window reads its copies again after the error, so it shows the files. The
+# trace drawn just before the import is still unsaved, and one is drawn after
+# the error, so the user saves. The Save, and the .jser opened on its own,
+# must keep both traces and none of the import, with no import entry in the
+# history, in both store settings; going to another section and back shows
+# the file; and the import then works.
+
+LATER = "rollback_later"
+
+RECOVERY_FAULTS = [
+    ("none", None),
+    ("read", "shown"), ("read", "flickered"),
+    ("measure", "shown"), ("measure", "flickered"),
+    ("window", "shown"), ("window", "flickered"),
+]
+
+
+@pytest.fixture(params=["store off", "store on"])
+def store(request, tmp_path, monkeypatch):
+    from PyReconstruct.modules.datatypes import hybrid_store, store_open
+
+    monkeypatch.setenv(hybrid_store.ENV_DIR, str(tmp_path / "stores"))
+    monkeypatch.setenv(store_open.ENV_SWITCH, "1" if request.param == "store on" else "0")
+    return request.param
+
+
+def _opened(series, tmp_path, name):
+    """(names by section, history, {name: (trace count, in the series data)}
+    for IMPORTED and LATER) of a copy of the .jser, opened on its own."""
+    import shutil
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+
+    copy = tmp_path / f"{name}.jser"
+    shutil.copyfile(series.jser_fp, copy)
+    with Series.openJser(str(copy), progress=NullProgressReporter) as opened:
+        names = {
+            snum: sorted(t.name for t in opened.loadSection(snum).tracesAsList())
+            for snum in sorted(opened.sections)
+        }
+        listed = {
+            n: (opened.data.getCount(n), n in opened.data["objects"])
+            for n in (IMPORTED, LATER)
+        }
+        return names, str(opened.getFullHistory()), listed
+
+
+def _held(window):
+    """The names on the field's two copies, by section number."""
+    field = window.field
+    return {
+        copy.n: [t.name for t in copy.tracesAsList()]
+        for copy in (field.section, field.b_section)
+    }
+
+
+def _saved_without_the_import(series, tmp_path, name, mine, later):
+    """The .jser written at close, opened on its own: MINE and LATER as
+    many times as given on the first section, nothing of the import (no
+    trace, no object, no history entry), and LATER nowhere else."""
+    names, history, listed = _opened(series, tmp_path, name)
+    first = sorted(names)[0]
+    assert names[first].count(MINE) == mine
+    assert names[first].count(LATER) == later
+    assert all(IMPORTED not in names[snum] for snum in names)
+    assert all(LATER not in names[snum] for snum in names if snum != first)
+    assert listed[IMPORTED] == (None, False)
+    assert listed[LATER] == ((later, True) if later else (None, False))
+    assert BEGIN not in history
+
+
+def _retried(window, main_window_dialogs, tmp_path, raised, mine, later):
+    """Tried again, the import brings the traces in and records it."""
+    series = window.series
+    window.importfromseries_act.trigger()
+    assert "Import successful." in str(main_window_dialogs.notices)
+    window.save_act.trigger()
+    assert window._writeStoreSave(closing=True)
+    names, history, listed = _opened(series, tmp_path, "retried")
+    first = sorted(names)[0]
+    assert all(IMPORTED in names[snum] for snum in names)
+    assert names[first].count(MINE) == mine
+    assert names[first].count(LATER) == later
+    assert listed[IMPORTED] == (len(names), True)
+    assert BEGIN in history
+
+
+@pytest.mark.parametrize("fault, where", RECOVERY_FAULTS)
+def test_a_save_after_a_stopped_recovery_keeps_none_of_the_import(
+        store, window, main_window_dialogs, monkeypatch, tmp_path, fault, where):
+    series = window.series
+    first, second, third = sorted(series.sections)[:3]
+    source = _other_series(window, tmp_path)
+    window.changeSection(second)
+    window.changeSection(first)
+    assert (window.field.section.n, window.field.b_section.n) == (first, second)
+    _draw(window, MINE)
+    target = {"shown": first, "flickered": second}.get(where)
+
+    primary = OSError("injected: the other series' third section")
+    armed = [False]
+    real_load = Series.loadSection
+    real_update = series.data.updateSection
+    real_hook = series._pass_write_hook
+    assert real_hook is not None
+
+    def trip(kind, snum):
+        if fault == kind and armed[0] and snum == target:
+            armed[0] = False
+            raise OSError(f"injected: {kind} of section {snum}")
+
+    def load(s, snum):
+        if s is not series and snum == third:
+            armed[0] = True
+            raise primary
+        if s is series:
+            trip("read", snum)
+        return real_load(s, snum)
+
+    def update(section, *args, **kwargs):
+        if kwargs.get("log_events") is False:
+            trip("measure", section.n)
+        return real_update(section, *args, **kwargs)
+
+    def hook(section):
+        trip("window", section.n)
+        return real_hook(section)
+
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda t, e, tb: raised.append(e))
+    _choose(monkeypatch, source)
+    with monkeypatch.context() as m:
+        m.setattr(Series, "loadSection", load)
+        m.setattr(series.data, "updateSection", update)
+        m.setattr(series, "_pass_write_hook", hook)
+        window.importfromseries_act.trigger()
+
+    assert raised == [primary]
+    notes = "\n".join(getattr(primary, "__notes__", []))
+    if fault == "none":
+        assert notes == ""
+    else:
+        assert f"injected: {fault} of section {target}" in notes
+    unread = fault in ("read", "window")
+    assert ("the copies of them held during it were not read again: " + str(target) in notes) == unread
+    assert "The window could not read" not in notes
+    # both files are back
+    for snum in (first, second):
+        assert IMPORTED not in [t.name for t in real_load(series, snum).tracesAsList()]
+    assert MINE in [t.name for t in real_load(series, first).tracesAsList()]
+    # and the window read its copies of them again after the error
+    held = _held(window)
+    assert sorted(held) == [first, second]
+    assert all(IMPORTED not in names for names in held.values())
+    assert held[first].count(MINE) == 1
+
+    # a trace drawn after the error; neither it nor the one drawn before the
+    # import is in the .jser yet: Save
+    _draw(window, LATER, offset=0.6)
+    assert series.modified and window.save_act.isEnabled()
+    window.save_act.trigger()
+    assert raised == [primary]
+    assert not series.modified
+    assert window._writeStoreSave(closing=True)
+    _saved_without_the_import(series, tmp_path, "saved", mine=1, later=1)
+
+    # another section and back: the window shows the files
+    window.changeSection(third)
+    window.changeSection(second)
+    window.changeSection(first)
+    held = _held(window)
+    assert all(IMPORTED not in names for names in held.values())
+    assert MINE in held[first] and LATER in held[first]
+    window.save_act.trigger()
+    assert raised == [primary]
+
+    _retried(window, main_window_dialogs, tmp_path, raised, mine=1, later=1)
+    assert raised == [primary]
+
+
+@pytest.mark.parametrize("where", ["shown", "flickered"])
+@pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
+def test_a_copy_the_window_could_not_read_again_is_not_saved(
+        store, window, main_window_dialogs, monkeypatch, tmp_path, where, changed):
+    """As above, but the section will not read again until the user goes to
+    another one: undoing the import and the window after the error both fail
+    to read it, and the error says so. The window keeps a copy of it that
+    still shows the import. Saved unchanged, the copy is left out, and the
+    Save keeps the trace drawn before the import and none of the import.
+    Changed (a trace drawn on it, flickered to first when it was the
+    flickered-away one), the Save is refused out loud: the series stays
+    modified and the change stays on the screen. A second Save leaves the
+    change out. Either way the next section and back shows the file, and the
+    import then works."""
+    from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
+
+    series = window.series
+    first, second, third = sorted(series.sections)[:3]
+    source = _other_series(window, tmp_path)
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, MINE)
+    target = {"shown": first, "flickered": second}[where]
+
+    primary = OSError("injected: the other series' third section")
+    unreadable = [False]
+    stopped = [False]
+    real_load = Series.loadSection
+
+    def load(s, snum):
+        # the import's read of the other series, once
+        if s is not series and snum == third and not stopped[0]:
+            stopped[0] = unreadable[0] = True
+            raise primary
+        if s is series and unreadable[0] and snum == target:
+            raise OSError(f"injected: reading section {snum}")
+        return real_load(s, snum)
+
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda t, e, tb: raised.append(e))
+    _choose(monkeypatch, source)
+    monkeypatch.setattr(Series, "loadSection", load)
+    window.importfromseries_act.trigger()
+
+    assert raised == [primary]
+    notes = "\n".join(primary.__notes__)
+    assert f"injected: reading section {target}" in notes
+    assert "the copies of them held during it were not read again: " + str(target) in notes
+    assert "The window could not read the sections it shows again" in notes
+    # the file is back; the window's copy of it shows the import, the other
+    # copy was read again
+    assert IMPORTED not in [t.name for t in real_load(series, target).tracesAsList()]
+    held = _held(window)
+    assert IMPORTED in held[target]
+    assert all(IMPORTED not in held[snum] for snum in held if snum != target)
+
+    if changed:
+        if where == "flickered":
+            # the flicker swaps the copies and reads nothing
+            window.changeSection(second)
+            assert window.field.section.n == second
+        _draw(window, LATER, offset=0.6)
+        assert LATER in _held(window)[target]
+    assert series.modified
+    window.save_act.trigger()
+    if changed:
+        assert raised[:1] == [primary] and len(raised) == 2
+        assert isinstance(raised[1], ChangedAfterFailedImport)
+        assert f"Section {target} was not saved" in str(raised[1])
+        assert series.modified
+        assert LATER in _held(window)[target]
+        # saved again, the change is left out
+        window.save_act.trigger()
+        assert len(raised) == 2
+    else:
+        assert raised == [primary]
+    assert not series.modified
+    assert window._writeStoreSave(closing=True)
+    _saved_without_the_import(series, tmp_path, "saved", mine=1, later=0)
+
+    # the section reads again: another section and back shows the file. From
+    # the first section, as above: a change to the flickered-away section
+    # swaps the copies back
+    unreadable[0] = False
+    window.changeSection(first)
+    assert window.field.section.n == first
+    window.changeSection(third)
+    window.changeSection(second)
+    window.changeSection(first)
+    held = _held(window)
+    assert all(IMPORTED not in names and LATER not in names for names in held.values())
+    assert MINE in held[first]
+    window.save_act.trigger()
+    assert len(raised) == (2 if changed else 1)
+
+    monkeypatch.setattr(Series, "loadSection", real_load)
+    _retried(window, main_window_dialogs, tmp_path, raised, mine=1, later=0)
+    assert len(raised) == (2 if changed else 1)

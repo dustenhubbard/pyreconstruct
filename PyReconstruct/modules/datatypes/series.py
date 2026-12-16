@@ -3228,6 +3228,33 @@ class Series():
         """True while enumerateSections is going through this series."""
         return bool(self._running_passes)
 
+    def markSectionPutBack(self, snum : int, written):
+        """Note that a failed trace import put a section's file back.
+
+        The import's pass wrote the section, and the field read its copies
+        again from what the import wrote (setPassWriteHook). Undoing the
+        import puts the file back and asks the field to read them again; a
+        copy it could not read again still holds the import, and a save would
+        write the import back with no history (fork #1352). Each Section
+        keeps the count it was read at, and Section.save does not write one
+        read before its file went back (Section._readBeforePutBack).
+
+            Params:
+                snum (int): the section whose file was put back
+                written (bytes): sectionFileDigest of what the import had
+                    written to the file, or None if it could not be read
+        """
+        # this series' own record, made on first use and changed in place
+        put_back = self.__dict__.setdefault("_put_back", {})
+        count = put_back[snum][0] if snum in put_back else 0
+        put_back[snum] = (count + 1, written)
+
+    def sectionPutBack(self, snum : int) -> tuple:
+        """(how many times a failed trace import put section snum's file back,
+        sectionFileDigest of what that import had written to it, or None)
+        (markSectionPutBack)."""
+        return self.__dict__.get("_put_back", {}).get(snum, (0, None))
+
     ## What the series step running on this series is doing, in the user's
     ## terms, or None (see seriesStep); saveJser refuses meanwhile
     _series_step = None

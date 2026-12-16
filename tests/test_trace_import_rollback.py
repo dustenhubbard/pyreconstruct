@@ -1262,3 +1262,259 @@ def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
     with open(os.path.join(made[0], "0"), "rb") as f:
         assert hashlib.sha256(f.read()).hexdigest() == files[here.sections[0]]
     shutil.rmtree(made[0])
+
+
+def test_an_error_after_every_file_is_back_keeps_no_folder(pair, monkeypatch):
+    """Something after the last file went back raises out of putting the
+    sections back. Every file is back, so no copy is kept or named, and the
+    folder of copies is removed."""
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+
+    here, other, path = pair
+    made = []
+    mkdtemp = trace_import_rollback.tempfile.mkdtemp
+    monkeypatch.setattr(
+        trace_import_rollback.tempfile, "mkdtemp",
+        lambda *a, **k: made.append(mkdtemp(*a, **k)) or made[-1],
+    )
+    restore = trace_import_rollback.TraceImportRollback._restoreSections
+
+    def then_fails(rollback, exc):
+        restore(rollback, exc)
+        assert rollback.back == set(rollback.sections) == {0, 1}
+        raise MemoryError("injected: after every file is back")
+
+    monkeypatch.setattr(trace_import_rollback.TraceImportRollback, "_restoreSections", then_fails)
+    files, content = _files(here), _content(here)
+
+    with _read_fails_at(other, 2), pytest.raises(OSError) as raised:
+        here.importTraces(other, check_history=False)
+
+    assert raised.value.__notes__ == [
+        "Undoing the import stopped: MemoryError('injected: after every file is back')"
+    ]
+    assert len(made) == 1 and not os.path.exists(made[0])
+    assert _files(here) == files
+    assert _content(here) == content
+
+
+def _filled(series):
+    """`_files`, each lazy section stub taken as the sha256 its key names.
+
+    A series opened from the local store can hold a stub in place of a
+    section file, which the first read of the section fills with bytes of
+    exactly that sha256, and the folder holds the stubs' marker while one is
+    left (lazy_sections.py). An import reads every section it goes through,
+    so the files it puts back are filled ones.
+    """
+    from PyReconstruct.modules.datatypes import lazy_sections
+
+    folder = series.getwdir()
+    digests = _files(series)
+    marker = digests.pop(lazy_sections.MARKER, None)
+    stubs = 0
+    for name in digests:
+        stub = lazy_sections.readStub(os.path.join(folder, name))
+        if stub is not None:
+            digests[name] = stub["key"]
+            stubs += 1
+    assert (marker is not None) == bool(stubs)
+    return digests
+
+
+@pytest.mark.parametrize("start", ["as opened", "measured in part"])
+def test_a_failed_import_measures_each_section_as_it_was(pair, start):
+    """IMPORTED is on sections 0 and 2 here, and set to an alignment that
+    only section 2 has. Measuring a section that lacks an object's alignment
+    clears it (SeriesData.sectionTransform), and a series opened from its
+    .jser measures section 0 first, so IMPORTED on section 2 is measured
+    with the series alignment ("as opened"). "Measured in part" has only
+    section 2 measured again since the alignment was set, which the next
+    open changes. Either way a failed import leaves each section measured as
+    it was, and the saved series opens as one saved without the import."""
+    from PyReconstruct.modules.datatypes.transform import Transform
+
+    here, other, path = pair
+    _draw(here, 2, IMPORTED, offset=SHIFT)
+    section = here.loadSection(2)
+    section.tforms["large"] = Transform([3, 0, 0, 0, 3, 0])
+    section.save()
+    here.setAttr(IMPORTED, "alignment", "large")
+    section = here.loadSection(2)
+    section.modified_contours.add(IMPORTED)
+    section.save()
+    if start == "as opened":
+        here.saveJser(path, close=True)
+        here = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        here.setProgressReporter(NullProgressReporter)
+        measured, unsaved = _measured(here), _files(here)
+        # what a .jser saved without the import opens to. That Save writes
+        # the series file and nothing else, and measures nothing again: what
+        # the failed import must leave is the folder after it
+        here.saveJser(path)
+        saved = _files(here)
+        assert {n for n in unsaved.keys() | saved.keys() if unsaved.get(n) != saved.get(n)} == {"here.ser"}
+        assert _measured(here) == measured
+        files = _filled(here)
+        control = _saved(path)["measured"]
+        # opening the .jser on its own can fill this folder's stubs, with
+        # the bytes their keys name
+        assert _filled(here) == files
+        assert (measured["areas"][IMPORTED] == pytest.approx(10.0)) == (start == "measured in part")
+        assert control["areas"][IMPORTED] == pytest.approx(2.0)
+        # a user column with no options: importUserCols raises TypeError
+        other.user_columns = {"no options": None}
+
+        with pytest.raises(TypeError):
+            here.importTraces(other, check_history=False)
+
+        assert _measured(here) == measured
+        assert _filled(here) == files
+        assert here.getAttr(IMPORTED, "alignment") == ("large" if start == "measured in part" else None)
+        here.saveJser(path)
+        assert _saved(path)["measured"] == control
+    finally:
+        if not here.closed:
+            here.close()
+
+
+def test_the_attributes_to_measure_with_are_copied_once(pair, monkeypatch):
+    """Putting the sections back copies the object attributes to measure
+    with once, and before each section gives back only the alignments of
+    the names on it, so the work grows with what is put back rather than
+    with every object for every section."""
+    from PyReconstruct.modules.datatypes.trace_import_rollback import TraceImportRollback
+
+    here, other, path = pair
+    copies, realigned = [], []
+    measuring, realign = TraceImportRollback._measuringAttributes, TraceImportRollback._realign
+    monkeypatch.setattr(
+        TraceImportRollback, "_measuringAttributes",
+        lambda self, exc: copies.append(1) or measuring(self, exc),
+    )
+    monkeypatch.setattr(
+        TraceImportRollback, "_realign",
+        lambda self, section, aligned: realigned.append(section.n) or realign(self, section, aligned),
+    )
+    with _read_fails_at(other, 2), pytest.raises(OSError):
+        here.importTraces(other, check_history=False)
+    assert copies == [1]
+    assert realigned == [0, 1]
+
+
+@pytest.mark.parametrize("fault", ["read", "hook"])
+def test_a_copy_read_before_its_file_went_back_is_not_saved(pair, fault):
+    """A window keeps copies of sections and reads them again from each file
+    a pass writes (Series.setPassWriteHook); a stand-in for it here keeps a
+    copy of section 0. The import writes section 0 and the copy is read
+    again, then section 2 of the other series will not read. Undoing the
+    import puts the file back, but section 0 will not read again, or the
+    stand-in fails to read it. The copy still holds the import: saving it
+    writes nothing, a copy read afterward saves as usual, a change made to
+    the old copy is refused out loud and not written, and the .jser keeps
+    none of the import. A copy of section 1 read before the import, which
+    the stand-in leaves alone, holds what its file was put back to, and
+    saves as usual with a change. Section 1, put back after section 0, is
+    still measured and handed to the stand-in."""
+    from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
+
+    here, other, path = pair
+    held = {0: here.loadSection(0)}
+    early = here.loadSection(1)
+    armed = [False]
+    # the sections handed to the stand-in once the import failed
+    handed = []
+    measured = _measured(here)
+
+    def hook(section):
+        if armed[0] and fault == "hook":
+            armed[0] = False
+            raise RuntimeError("injected: the window")
+        handed.append(section.n)
+        if section.n in held and section is not held[section.n]:
+            held[section.n] = here.loadSection(section.n)
+
+    load = here.loadSection
+
+    def read(n):
+        if armed[0] and fault == "read":
+            armed[0] = False
+            raise OSError("injected: reading section 0 again")
+        return load(n)
+
+    def other_read(n):
+        if n == 2:
+            armed[0] = True
+            handed.clear()
+            raise OSError("injected section read failure")
+        return other_load(n)
+
+    other_load = other.loadSection
+    here.setPassWriteHook(hook)
+    files = _files(here)
+    with patch.object(here, "loadSection", read), \
+            patch.object(other, "loadSection", other_read), \
+            pytest.raises(OSError, match="injected section read failure") as raised:
+        here.importTraces(other, check_history=False)
+    here.setPassWriteHook(None)
+
+    notes = "\n".join(raised.value.__notes__)
+    assert "the copies of them held during it were not read again: 0" in notes
+    assert ("injected: reading section 0 again" in notes) == (fault == "read")
+    assert ("injected: the window" in notes) == (fault == "hook")
+    # section 0 failing does not stop section 1: it is handed to the stand-in,
+    # and measured as before the import; with the stand-in failing, so is
+    # section 0 (one that will not read again keeps the import's numbers)
+    assert handed == [1]
+    if fault == "hook":
+        assert _measured(here) == measured
+    stale = held[0]
+    assert len(stale.contours[IMPORTED].getTraces()) == 2
+    assert _files(here) == files
+    # this series' own record, and no other's, changed in place: a put-back
+    # does not copy the record of every section
+    record = vars(here)["_put_back"]
+    assert here.sectionPutBack(0)[0] == here.sectionPutBack(1)[0] == 1
+    assert other.sectionPutBack(0) == (0, None) and "_put_back" not in vars(other)
+    assert "_put_back" not in vars(Series)
+    here.markSectionPutBack(-1, None)
+    assert vars(here)["_put_back"] is record and here.sectionPutBack(-1) == (1, None)
+
+    stale.save()
+    assert _files(here) == files
+    fresh = here.loadSection(0)
+    assert len(fresh.contours[IMPORTED].getTraces()) == 1
+    fresh.addTrace(_trace("after", offset=7))
+    fresh.save()
+    stale.save()
+    assert "after" in here.loadSection(0).contours
+
+    # a change to the old copy: refused out loud, then left out, and a
+    # further change refused again; the file stays as saved from fresh
+    saved = _files(here)
+    stale.addTrace(_trace("late", offset=9))
+    with pytest.raises(ChangedAfterFailedImport, match="Section 0 was not saved"):
+        stale.save()
+    assert _files(here) == saved
+    stale.save()
+    assert _files(here) == saved
+    stale.addTrace(_trace("later", offset=11))
+    with pytest.raises(ChangedAfterFailedImport):
+        stale.save()
+    assert _files(here) == saved
+
+    # the copy of section 1 read before the import holds its file as put
+    # back: saved, it writes nothing, and is then saved as usual
+    early.save()
+    assert _files(here) == saved
+    early.addTrace(_trace("early", offset=13))
+    early.save()
+    assert "early" in here.loadSection(1).contours
+    assert vars(here)["_put_back"] is record
+
+    here.saveJser(path, close=True)
+    found, logged = _reopened(path)
+    assert found[0] == {MINE: 1, IMPORTED: 1, "after": 1}
+    assert {snum: found[snum] for snum in (1, 2)} == {1: {"early": 1}, 2: {MINE: 1}}
+    assert not logged

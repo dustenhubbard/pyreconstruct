@@ -56,6 +56,17 @@ StoredTraceID = namedtuple("StoredTraceID", ("trace_id", "fill_mode_key"))
 NO_MAG_DEFAULT = 0.00254  # microns per pixel
 
 
+def sectionPutBack(series, n : int) -> tuple:
+    """Series.sectionPutBack, or (0, None) for a stand-in series."""
+    get = getattr(series, "sectionPutBack", None)
+    return (0, None) if get is None else get(n)
+
+
+class ChangedAfterFailedImport(RuntimeError):
+    """A copy of a section read before a failed trace import put its file
+    back was changed, and Section.save did not write it."""
+
+
 def hasMag(section_data) -> bool:
     """True when the section data has a mag key, as updateJSON fills a missing one."""
     return "mag" in section_data
@@ -712,6 +723,9 @@ class Section():
         """
         self.n = n
         self.series = series
+        # before the file is read: see _readBeforePutBack
+        self._put_back_count = sectionPutBack(series, n)[0]
+        self._refused_digest : Optional[bytes] = None
 
         ## Declared here, before anything can fail, so that `self._columns is
         ## None` is true of a half-constructed Section rather than an
@@ -1624,6 +1638,12 @@ class Section():
         if self.n not in self.series.sections:
             return
 
+        # A copy read before a failed trace import put this section's file
+        # back can hold what the import wrote, and writing it would bring the
+        # import back with no history (TraceImportRollback, fork #1352)
+        if self._readBeforePutBack():
+            return
+
         # The series data gets this section's brightness/contrast profiles
         # before the write. Their names have to stay as the file has them:
         # Preserve Profile picks a name no section has from them. A write that
@@ -1713,6 +1733,51 @@ class Section():
         # inside a pass over the section files, the field refreshes its own
         # copies of this section from the file now (Series.passWroteSection)
         self.series.passWroteSection(self)
+
+    def _readBeforePutBack(self) -> bool:
+        """True if save is not to write this copy: it was read before a failed
+        trace import put the section's file back (Series.markSectionPutBack).
+
+        Undoing the import reads the window's copies again, and the window
+        reads them again after the import's error; this is one neither could
+        read. A copy that holds what the file holds now is as good as one
+        read again, and is saved as usual. One that holds just what the import
+        wrote is not written, and nothing made after the import is lost. One
+        changed since then is refused out loud the first time each change is
+        saved, so that the save fails rather than lose the change or bring the
+        import back; a save of the same copy after that leaves it out.
+
+            Raises:
+                ChangedAfterFailedImport: the copy was changed after the
+                    failed import, and not written
+        """
+        count, written = sectionPutBack(self.series, self.n)
+        if getattr(self, "_put_back_count", count) == count:
+            return False
+        data = fast_dumps(self.getDict())
+        if self._fileHolds(data):
+            self._put_back_count = count
+            return False
+        digest = sectionFileDigest(data)
+        if digest != written and digest != getattr(self, "_refused_digest", None):
+            self._refused_digest = digest
+            raise ChangedAfterFailedImport(
+                f"Section {self.n} was not saved. Its copy in the window was "
+                "read before a failed trace import put the section's file "
+                "back, so it still holds what the import wrote, and it was "
+                "changed after that. Saving it would bring the import back "
+                "with no history. The file holds the section as it was before "
+                "the import. Save again to save the series without the "
+                "changes made to this copy, or note them and open the series "
+                "again."
+            )
+        # stderr reaches the log file (see _warnAboutTheStore)
+        print(
+            f"WARNING: section {self.n} was not saved: this copy of it was "
+            "read before a failed import put its file back",
+            file=sys.stderr,
+        )
+        return True
 
     def _fileHolds(self, data : bytes) -> bool:
         """True if the section file holds exactly these bytes.
