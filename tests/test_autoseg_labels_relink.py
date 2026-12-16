@@ -360,12 +360,19 @@ SECTION_MAPS = {
     "raw with no slices": lambda s: [],
 }
 
-#: (labels resolution, raw resolution) with unusable z spacing
+#: (labels resolution, or None for none, raw resolution) with unusable z
+#: spacing. A zero or missing labels z size is raw's (see Z_SHARED).
 Z_SIZES = {
     "labels z size below 0": ([-50, 2, 2], [50, 2, 2]),
     "oversized spacing": ([10**309, 2, 2], [50, 2, 2]),
+    "labels z size below 0 over raw below 0": ([-50, 2, 2], [-50, 2, 2]),
     "raw z size below 0, labels sharing it": ([0, 2, 2], [-50, 2, 2]),
+    "oversized raw spacing, labels sharing it": ([0, 2, 2], [10**309, 2, 2]),
+    "raw z size below 0, labels with no size": (None, [-50, 2, 2]),
 }
+
+#: the Z_SIZES cases whose labels give no z size of their own
+Z_SHARED = [case for case, (labels, _) in Z_SIZES.items() if not labels or labels[0] == 0]
 
 
 def _replace_labels(fp, shape, dtype, **more):
@@ -444,8 +451,12 @@ def _spoil(fp, case, labeled=False):
     elif case in Z_SIZES:
         labels, raw = Z_SIZES[case]
         # A zero offset can still be divided by an oversized integer.
-        offset = 0 if case == "oversized spacing" else 50
-        group["labels"].attrs.update(resolution=labels, offset=[offset, 0, 0])
+        offset = 0 if "oversized" in case else 50
+        group["labels"].attrs["offset"] = [offset, 0, 0]
+        if labels is None:
+            del group["labels"].attrs["resolution"]
+        else:
+            group["labels"].attrs["resolution"] = labels
         group["raw"].attrs["resolution"] = raw
     elif case.startswith("no "):
         del group["raw"].attrs[case[3:]]
@@ -453,24 +464,32 @@ def _spoil(fp, case, labeled=False):
         raise ValueError(case)
 
 
-def _problem(case):
+def _problem(case, group="labels"):
     """What Locate says about a source spoiled as case (see _spoil)."""
     if case in EMPTY_LABELS:
         return (
-            "The label group labels in this zarr holds no pixels: "
+            f"The label group {group} in this zarr holds no pixels: "
             f"its shape is {EMPTY_LABELS[case]}."
         )
     if case in GRIDS:
-        return f"The label group labels in this zarr cannot be read: {GRIDS[case][3]}."
+        return f"The label group {group} in this zarr cannot be read: {GRIDS[case][3]}."
     if case in SECTION_MAPS:
         return (
             "The raw group in this zarr does not say where the labels sit. "
             "Its sections must give each of its slices a section number of its own."
         )
-    return (
-        "The raw group in this zarr does not say where the labels sit. "
-        "The labels' voxel size along z must be above 0."
-    )
+    if case in Z_SHARED:
+        return (
+            f"The label group {group} in this zarr cannot be placed. "
+            "It shares the voxel size along z of the raw group, which must "
+            "be a finite number above 0."
+        )
+    if case in Z_SIZES:
+        return (
+            f"The label group {group} in this zarr cannot be placed. "
+            "Its voxel size along z must be a finite number above 0."
+        )
+    raise ValueError(case)
 
 
 #: sources that would show No labels on labels that are there
@@ -640,6 +659,7 @@ def test_locate_reads_only_metadata(tmp_path, monkeypatch, case):
 
 @pytest.mark.parametrize("check", [
     "is_label_array", "chunk_grid_problem", "section_map_problem", "_positive",
+    "_declared_z_size", "z_size_problem",
 ])
 def test_an_unexpected_error_in_a_check_refuses_the_source(tmp_path, monkeypatch, check):
     from PyReconstruct.modules.backend.autoseg import conversions
@@ -681,6 +701,11 @@ SOUND = {
         [4, 7, 8], {"resolution": [0, 2, 2], "offset": [50, 0, 0]}, 0,
         {4: NOT_IN_VOLUME, 7: LABELED, 8: NO_LABELS},
     ),
+    # and so does no resolution at all (None removes it)
+    "labels with no voxel size": (
+        [4, 7, 8], {"resolution": None, "offset": [50, 0, 0]}, 0,
+        {4: NOT_IN_VOLUME, 7: LABELED, 8: NO_LABELS},
+    ),
     "fewer label slices than raw": (
         [4, 7, 8], {"shape": (2, 8, 8)}, 1, {4: NO_LABELS, 7: LABELED, 8: NOT_IN_VOLUME},
     ),
@@ -697,8 +722,14 @@ def test_sources_placed_on_purpose_are_still_read(tmp_path, case):
     if "shape" in labels:
         _replace_labels(fp, labels["shape"], "u4")
     _relabel(fp, labeled_slice)
-    attrs = {k: v for k, v in labels.items() if k != "shape"}
-    zarr.open_group(fp, mode="a")["labels"].attrs.update(attrs)
+    attrs = zarr.open_group(fp, mode="a")["labels"].attrs
+    for name, value in labels.items():
+        if name == "shape":
+            continue
+        if value is None:
+            del attrs[name]
+        else:
+            attrs[name] = value
 
     assert local_copy_problem(fp, "labels") is None
     assert scan_source(fp, "labels") == (states, True)
@@ -1036,6 +1067,49 @@ def test_a_refused_copy_keeps_the_copy_read_now(
     assert labels.done and labels.worker is None  # no scan started
     cells = _cells(widget)
     assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+    assert not series.modified
+
+
+def _in_group(fp, group):
+    """Move fp's labels to the label group named group. Returns fp."""
+    os.rename(os.path.join(fp, "labels"), os.path.join(fp, group))
+    return fp
+
+
+@pytest.mark.gui
+def test_locate_names_the_group_whose_z_size_cannot_be_used(
+    relinked, gui_dialogs, tmp_path, qtbot, monkeypatch
+):
+    """The notice names the saved group and says whose z size is unusable."""
+    widget = relinked
+    series = widget.series
+    snums = _first(series)
+    group = "seg_v2"
+    series.setAutosegLabelsSource(str(tmp_path / "gone.zarr"), group)
+    series.modified = False
+    _show_column(widget)
+    good = _in_group(_source(tmp_path, snums, name="good"), group)
+    _locate(widget, gui_dialogs, monkeypatch, good)
+    qtbot.waitUntil(lambda: _settled(widget), timeout=5000)
+    store = series._settingsStore()
+    before = _stored(store)
+    labels = widget.manager.autoseg_labels
+
+    for case in Z_SIZES:
+        bad = _source(tmp_path, snums, name=case.replace(" ", "_").replace(",", ""))
+        _spoil(bad, case)
+        _in_group(bad, group)
+        listing = _listing(tmp_path)
+        _locate(widget, gui_dialogs, monkeypatch, bad)
+
+        assert gui_dialogs.notices[-1] == _problem(case, group)
+        assert _stored(store) == before
+        assert labels.source() == (good, group)
+        assert labels.done and labels.worker is None  # no scan started
+        cells = _cells(widget)
+        assert [cells[s] for s in snums] == [LABELED, NO_LABELS, NO_LABELS]
+        assert scan_source(bad, group) == ({}, False)
+        assert _listing(tmp_path) == listing
     assert not series.modified
 
 

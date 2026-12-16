@@ -314,7 +314,8 @@ def open_source(fp, group, series=None):
     first (1, z, y, x), the shapes label import reads, with a chunk grid the
     scan can walk (see chunk_grid_problem) and no axis 0 long, and raw must
     say where they sit: a section number for each of its slices (see
-    section_map_problem), and a z voxel size above 0 for the labels. Each of
+    section_map_problem). The labels need a finite z voxel size above 0,
+    their own or the raw one they share (see z_size_problem). Each of
     these would otherwise show No labels on labels that are there. Metadata
     that breaks a check in some other way is a SourceProblem too, so Locate
     refuses it and the scan finishes as Unreadable.
@@ -392,11 +393,50 @@ def _checked_source(fp, group, series):
     if problem:
         raise SourceProblem(problem)
     # the labels' z offset is counted in this size, in raw slices
-    if not _positive(z_size):
-        raise SourceProblem(
-            f"{UNPLACED} The labels' voxel size along z must be above 0."
-        )
+    problem = z_size_problem(group, z_size, _declared_z_size(labels_array) == 0)
+    if problem:
+        raise SourceProblem(problem)
     return labels_array, placement
+
+
+def _declared_z_size(labels_array):
+    """The z voxel size the labels give themselves in nm, or 0 if they give none.
+
+    Label import reads a zero or missing z size as raw's (see
+    get_label_resolutions).
+    """
+    from PyReconstruct.modules.backend.autoseg.conversions import (
+        as_nm,
+        get_resolution,
+    )
+
+    try:
+        return as_nm(get_resolution(labels_array), labels_array)[0]
+    except KeyError:
+        return 0
+
+
+def z_size_problem(group, z_size, shared):
+    """Why the labels' z voxel size cannot place them, or None.
+
+    Params:
+        group (str): the labels array
+        z_size: the z voxel size label import places the labels with
+        shared (bool): True if the labels give none of their own, so the
+            size is raw's
+    """
+    if _positive(z_size):
+        return None
+    if shared:
+        return (
+            f"The label group {group} in this zarr cannot be placed. "
+            "It shares the voxel size along z of the raw group, which must "
+            "be a finite number above 0."
+        )
+    return (
+        f"The label group {group} in this zarr cannot be placed. "
+        "Its voxel size along z must be a finite number above 0."
+    )
 
 
 def local_copy_problem(fp, group, series=None):
