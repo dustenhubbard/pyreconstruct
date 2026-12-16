@@ -3612,6 +3612,12 @@ class Series():
         A section whose file already has a name the edit gives a profile is
         left as it is (Series.takenBCProfileNames checks the files first).
 
+        A section goes in the undo step once its file has the new profiles. If
+        a write fails before any section is written, Undo and Redo stay as
+        they were. If it fails later, a rename or deletion of the displayed
+        profile has taken that profile from the sections written, and the
+        series displays one every section has (_repointBCProfile).
+
             Params:
                 profiles_dict (dict): returned from the bc_profiles dialog:
                     new name : the profile it copies, the name itself if
@@ -3634,6 +3640,11 @@ class Series():
         created = [*renamed.values(), *(new_p for new_p, _ in added)]
         taken: list[int] = []
 
+        # A write that fails before any section is written leaves Undo and
+        # Redo as they were: the series state the pass adds, which clears
+        # Redo, is taken back (SeriesStates.withdrawState).
+        kept = None if series_states is None else series_states.keepRedo()
+
         # breakable=False: renaming or deleting a profile rewrites bc_profiles on
         # every section that has it, so the undo has to be all-or-nothing rather
         # than dissolvable into per-section undos.
@@ -3642,35 +3653,54 @@ class Series():
         # profile from before the change: the series refuses such a save
         # while the loop runs. The caller points bc_profile at the renamed
         # profile after this returns, with no event loop turn in between.
-        with self.seriesStep(
-            "in the middle of changing its brightness/contrast profiles"
-        ):
-            for snum, section in self.enumerateSections(
-                message="Modifying brightness/contrast profiles...",
-                series_states=series_states,
-                breakable=False,
-                writes_after=log_event,
+        try:
+            with self.seriesStep(
+                "in the middle of changing its brightness/contrast profiles"
             ):
-                old_profiles = section.bc_profiles.copy()
-                if any(name in old_profiles and name not in gone for name in created):
-                    # The file gained the name after the check. Left as it
-                    # is, so its own profile of that name keeps its values.
-                    self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
-                    taken.append(snum)
-                    continue
-                new_profiles = Series.editedBCProfiles(old_profiles, edit)
-                if list(new_profiles.items()) == list(old_profiles.items()):
-                    continue
-                # SeriesIterator records a per-section undo only when a section
-                # reports modified traces, transforms or flags, and bc_profiles is
-                # none of those, so hand the change to the series state here.
-                # It keeps the order of the names and the values of only the
-                # profiles added, removed or changed, so the undo of a copy or
-                # backup leaves later edits in the others.
-                if series_states is not None:
-                    series_states.recordBCProfiles(snum, old_profiles, new_profiles)
-                section.bc_profiles = new_profiles
-                section.save()
+                for snum, section in self.enumerateSections(
+                    message="Modifying brightness/contrast profiles...",
+                    series_states=series_states,
+                    breakable=False,
+                    writes_after=log_event,
+                ):
+                    old_profiles = section.bc_profiles.copy()
+                    if any(name in old_profiles and name not in gone for name in created):
+                        # The file gained the name after the check. Left as it
+                        # is, so its own profile of that name keeps its values.
+                        self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
+                        taken.append(snum)
+                        continue
+                    new_profiles = Series.editedBCProfiles(old_profiles, edit)
+                    if list(new_profiles.items()) == list(old_profiles.items()):
+                        continue
+                    section.bc_profiles = new_profiles
+                    cached = self.data["sections"][snum]["bc_profiles"]
+                    try:
+                        section.save()
+                    finally:
+                        # Section.save gives the series data the profiles it
+                        # writes, and puts back the same map if the write
+                        # fails. A hook can raise after the write, and then
+                        # the file has the new profiles.
+                        # SeriesIterator records a per-section undo only when
+                        # a section reports modified traces, transforms or
+                        # flags, and bc_profiles is none of those, so hand the
+                        # change to the series state here. It keeps the order
+                        # of the names and the values of only the profiles
+                        # added, removed or changed, so the undo of a copy or
+                        # backup leaves later edits in the others.
+                        if (
+                            series_states is not None
+                            and self.data["sections"][snum]["bc_profiles"] is not cached
+                        ):
+                            series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+        except BaseException:
+            if kept is not None:
+                series_states.withdrawState(kept)
+            # The undo step keeps the profile displayed before the edit, so
+            # Undo displays it again and Redo displays the one set here.
+            self._repointBCProfile()
+            raise
 
         if log_event:
             for new_p, old_p in profiles_dict.items():

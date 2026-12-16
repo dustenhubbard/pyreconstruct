@@ -30,6 +30,22 @@ def _is_retriable(exc: OSError) -> bool:
     return getattr(exc, "errno", None) in _RETRIABLE_ERRNO
 
 
+def call_with_retry(call, attempts: int = 5, base_delay: float = 0.1, _sleep=None):
+    """``call()``, retrying the transient locks replace_with_retry retries.
+
+    The same attempts and backoff as replace_with_retry. Other errors raise
+    at once, and after the final attempt the last error propagates unchanged.
+    """
+    sleep = time.sleep if _sleep is None else _sleep
+    for attempt in range(attempts):
+        try:
+            return call()
+        except OSError as e:
+            if attempt == attempts - 1 or not _is_retriable(e):
+                raise
+            sleep(base_delay * (2 ** attempt))
+
+
 def replace_with_retry(src, dst, attempts: int = 5, base_delay: float = 0.1,
                        _sleep=time.sleep, *, before_replace=None) -> None:
     """``os.replace(src, dst)``, retrying transient locks with exponential backoff.

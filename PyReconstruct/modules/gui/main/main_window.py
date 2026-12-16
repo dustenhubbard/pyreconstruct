@@ -4203,10 +4203,26 @@ class MainWindow(QMainWindow):
                 # series.bc_profile. Leaving the pointer on a renamed or deleted
                 # profile until after the reload raised KeyError.
                 new_profile = remappedBCProfile(self.series.bc_profile, profiles_dict)
-                occupied = self.series.modifyBCProfiles(
-                    profiles_dict,
-                    series_states=self.field.series_states,
-                )
+                states = self.field.series_states
+                undo_count = len(states.undos)
+                shown = self.series.bc_profile
+                try:
+                    occupied = self.series.modifyBCProfiles(
+                        profiles_dict,
+                        series_states=states,
+                    )
+                except BaseException:
+                    # A partial edit skips the reload below. Enable Undo
+                    # and prompt to save the sections that did change.
+                    # A failure before the first write leaves no new step.
+                    if self.field.series_states is states:
+                        if self.series.bc_profile != shown:
+                            # the written sections lost the displayed
+                            # profile (Series.modifyBCProfiles)
+                            self.field.changeBCProfile(self.series.bc_profile)
+                        if len(states.undos) > undo_count:
+                            self.seriesModified()
+                    raise
                 # Assigned rather than switched through field.changeBCProfile:
                 # that also reads the brightness, and field.section is still the
                 # pre-dialog object carrying the old profile names until the
