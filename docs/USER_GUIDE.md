@@ -1115,6 +1115,9 @@ the measurements **Count** (number of traces), **Flat area**, **Volume** and
 - The **Filter** menu has regex, group, tag, curation, configuration and host
   filters. **Filter ▸ Selected traces only** limits the list to the objects with
   a trace selected in the field, and the rows change with the selection.
+- **Filter ▸ Regex filter…** has a Show field and a Hide field. An object is
+  listed when its name matches a Show line and no Hide line. With Show empty,
+  Hide `d03` lists every object except `d03`.
 - **Find ▸ Go to first contour** and **Go to last contour** go to the object's
   first and last sections.
 - An object's curation status is blank, *Needs curation* or *Curated*; set it
@@ -1200,9 +1203,15 @@ PyReconstruct warns first.
 
 ### Z-trace list
 
-Lists all z-traces. Columns: **Name**, **Start**, **End**, **Distance** (length),
-**Groups**, **Alignment**. The context menu edits attributes, smooths, manages the
-z-trace in 3D and in groups, changes its alignment, and deletes.
+Lists all z-traces. Double-click a row to go to the z-trace's first point.
+Columns: **Name**, **Start**, **End**, **Distance** (length), **Groups**,
+**Alignment**. The context menu edits attributes, smooths, manages the z-trace
+in 3D and in groups, changes its alignment, and deletes.
+
+- **Find ▸ Go to first point** and **Go to last point** go to the z-trace's point
+  on its **Start** or **End** section, whichever way it was drawn. The field
+  centers on the point and, when z-traces are shown, selects it. In focus mode,
+  which hides z-traces, the focused object is selected instead.
 
 ![The Z-trace list docked to the left of the field, with the name, start, end and distance of each z-trace.](assets/images/user-guide/09-ztrace-list.png)
 

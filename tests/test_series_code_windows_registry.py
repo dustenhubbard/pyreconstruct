@@ -100,6 +100,8 @@ def native_store(monkeypatch):
     monkeypatch.setattr(SD, "SETTINGS_ORG", org)
     monkeypatch.setattr(SD, "LEGACY_SETTINGS_ORG", org + "-legacy")
     monkeypatch.setattr(qtcore, "QSettings", NativeQSettings)
+    # the suite exports a settings directory; this store is the native one
+    monkeypatch.delenv(SD.SETTINGS_DIR_ENV)
     assert not _key_exists(winreg.HKEY_CURRENT_USER, tree)
     try:
         with qi.deliberate_bypass() as recorded:

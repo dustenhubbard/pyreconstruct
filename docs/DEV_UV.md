@@ -129,6 +129,40 @@ and the log file, and a failed save prints its message.
 Exactly `1` enables it. Leave it unset for an ordinary launch — it suppresses
 dialogs a real user wants to see.
 
+### Keeping a script out of your own settings (`PYRECON_SETTINGS_DIR`)
+
+A script, a probe or a scripted launch that must not read or change your
+PyReconstruct preferences sets this to an absolute folder, best a new private
+one:
+
+```bash
+PYRECON_SETTINGS_DIR="$(mktemp -d)" uv run PyReconstruct/run.py path/to/series.jser
+```
+
+Every settings store is then an INI file under that folder:
+`PyReconstruct/PyReconstruct.ini` for the shared preferences and
+`PyReconstruct/PyReconstruct-<code>.ini` for one series. A new folder starts
+empty, so the run sees the defaults and stores the login name as the username.
+`HOME=` does not do this: on macOS the native store ignores it.
+
+The path is resolved first, following its links and `..` the way the file
+system does, and the stores live in the folder it reaches.
+
+A relative or empty value, a path to a file, or a settings file or folder in
+the folder that links outside it stops PyReconstruct with an error instead of
+using your own settings. So does an application name (`PYRECON_APP_NAME`) that
+is empty or that Qt would read as another file than the one it spells, such as
+`a/../b`. A folder that does not exist yet is created on the first write.
+Unset, PyReconstruct uses the native stores as before. The test suite sets it
+in its own environment, so a subprocess of a test that inherits the
+environment uses it (`tests/qsettings_isolation.py`). A script started on its
+own has to set it.
+
+The checks run when a store is opened. They do not guard against another
+process changing the folder while PyReconstruct runs, and a hard link in the
+folder shares its contents with a file elsewhere, so use a new folder that only
+the run writes to.
+
 ## 4. Run the tests
 
 The suite imports `gui.main` (PySide6), so it runs under the offscreen Qt

@@ -18,7 +18,8 @@ Two ways to save, picked by `saveMode` (an internal value, not a setting):
     store.
 
 The store holds each section as an open of the .jser just saved writes it
-(an open migrates every section it reads: Section.updateJSON). For nearly
+(an open migrates every section it reads: Section.updateJSON, and gives a
+section with no mag the one its other sections use: seriesMag). For nearly
 every section that is its working file, byte for byte. A store-only Save
 keeps only sections for which it is, so the .jser written from the store is
 the file today's Save writes from the working folder, and it splices the same
@@ -113,8 +114,15 @@ def heldStore(series):
 
 
 def guardsJser(series) -> bool:
-    """A failed close can leave the series open without its store."""
-    return heldStore(series) is not None or bool(getattr(series, "_recovered_jser", None))
+    """A failed close can leave the series open without its store, and a
+    working folder resumed after a crash may not take it: the folder's record
+    of its .jser is checked then (working_baseline.py)."""
+    from . import working_baseline
+
+    return (
+        heldStore(series) is not None or bool(getattr(series, "_recovered_jser", None))
+        or working_baseline.expected(series) is not None
+    )
 
 
 def release(series):
@@ -160,7 +168,7 @@ def closing(series):
 ## keys
 ## ---------------------------------------------------------------------------
 
-def openedSection(raw : bytes, snum : int, section_data=None):
+def openedSection(raw : bytes, snum : int, section_data=None, missing_mag=None):
     """The section an open of a .jser that holds these working-file bytes writes.
 
     What Series._unpackJser does to a section it reads from a .jser, but for
@@ -169,16 +177,23 @@ def openedSection(raw : bytes, snum : int, section_data=None):
 
         Params:
             section_data (dict): `raw` already parsed, changed here; or None
+            missing_mag (float): for a section with no mag, the one that open
+                gives it, from the other sections of the .jser (seriesMag);
+                None leaves Section.updateJSON's default
     """
-    from .section import Section
+    from .section import Section, hasMag
 
     if section_data is None:
         section_data = fast_loads(raw)
+    fill = missing_mag is not None and isinstance(section_data, dict) and not hasMag(section_data)
     stored_ids : dict = {}
     if Section.updateJSON(section_data, snum, stored_ids=stored_ids):
         return None
     if stored_ids:
         Section.reattachTraceIDs(section_data, stored_ids)
+    if fill:
+        # after updateJSON, as that open sets it
+        section_data["mag"] = missing_mag
     return section_data
 
 
@@ -367,6 +382,7 @@ def _commit(series, held, keys : dict, tail : dict, written):
     """
     from . import store_open
     from .hybrid_store import packSection
+    from .section import hasMag
 
     store = held.store
     wdir = series.getwdir()
@@ -377,11 +393,21 @@ def _commit(series, held, keys : dict, tail : dict, written):
     # the sections the store must take: a working file that changed, or one
     # the store does not hold as the next open writes it
     changed = {}
+    # snum -> the mag of each working file read here; None for one with no
+    # mag, which an open of the .jser gives the other sections' (seriesMag)
+    mags : dict = {}
+    # snum -> (raw, key unchanged) of each working file with no mag, set once
+    # every section's mag is known
+    no_mag : dict = {}
     for snum in sorted(series.sections):
         stored = stored_keys.get(snum)
+        unchanged = alike = False
         if stored is not None and stored[0] == keys[snum]:
+            unchanged = True
             _, alike, working = stored
-            if alike and (written is not None or working):
+            if alike and working:
+                # its stored bytes are its working file, so it has a mag:
+                # every stored section has one
                 continue
             if written is None:
                 # held as an open writes it, so the .jser written from it
@@ -392,7 +418,20 @@ def _commit(series, held, keys : dict, tail : dict, written):
         if section_digest(raw) != keys[snum]:
             raise NotKept(f"the working file of section {snum} changed while it was saved")
         try:
-            opened = openedSection(raw, snum)
+            section_data = fast_loads(raw)
+        except ValueError as e:
+            raise NotKept(f"the working file of section {snum} could not be read ({e})") from e
+        if isinstance(section_data, dict):
+            if not hasMag(section_data):
+                mags[snum] = None
+                no_mag[snum] = (raw, unchanged)
+                continue
+            mags[snum] = section_data["mag"]
+        if unchanged and alike:
+            # held as an open of the .jser writes it
+            continue
+        try:
+            opened = openedSection(raw, snum, section_data)
         except ValueError as e:
             raise NotKept(f"the working file of section {snum} could not be read ({e})") from e
         if opened is None:
@@ -401,6 +440,24 @@ def _commit(series, held, keys : dict, tail : dict, written):
         if written is None and data != raw:
             raise NotKept(f"an open would write section {snum} otherwise than it is saved")
         changed[snum] = (opened, data, data == raw)
+    if no_mag:
+        # held with the mag an open of the .jser this Save writes gives it,
+        # worked out again at every Save: another section's mag may change
+        stored_mags = _storedMags(store)
+        missing_mag = _jserMag(series, mags, stored_mags)
+        for snum, (raw, unchanged) in no_mag.items():
+            if written is None:
+                raise NotKept(f"an open would write section {snum} otherwise than it is saved")
+            if unchanged and stored_keys[snum][1] and stored_mags.get(snum) == missing_mag:
+                continue
+            try:
+                opened = openedSection(raw, snum, missing_mag=missing_mag)
+            except ValueError as e:
+                raise NotKept(f"the working file of section {snum} could not be read ({e})") from e
+            if opened is None:
+                raise NotKept(f"an open would rename objects in section {snum}")
+            changed[snum] = (opened, fast_dumps(opened), False)
+        changed = dict(sorted(changed.items()))
     dropped = sorted(set(stored_keys) - set(series.sections))
 
     series_bytes = fast_dumps(tail["series"])
@@ -457,6 +514,31 @@ def _commit(series, held, keys : dict, tail : dict, written):
             store.setMeta(META_DIRTY, 1)
             store.setMeta(META_SAVED, _now())
             store.setMeta(META_WRITTEN_OUT, None)
+
+
+def _storedMags(store) -> dict:
+    """snum -> the mag of each section the store holds, as saved."""
+    from . import store_open
+
+    return {snum: header.get("mag") for snum, header in store_open._headers(store)}
+
+
+def _jserMag(series, mags : dict, stored_mags : dict) -> float:
+    """The mag an open of the .jser a Save writes gives a section with none.
+
+    seriesMag of the mags of its other sections in section order, as
+    Series._unpackJser reads them: `mags` for the working files a Save read
+    (None for one with no mag), the stored mag for each other section, whose
+    stored bytes are its working file (`_commit`).
+    """
+    from .section import seriesMag
+
+    found = []
+    for snum in sorted(series.sections):
+        mag = mags[snum] if snum in mags else stored_mags.get(snum)
+        if mag is not None:
+            found.append(mag)
+    return seriesMag(found)
 
 
 def _asOpened(index, store):
@@ -683,25 +765,41 @@ class GuardedWrite:
     """
 
     def __init__(self, series, write, recover):
+        from . import working_baseline
+
         self.series = series
         self.write = write
         self.recover = recover
         self.recovered = None
+        # the folder's record as the save began, with no store: a record that
+        # goes during the save still guards it (working_baseline.py)
+        self.baseline = None if heldStore(series) is not None else working_baseline.expected(series)
 
     def __call__(self, f):
         self.write(f)
 
     def _check(self):
-        from . import store_open
+        from . import store_open, working_baseline
 
         fp = self.series.jser_fp
         if self.series._recovered_jser:
             raise _ChangedOnDisk
         try:
-            expected = heldStore(self.series).store.meta(store_open.META_SHA)
-            if expected is None:
-                # _giveUp can keep the store to back stubs after it drops its claim.
-                return
+            held = heldStore(self.series)
+            if held is not None:
+                expected = held.store.meta(store_open.META_SHA)
+                if expected is None:
+                    # _giveUp can keep the store to back stubs after it drops its claim.
+                    return
+                expected = {expected}
+            else:
+                # no store: the working folder's record of its .jser, or the
+                # one the save began with if it is gone
+                expected = working_baseline.expected(self.series)
+                if expected is None:
+                    expected = self.baseline
+                if expected is None:
+                    return
             try:
                 os.lstat(fp)  # a dangling symlink is still an occupied name
             except FileNotFoundError:
@@ -710,7 +808,7 @@ class GuardedWrite:
         except (sqlite3.Error, OSError, store_open.StoreUnavailable) as e:
             _raiseIfBug(e)
             self.series._refuseSave(fp, f"PyReconstruct could not check the file on disk ({e}).")
-        if actual != expected:
+        if actual not in expected:
             raise _ChangedOnDisk
 
     def _replace(self, tmp, fp):
@@ -782,7 +880,7 @@ def writeJser(series, *, recover=False):
                 replaced.
             OSError: if the file cannot be written. The .jser is not replaced.
     """
-    from . import lazy_sections, store_open
+    from . import lazy_sections, store_open, working_baseline
     from .series import _atomicWrite
     from PyReconstruct.modules.constants.jser_format import write_jser
     from PyReconstruct.modules.constants.jser_splice import JserSplice, SpliceIndex
@@ -887,18 +985,26 @@ def writeJser(series, *, recover=False):
             digest = written["hasher"].digest()
             if digest is not None:
                 _noteWriting(store, digest, repaired=bool(repaired))
+            # and the working folder's record of its .jser (working_baseline.py)
+            if working_baseline.kept(series):
+                written["digest"] = digest or working_baseline.digestOf(f)
+                written["noted"] = working_baseline.noteWriting(series, written["digest"])
 
         try:
             guarded = GuardedWrite(series, write, recover)
             _atomicWrite(jser_fp, guarded)
             if guarded.recovered:
+                # the file at jser_fp is another writer's
+                working_baseline.dropWriting(series, written.get("digest"), written.get("noted", False))
                 return guarded.recovered
         except BaseException as e:
             # no .jser was put in place: nothing may be known as this one
             _noteWriting(store, None)
+            working_baseline.dropWriting(series, written.get("digest"), written.get("noted", False))
             if isinstance(e, OSError):
                 series._surfaceSaveError(jser_fp, e)
             raise
+        working_baseline.record(series, written.get("digest"))
         # a layout keyed by keys of an older import would name other bytes
         new_index = written["splice"].indexFor(jser_fp) if current else None
         series._jser_splice_index = new_index

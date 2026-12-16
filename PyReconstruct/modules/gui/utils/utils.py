@@ -1183,7 +1183,8 @@ def getAlignmentsMenu(series, setAlignment):
     
     opts_list = []
 
-    for alignment in sorted(series.alignments):
+    # every name a section has: an inserted section can lack some
+    for alignment in sorted(series.alignmentNames()):
         opts_list.append(
             (f"{alignment}_alignment_act", alignment, "checkbox", getCall(alignment))
         )

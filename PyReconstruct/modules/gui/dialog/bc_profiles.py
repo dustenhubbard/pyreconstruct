@@ -25,6 +25,10 @@ class ProfileList(QTableWidget):
         self.pdict = {}
         for a in sorted(profile_names):
             self.pdict[a] = a
+        # Only a listed profile maps to None (removed): a name added in this
+        # dialog and then removed or renamed is dropped, so it cannot remove
+        # a profile of that name that only other sections have.
+        self.listed = set(profile_names)
         self.current_profile = current_profile
 
         super().__init__(0, 1, parent)
@@ -92,7 +96,7 @@ class ProfileList(QTableWidget):
         """
         if profile not in self.pdict or profile == BC_BASE_PROFILE:
             return
-        self.pdict[profile] = None
+        self.forget(profile)
         self.createTable()
     
     def renameProfile(self, profile : str, new_name : str):
@@ -107,8 +111,19 @@ class ProfileList(QTableWidget):
             profile == BC_BASE_PROFILE):
             return
         self.pdict[new_name] = self.pdict[profile]
-        self.pdict[profile] = None
+        self.forget(profile)
         self.createTable()
+
+    def forget(self, profile : str):
+        """Take a profile off the list: removed if it was listed, dropped if new.
+
+            Params:
+                profile (str): the profile
+        """
+        if profile in self.listed:
+            self.pdict[profile] = None
+        else:
+            del self.pdict[profile]
 
 class BCProfilesDialog(QDialog):
 

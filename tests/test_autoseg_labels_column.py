@@ -11,13 +11,17 @@ answer arrives, a finished scan is kept per source, and a scan for a source no
 longer set, or a closed series, changes no cell.
 """
 import contextlib
+import itertools
+import json
 import threading
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import zarr
 
+from PyReconstruct.modules.backend.autoseg import label_presence
 from PyReconstruct.modules.backend.autoseg.label_presence import (
     LABELED,
     NO_LABELS,
@@ -26,6 +30,7 @@ from PyReconstruct.modules.backend.autoseg.label_presence import (
     SeriesThickness,
     chunk_stored,
     label_groups,
+    row_chunks,
     scan_label_slices,
     scan_source,
     stored_chunks,
@@ -197,6 +202,169 @@ def test_a_canceled_scan_reads_nothing_more(tmp_path, reads):
 
     assert scan_label_slices(labels, _placement(range(4)), canceled=canceled) == {}
     assert reads == []
+
+
+class _CancelAfter:
+    """A canceled flag that sets itself after `checks` looks."""
+
+    def __init__(self, checks):
+        self.left = checks
+
+    def is_set(self):
+        self.left -= 1
+        return self.left < 0
+
+
+def _declare_shape(array, shape):
+    """Rewrite the array's .zarray to declare `shape`, and reopen it."""
+    meta = Path(array.store.path) / array.path / ".zarray"
+    data = json.loads(meta.read_text())
+    data["shape"] = list(shape)
+    meta.write_text(json.dumps(data))
+    return zarr.open(str(Path(array.store.path) / array.path), mode="r")
+
+
+def test_row_chunks_walks_a_row_in_c_order():
+    counts = [3, 2, 4]
+    for zc in range(3):
+        assert list(row_chunks(counts, 0, zc)) == [
+            (zc, y, x) for y, x in itertools.product(range(2), range(4))
+        ]
+    assert list(row_chunks([1, 2, 1, 3], 1, 1)) == [
+        (0, 1, 0, x) for x in range(3)
+    ]
+    assert list(row_chunks([2, 0, 3], 0, 1)) == []
+
+
+def test_a_wide_grid_is_not_copied_before_the_first_chunk(tmp_path):
+    # 200,000 chunks across, nested folders: no listing, a lookup per chunk
+    labels = _labels(
+        tmp_path, shape=(2, 4, 800_000), chunks=(1, 4, 4),
+        dimension_separator="/",
+    )
+    looked = []
+    original = chunk_stored
+
+    def counting(array, coords):
+        looked.append(coords)
+        return original(array, coords)
+
+    canceled = _CancelAfter(5)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(label_presence, "chunk_stored", counting)
+        tracemalloc.start()
+        try:
+            states = scan_label_slices(labels, _placement(range(2)), canceled=canceled)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    assert states == {}
+    assert len(looked) <= 5
+    # copying the row's 200,000 x indexes into a tuple takes megabytes
+    assert peak < 1_000_000
+
+
+def test_a_grid_too_wide_to_walk_is_scanned_from_its_stored_chunks(tmp_path, reads, monkeypatch):
+    labels = _labels(tmp_path, shape=(3, 8, 8), chunks=(1, 4, 4))
+    labels[0] = 0  # stored, all zero
+    labels[1, 6, 6] = 5  # chunk (1, 1, 1)
+    labels[2, 0, 0] = 7  # chunk (2, 0, 0), moved to the far end below
+    folder = Path(tmp_path / "seg.zarr" / "labels")
+    # the last chunk across: one pixel of it is inside the array
+    far = 10**20 // 4 - 1
+    (folder / "2.0.0").rename(folder / f"2.0.{far}")
+    # a name past the grid is no chunk of the array, and is never read
+    (folder / "0.0.99999999999999999999999").write_bytes(b"outside the grid")
+    wide = _declare_shape(labels, (3, 8, 10**20 - 3))
+
+    def no_walk(*args):
+        raise AssertionError("walked the grid")
+
+    monkeypatch.setattr(label_presence, "row_chunks", no_walk)
+    states = scan_label_slices(wide, _placement(range(3)))
+
+    assert states == {0: NO_LABELS, 1: LABELED, 2: LABELED}
+    assert reads == [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (1, 1, 1), (2, 0, far)]
+
+
+def test_a_scan_canceled_between_runs_stops_there(tmp_path, reads):
+    labels = _labels(tmp_path)
+    labels[0, 0, 0] = 1
+    labels[2, 0, 0] = 1  # slice 1 and 3 never written
+    canceled = threading.Event()
+    found = []
+
+    def report(done):
+        found.append(done)
+        if 0 in done:
+            canceled.set()
+
+    states = scan_label_slices(
+        labels, _placement([9, 0, 1, 2, 3], z_offset=1),
+        report=report, canceled=canceled,
+    )
+
+    # the runs after the cancel are neither read nor reported
+    assert found == [{9: NOT_IN_VOLUME}, {0: LABELED}]
+    assert states == {9: NOT_IN_VOLUME, 0: LABELED}
+    assert reads == [(0, 0, 0)]
+
+
+def test_an_already_canceled_scan_lists_nothing(tmp_path, monkeypatch):
+    labels = _labels(tmp_path)
+    labels[:] = 0
+    listed = []
+    monkeypatch.setattr(
+        label_presence, "stored_chunks", lambda array: listed.append(array)
+    )
+    canceled = threading.Event()
+    canceled.set()
+
+    assert scan_label_slices(
+        labels, _placement([9, 0], z_offset=1), canceled=canceled
+    ) == {9: NOT_IN_VOLUME}
+    assert listed == []
+
+
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("fill", [0, 5])
+@pytest.mark.parametrize("channel", [False, True])
+def test_sparse_and_partial_chunks_scan_alike_either_way(
+    tmp_path, reads, separator, fill, channel
+):
+    # 5 x 10 x 9 in 2 x 4 x 4 chunks: the last chunk on every axis is partial
+    shape, chunks = (5, 10, 9), (2, 4, 4)
+    if channel:
+        shape, chunks = (1, *shape), (1, *chunks)
+    labels = _labels(
+        tmp_path, shape=shape, chunks=chunks, fill_value=fill,
+        dimension_separator=separator,
+    )
+    at = (0,) if channel else ()
+    labels[at + (1,)] = 0  # slice 1 stored all zero
+    labels[at + (2, 9, 8)] = 3  # the corner of the last, partial chunks
+    # one stored chunk on the last slice, all zero: with a fill above 0 the
+    # slice is still labeled by the chunks never written
+    labels[at + (4, slice(0, 4), slice(0, 4))] = 0
+    data = labels[:]
+    plane = data[0] if channel else data
+    want = {
+        z: LABELED if plane[z].any() else NO_LABELS for z in range(shape[-3])
+    }
+
+    states = scan_label_slices(labels, _placement(range(shape[-3])))
+
+    assert states == want
+    assert reads == sorted(reads)  # C order, as the grid lies
+    assert len(reads) == len(set(reads))
+    if not fill:  # an unwritten chunk is empty and never read
+        assert reads and all(chunk_stored(labels, c) for c in reads)
+    if fill:
+        # an unwritten chunk holds the fill, a label; slice 1 is stored zeros
+        assert want == {0: LABELED, 1: NO_LABELS, 2: LABELED, 3: LABELED, 4: LABELED}
+    else:
+        assert want == {0: NO_LABELS, 1: NO_LABELS, 2: LABELED, 3: NO_LABELS, 4: NO_LABELS}
 
 
 
