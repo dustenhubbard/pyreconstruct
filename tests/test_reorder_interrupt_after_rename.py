@@ -1498,6 +1498,145 @@ def test_undo_that_reports_an_error_moves_on_only_from_where_a_lookup_shows_the_
     assert section_files(directory) == expected[1]
 
 
+def misses_one_lookup(patch, name, then=None):
+    """From the call on, the next lookup (os.lstat) of this name in the series
+    folder fails with EIO, once, and then(directory), if given, runs as it
+    fails: another writer acting between that lookup and the next. Every other
+    lookup works. Returns the call, which takes the folder, and the names in
+    the folder looked up from the call on, in order."""
+    lookup = os.lstat
+    folder, seen, busy = [], [], []
+
+    def lstat(path, *args, **kwargs):
+        if (
+            folder and not busy and isinstance(path, (str, os.PathLike))
+            and Path(path).parent == folder[0]
+        ):
+            seen.append(Path(path).name)
+            if Path(path).name == name and seen.count(name) == 1:
+                if then:
+                    busy.append(True)
+                    try:
+                        then(folder[0])
+                    finally:
+                        busy.clear()
+                raise OSError(errno.EIO, "injected lookup failure", path)
+        return lookup(path, *args, **kwargs)
+
+    patch.setattr(os, "lstat", lstat)
+    return folder.append, seen
+
+
+def moved_aside(name, data=None):
+    """Another writer moves the file at this name aside and, with data, puts a
+    file with these bytes there."""
+
+    def move(directory):
+        os.replace(directory / name, directory / "moved-by-another-writer")
+        if data is not None:
+            (directory / name).write_bytes(data)
+
+    return move
+
+
+# One lookup fails, once, and the next shows: moved, the file itself at the
+# name the rename gave it; other, another file there, which another writer put
+# there after moving the file aside; absent, nothing, as another writer moved
+# the file aside; copy, a copy of the file, the same size and time, with its own
+# inode. stayed: the rename raised before it moved anything, the lookup that
+# fails is of the name the file has, and the next shows the file itself there.
+ONE_MISS = ("moved", "other", "absent", "copy", "stayed")
+
+
+def after_one_miss(case, name, foreign, copies):
+    return {
+        "other": moved_aside(name, foreign),
+        "absent": moved_aside(name),
+        "copy": replaced_by_a_copy(name, copies),
+    }.get(case)
+
+
+@pytest.mark.parametrize("case", ONE_MISS)
+def test_undo_that_reports_an_error_goes_by_a_lookup_after_one_that_fails(
+    opened, tmp_path, monkeypatch, case
+):
+    """As in test_undo_that_moves_the_file_then_reports_an_error_puts_section_3_back,
+    the undo of section 3's move, from s.2 back to s.2.temp, reports an error.
+    The first lookup after that of s.2.temp (of s.2 if stayed) fails, once,
+    and the next one shows (see ONE_MISS):
+
+    moved: section 3's file goes on back to s.3, as when no lookup fails: no
+    note, every section back, a fresh open of the working folder finds every
+    section with its image and places every z-trace, and Reorder sections then
+    works.
+    other, absent, copy: no lookup shows the file. Nothing moves the other
+    file or the copy, and the note says section 3's file is at s.2 or s.2.temp.
+    stayed: section 3's file stays at s.2, named, and section 2's at s.1.temp,
+    as s.2 is taken.
+    In these four, trying again refuses and changes nothing.
+
+    The error raised is the first one. After the undo's error the two names
+    are looked up in turn, s.2 first, and then once more, from the first name
+    again; the name whose lookup failed is looked up no further but, if stayed,
+    once to find s.2 taken before section 2's file would go back to it."""
+    path, series = opened("gap")
+    d = MAPS["gap"]
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    files = section_files(directory)
+    foreign = foreign_section(directory, series.name)
+    copies = []
+    missed = "s.2" if case == "stayed" else "s.2.temp"
+    with monkeypatch.context() as patch:
+        arm, seen = misses_one_lookup(
+            patch, missed, after_one_miss(case, missed, foreign, copies)
+        )
+        _, first = undo_reports_an_error(
+            patch, directory, ("s.3.temp", "s.3"), ("s.2", "s.2.temp"),
+            "before" if case == "stayed" else "after", arm,
+        )
+        with pytest.raises(OSError) as caught:
+            series.reorderSections(dict(d))
+    assert caught.value is first
+    looked = 3 if case == "stayed" else 4  # the second pass stops at the file
+    assert seen[:looked] == ["s.2", "s.2.temp", "s.2", "s.2.temp"][:looked]
+    assert seen.count(missed) == (3 if case == "stayed" else 2)
+    if case == "moved":
+        assert not error_notes(first)
+        assert section_files(directory) == files
+        assert state(series) == before
+        assert recovered_and_drawn(path, series, tmp_path) == before
+        series.reorderSections(dict(d))
+        assert_reordered(series, d, before)
+        return
+    other = {
+        entry: data for entry, data in files.items()
+        if entry not in ("s.0", "s.2", "s.3", "s.4")
+    }
+    rest = {**other, **{n: files[n] for n in ("s.0", "s.2", "s.4")}}
+    aside = {"moved-by-another-writer": files["s.3"]}
+    unsure = ["Reorder sections could not check where the file of section 3 is: s.2 or s.2.temp"]
+    notes, expected = {
+        "other": (unsure, {**rest, **aside, "s.2.temp": foreign}),
+        "absent": (unsure, {**rest, **aside}),
+        "copy": (unsure, {**rest, **aside, "s.2.temp": files["s.3"]}),
+        "stayed": (
+            ["Reorder sections could not put these section files back: "
+             "s.1.temp (section 2), s.2 (section 3)"],
+            {
+                **other, "s.0": files["s.0"], "s.4": files["s.4"],
+                "s.1.temp": files["s.2"], "s.2": files["s.3"],
+            },
+        ),
+    }[case]
+    assert (getattr(first, "__notes__", []), section_files(directory)) == (notes, expected)
+    if case == "copy":
+        assert os.lstat(directory / "s.2.temp").st_ino == copies[0]
+    with pytest.raises(OSError, match="changed no files"):
+        series.reorderSections(dict(d))
+    assert section_files(directory) == expected
+
+
 def return_reports_an_error(series, index, ats, pair, when, then=None):
     """As interrupt_with_names_taken, inserting at index; then the straight
     return named by pair (source, target) raises OSError, before it moves the
@@ -1610,6 +1749,89 @@ def test_straight_return_that_reports_an_error_frees_its_name_only_if_a_lookup_s
     }[case]
     assert getattr(raised, "__notes__", []) == notes
     assert tries == tried
+    kept = {name: data for name, data in files.items() if name not in ("s.3", "s.4")}
+    assert after == {
+        **kept, **placed, "s.5": files["s.4"], "s.3.temp": after["s.3.temp"], **reused,
+    }
+    if case == "copy":
+        assert os.lstat(directory / "s.3").st_ino == copies[0]
+    with pytest.raises(OSError, match="changed no files"):
+        series.insertSection(3, "new.tif", 0.001, 0.05)
+    assert section_files(directory) == after
+
+
+@pytest.mark.parametrize("case", ONE_MISS)
+def test_straight_return_that_reports_an_error_goes_by_a_lookup_after_one_that_fails(
+    opened, tmp_path, case
+):
+    """As in test_straight_return_that_reports_an_error_frees_its_name_only_if_a_lookup_shows_it,
+    Insert at 3, and section 3's straight return from s.4 to s.3 reports an
+    error. The first lookup after that of s.3 (of s.4 if stayed) fails, once,
+    and the next one shows (see ONE_MISS):
+
+    moved: s.4 is free, so section 4's file goes back to it, as when no lookup
+    fails: every file is back, no note, and a fresh open finds every section
+    with its image and places every z-trace.
+    other, absent, copy: no lookup shows the file at s.3, so s.4 is not taken
+    to be free: section 4's file is not tried and stays at s.5, nothing moves
+    the other file or the copy, and the note says section 3's file is at s.4
+    or s.3.
+    stayed: section 3's file stays at s.4 and section 4's at s.5, and the note
+    names each with its section.
+    In these four the new section's file stays at s.3.temp, and trying again
+    refuses and changes nothing.
+
+    The error raised is the first one, and each return is tried once. After the
+    return's error the two names are looked up in turn, s.4 first, and then
+    once more, from the first name again; the name whose lookup failed is looked
+    up no further."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    files = section_files(directory)
+    foreign = foreign_section(directory, series.name)
+    copies = []
+    missed = "s.4" if case == "stayed" else "s.3"
+    with pytest.MonkeyPatch.context() as patch:
+        arm, seen = misses_one_lookup(
+            patch, missed, after_one_miss(case, missed, foreign, copies)
+        )
+        _, raised, reused, tries = return_reports_an_error(
+            series, 3, (10, 11), ("s.4", "s.3"),
+            "before" if case == "stayed" else "after", arm,
+        )
+    looked = 3 if case == "stayed" else 4  # the second pass stops at the file
+    assert seen[:looked] == ["s.4", "s.3", "s.4", "s.3"][:looked]
+    assert seen.count(missed) == 2
+    if case == "moved":
+        assert tries == [("s.4", "s.3", True), ("s.5", "s.4", True)]
+        assert not error_notes(raised)
+        assert section_files(directory) == {**files, **reused}
+        expected = dict(before, temporary=sorted(reused))
+        assert state(series) == expected
+        assert recovered_and_drawn(path, series, tmp_path) == expected
+        return
+    after = section_files(directory)
+    assert json.loads(after["s.3.temp"])["src"] == "new.tif"
+    stranded_note = (
+        "Reorder sections could not put these section files back: "
+        "s.3.temp (section 5), s.5 (section 4)"
+    )
+    unsure = "Reorder sections could not check where the file of section 3 is: s.4 or s.3"
+    aside = {"moved-by-another-writer": files["s.3"]}
+    notes, tried, placed = {
+        "other": ([stranded_note, unsure], None, {**aside, "s.3": foreign}),
+        "absent": ([stranded_note, unsure], None, aside),
+        "copy": ([stranded_note, unsure], None, {**aside, "s.3": files["s.3"]}),
+        "stayed": (
+            ["Reorder sections could not put these section files back: "
+             "s.3.temp (section 5), s.4 (section 3), s.5 (section 4)"],
+            False,
+            {"s.4": files["s.3"]},
+        ),
+    }[case]
+    assert getattr(raised, "__notes__", []) == notes
+    assert tries == [("s.4", "s.3", tried)]
     kept = {name: data for name, data in files.items() if name not in ("s.3", "s.4")}
     assert after == {
         **kept, **placed, "s.5": files["s.4"], "s.3.temp": after["s.3.temp"], **reused,
@@ -2179,9 +2401,11 @@ def test_section_list_reorder_whose_undo_moves_a_file_then_reports_an_error(
     moves the file back to s.1.temp and then reports an error. Section 2's file
     still goes back under s.2, with no note. The working folder as a crash
     leaves it is recovered in the window (Yes to the unsaved version) with
-    z-traces shown: every section draws, with its own image and points. In the
-    first window, trying again renumbers the sections, and that survives Save
-    and reopening."""
+    z-traces shown: every section has its own image name and every z-trace its
+    points, and the first four sections are shown and drawn offscreen. This
+    fixture ships no images, so the image layer stays blank. In the first window,
+    trying again renumbers the sections, and that survives Save and
+    reopening."""
     from PyReconstruct.modules.datatypes.ztrace import Ztrace
     from PyReconstruct.modules.gui.main import main_window as mw
     from test_object_ids_field import _unlock_sections

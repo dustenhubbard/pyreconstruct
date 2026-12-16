@@ -915,6 +915,13 @@ def _holding(before : os.stat_result, names) -> list:
     time without the same inode: some file systems have no inode numbers, or
     give a renamed file a new one.
     """
+    return _looked_up(before, names)[0]
+
+
+def _looked_up(before : os.stat_result, names) -> tuple[list, bool]:
+    """_holding's names, one lookup of each at most, and whether a lookup
+    showed the file itself: then the list is that one name, which holds it.
+    """
     maybe = []
     for name in names:
         try:
@@ -927,9 +934,9 @@ def _holding(before : os.stat_result, names) -> list:
         if (now.st_size, now.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
             continue  # another file
         if before.st_ino and (now.st_dev, now.st_ino) == (before.st_dev, before.st_ino):
-            return [name]
+            return [name], True
         maybe.append(name)
-    return maybe
+    return maybe, False
 
 
 def _shows(before : os.stat_result, name : str) -> bool:
@@ -958,11 +965,22 @@ def _moved(before : os.stat_result, src : str, dst : str) -> Optional[bool]:
     the only name it can have. None otherwise: a file that only may be at dst
     (no inode numbers, a failed lookup, another file of the same size and
     time, or the file under both names) is never taken to have moved.
+
+    Each name is looked up once (_shows), and if neither lookup shows the
+    file, once more (_looked_up): at most four lookups, none repeated after
+    that. The second pair counts as the first does: one may fail and the next
+    show the file itself.
     """
     shown = [name for name in (src, dst) if _shows(before, name)]
+    if not shown:
+        held, exact = _looked_up(before, (src, dst))
+        if exact:
+            shown = held
+        elif held == [src]:
+            return False
     if shown == [dst]:
         return True
-    if shown == [src] or (not shown and _holding(before, (src, dst)) == [src]):
+    if shown == [src]:
         return False
     return None
 
