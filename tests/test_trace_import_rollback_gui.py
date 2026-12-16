@@ -460,3 +460,256 @@ def test_a_copy_the_window_could_not_read_again_is_not_saved(
     monkeypatch.setattr(Series, "loadSection", real_load)
     _retried(window, main_window_dialogs, tmp_path, raised, mine=1, later=0)
     assert len(raised) == (2 if changed else 1)
+
+
+# An edit on a copy the window could not read again. Save leaves the copy out,
+# so the edit is kept out of everything else the series saves as well: no
+# undo step (a later Undo on the copy read again would bring back what the
+# import wrote, with no history), no series data and no history entry (the
+# next Save writes them whatever happens to the section).
+
+
+def _import_leaving_the_shown_copy_unread(window, monkeypatch, source):
+    """Import from source; the other series' third section will not read,
+    and the shown section will not read again until unreadable[0] is set
+    False, so the window keeps its copy with the import in it. Returns
+    (raised, unreadable)."""
+    series = window.series
+    first, _, third = sorted(series.sections)[:3]
+    primary = OSError("injected: the other series' third section")
+    unreadable = [False]
+    stopped = [False]
+    real_load = Series.loadSection
+
+    def load(s, snum):
+        if s is not series and snum == third and not stopped[0]:
+            stopped[0] = unreadable[0] = True
+            raise primary
+        if s is series and unreadable[0] and snum == first:
+            raise OSError(f"injected: reading section {snum}")
+        return real_load(s, snum)
+
+    raised = []
+    monkeypatch.setattr(sys, "excepthook", lambda t, e, tb: raised.append(e))
+    _choose(monkeypatch, source)
+    monkeypatch.setattr(Series, "loadSection", load)
+    window.importfromseries_act.trigger()
+    assert raised == [primary]
+    assert window.field.section.n == first
+    # the window's copy shows the import; the file is back
+    assert IMPORTED in _held(window)[first]
+    assert IMPORTED not in [t.name for t in real_load(series, first).tracesAsList()]
+    return raised, unreadable
+
+
+def _undo_record(window, snum):
+    """The section's undo stacks and the series steps, as the objects they hold."""
+    states = window.field.series_states
+    section_states = states[snum]
+    return (
+        list(section_states.undo_states),
+        section_states.current_state,
+        list(section_states.redo_states),
+        list(states.undos),
+        list(states.redos),
+    )
+
+
+@pytest.mark.parametrize("name", [LATER, IMPORTED])
+def test_an_edit_on_a_copy_not_read_again_gets_no_undo_step(
+        store, window, main_window_dialogs, monkeypatch, tmp_path, name):
+    """A trace drawn on the copy that still shows the import, under a new
+    name or the imported one, is refused at Save as before. It adds no undo
+    step, no object and no history entry. After the section reads again, a
+    trace drawn there under the same name and undone leaves the file as it
+    was: Undo cannot bring back the copy's traces."""
+    from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
+
+    series = window.series
+    first, second, third = sorted(series.sections)[:3]
+    source = _other_series(window, tmp_path)
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, MINE)
+    raised, unreadable = _import_leaving_the_shown_copy_unread(
+        window, monkeypatch, source)
+
+    record = _undo_record(window, first)
+    objects = set(series.data["objects"])
+    history = str(series.getFullHistory())
+    _draw(window, name, offset=0.7)
+    assert _held(window)[first].count(name) == (2 if name == IMPORTED else 1)
+    assert series.modified
+    # no undo step, no object, no history entry
+    assert _undo_record(window, first) == record
+    assert set(series.data["objects"]) == objects
+    assert str(series.getFullHistory()) == history
+
+    window.save_act.trigger()
+    assert len(raised) == 2 and isinstance(raised[1], ChangedAfterFailedImport)
+    window.save_act.trigger()
+    assert len(raised) == 2 and not series.modified
+    assert window._writeStoreSave(closing=True)
+    _saved_without_the_import(series, tmp_path, "saved", mine=1, later=0)
+    _, history, _ = _opened(series, tmp_path, "saved-history")
+    assert name not in history
+    assert _undo_record(window, first) == record
+
+    # the section reads again; the same name drawn there and undone
+    unreadable[0] = False
+    for snum in (third, second, first):
+        window.changeSection(snum)
+    assert IMPORTED not in _held(window)[first] and name not in _held(window)[first]
+    _draw(window, name, offset=0.8)
+    assert _held(window)[first].count(name) == 1
+    window.undo_act.trigger()
+    assert name not in _held(window)[first]
+    window.save_act.trigger()
+    assert len(raised) == 2
+    assert window._writeStoreSave(closing=True)
+    _saved_without_the_import(series, tmp_path, "undone", mine=1, later=0)
+
+    _retried(window, main_window_dialogs, tmp_path, raised, mine=1, later=0)
+    assert len(raised) == 2
+
+
+def test_undo_on_a_copy_not_read_again_takes_no_step(
+        store, window, main_window_dialogs, monkeypatch, tmp_path):
+    """Undo on the copy that still shows the import takes no step: the step
+    is there for the copy read again. The series data keeps the trace drawn
+    before the import, Save leaves the unchanged copy out, and once the
+    section reads again Undo takes that trace back and Redo brings it back."""
+    series = window.series
+    first, second, third = sorted(series.sections)[:3]
+    source = _other_series(window, tmp_path)
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, MINE)
+    raised, unreadable = _import_leaving_the_shown_copy_unread(
+        window, monkeypatch, source)
+
+    record = _undo_record(window, first)
+    history = str(series.getFullHistory())
+    window.undo_act.trigger()
+    assert raised[1:] == []
+    assert _undo_record(window, first) == record
+    assert series.data.getCount(MINE) == 1
+    assert str(series.getFullHistory()) == history
+    assert MINE in _held(window)[first] and IMPORTED in _held(window)[first]
+
+    window.save_act.trigger()
+    assert len(raised) == 1 and not series.modified
+    assert window._writeStoreSave(closing=True)
+    _saved_without_the_import(series, tmp_path, "saved", mine=1, later=0)
+
+    unreadable[0] = False
+    for snum in (third, second, first):
+        window.changeSection(snum)
+    assert IMPORTED not in _held(window)[first]
+    window.undo_act.trigger()
+    assert MINE not in _held(window)[first]
+    window.redo_act.trigger()
+    assert MINE in _held(window)[first]
+    window.save_act.trigger()
+    assert window._writeStoreSave(closing=True)
+    _saved_without_the_import(series, tmp_path, "redone", mine=1, later=0)
+
+    _retried(window, main_window_dialogs, tmp_path, raised, mine=1, later=0)
+    assert len(raised) == 1
+
+
+@pytest.mark.parametrize("deleted", [HOST, TRAVELER])
+def test_a_delete_on_a_copy_not_read_again_keeps_the_host_link(
+        store, window, main_window_dialogs, monkeypatch, tmp_path, deleted):
+    """TRAVELER is hosted by HOST, both saved. Either one deleted on the copy
+    that still shows the import is refused at Save as before. The series
+    keeps both objects, the link and no deletion in its history, now, after
+    the second Save and in the .jser opened on its own; and the import then
+    works with the link kept."""
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+    from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
+    import shutil
+
+    series = window.series
+    first, second, third = sorted(series.sections)[:3]
+    source = _other_series(window, tmp_path)
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, HOST)
+    _draw(window, TRAVELER, offset=0.65)
+    series.setObjHosts([TRAVELER], [HOST])
+
+    def saved(label):
+        window.save_act.trigger()
+        assert not series.modified and window._writeStoreSave(closing=True)
+        copy = shutil.copyfile(series.jser_fp, tmp_path / f"{label}.jser")
+        with Series.openJser(str(copy), progress=NullProgressReporter) as opened:
+            history = str(opened.getFullHistory())
+            return (
+                [opened.data.getCount(n) for n in (HOST, TRAVELER, IMPORTED)],
+                opened.getObjHosts(TRAVELER),
+                "Delete object" in history,
+                "Delete trace(s)" in history,
+                BEGIN in history,
+            )
+
+    assert saved("before") == ([1, 1, None], [HOST], False, False, False)
+    raised, unreadable = _import_leaving_the_shown_copy_unread(
+        window, monkeypatch, source)
+    assert series.getObjHosts(TRAVELER) == [HOST]
+
+    record = _undo_record(window, first)
+    history = str(series.getFullHistory())
+    window.field.section.selected_traces = list(window.field.section.contours[deleted])
+    window.field.deleteTraces()
+    assert deleted not in _held(window)[first]
+    # the series is as it was: both objects, the link, no deletion
+    assert [series.data.getCount(n) for n in (HOST, TRAVELER)] == [1, 1]
+    assert series.getObjHosts(TRAVELER) == [HOST]
+    assert str(series.getFullHistory()) == history
+    assert _undo_record(window, first) == record
+
+    window.save_act.trigger()
+    assert len(raised) == 2 and isinstance(raised[1], ChangedAfterFailedImport)
+    assert series.modified
+    assert saved("after") == ([1, 1, None], [HOST], False, False, False)
+    assert len(raised) == 2
+
+    unreadable[0] = False
+    for snum in (third, second, first):
+        window.changeSection(snum)
+    assert HOST in _held(window)[first] and TRAVELER in _held(window)[first]
+    assert IMPORTED not in _held(window)[first]
+
+    window.importfromseries_act.trigger()
+    assert "Import successful." in str(main_window_dialogs.notices)
+    assert len(raised) == 2
+    counts, hosts, *_ , begun = saved("retried")
+    assert counts[:2] == [1, 1] and counts[2] == len(series.sections)
+    assert hosts == [HOST] and begun
+
+
+def test_reading_again_after_a_failed_import_is_for_that_series_only(window):
+    """The window reads its copies again only for the series it shows, and
+    not once that series is closed: a read for any other would drop what is
+    unsaved on the field."""
+    series = window.series
+    _draw(window, MINE)
+    shown = window.field.section
+    error = RuntimeError("the import's error")
+
+    window._readAgainAfterFailedImport(object(), error)
+    assert window.field.section is shown and MINE in shown.contours
+
+    series.closed = True
+    try:
+        window._readAgainAfterFailedImport(series, error)
+    finally:
+        series.closed = False
+    assert window.field.section is shown and MINE in shown.contours
+
+    # the series it shows: read again from the files
+    window.saveAllData()
+    window._readAgainAfterFailedImport(series, error)
+    assert window.field.section is not shown and MINE in window.field.section.contours
+    assert getattr(error, "__notes__", []) == []

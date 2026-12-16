@@ -1537,6 +1537,18 @@ class SectionStep:
     tform_moved : bool = False
 
 
+def _predatesPutBack(section : Section) -> bool:
+    """True for a copy of a section read before a failed trace import put
+    its file back (Section.predatesPutBack). Save does not write it, so
+    commitSection and undoSection leave the undo history and the series
+    data as they are: an undo step taken from it would bring what the
+    import wrote back to the section read again, and the series data the
+    next Save writes would keep a change the section never gets (fork
+    #1352). False for a stand-in section in a test."""
+    predates = getattr(section, "predatesPutBack", None)
+    return predates is not None and predates() is True
+
+
 def _changedObjects(section : Section) -> set:
     """The object names a section's tracking says changed: all of them when
     a transform changed, as SeriesData.updateSection reads it."""
@@ -2014,7 +2026,9 @@ class SeriesStates():
         Does all the data work of an edit: the undo state, the series data,
         the groups the edit emptied, the series steps it overwrote, and the
         Section and Series tracking, which it clears. The lists and menus are
-        the caller's.
+        the caller's. An edit on a copy read before a failed trace import put
+        its file back gets no undo step and leaves the series data as it is
+        (_predatesPutBack); Save refuses the change.
 
             Params:
                 section (Section): the edited section
@@ -2025,6 +2039,10 @@ class SeriesStates():
                 (SectionStep): what the edit changed
         """
         series = self.series
+        if _predatesPutBack(section):
+            section.clearTracking()
+            series.clearTracking()
+            return SectionStep()
         section_states = self[section.n]
         section_states.addState(section, series, merge=merge)
 
@@ -2061,6 +2079,9 @@ class SeriesStates():
         the Section and Series tracking, which it clears. The lists and menus
         are the caller's. The data is brought up to date even when there is
         no step to take, as an edit in progress may have changed the section.
+        On a copy read before a failed trace import put its file back, it
+        takes no step and leaves the data as it is (_predatesPutBack): the
+        copy is not saved, and the step is there for the copy read again.
 
             Params:
                 section (Section): the section to undo/redo on
@@ -2069,6 +2090,10 @@ class SeriesStates():
                 (SectionStep): what the step changed
         """
         series = self.series
+        if _predatesPutBack(section):
+            section.clearTracking()
+            series.clearTracking()
+            return SectionStep()
         section_states = self[section.n]
         groups_before = set(series.object_groups.getGroupList())
         tform_before = section.tform.copy()
