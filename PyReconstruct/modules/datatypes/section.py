@@ -1745,15 +1745,27 @@ class Section():
     def _replacedAnyway(self, data : bytes) -> bool:
         """True if a write of these bytes that raised replaced the file anyway.
 
-        The file is read back (_fileHolds). A file that cannot be read, or
-        holds other bytes, counts as not replaced, as does an error reading
-        it, so the write's own error is the one raised.
+        The file is read back (_fileHolds). If that does not find the bytes,
+        the file is read again, and a read refused by a transient lock is
+        retried as the replace is (atomic_io.call_with_retry): a lock that
+        clears no longer hides a file that was replaced. A file that holds
+        other bytes, stays locked or cannot be read for another reason counts
+        as not replaced, as does an error reading it, so the write's own
+        error is the one raised.
 
             Params:
                 data (bytes): the bytes the write had
         """
+        from PyReconstruct.modules.backend.func.atomic_io import call_with_retry
+
+        def read():
+            with open(self.filepath, "rb") as f:
+                return f.read()
+
         try:
-            return self._fileHolds(data)
+            if self._fileHolds(data):
+                return True
+            return call_with_retry(read) == data
         except BaseException:
             return False
 
