@@ -19,13 +19,16 @@ class PreparedSection:
     contours: dict
     coordinates: dict
     trace_keys: dict
+    ## False when the file had no mag: updateJSON's default is not the series'
+    ## (Series.missingMag), which the reader, with no series, cannot read
+    had_mag: bool = True
 
 
 def readSection(filepath, number, canceled=None):
     """Decode and build private traces; register no IDs and write no files."""
     from .columnar_store import coordinatesFromRow
     from .lazy_points import LazyPoints
-    from .section import Section
+    from .section import Section, hasMag
 
     with open(filepath, "rb") as stream:
         raw = stream.read()
@@ -35,6 +38,7 @@ def readSection(filepath, number, canceled=None):
     digest = sectionFileDigest(raw)
     del raw
     stored_ids = {}
+    had_mag = not isinstance(data, dict) or hasMag(data)
     Section.updateJSON(data, number, stored_ids=stored_ids)
     contours, coordinates, trace_keys = {}, {}, {}
     for name, rows in data["contours"].items():
@@ -56,7 +60,7 @@ def readSection(filepath, number, canceled=None):
                 if array is not None:
                     coordinates[trace] = array
         contours[name] = Contour(name, traces)
-    return PreparedSection(data, stored_ids, digest, contours, coordinates, trace_keys)
+    return PreparedSection(data, stored_ids, digest, contours, coordinates, trace_keys, had_mag)
 
 
 def _stamp(path):

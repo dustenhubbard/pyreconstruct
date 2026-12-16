@@ -723,6 +723,33 @@ def test_focus_mode_selects_only_inside_traces_and_keeps_that_on_pgup(mw, qapp):
     assert all(field.inRoiBox(t) for t in field.section.selected_traces)
 
 
+def test_focus_mode_back_to_the_cached_section_selects_only_inside_traces(mw, qapp):
+    """Focus mode turned on one PgUp away, then PgDn back to section 52, which
+    the field kept loaded with another object selected: the selection there is
+    the focused object's traces inside the box, and nothing else."""
+    field = mw.field
+    outside_52 = _outside_copy(field.section)
+    field.generateView()
+    _turn_on(mw, qapp)
+    mw.mouse_palette.activateModeButton("Pointer")
+    other = _trace(field.section, "d03p14")
+    field.section.selected_traces = [other]   # kept while the field is away
+
+    mw.incrementSection()  # PgUp
+    qapp.processEvents()
+    assert mw.series.current_section == 53 and field.b_section.n == 52
+    field.section.selected_traces = [_trace(field.section, "d03")]
+    field.toggleFocusMode()
+    assert field.focus_mode == "d03"
+
+    mw.incrementSection(down=True)  # PgDn, back to the cached section
+    qapp.processEvents()
+    assert mw.series.current_section == 52 and field.b_section.n == 53
+    selected = field.section.selected_traces
+    assert selected == [_trace_inside(field, "d03")]
+    assert other not in selected and outside_52 not in selected
+
+
 def test_new_trace_outside_the_box_is_kept_not_selected_and_named(mw, qapp):
     field = mw.field
     _turn_on(mw, qapp)

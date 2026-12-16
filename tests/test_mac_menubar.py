@@ -180,6 +180,9 @@ def test_rows_trigger_the_existing_actions(main_window, bar):
 
 
 def test_edit_copy_routes_to_a_focused_list(main_window, bar, monkeypatch):
+    # Copy is on only with traces selected (checkActions), also after a rebuild
+    main_window.field.selectAllTraces()
+    assert main_window.copy_act.isEnabled()
     main_window.field.openList("object")
     table = main_window.field.table_manager.tables["object"][0]
     copied = []
@@ -408,6 +411,12 @@ def test_no_two_actions_share_a_key(main_window, bar):
 def test_one_press_fires_once(main_window, bar, qapp, attr, key):
     action = getattr(main_window, attr)
     assert action.shortcut() == QKeySequence(Qt.ControlModifier | key)
+    # Copy needs a selection and Undo a step; a disabled row's key is not its own
+    if attr != "selectall_act":
+        main_window.field.selectAllTraces()
+    if attr == "undo_act":
+        main_window.hidetraces_act.trigger()
+    assert action.isEnabled()
     fired = []
     action.triggered.connect(lambda *_: fired.append(attr))
     main_window.activateWindow()

@@ -229,17 +229,17 @@ def test_switching_to_the_current_alignment_recomposes_nothing(
     assert getattr(window, f"{current}_alignment_act").isChecked()
 
 
-def test_a_stale_submenu_entry_still_raises_rather_than_being_swallowed(
-    main_window
+def test_a_stale_submenu_entry_is_refused_rather_than_being_swallowed(
+    main_window, main_window_dialogs
 ):
     """The refresh must not turn the stale-entry failure into a silent one.
 
     ``test_alignment_submenu_after_undo`` pins that selecting a submenu entry the
-    sections no longer carry raises ``KeyError`` out of ``field.reload()``. The
-    new ``updateStatusBar()`` call sits *after* that reload, so the exception
-    still propagates -- but a later refactor that moved the refresh ahead of the
-    switch, or wrapped it, could mask it. Pinned here beside the refresh it
-    guards rather than only in the other file.
+    sections no longer carry is refused with a notice, before anything changes.
+    It used to raise ``KeyError`` out of ``field.reload()``. The readout must
+    still name the alignment shown, not the one refused: a refactor that
+    refreshed it ahead of the check, or swallowed the refusal, would show it.
+    Pinned here beside the refresh it guards rather than only in the other file.
     """
     window = main_window
     valid = window.series.alignment
@@ -255,11 +255,16 @@ def test_a_stale_submenu_entry_still_raises_rather_than_being_swallowed(
     window.series.modifyAlignments(alignment_dict, window.field.series_states)
 
     assert "stale_probe" not in window.field.section.tforms
+    readout = window.status_readout.alignment_segment.text()
+    snum = min(window.series.sections)
 
-    with pytest.raises(KeyError):
-        window.changeAlignment("stale_probe")
+    window.changeAlignment("stale_probe")
 
-    # leave the field renderable: the failed switch had already assigned the
-    # name, and every later paint would raise on it
-    window.series.alignment = valid
+    assert main_window_dialogs.notices == [
+        f'Section {snum} has no alignment named "stale_probe", '
+        "so the alignment was not changed."
+    ]
+    assert window.series.alignment == valid
+    assert window.status_readout.alignment_segment.text() == readout
     window.field.reload()
+    assert window.field.section.tform.equals(window.field.section.tforms[valid])

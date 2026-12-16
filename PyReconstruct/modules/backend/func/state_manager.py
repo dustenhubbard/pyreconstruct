@@ -1600,7 +1600,52 @@ class SeriesStates():
         new_state = SeriesState(breakable)
         new_state.resetSeriesAttributes(self.series)
         self.undos.append(new_state)
-    
+
+    def keepRedo(self) -> tuple:
+        """What the next addState clears, for withdrawState to give back.
+
+            Returns:
+                (tuple): the number of series undos, the series redos, each
+                    section's redo states, and the end of the newest undo's
+                    renames
+        """
+        return (
+            len(self.undos),
+            self.redos,
+            {snum: states.redo_states for snum, states in self.section_states_dict.items()},
+            self.undos[-1].renames[1] if self.undos else None,
+        )
+
+    def withdrawState(self, kept : tuple) -> bool:
+        """Take back the series state added since keepRedo if it holds no change.
+
+        For an action that stopped before it changed any section: its undo
+        would change nothing, and the redo its addState cleared still applies,
+        so that redo comes back as it was.
+
+            Params:
+                kept (tuple): from keepRedo, called before the action's addState
+            Returns:
+                (bool): True if the state was taken back
+        """
+        count, redos, section_redos, renames_end = kept
+        if len(self.undos) != count + 1:
+            return False
+        state = self.undos[-1]
+        if (
+            state.undo_lens or state.bc_profiles or state.bc_values
+            or state.mags or state.palette_changes
+        ):
+            return False
+        self.undos.pop()
+        if self.undos:
+            self.undos[-1].renames[1] = renames_end
+        self.redos = redos
+        for snum, redo_states in section_redos.items():
+            if snum in self.section_states_dict:
+                self.section_states_dict[snum].redo_states = redo_states
+        return True
+
     def recordBCProfiles(self, snum : int, before : dict, after : dict):
         """Store the profiles an action changes on a section, on the newest series state (SeriesState.recordBCProfiles).
 
@@ -1921,6 +1966,17 @@ class SeriesStates():
             # restored sections with the attributes from before the step.
             # The series refuses such a save while the loop runs
             with self.series.seriesStep():
+                # Saving each restored section measures its traces in the
+                # series alignment. Undoing an alignment copy that was made
+                # current (Preserve Profile, Yes) takes the copy off the
+                # sections before applySeriesAttributes below selects the
+                # alignment they still have, and the first save raised
+                # KeyError. So that alignment is selected first when every
+                # section has it now. When the step brings it back (the redo
+                # of a copy), the one selected now stays until then.
+                alignment = state.series_attrs["alignment"]
+                if not self.series.sectionsWithoutAlignment(alignment):
+                    self.series.alignment = alignment
                 for snum, section in self.series.enumerateSections(
                     message=("Re" if redo else "Un") + "doing action...",
                     section_numbers=sections,

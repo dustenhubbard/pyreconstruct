@@ -1136,6 +1136,8 @@ class Series():
 
     ## The section numbers whose working file is still a stub (lazy_sections.py)
     _lazy : "set | frozenset" = frozenset()
+    ## The mag a section whose working file has none takes, once read (missingMag)
+    _missing_mag : Optional[float] = None
 
     def __init__(self, filepath : str, sections : dict, get_series_data=True):
         """Load the series file.
@@ -3156,6 +3158,40 @@ class Series():
         for snum in sorted(self._lazy):
             self.presentSection(snum)
 
+    def missingMag(self) -> float:
+        """The mag for a section whose working file has none: the one the
+        other sections use (seriesMag), as an open of a .jser gives it.
+
+        Read from the working files of the sections that have a mag, in
+        section order, the first time a section with none is read, and kept
+        for the series: every section with none takes the same value, and no
+        file is written. A stub (lazy_sections.py) is read from its source
+        without filling it, and a section that cannot be read is passed over;
+        its own load says why.
+        """
+        if self._missing_mag is None:
+            mags = []
+            for snum in sorted(self.sections):
+                try:
+                    stubbed = lazy_sections.workingSection(self, snum)
+                    if stubbed is not None:
+                        section_data = stubbed[1]()
+                    else:
+                        with open(os.path.join(self.getwdir(), self.sections[snum]), "rb") as f:
+                            section_data = fast_loads(f.read())
+                except (OSError, ValueError, RecursionError):
+                    continue
+                if isinstance(section_data, dict) and hasMag(section_data):
+                    mags.append(section_data["mag"])
+                section_data = None
+            self._missing_mag = seriesMag(mags)
+        return self._missing_mag
+
+    def fillMissingMag(self, section_data):
+        """Give section data read from a working file with no mag missingMag."""
+        if isinstance(section_data, dict) and not hasMag(section_data):
+            section_data["mag"] = self.missingMag()
+
     def loadSection(self, section_num : int) -> Section:
         """Load a section object.
         
@@ -3486,21 +3522,148 @@ class Series():
                     self.addLog(None, None, f"Create alignment {new_a} from {old_a}")
                 elif old_a in old_tforms and new_a not in old_tforms:
                     self.addLog(None, None, f"Rename alignment {old_a} to {new_a}")
-    
+
+    def addAlignment(self, name : str, source : str, series_states=None, log_event=True):
+        """Add an alignment to every section, copied from another.
+
+        Each section keeps its own alignments, their transforms, change times
+        and order, and gets the new one after them: its own transform of the
+        source and the time that one last changed. A section that lacks the
+        source is left as it is. Rebuilding every section from one section's
+        names (modifyAlignments) drops an alignment only other sections have,
+        such as the ones a section inserted later lacks.
+
+        The caller picks the name from the series data, which a section file
+        changed outside the open series does not match. So every section
+        file's names are read first, and if any section already has the name,
+        nothing is written and no undo state or log is added: the sections
+        whose files list other names than the series data get their files'
+        alignments in the series data, so the next name picked is free, and
+        the sections with the name are returned.
+
+            Params:
+                name (str): the new alignment
+                source (str): the alignment whose transform each section copies
+                series_states (SeriesStates): the series undo states from the GUI
+                log_event (bool): True if event should be logged
+            Returns:
+                (list): the sections that already had the name, in order;
+                    empty when the alignment was added
+        """
+        # one series step, as in modifyAlignments
+        with self.seriesStep("in the middle of changing its alignments"):
+            # the names alone, without building each Section
+            on_file = dict(self.enumerateSections(
+                message="Checking alignments...",
+                writes_after=True,
+                load=Series._fileAlignmentNames,
+            ))
+            taken = [snum for snum, keys in on_file.items() if name in keys]
+            if taken:
+                for snum, keys in on_file.items():
+                    if set(keys) != set(self.data["sections"][snum]["tforms"]):
+                        self.data["sections"][snum]["tforms"] = self.loadSection(snum).tforms.copy()
+                return taken
+
+            # every name some section has survives, so an object or z-trace
+            # pinned to one only other sections have keeps it, and one pinned
+            # to a name no section has is still cleared (remapStoredAlignments)
+            names = {key: key for keys in on_file.values() for key in keys}
+            names[name] = source
+            for i, (snum, section) in enumerate(self.enumerateSections(
+                message="Modifying alignments...",
+                series_states=series_states,
+                breakable=False,
+                writes_after=log_event,
+            )):
+                if i == 0:
+                    # inside the loop, as in modifyAlignments: the series undo
+                    # state is saved when the first section comes out
+                    self.remapStoredAlignments(names)
+                tforms = section.tforms
+                if name in tforms:
+                    # The file changed after the check above. Left as it is:
+                    # the sections already written keep the new alignment and
+                    # their undo state.
+                    self.data["sections"][snum]["tforms"] = tforms.copy()
+                    taken.append(snum)
+                    continue
+                if source not in tforms:
+                    continue
+                # after the section's own alignments
+                section.setAlignmentTransform(name, tforms[source].copy())
+                # the change time goes with the matrix, as a copy in
+                # modifyAlignments does, not the time of this copy
+                stamps = dict(section.tform_changed or {})
+                stamps.pop(name, None)
+                if source in stamps:
+                    stamps[name] = stamps[source]
+                section.tform_changed = stamps
+                section.save()
+
+        if log_event:
+            self.addLog(None, None, f"Create alignment {name} from {source}")
+        return taken
+
+    @staticmethod
+    def _fileAlignmentNames(series, snum : int) -> list:
+        """The alignment names a section file loads with.
+
+        Reads the file without building the Section: the transforms' keys,
+        and "no-alignment", which every loaded section has.
+
+            Params:
+                series (Series): the series
+                snum (int): the section number
+        """
+        # a stub is filled first, as loadSection does (lazy_sections.py)
+        with open(series.presentSection(snum), "rb") as f:
+            data = fast_loads(f.read())
+        tforms = data.get("tforms")
+        names = list(tforms) if isinstance(tforms, dict) else []
+        if "no-alignment" not in names:
+            names.insert(0, "no-alignment")
+        return names
+
     def modifyBCProfiles(self, profiles_dict : dict, series_states=None, log_event=True):
         """Modify the series's brightness/contrast profiles.
 
         Accepts input from dialog. Note: Do not use this method outside of
         the user interface.
-        
+
+        Sections need not list the same inactive profiles. The dialog lists
+        the displayed section's profiles, so only the profiles it lists are
+        removed or renamed, and each section keeps its other profiles, their
+        values and their order. A renamed profile keeps its place; a new one
+        goes after the others, on each section that has its source.
+
+        A section whose file already has a name the edit gives a profile is
+        left as it is (Series.takenBCProfileNames checks the files first).
+
             Params:
-                profiles_dict (dict): returned from the bc_profiles dialog
+                profiles_dict (dict): returned from the bc_profiles dialog:
+                    new name : the profile it copies, the name itself if
+                    unchanged, or None if removed. A listed profile missing
+                    from it is removed.
                 series_states (SeriesStates): the series undo states from the GUI
                 log_event (bool): True if event should be logged
+            Returns:
+                (list): the sections left as they were because their file
+                    already had a name the edit gives a profile; empty when
+                    the edit was made everywhere
         """
+        # The dialog lists the displayed section's profiles. Only a listed
+        # profile maps to itself or to None, and only a listed one is copied.
+        shown = set(self.data["sections"].get(self.current_section, {}).get("bc_profiles", ()))
+        shown.update(new_p for new_p, old_p in profiles_dict.items() if old_p in (None, new_p))
+        shown.update(old_p for old_p in profiles_dict.values() if old_p is not None)
+        edit = Series.bcProfileEdit(profiles_dict, shown)
+        gone, renamed, added = edit
+        created = [*renamed.values(), *(new_p for new_p, _ in added)]
+        taken: list[int] = []
+
         # breakable=False: renaming or deleting a profile rewrites bc_profiles on
-        # every section, and Series.bc_profiles raises when the sections disagree
-        # about which profiles exist, so the undo has to be all-or-nothing rather
+        # every section that has it, so the undo has to be all-or-nothing rather
         # than dissolvable into per-section undos.
         # A .jser save part-way would write sections that disagree about
         # which profiles exist, under a series file naming the displayed
@@ -3517,14 +3680,15 @@ class Series():
                 writes_after=log_event,
             ):
                 old_profiles = section.bc_profiles.copy()
-                new_profiles = {}
-                for new_p, old_p in profiles_dict.items():
-                    if old_p is None:
-                        continue
-                    elif old_p not in old_profiles:
-                        continue
-                    else:
-                        new_profiles[new_p] = old_profiles[old_p]
+                if any(name in old_profiles and name not in gone for name in created):
+                    # The file gained the name after the check. Left as it
+                    # is, so its own profile of that name keeps its values.
+                    self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
+                    taken.append(snum)
+                    continue
+                new_profiles = Series.editedBCProfiles(old_profiles, edit)
+                if list(new_profiles.items()) == list(old_profiles.items()):
+                    continue
                 # SeriesIterator records a per-section undo only when a section
                 # reports modified traces, transforms or flags, and bc_profiles is
                 # none of those, so hand the change to the series state here.
@@ -3535,12 +3699,12 @@ class Series():
                     series_states.recordBCProfiles(snum, old_profiles, new_profiles)
                 section.bc_profiles = new_profiles
                 section.save()
-        
+
         if log_event:
             for new_p, old_p in profiles_dict.items():
                 if new_p == old_p:
                     continue
-                if old_p is None and new_p in old_profiles and new_p not in profiles_dict.values():
+                if old_p is None and new_p in shown and new_p not in profiles_dict.values():
                     self.addLog(None, None, f"Delete brightness/contrast profile {new_p}")
                 # against the CURRENT PROFILE, not self.alignment: the branch
                 # was copied from modifyAlignments with its comparand intact,
@@ -3548,17 +3712,111 @@ class Series():
                 # the history misrecorded it (found 2026-08-28)
                 elif old_p == self.bc_profile:
                     self.addLog(None, None, f"Create brightness/contrast profile {new_p} from {old_p}")
-                elif old_p in old_profiles and new_p not in old_profiles:
+                elif old_p in shown and new_p not in shown:
                     self.addLog(None, None, f"Rename brightness/contrast profile {old_p} to {new_p}")
-    
+        return taken
+
+    @staticmethod
+    def bcProfileEdit(profiles_dict : dict, shown) -> tuple:
+        """What the profile dialog's edit does to the profiles it listed.
+
+            Params:
+                profiles_dict (dict): returned from the bc_profiles dialog
+                    (Series.modifyBCProfiles)
+                shown (iterable): the profiles the dialog listed
+            Returns:
+                (set): the listed profiles whose name goes, removed or renamed
+                (dict): old name : new name, for each renamed profile
+                (list): (new name, source) for each profile added
+        """
+        gone = {name for name in shown if profiles_dict.get(name) != name}
+        renamed, added = {}, []
+        for new_p, old_p in profiles_dict.items():
+            if old_p is None or new_p == old_p:
+                continue
+            if old_p in gone and old_p not in renamed:
+                renamed[old_p] = new_p
+            else:
+                added.append((new_p, old_p))
+        return gone, renamed, added
+
+    @staticmethod
+    def editedBCProfiles(profiles : dict, edit : tuple) -> dict:
+        """A section's brightness/contrast profiles after the dialog's edit.
+
+        Profiles the dialog did not list keep their names, values and order.
+        A renamed profile keeps its place; a new one goes after the others,
+        copied from its source, if the section has the source.
+
+            Params:
+                profiles (dict): the section's profiles
+                edit (tuple): from Series.bcProfileEdit
+            Returns:
+                (dict): the new profiles
+        """
+        gone, renamed, added = edit
+        edited = {}
+        for name, value in profiles.items():
+            if name in renamed:
+                edited[renamed[name]] = value
+            elif name not in gone:
+                edited[name] = value
+        for new_p, old_p in added:
+            if old_p in profiles:
+                edited[new_p] = deepcopy(profiles[old_p])
+        return edited
+
+    def takenBCProfileNames(self, profiles_dict : dict, shown, name_taken=None) -> list:
+        """The names the profile dialog's edit gives that a section already has.
+
+        The dialog checks names against the displayed section only. Every
+        section file's names are read, without building each Section. If a
+        name is taken, the sections whose files list other names than the
+        series data get their files' profiles in the series data, as in
+        Series.addBCProfile. Nothing is written.
+
+            Params:
+                profiles_dict (dict): returned from the bc_profiles dialog
+                    (Series.modifyBCProfiles)
+                shown (iterable): the profiles the dialog listed
+                name_taken (callable): name_taken(name, keys) is True if a
+                    section with these profile keys cannot take the name. By
+                    default, a name is taken when it is one of the keys.
+            Returns:
+                (list): (section number, name) for each name a section has,
+                    in section order; empty when every name is free
+        """
+        if name_taken is None:
+            def name_taken(name, keys):
+                return name in keys
+        gone, renamed, added = Series.bcProfileEdit(profiles_dict, set(shown))
+        created = [*renamed.values(), *(new_p for new_p, _ in added)]
+        if not created:
+            return []
+        with self.seriesStep(
+            "in the middle of changing its brightness/contrast profiles"
+        ):
+            on_file = dict(self.enumerateSections(
+                message="Checking brightness/contrast profiles...",
+                writes_after=True,
+                load=Series._fileBCProfileNames,
+            ))
+        taken: list[tuple[int, str]] = []
+        for snum, keys in on_file.items():
+            kept = [key for key in keys if key not in gone]
+            taken.extend((snum, name) for name in created if name_taken(name, kept))
+        if taken:
+            self.cacheFileBCProfiles(on_file, on_file)
+        return taken
+
     def addBCProfile(self, name : str, source : str, series_states=None, log_event=True, name_taken=None, keep=None):
         """Add a brightness/contrast profile to every section, copied from another.
 
         Sections need not list the same inactive profiles, so each section
         keeps its own profiles, values and order, and gets the new one after
         them. A section that lacks the source is left as it is. Rebuilding
-        every section from one section's names, as modifyBCProfiles does for
-        the profile dialog, would drop a profile only other sections have.
+        every section from one section's names would drop a profile only
+        other sections have.
 
         The caller picks the name from the series data, which a section file
         changed outside the open series does not match. So every section
@@ -3572,6 +3830,10 @@ class Series():
         after the file's own: the name may not be one of them, and they are
         written with the new profile. A section that lacks the source then
         gets them alone.
+
+        A section goes in the undo step once its file has the new profile. If
+        a write fails before any section is written, Undo and Redo stay as
+        they were.
 
             Params:
                 name (str): the new profile
@@ -3616,36 +3878,45 @@ class Series():
                 self.cacheFileBCProfiles(on_file, on_file)
                 return taken
 
-            for snum, section in self.enumerateSections(
-                message="Modifying brightness/contrast profiles...",
-                series_states=series_states,
-                breakable=False,
-                writes_after=log_event,
-            ):
-                profiles = section.bc_profiles
-                old_profiles = kept(snum, profiles)
-                if name_taken(name, old_profiles):
-                    # The file changed after the check above. Left as it is:
-                    # the sections already written keep the new profile and
-                    # their undo state.
-                    self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
-                    taken.append(snum)
-                    continue
-                new_profiles = old_profiles.copy()
-                if source in old_profiles:
-                    new_profiles[name] = deepcopy(old_profiles[source])
-                elif old_profiles is profiles:
-                    continue
-                section.bc_profiles = new_profiles
-                try:
-                    section.save()
-                finally:
-                    # Section.save leaves the series data with the profiles
-                    # it wrote, or puts back the ones from before a write that
-                    # failed. A hook can raise after the write.
-                    # bc_profiles trips none of SeriesIterator's trackers.
-                    if series_states is not None and name in self.data["sections"][snum]["bc_profiles"]:
-                        series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+            # A write that fails before any section is written leaves Undo and
+            # Redo as they were: the series state the pass adds, which clears
+            # Redo, is taken back (SeriesStates.withdrawState).
+            kept_redo = None if series_states is None else series_states.keepRedo()
+            try:
+                for snum, section in self.enumerateSections(
+                    message="Modifying brightness/contrast profiles...",
+                    series_states=series_states,
+                    breakable=False,
+                    writes_after=log_event,
+                ):
+                    profiles = section.bc_profiles
+                    old_profiles = kept(snum, profiles)
+                    if name_taken(name, old_profiles):
+                        # The file changed after the check above. Left as it is:
+                        # the sections already written keep the new profile and
+                        # their undo state.
+                        self.data["sections"][snum]["bc_profiles"] = old_profiles.copy()
+                        taken.append(snum)
+                        continue
+                    new_profiles = old_profiles.copy()
+                    if source in old_profiles:
+                        new_profiles[name] = deepcopy(old_profiles[source])
+                    elif old_profiles is profiles:
+                        continue
+                    section.bc_profiles = new_profiles
+                    try:
+                        section.save()
+                    finally:
+                        # Section.save leaves the series data with the profiles
+                        # it wrote, or puts back the ones from before a write that
+                        # failed. A hook can raise after the write.
+                        # bc_profiles trips none of SeriesIterator's trackers.
+                        if series_states is not None and name in self.data["sections"][snum]["bc_profiles"]:
+                            series_states.recordBCProfiles(snum, old_profiles, new_profiles)
+            except BaseException:
+                if kept_redo is not None:
+                    series_states.withdrawState(kept_redo)
+                raise
 
         if log_event:
             self.addLog(None, None, f"Create brightness/contrast profile {name} from {source}")
@@ -8746,6 +9017,38 @@ class Series():
         else:
             
             return {group: True for group in groups}
+
+    def alignmentNames(self) -> set:
+        """Every alignment name a section has.
+
+        Series.alignments raises when the sections disagree, as they do after
+        a section is inserted into a series with more than one alignment
+        (Section.new gives it "default" alone). An alignment backup or copy
+        keeps each section's own alignments (addAlignment), so the window's
+        alignment menu and its series undo read the names here.
+        """
+        names = set()
+        for section_data in self.data["sections"].values():
+            names.update(section_data["tforms"])
+        return names
+
+    def sectionsWithoutAlignment(self, name : str) -> list:
+        """The sections that lack an alignment, in order.
+
+        A name in alignmentNames is taken, for a new name and for an
+        object's pin, but the series can show it only when every section
+        has it: the field and the lists read each section's transform in
+        the series alignment. "no-alignment" is on every section.
+
+            Params:
+                name (str): the alignment
+        """
+        if name == "no-alignment":
+            return []
+        return sorted(
+            snum for snum, section_data in self.data["sections"].items()
+            if name not in section_data["tforms"]
+        )
 
     @property
     def alignments(self):

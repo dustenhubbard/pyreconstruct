@@ -39,7 +39,7 @@ from PyReconstruct.modules.backend.func.window_geometry import (
 from .status_readout import FieldStatusReadout
 from .update_notice import UpdateNotice
 from . import mac_menubar
-from PyReconstruct.modules.gui.utils import appearance
+from PyReconstruct.modules.gui.utils import appearance, bc_profile_name_taken
 from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
@@ -789,6 +789,15 @@ class MainWindow(QMainWindow):
 
         ## Check alignment in alignment submenu
         self.changeAlignment(self.series.alignment)
+
+        ## A rebuilt menubar starts with every new action enabled, and the
+        ## last checkActions ran on the actions it replaced. A series opened
+        ## in place (the field is reused, so nothing redraws after this) or
+        ## Clear recents left Undo, Redo, Cut, Copy and Paste on with nothing
+        ## to act on until the next redraw, and their keys fired. This runs
+        ## on every rebuild once the window has its actions; the very first
+        ## open is synced by the redraw when the window first shows.
+        self.checkActions()
 
         ## The macOS Dev bar at the top of the screen reuses actions from
         ## both builds (selectall_act lives in the field menu), so it is
@@ -3908,10 +3917,26 @@ class MainWindow(QMainWindow):
                 alignment (str): the alignment to switch to
                 overwrite (bool): change the alignment even if the name is the same
         """
+        current_alignment = self.series.alignment
+        # The menu lists every name a section has (Series.alignmentNames),
+        # and a section inserted later has "default" alone. Shown, a name
+        # some section lacks raised KeyError where that section's transform
+        # was read. Refused before anything changes, its checkmark too.
+        missing = self.series.sectionsWithoutAlignment(new_alignment)
+        if missing and (overwrite or new_alignment != current_alignment):
+            for name in (new_alignment, current_alignment):
+                action = getattr(self, f"{name}_alignment_act", None)
+                if action is not None:
+                    action.setChecked(name == current_alignment)
+            notify(
+                f'Section {missing[0]} has no alignment named "{new_alignment}", '
+                "so the alignment was not changed."
+            )
+            return
+
         attr = getattr(self, f"{new_alignment}_alignment_act")
         attr.setChecked(True)
 
-        current_alignment = self.series.alignment
         if overwrite or new_alignment != current_alignment:
             attr = getattr(self, f"{current_alignment}_alignment_act")  # generated from createContextMenu
             attr.setChecked(False)
@@ -4161,13 +4186,24 @@ class MainWindow(QMainWindow):
                     modified = True
                     break
             if modified:
+                # The dialog checked new names against this section only. A
+                # name another section already has, or shows ("original" is
+                # the "default" profile), would replace that section's values.
+                occupied = self.series.takenBCProfileNames(
+                    profiles_dict, bc_profiles, name_taken=bc_profile_name_taken,
+                )
+                if occupied:
+                    # Before the message: a modal can open another series.
+                    self.field.keepFileBCProfiles()
+                    self.refuseBCProfileName(*occupied[0])
+                    return
                 # Applied before the reload: field.reload() refreshes the
                 # brightness/contrast palette, which reads
                 # field.section.brightness, which indexes bc_profiles by
                 # series.bc_profile. Leaving the pointer on a renamed or deleted
                 # profile until after the reload raised KeyError.
                 new_profile = remappedBCProfile(self.series.bc_profile, profiles_dict)
-                self.series.modifyBCProfiles(
+                occupied = self.series.modifyBCProfiles(
                     profiles_dict,
                     series_states=self.field.series_states,
                 )
@@ -4177,12 +4213,36 @@ class MainWindow(QMainWindow):
                 # reload replaces it.
                 self.series.bc_profile = new_profile
                 self.field.reload()
+                if occupied:
+                    # a section file gained a new name after the check
+                    self.field.keepFileBCProfiles()
+                    self.refuseBCProfileName(occupied[0], None)
         
         if profile_name:
             self.field.changeBCProfile(profile_name)
         elif modified:
             self.field.changeBCProfile(self.series.bc_profile)
             
+    def refuseBCProfileName(self, snum : int, name):
+        """Say a section already has a name the profile dialog gave a profile.
+
+            Params:
+                snum (int): the section
+                name (str): the name, or None if the edit was made on the
+                    other sections
+        """
+        if name is None:
+            text = (
+                f"Section {snum} already has a profile with a new name, "
+                "so its profiles were not changed."
+            )
+        else:
+            text = (
+                f'Section {snum} already has a profile named "{name}", '
+                "so the profiles were not changed."
+            )
+        QMessageBox.information(self, "Brightness/Contrast Profiles", text)
+
     def calibrateMag(self, trace_lengths : dict = None):
         """Calibrate the pixel size for the series.
         

@@ -392,9 +392,9 @@ class GuardedSettings:
         "scope", "setFallbacksEnabled", "status", "sync", "value",
     })
 
-    def __init__(self, settings):
+    def __init__(self, settings, *, copy_complete=False):
         self._settings = settings
-        self._pending_read = store_copy_pending(settings.applicationName())
+        self._pending_read = not copy_complete and store_copy_pending(settings.applicationName())
 
     def __getattr__(self, name):
         if name not in self._READS:
@@ -428,8 +428,43 @@ class GuardedSettings:
             self._remember_removal(key)
 
 
+def _has_markers(settings, *markers):
+    """Only the store's own markers count, even when reads use fallbacks."""
+    from PySide6.QtCore import QSettings
+
+    path = settings.fileName()
+    if path in _unreadable_settings:
+        return False
+    fallbacks = settings.fallbacksEnabled()
+    settings.setFallbacksEnabled(False)
+    try:
+        complete = all(settings.contains(key) for key in markers)
+        status = settings.status()
+        if status == QSettings.FormatError:
+            _unreadable_settings.add(path)
+        return complete and status == QSettings.NoError
+    finally:
+        settings.setFallbacksEnabled(fallbacks)
+
+
+def _shared_copy_complete(shared):
+    if not _has_markers(shared, ORG_MIGRATION_MARKER):
+        return False
+    flavor = settings_app()
+    return flavor == SHARED_APP or _has_markers(
+        _qsettings(SETTINGS_ORG, flavor), ORG_MIGRATION_MARKER, FOLD_MARKER
+    )
+
+
 def guarded_settings(app, migrate=True):
     if migrate:
+        # Mouse moves read several options. Check the markers on fresh handles
+        # without syncing and listing both stores for each option. Writes
+        # still check for pending copies in GuardedSettings._may_write.
+        if app == SHARED_APP:
+            shared = _qsettings(SETTINGS_ORG, app)
+            if _shared_copy_complete(shared):
+                return GuardedSettings(shared, copy_complete=True)
         migrate_settings_once(app)
         if app == SHARED_APP:
             fold_flavor_settings_once()
