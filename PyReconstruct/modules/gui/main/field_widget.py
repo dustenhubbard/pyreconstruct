@@ -43,6 +43,12 @@ from .field_widget_5_mouse import (
     ROI_BOX
 )
 from .field_widget_7_view import FieldWidgetView
+from . import field_widget_2_trace
+
+# The mouse tools whose press can lead to a change of the section shown. The
+# host and z-trace tools change only series data, which keeps its own undo
+# history, and the rest select or view.
+SECTION_TOOLS = (KNIFE, SCISSORS, CLOSEDTRACE, OPENTRACE, STAMP, GRID, FLAG)
 
 
 class FieldWidget(QWidget, FieldWidgetView):
@@ -359,6 +365,15 @@ class FieldWidget(QWidget, FieldWidgetView):
 
             self.mainwindow.checkActions()
 
+            return
+
+        # A tool that changes the section takes no press on a held copy
+        # (refuseHeldSection): dropped, so its moves and release do nothing.
+        # The scissors would take the trace out at this press. The pointer
+        # still selects; a drag of what it selected is refused at its release
+        if (self.mouse_mode in SECTION_TOOLS
+                and field_widget_2_trace.refuseHeldSection(self)):
+            self.dropPress()
             return
 
         if self.mouse_mode == POINTER:

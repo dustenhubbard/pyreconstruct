@@ -43,6 +43,7 @@ from PyReconstruct.modules.gui.utils import appearance, bc_profile_name_taken
 from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
+from . import field_widget_2_trace
 from PyReconstruct.modules.constants import removeSeriesFiles
 from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 from PyReconstruct.modules.constants.settings_domain import (
@@ -5410,6 +5411,9 @@ class MainWindow(QMainWindow):
         self.saveAllData()
         can_3D, can_2D, linked = self.field.series_states.canUndo(redo=redo)
         def act2D():
+            # a held copy takes no step, and says why (refuseHeldSection)
+            if field_widget_2_trace.refuseHeldSection(self.field):
+                return
             self.field.undoState(redo)
             # a 2D undo/redo changes data relative to the last save without
             # passing through saveState() -- mark the series dirty so

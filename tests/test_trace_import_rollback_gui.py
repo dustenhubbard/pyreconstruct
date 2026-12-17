@@ -423,6 +423,8 @@ def test_a_copy_the_window_could_not_read_again_is_not_saved(
             # the flicker swaps the copies and reads nothing
             window.changeSection(second)
             assert window.field.section.n == second
+        # past the refusal up front, as an edit it misses would
+        _let_edits_reach_a_held_copy(monkeypatch)
         _draw(window, LATER, offset=0.6)
         assert LATER in _held(window)[target]
     assert series.modified
@@ -466,7 +468,18 @@ def test_a_copy_the_window_could_not_read_again_is_not_saved(
 # so the edit is kept out of everything else the series saves as well: no
 # undo step (a later Undo on the copy read again would bring back what the
 # import wrote, with no history), no series data and no history entry (the
-# next Save writes them whatever happens to the section).
+# next Save writes them whatever happens to the section). The window refuses
+# such an edit up front (the tests at the end of this file); the tests here
+# switch that off, to check what stands behind it.
+
+
+def _let_edits_reach_a_held_copy(monkeypatch):
+    """Switch off the refusal up front (field_widget_2_trace.refuseHeldSection),
+    so an edit reaches the held copy as one that got past it would."""
+    from PyReconstruct.modules.gui.main import field_widget_2_trace
+
+    monkeypatch.setattr(
+        field_widget_2_trace, "refuseHeldSection", lambda field: False, raising=False)
 
 
 def _import_leaving_the_shown_copy_unread(window, monkeypatch, source):
@@ -537,6 +550,7 @@ def test_an_edit_on_a_copy_not_read_again_gets_no_undo_step(
     record = _undo_record(window, first)
     objects = set(series.data["objects"])
     history = str(series.getFullHistory())
+    _let_edits_reach_a_held_copy(monkeypatch)
     _draw(window, name, offset=0.7)
     assert _held(window)[first].count(name) == (2 if name == IMPORTED else 1)
     assert series.modified
@@ -590,6 +604,7 @@ def test_undo_on_a_copy_not_read_again_takes_no_step(
 
     record = _undo_record(window, first)
     history = str(series.getFullHistory())
+    _let_edits_reach_a_held_copy(monkeypatch)
     window.undo_act.trigger()
     assert raised[1:] == []
     assert _undo_record(window, first) == record
@@ -660,6 +675,7 @@ def test_a_delete_on_a_copy_not_read_again_keeps_the_host_link(
 
     record = _undo_record(window, first)
     history = str(series.getFullHistory())
+    _let_edits_reach_a_held_copy(monkeypatch)
     window.field.section.selected_traces = list(window.field.section.contours[deleted])
     window.field.deleteTraces()
     assert deleted not in _held(window)[first]
@@ -713,3 +729,507 @@ def test_reading_again_after_a_failed_import_is_for_that_series_only(window):
     window._readAgainAfterFailedImport(series, error)
     assert window.field.section is not shown and MINE in window.field.section.contours
     assert getattr(error, "__notes__", []) == []
+
+
+# The copy that still shows the import refuses every edit up front, before it
+# changes the copy, the series data, the history or the undo history, and says
+# why once: a move of traces or z-trace points by mouse or keyboard, a paste,
+# a draw, a stamp, a delete, an attribute or name edit, a transform or
+# brightness change, an Undo. Saved and opened on its own, the series is as a
+# Save just before the edit left it. Once the section is read again, the edit
+# works as usual.
+
+AXIS = "rollback_axis"
+PASTED = "rollback_pasted"
+RENAMED = "rollback_renamed"
+
+
+@pytest.fixture
+def held_notices(monkeypatch):
+    """What the field says when it refuses an edit on a held copy. Required:
+    offscreen, notify ends in input(), which raises under pytest's capture."""
+    from PyReconstruct.modules.gui.main import field_widget_2_trace
+
+    notices = []
+    monkeypatch.setattr(
+        field_widget_2_trace, "notify",
+        lambda message, *a, **k: notices.append(message))
+    return notices
+
+
+def _notice(snum):
+    return (
+        f"Section {snum} cannot be edited. PyReconstruct could not read it again "
+        "after the failed import.\n\n"
+        f"To read it again, go to two other sections and then back to section {snum}."
+    )
+
+
+def _state(window):
+    """Everything an edit on the held copy may not change: the copy, the
+    series data, its history, object attributes and z-traces, and the undo
+    record of the section."""
+    import copy
+    from PyReconstruct.modules.constants import fast_dumps
+
+    field, series = window.field, window.series
+    return (
+        fast_dumps(field.section.getDict()),
+        str(series.getFullHistory()),
+        copy.deepcopy(series.obj_attrs),
+        {n: [tuple(p) for p in z.points] for n, z in series.ztraces.items()},
+        {n: series.data.getCount(n) for n in series.data["objects"]},
+        _undo_record(window, field.section.n),
+    )
+
+
+def _saved(window, tmp_path, label):
+    """Save, then open the .jser on its own: its history, object attributes,
+    z-traces and the traces of every section."""
+    import shutil
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+
+    series = window.series
+    window.save_act.trigger()
+    if series.modified:
+        # the first Save refused a changed copy out loud
+        window.save_act.trigger()
+    assert not series.modified and window._writeStoreSave(closing=True)
+    copy = shutil.copyfile(series.jser_fp, tmp_path / f"{label}.jser")
+    with Series.openJser(str(copy), progress=NullProgressReporter) as opened:
+        return {
+            "history": str(opened.getFullHistory()),
+            "attrs": {n: {k: v for k, v in a.items() if k != "last_user"}
+                      for n, a in opened.obj_attrs.items()},
+            "users": {n: a.get("last_user") for n, a in opened.obj_attrs.items()},
+            "ztraces": {n: [[round(c, 6) for c in p[:2]] + [p[2]] for p in z.points]
+                        for n, z in opened.ztraces.items()},
+            "traces": {
+                snum: sorted(
+                    (t.name, t.hidden, tuple((round(x, 6), round(y, 6)) for x, y in t.points))
+                    for t in opened.loadSection(snum).tracesAsList())
+                for snum in sorted(opened.sections)
+            },
+            "flags": {snum: sorted((f.name, round(f.x, 6), round(f.y, 6))
+                                   for f in opened.loadSection(snum).flags)
+                      for snum in sorted(opened.sections)},
+            "tforms": {snum: opened.loadSection(snum).tform.getList()
+                       for snum in sorted(opened.sections)},
+        }
+
+
+def _mouse(field, kind, point):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+    buttons = Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.LeftButton
+    QApplication.sendEvent(field, QMouseEvent(
+        kind, QPointF(point), QPointF(field.mapToGlobal(point)),
+        button, buttons, Qt.NoModifier,
+    ))
+
+
+def _gesture(field, points):
+    """Press at the first point, move through the rest, release at the last."""
+    from PySide6.QtCore import QEvent, QPoint
+
+    points = [QPoint(round(x), round(y)) for x, y in points]
+    _mouse(field, QEvent.MouseButtonPress, points[0])
+    for point in points[1:]:
+        _mouse(field, QEvent.MouseMove, point)
+    _mouse(field, QEvent.MouseButtonRelease, points[-1])
+
+
+def _shortcut(window, keys):
+    from PySide6.QtGui import QKeySequence
+
+    found = [a for a in window.actions() if a.shortcut() == QKeySequence(keys)]
+    assert len(found) == 1, keys
+    return found[0]
+
+
+def _view_point(window):
+    """The section point drawn in the middle of the view."""
+    wx, wy, ww, wh = window.series.window
+    return window.field.section.tform.map(wx + ww / 2, wy + wh / 2, inverted=True)
+
+
+def _held_copy(window, monkeypatch, tmp_path, prepare=None):
+    """MINE drawn and saved on the first section, prepare(window) run, then
+    an import leaving the shown copy unread. Returns (raised, unreadable,
+    the .jser a Save leaves before any edit)."""
+    series = window.series
+    first, second = sorted(series.sections)[:2]
+    source = _other_series(window, tmp_path)
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, MINE)
+    if prepare:
+        prepare(window)
+    raised, unreadable = _import_leaving_the_shown_copy_unread(
+        window, monkeypatch, source)
+    return raised, unreadable, _saved(window, tmp_path, "held")
+
+
+def _read_again(window, unreadable):
+    first, second, third = sorted(window.series.sections)[:3]
+    unreadable[0] = False
+    for snum in (third, second, first):
+        window.changeSection(snum)
+    assert not window.field.section.predatesPutBack()
+    assert IMPORTED not in _held(window)[first]
+
+
+def _with_axis(window):
+    """A z-trace with a point in the middle of the view on the first two
+    sections, saved."""
+    first, second = sorted(window.series.sections)[:2]
+    x, y = _view_point(window)
+    window.series.createZtrace(AXIS, z_points=[(x, y, first), (x, y, second)])
+    window.save_act.trigger()
+
+
+def _select_for_move(window, selection):
+    section = window.field.section
+    ztrace = window.series.ztraces[AXIS]
+    section.selected_traces = (
+        list(section.contours[MINE]) if selection == "mixed" else [])
+    section.selected_ztraces = [(ztrace, 0)]
+    section.selected_flags = []
+
+
+def _move(window, how):
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import POINTER
+
+    field = window.field
+    if how == "keyboard":
+        _shortcut(window, "Left").trigger()
+        return
+    field.setMouseMode(POINTER)
+    field.generateView()
+    x, y = field.section_layer.pointToPix(window.series.ztraces[AXIS].points[0][:2])
+    _gesture(field, [(x, y), (x + 20, y + 10), (x + 40, y + 25)])
+
+
+@pytest.mark.parametrize("selection", ["z-trace point", "mixed"])
+@pytest.mark.parametrize("how", ["mouse", "keyboard"])
+def test_a_held_copy_refuses_a_move(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        how, selection):
+    """A move of a z-trace point, alone or with a trace, by a pointer drag or
+    an arrow key, moves nothing on the held copy: not the series' z-trace
+    point, which the next Save would write with no history and no Undo step,
+    and not the trace. It says why once. Saved and opened on its own, the
+    series is as before. Read again, the same move works and is saved with
+    its history."""
+    series = window.series
+    first = sorted(series.sections)[0]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, _with_axis)
+    assert held["ztraces"][AXIS][0][2] == first
+
+    before = _state(window)
+    _select_for_move(window, selection)
+    _move(window, how)
+    assert held_notices == [_notice(first)]
+    assert _state(window) == before
+    assert _saved(window, tmp_path, "refused") == held
+    assert raised[1:] == []
+
+    _read_again(window, unreadable)
+    _select_for_move(window, selection)
+    _move(window, how)
+    assert len(held_notices) == 1
+    moved = _saved(window, tmp_path, "moved")
+    assert moved["ztraces"][AXIS][0] != held["ztraces"][AXIS][0]
+    assert moved["ztraces"][AXIS][1] == held["ztraces"][AXIS][1]
+    assert "Modify ztrace" in moved["history"]
+    assert (moved["traces"][first] != held["traces"][first]) == (selection == "mixed")
+    assert raised[1:] == []
+
+
+@pytest.mark.parametrize("copied", ["another section", "the held copy"])
+def test_a_held_copy_refuses_a_paste(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        copied):
+    """A paste on the held copy adds no trace, no history entry and no object
+    attributes, whether the clipboard holds a trace copied from another
+    section or from the held copy itself. Save used to leave the trace out
+    and keep its creation in the history and the attributes. Read again, the
+    paste works and is saved with its history."""
+    series = window.series
+    field = window.field
+    first, second = sorted(series.sections)[:2]
+
+    def copy_from_second(window):
+        window.changeSection(second)
+        _draw(window, PASTED, offset=0.7)
+        field.section.selected_traces = list(field.section.contours[PASTED])
+        field.copy()
+        window.changeSection(first)
+
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path,
+        copy_from_second if copied == "another section" else None)
+    name = PASTED
+    if copied == "the held copy":
+        field.section.selected_traces = list(field.section.contours[IMPORTED])
+        field.copy()
+        name = IMPORTED
+    assert [t.name for t in field.clipboard] == [name]
+
+    before = _state(window)
+    window.checkActions()
+    assert window.paste_act.isEnabled()
+    window.paste_act.trigger()
+    assert held_notices == [_notice(first)]
+    assert _state(window) == before
+    after = _saved(window, tmp_path, "refused")
+    assert after == held
+    assert not _created(after["history"], name, first)
+    assert raised[1:] == []
+
+    _read_again(window, unreadable)
+    window.paste_act.trigger()
+    assert len(held_notices) == 1
+    pasted = _saved(window, tmp_path, "pasted")
+    assert [t[0] for t in pasted["traces"][first]].count(name) == 1
+    assert _created(pasted["history"], name, first)
+
+
+def _created(history, name, snum):
+    """Whether the history records the creation of a trace of name on
+    section snum. The first trace of an object is logged as "Create object",
+    and one user's creations of one object share a row of section ranges."""
+    for row in history.splitlines():
+        fields = row.split(", ", 5)
+        if len(fields) < 6 or fields[3] != name or not fields[5].startswith("Create"):
+            continue
+        for srange in fields[4].split():
+            low, _, high = srange.partition("-")
+            if low.isdigit() and int(low) <= snum <= int(high or low):
+                return True
+    return False
+
+
+def _select_mine(window):
+    section = window.field.section
+    section.selected_traces = list(section.contours[MINE])
+
+
+def _on_mine(window):
+    """The first pixel point of MINE on the held copy."""
+    field = window.field
+    field.generateView()
+    return field.section_layer.traceToPix(field.section.contours[MINE][0])[0]
+
+
+def _tool(window, mode, points):
+    window.field.setMouseMode(mode)
+    window.field.generateView()
+    _gesture(window.field, points)
+
+
+def _draw_by_mouse(window, monkeypatch):
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import CLOSEDTRACE
+
+    window.field.setTracingTrace(Trace(LATER, (0, 0, 255), True))
+    x, y = _on_mine(window)
+    _tool(window, CLOSEDTRACE, [(x + 60, y), (x + 120, y), (x + 120, y + 60), (x + 60, y + 60)])
+
+
+def _stamp(window, monkeypatch):
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import STAMP
+
+    window.field.setTracingTrace(window.mouse_palette.selectedTrace())
+    x, y = _on_mine(window)
+    _tool(window, STAMP, [(x + 80, y + 80)])
+
+
+def _scissors(window, monkeypatch):
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import SCISSORS
+
+    _tool(window, SCISSORS, [_on_mine(window)])
+
+
+def _knife(window, monkeypatch):
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import KNIFE
+
+    _select_mine(window)
+    trace = window.field.section.contours[MINE][0]
+    pix = window.field.section_layer.traceToPix(trace)
+    xs, ys = [p[0] for p in pix], [p[1] for p in pix]
+    mid = (min(xs) + max(xs)) / 2
+    _tool(window, KNIFE, [(mid, min(ys) - 20), (mid, (min(ys) + max(ys)) / 2), (mid, max(ys) + 20)])
+
+
+def _flag(window, monkeypatch):
+    from PyReconstruct.modules.gui.dialog import QuickDialog
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import FLAG
+
+    monkeypatch.setattr(QuickDialog, "get", staticmethod(
+        lambda *a, **k: (["rollback_flag", (255, 0, 0), ""], True)))
+    x, y = _on_mine(window)
+    _tool(window, FLAG, [(x + 80, y + 80)])
+
+
+def _place_a_flag(window):
+    field = window.field
+    x, y = _on_mine(window)
+    field.placeFlag("rollback_flag", x + 80, y + 80, (255, 0, 0), "")
+    window.save_act.trigger()
+
+
+def _edit_flag(window, monkeypatch):
+    from PyReconstruct.modules.gui.dialog import FlagDialog
+
+    field = window.field
+    flag = field.section.flags[0]
+    monkeypatch.setattr(FlagDialog, "exec", lambda self: (
+        ("rollback_flag_edited", (0, 255, 0), list(flag.comments), "", False), True))
+    field.clicked_trace = flag
+    field.edit_flag_event.trigger()
+
+
+def _attributes(window, monkeypatch):
+    from PyReconstruct.modules.gui.dialog import TraceDialog
+
+    monkeypatch.setattr(TraceDialog, "exec", lambda self: (
+        Trace(RENAMED, (1, 2, 3), True), True))
+    _select_mine(window)
+    _trigger(window, window.edittrace_act)
+
+
+def _trigger(window, action):
+    """Trigger an action as the menu does: enabled from the selection."""
+    window.checkActions()
+    assert action.isEnabled()
+    action.trigger()
+
+
+def _paste_attributes(window, monkeypatch):
+    window.field.clipboard = [Trace(RENAMED, (1, 2, 3), True)]
+    _select_mine(window)
+    _trigger(window, window.pasteattributes_act)
+
+
+def _hide_mine(window):
+    _select_mine(window)
+    window.field.hideTraces()
+    window.save_act.trigger()
+
+
+def _overlapping_mine(window):
+    _draw(window, MINE, offset=0.22)
+    window.save_act.trigger()
+
+
+def _keep_profile(window, kind):
+    """No question about the profile before the first adjustment."""
+    field, series = window.field, window.series
+    current = series.alignment if kind == "alignment" else series.bc_profile
+    profiles = field.section.tforms if kind == "alignment" else field.section.bc_profiles
+    assert current in profiles
+    field.profile_adjustments[kind, current] = current
+
+
+def _unlock(window):
+    """The section unlocked and saved, so its transform can change."""
+    window.field.section.align_locked = False
+    window.save_act.trigger()
+
+
+def _transform(window, monkeypatch):
+    assert not window.field.section.align_locked
+    _keep_profile(window, "alignment")
+    window.field.section.selected_traces = []
+    window.field.section.selected_ztraces = []
+    _shortcut(window, "Left").trigger()
+
+
+def _brightness(window, monkeypatch):
+    _keep_profile(window, "bc")
+    window.incbr_act.trigger()
+
+
+def _cut(window, monkeypatch):
+    _select_mine(window)
+    _trigger(window, window.cut_act)
+
+
+def _delete(window, monkeypatch):
+    _select_mine(window)
+    window.field.backspace()
+
+
+def _hide(window, monkeypatch):
+    _select_mine(window)
+    _trigger(window, window.hidetraces_act)
+
+
+def _merge(window, monkeypatch):
+    _select_mine(window)
+    assert len(window.field.section.selected_traces) == 2
+    _trigger(window, window.mergetraces_act)
+
+
+def _unhide_all(window, monkeypatch):
+    window.unhideall_act.trigger()
+
+
+def _undo(window, monkeypatch):
+    window.undo_act.trigger()
+
+
+EDITS = {
+    "draw": (None, _draw_by_mouse),
+    "stamp": (None, _stamp),
+    "scissors": (None, _scissors),
+    "knife": (None, _knife),
+    "flag": (None, _flag),
+    "edit flag": (_place_a_flag, _edit_flag),
+    "delete": (None, _delete),
+    "cut": (None, _cut),
+    "attributes": (None, _attributes),
+    "paste attributes": (None, _paste_attributes),
+    "hide": (None, _hide),
+    "unhide all": (_hide_mine, _unhide_all),
+    "merge": (_overlapping_mine, _merge),
+    "transform": (_unlock, _transform),
+    "brightness": (None, _brightness),
+    "undo": (None, _undo),
+}
+
+
+@pytest.mark.parametrize("edit", list(EDITS))
+def test_a_held_copy_refuses_every_edit(
+        window, main_window_dialogs, held_notices, monkeypatch, tmp_path, edit):
+    """Each edit on the held copy changes nothing and says why once; Saved
+    and opened on its own, the series is as a Save just before it left it."""
+    prepare, act = EDITS[edit]
+    first = sorted(window.series.sections)[0]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, prepare)
+
+    before = _state(window)
+    act(window, monkeypatch)
+    assert held_notices == [_notice(first)]
+    assert _state(window) == before
+    assert _saved(window, tmp_path, "refused") == held
+    assert raised[1:] == []
+
+
+def test_one_operation_refused_on_a_held_copy_says_so_once(
+        window, main_window_dialogs, held_notices, monkeypatch, tmp_path):
+    """Each trace of one operation (a .roi import, a draw and its merge) is
+    refused, and the operation says why once. The next one says it again."""
+    first = sorted(window.series.sections)[0]
+    _held_copy(window, monkeypatch, tmp_path)
+    before = _state(window)
+    with window.field.fieldOperation():
+        _draw(window, LATER, offset=0.6)
+        _draw(window, LATER, offset=0.7)
+    assert held_notices == [_notice(first)]
+    _draw(window, LATER, offset=0.6)
+    assert held_notices == [_notice(first)] * 2
+    assert _state(window) == before

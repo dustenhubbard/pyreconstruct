@@ -36,6 +36,59 @@ from PyReconstruct.modules.gui.table import (
 from .field_widget_1_base import FieldWidgetBase
 
 
+def heldSectionNotice(n : int) -> str:
+    """What an edit refused on a held copy of section n says
+    (refuseHeldSection)."""
+    return (
+        f"Section {n} cannot be edited. PyReconstruct could not read it again "
+        "after the failed import.\n\n"
+        f"To read it again, go to two other sections and then back to section {n}."
+    )
+
+
+def refuseHeldSection(field) -> bool:
+    """Refuse an edit to the section the field shows while it is a held copy.
+
+    A held copy was read before a failed trace import put the section's file
+    back, and could not be read again (Section.predatesPutBack). It may still
+    hold what the import wrote, and Save does not write it. So an edit on it
+    is refused before it changes anything: the section, the series data, the
+    history or the undo history. Once the section is read again, edits work
+    as usual.
+
+    The one check, made where the edits meet before they change anything:
+    every field interaction (field_interaction), every change to trace data
+    (FieldWidgetTrace.refuseLockedTraces, which the menus, the keyboard and
+    the pointer reach), the press of a mouse tool that changes the section
+    (FieldWidget.mousePressEvent), every transform or brightness/contrast
+    change (FieldWidgetData.prepareProfileAdjustment) and Undo
+    (MainWindow.undo). SeriesStates.commitSection, undoSection and
+    Section._addLog still leave the undo history, the series data and the
+    history alone for a held copy, should an edit reach one another way.
+
+    A function of the field rather than a method, like endOperation: it
+    reads only the section shown, so a field without one, or with a section
+    that keeps no put-back count, is never refused.
+
+    Says why once per operation: inner refusals of one operation (each
+    trace of a paste or an import) say nothing more.
+
+        Params:
+            field: the field widget the edit is made in
+        Returns:
+            (bool): True if the edit was refused
+    """
+    section = getattr(field, "section", None)
+    predates = getattr(section, "predatesPutBack", None)
+    if predates is None or predates() is not True:
+        return False
+    inner = getattr(field, "interaction_depth", 0) > 0
+    if not (inner and getattr(field, "held_notice_shown", False)):
+        notify(heldSectionNotice(section.n))
+    field.held_notice_shown = inner
+    return True
+
+
 def endOperation(field, modified : bool):
     """Finish the outermost field operation: apply the ROI box's selection
     rule once to the finished geometry, and say if a trace it made is
@@ -44,6 +97,8 @@ def endOperation(field, modified : bool):
         Params:
             modified (bool): True if the operation itself saved and drew
     """
+    # the next operation refused on a held copy says so again
+    field.held_notice_shown = False
     inner, field.inner_modified = field.inner_modified, False
     if not modified and inner:
         # an inner interaction that saved (each stamp, pasted or imported
@@ -491,7 +546,8 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.focus_mode = False
             self.generateView()
     
-    # no field_interaction decorator: this function is able to override the disabled trace layer
+    # no field_interaction decorator: this function is able to override the
+    # disabled trace layer. The unhide itself is one (_unhideAll)
     def unhideAllTraces(self):
         """Unhide every trace on the section."""
         # every trace on the section, the ones outside the ROI box too
@@ -499,10 +555,7 @@ class FieldWidgetTrace(FieldWidgetBase):
             return
         if self.hide_trace_layer:
             self.hide_trace_layer = False
-        modified = self.section.unhideAllTraces()
-        if modified:
-            self.saveState()
-            self.generateView()
+        self._unhideAll()
     
     def toggleShowAllTraces(self):
         """Toggle show all traces regardless of hiding status."""
@@ -585,11 +638,18 @@ class FieldWidgetTrace(FieldWidgetBase):
         rather than asking, since a gesture is not a considered "act on this
         row" choice the way a list selection is.
 
+        A held copy refuses the operation first, whatever the traces
+        (refuseHeldSection): a move of z-trace points alone comes here with
+        no traces.
+
             Params:
                 traces (list): the traces the operation would change
             Returns:
                 (bool): True if the operation was refused
         """
+        if refuseHeldSection(self):
+            return True
+
         for name in set(t.name for t in traces):
             if self.series.getAttr(name, "locked"):
                 notify(
@@ -657,7 +717,11 @@ class FieldWidgetTrace(FieldWidgetBase):
             
             if self.hide_trace_layer:
                 return False
-            
+
+            # a held copy takes no edit (refuseHeldSection)
+            if refuseHeldSection(self):
+                return False
+
             # the ROI box's selection rule waits while an interaction is
             # under way (each trace of a paste, a grid, a cut or a merge is
             # one inside another), then applies once to the finished geometry
@@ -697,6 +761,11 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.interaction_depth = depth
         if not depth:
             endOperation(self, False)
+
+    @field_interaction
+    def _unhideAll(self):
+        """The edit of unhideAllTraces, once the trace layer is shown."""
+        return self.section.unhideAllTraces()
 
     @field_interaction
     def newTrace(
@@ -1163,7 +1232,7 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         return True
     
-    # no decorator: called by action
+    @field_interaction
     def editFlag(self, event=None):
         """Edit a flag. (Triggered by action when a flag is right-clicked)"""
         flag : Flag = self.clicked_trace  # clicked_trace is defined later in the GUI functions
@@ -1172,8 +1241,7 @@ class FieldWidgetTrace(FieldWidgetBase):
             flag.name, flag.color, flag.comments, new_comment, resolved = response
             if new_comment: flag.addComment(self.series.user, new_comment)
             flag.resolve(self.series.user, resolved)
-            self.generateView(generate_image=False)
-            self.saveState()
+        return confirmed
     
     # no decorator: not an event that can be undone
     def copy(self):
