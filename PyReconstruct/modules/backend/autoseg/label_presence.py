@@ -381,6 +381,9 @@ def _checked_source(fp, group, series):
         raise SourceProblem(
             "This zarr has no raw group, which places the labels."
         ) from error
+    # Zarr loads and caches attributes on first use. Read the labels' own
+    # metadata before handling errors in raw placement.
+    labels_array.attrs.asdict()
     try:
         z_size = get_label_resolutions(labels_array, raw, series)[0][0]
         # the fields import_placement reads from raw; it makes sections a tuple
