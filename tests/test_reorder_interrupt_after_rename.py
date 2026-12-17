@@ -24,9 +24,14 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
+
+# the working folder's note of the sections a failed reorder could not show
+# are back under their own names (Series._keepUnresolved)
+UNRESOLVED_REORDER = "reorder-unresolved.json"
 
 # old number : new number. "gap" closes the hole a deleted section 1 leaves (the
 # default map); "cycle" sends three sections round a cycle, swaps two, and so
@@ -212,12 +217,23 @@ def error_notes(error):
     return "\n".join(getattr(error, "__notes__", []))
 
 
-def assert_last_move_unsure(path, series, d, before, contents, error, calls, at, tmp_path):
-    """The at-th move took its file to its target, and no lookup there can
-    show the file is the section's (it fails, or gives no inode number): the
-    file stays there, never renamed back, and the error names both names of
-    that move for its section. No file is written over, and Reorder sections
-    then works, or changes nothing while a section is out of place."""
+def assert_last_move_unsure(
+    path, series, d, before, contents, error, calls, at, tmp_path, left="target", inodes=True
+):
+    """The at-th move took its file to its target (left="target"), or never
+    moved it from a temporary name (left="source"), and no lookup there can
+    show the file is the section's: it fails, or gives no inode number
+    (inodes=False). The file stays there, never renamed on, and the error
+    names both names of that move for its section.
+
+    Every other section's file is under its own name, or under the name the
+    error gives with its section: that is every section file in the folder,
+    by name and bytes. The index, the z-traces and the current section are as
+    before, and no file is written over. While a file is out of place a Save
+    is refused and leaves the .jser as it was, and Reorder sections changes
+    nothing. Otherwise a fresh open of the working folder finds every section
+    as it was, Reorder sections works, and a Save then goes ahead when a
+    lookup can show each section's file is its own."""
     directory = Path(series.hidden_dir)
     src, dst = calls[at - 1]
     own = {b: a for a, b in calls[:at - 1]}.get(src, src)
@@ -225,17 +241,62 @@ def assert_last_move_unsure(path, series, d, before, contents, error, calls, at,
     assert (
         f"could not check where the file of section {snum} is: {src} or {dst}"
     ) in error_notes(error)
-    assert (directory / dst).read_bytes() == before["files"][own]
-    assert section_bytes(directory, series.name) == contents
+    named = stranded(error)
+    assert snum not in named.values()
+    expected = {}
+    for n, name in before["sections"].items():
+        if n == snum:
+            where = src if left == "source" else dst
+        else:
+            where = next((k for k, v in named.items() if v == n), name)
+        expected[where] = before["files"][name]
+    assert {
+        name: data for name, data in section_files(directory).items()
+        if SECTION_FILE(series.name).fullmatch(name)
+    } == expected
+    assert sorted(expected.values()) == contents
     assert series.sections == before["sections"]
+    assert series.current_section == before["current"]
+    assert state(series)["ztraces"] == before["ztraces"]
+    assert_noted(series, error)
     if state(series) == before:
         assert recovered_state(path, series, tmp_path) == before
         series.reorderSections(dict(d))
         assert_reordered(series, d, before)
+        if inodes:
+            series.saveJser()
+            assert not (directory / UNRESOLVED_REORDER).exists()
+        else:
+            assert_save_refused(path, series)
     else:
+        files = section_files(directory)
         with pytest.raises(OSError, match="changed no files"):
             series.reorderSections(dict(d))
-        assert section_bytes(directory, series.name) == contents
+        assert section_files(directory) == files
+        assert_save_refused(path, series)
+
+
+def SECTION_FILE(name):
+    """A section file's name: under a number, or a temporary name."""
+    return re.compile(rf"{re.escape(name)}\.\d+(\.temp)?")
+
+
+def assert_noted(series, error):
+    """The working folder keeps the note of the sections a reorder could not
+    show are back, exactly when the error names one."""
+    noted = Path(series.hidden_dir) / UNRESOLVED_REORDER
+    assert noted.exists() == bool(error_notes(error))
+    if noted.exists():
+        kept = json.loads(noted.read_bytes())
+        assert kept["notes"] == list(getattr(error, "__notes__", []))
+
+
+def assert_save_refused(path, series):
+    """A Save is refused, says why and what to do, and writes nothing."""
+    saved = path.read_bytes()
+    with pytest.raises(SeriesSaveError, match="a section file may be under the wrong number"):
+        series.saveJser()
+    assert path.read_bytes() == saved
 
 
 def stranded(error):
@@ -335,15 +396,17 @@ LOOKUP_CASES = [
     LOOKUP_CASES,
     ids=[f"{s}-{a}-{w}-{u}" for s, a, w, u in LOOKUP_CASES],
 )
-def test_failed_lookup_during_the_undo_still_puts_every_file_back(
+def test_failed_lookup_during_the_undo_returns_what_it_can_and_names_the_rest(
     opened, tmp_path, monkeypatch, sigint, shape, at, when, which
 ):
     """A lookup that fails says nothing about whether a file is there. The undo
     needs none for a move known to have finished, and settles the last move,
-    which may never have happened, from the name it left. A file whose old name
-    cannot be checked is not renamed onto it: it stays where it is, named. The
-    last move's file, moved to a target that cannot be looked up, is not
-    renamed back from there: no lookup shows it is the section's file."""
+    which may never have happened, from the name it left: every file whose
+    old name can be checked goes back, with no note. A file whose old name
+    cannot be checked is not renamed onto it: it stays where it is, and the
+    error names it with its section. The last move's file, moved to a target
+    that cannot be looked up, stays at that target: no lookup shows it is the
+    section's file, and the error names both names of the move."""
     path, series = opened(shape)
     d = MAPS[shape]
     directory = Path(series.hidden_dir)
@@ -579,12 +642,15 @@ def reuse_name(patch, directory, at, side, when, foreign, lookup):
 
 
 def section_files(directory):
-    """Every entry in the series folder: bytes, or the target of a link."""
+    """Every entry in the series folder: bytes, or the target of a link. The
+    note of sections a reorder could not put back is left out: assert_noted
+    checks it."""
     return {
         path.name: (
             ("link", os.readlink(path)) if path.is_symlink() else path.read_bytes()
         )
         for path in directory.iterdir()
+        if path.name != UNRESOLVED_REORDER
     }
 
 
@@ -813,15 +879,17 @@ def without_inodes(patch, directory):
 @pytest.mark.parametrize(
     "shape, at, when", CASES, ids=[f"{s}-{a}-{w}" for s, a, w in CASES]
 )
-def test_interrupted_reorder_without_inode_numbers_puts_every_file_back(
+def test_interrupted_reorder_without_inode_numbers_returns_only_what_needs_no_lookup(
     opened, tmp_path, monkeypatch, sigint, shape, at, when
 ):
-    """On a file system with no inode numbers the undo cannot tell a file by
-    its inode. Every move known to have finished is undone, and an interrupt
-    before a rename leaves its file where a lookup finds it. An interrupt just
-    after one leaves the file at its target, where no lookup can show it is
-    the section's file (another of the same size and time would look the
-    same): it stays there, and the error names both names for its section."""
+    """On a file system with no inode numbers no lookup can show a file is the
+    section's: another of the same size and time would look the same. Every
+    move known to have finished is undone. An interrupt before a first-phase
+    rename leaves the file under its own name, and every section is as it
+    was, with no note. An interrupt just after a rename leaves the file at its
+    target, and one before a second-phase rename leaves it at its temporary
+    name: it stays there, never renamed on, the error names both names of the
+    move for its section, and a Save is refused until it is back."""
     path, series = opened(shape)
     d = MAPS[shape]
     directory = Path(series.hidden_dir)
@@ -832,9 +900,10 @@ def test_interrupted_reorder_without_inode_numbers_puts_every_file_back(
         without_inodes(patch, directory)
         with pytest.raises(KeyboardInterrupt) as info:
             series.reorderSections(dict(d))
-    if when == "after":
+    if when == "after" or at > len(d):
         assert_last_move_unsure(
-            path, series, d, before, contents, info.value, calls, at, tmp_path
+            path, series, d, before, contents, info.value, calls, at, tmp_path,
+            left="target" if when == "after" else "source", inodes=False,
         )
         return
     assert state(series) == before
@@ -1471,7 +1540,10 @@ def test_undo_that_reports_an_error_moves_on_only_from_where_a_lookup_shows_the_
     both-names: the file is also at s.2 (a hard link).
     In these four the file only may be at s.2.temp: nothing moves it, and the
     note says it is at s.2 or s.2.temp. (With both names, section 2's file
-    stays at s.1.temp, named, as s.2 is taken.)
+    stays at s.1.temp, named, as s.2 is taken. With no inode numbers, section
+    4's file, whose move from s.3.temp to s.3 failed, stays at s.3.temp too:
+    no lookup shows what s.3.temp holds is that file, and the note names both
+    names.)
 
     unreadable-from: lookups of s.2 fail.
     occupant: another file takes s.2.
@@ -1518,7 +1590,11 @@ def test_undo_that_reports_an_error_moves_on_only_from_where_a_lookup_shows_the_
     }
     rest = {**other, **{n: files[n] for n in ("s.0", "s.2", "s.4")}}
     expected = {
-        "no-inodes": ([unsure], {**rest, "s.2.temp": files["s.3"]}),
+        "no-inodes": (
+            [unsure, "Reorder sections could not check where the file of section 4 is: s.3.temp or s.3"],
+            {**other, "s.0": files["s.0"], "s.2": files["s.2"], "s.2.temp": files["s.3"],
+             "s.3.temp": files["s.4"]},
+        ),
         "copy": ([unsure], {
             **rest, "s.2.temp": files["s.3"], "moved-by-another-writer": files["s.3"],
         }),
@@ -2291,6 +2367,284 @@ def test_rollback_never_installs_a_file_a_lookup_cannot_show_is_the_sections(
     }
 
 
+def replace_second_phase_source(patch, directory, temp, when, aside, image, other):
+    """Another writer acts on the second-phase move from this temporary name.
+    before: the move never runs; the writer moves the section file aside, puts
+    a section file with another image at the temporary name, of the same size
+    and modification time but with its own inode, and the rename raises
+    OSError. after: the rename runs, then the writer moves the file aside from
+    its new number and puts that other file at the temporary name it left,
+    and Ctrl+C comes. Returns the error raised and the renames it acted on."""
+    original = os.rename
+    raised = (
+        OSError(errno.EIO, "injected rename failure") if when == "before"
+        else KeyboardInterrupt()
+    )
+    acted = []
+
+    def rename(src, dst, *args, **kwargs):
+        if Path(src) != directory / temp or acted:
+            return original(src, dst, *args, **kwargs)
+        acted.append((Path(src).name, Path(dst).name))
+        if when == "after":
+            original(src, dst, *args, **kwargs)
+            original(dst, aside)
+        else:
+            original(src, aside)
+        data = aside.read_bytes()
+        assert image.encode() in data and len(image) == len(other)
+        Path(src).write_bytes(data.replace(image.encode(), other.encode()))
+        shutil.copystat(aside, src)
+        raise raised
+
+    patch.setattr(os, "rename", rename)
+    return raised, acted
+
+
+SOURCE_CASES = [(o, w) for o in ("reorder", "insert") for w in ("before", "after")]
+
+
+@pytest.mark.parametrize(
+    "operation, when", SOURCE_CASES, ids=[f"{o}-{w}" for o, w in SOURCE_CASES]
+)
+def test_file_another_writer_leaves_at_a_temporary_name_is_never_renamed_back(
+    opened, tmp_path, monkeypatch, operation, when
+):
+    """Section 0's file moves to a temporary name, and on from there to its new
+    number (s.2 in Reorder sections, s.1 in Insert at 0). Around that second
+    move another writer takes the file away and leaves a section file with
+    another image under the temporary name (see replace_second_phase_source).
+    Nothing there is gone from the target, but no lookup shows that what the
+    temporary name holds is section 0's file, so nothing renames it to s.0: it
+    stays where it is, s.0 stays free, the error names both names of the move
+    for section 0, and every other section is back. A Save is refused, and a
+    fresh open of the working folder, after a crash or after Close, never
+    shows the other image as section 0."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    files_before = section_files(directory)
+    image, other = before["images"][0], "shapes_9.tif"
+    temp = "s.2.temp" if operation == "reorder" else "s.1.temp"
+    target = temp[:-len(".temp")]
+    aside = tmp_path / "aside"
+    with monkeypatch.context() as patch:
+        raised, acted = replace_second_phase_source(
+            patch, directory, temp, when, aside, image, other
+        )
+        with pytest.raises(type(raised)) as info:
+            if operation == "insert":
+                series.insertSection(0, "new.tif", 0.001, 0.05, save=False)
+            else:
+                series.reorderSections(dict(MAPS["cycle"]))
+    assert info.value is raised and acted == [(temp, target)]
+    assert not (directory / "s.0").exists()  # nothing renamed it there
+    replacement = (directory / temp).read_bytes()
+    assert other.encode() in replacement
+    assert aside.read_bytes() == files_before["s.0"]
+    moved, left = os.stat(aside), os.stat(directory / temp)
+    assert moved.st_ino != left.st_ino
+    assert (moved.st_size, moved.st_mtime_ns) == (left.st_size, left.st_mtime_ns)
+    assert error_notes(raised) == (
+        "Reorder sections could not check where the file of section 0 is: "
+        f"{temp} or {target}"
+    )
+    assert section_files(directory) == {
+        **{n: b for n, b in files_before.items() if n != "s.0"}, temp: replacement
+    }
+    assert series.sections == before["sections"]
+    assert series.current_section == before["current"]
+    assert state(series)["ztraces"] == before["ztraces"]
+    assert_noted(series, raised)
+    assert_save_refused(path, series)
+    recovered = recovered_state(path, series, tmp_path)
+    assert 0 not in recovered["images"]
+    assert recovered["images"] == {n: s for n, s in before["images"].items() if n}
+    series.close()
+    assert (directory / temp).read_bytes() == replacement  # Close kept the folder
+    reopened = reopen(path)
+    try:
+        assert reopened.leave_open and 0 not in reopened.sections
+        assert_save_refused(path, reopened)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("lookup", ["working", "no-inodes", "unreadable"])
+def test_insert_that_cannot_put_section_0_back_is_never_saved_over_it(
+    opened, monkeypatch, sigint, lookup
+):
+    """Insert at 0, and Ctrl+C just after the last rename moves the new
+    section's file to s.0. With lookups that work, it goes back, and so does
+    every file: Save, Close and a fresh open find every section as it was.
+    When no lookup can show the file at s.0 is the new section's (no inode
+    numbers, or lookups of s.0 that keep failing), it stays there, and section
+    0's file stays at s.1.temp, as its own name is taken; the error names both.
+    Then a Save is refused and the .jser keeps section 0's image. Close keeps
+    the working folder, with section 0's file. A fresh open of that folder is
+    refused a Save too, and once the folder is removed, as answering No to the
+    unsaved version does, the .jser opens with every section as it was."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    saved = path.read_bytes()
+    own = (directory / "s.0").read_bytes()
+    with monkeypatch.context() as patch:
+        calls = interrupt_rename(
+            patch, directory, 12, "after",
+            unreadable=UNREADABLE["last"] if lookup == "unreadable" else None,
+        )
+        if lookup == "no-inodes":
+            without_inodes(patch, directory)
+        with pytest.raises(KeyboardInterrupt) as info:
+            series.insertSection(0, "new.tif", 0.001, 0.05, save=False)
+    assert calls[11] == ("s.0.temp", "s.0")
+    if lookup == "working":
+        assert not error_notes(info.value) and state(series) == before
+        assert_noted(series, info.value)
+        series.saveJser()
+        series.close()
+        assert not directory.exists()
+    else:
+        assert error_notes(info.value) == (
+            "Reorder sections could not put these section files back: s.1.temp (section 0)\n"
+            "Reorder sections could not check where the file of section 5 is: s.0.temp or s.0"
+        )
+        assert (directory / "s.1.temp").read_bytes() == own
+        assert json.loads((directory / "s.0").read_bytes())["src"] == "new.tif"
+        assert series.sections == before["sections"]
+        assert_save_refused(path, series)
+        assert_noted(series, info.value)
+        series.close()
+        assert (directory / "s.1.temp").read_bytes() == own  # Close kept the folder
+        reopened = reopen(path)
+        try:
+            assert reopened.leave_open
+            assert_save_refused(path, reopened)
+        finally:
+            reopened.close()
+        assert path.read_bytes() == saved
+        shutil.rmtree(directory)
+    reopened = reopen(path)
+    try:
+        assert not reopened.leave_open
+        assert {n: reopened.loadSection(n).src for n in reopened.sections} == before["images"]
+    finally:
+        reopened.close()
+
+
+CRASHES = {
+    "cycle": (6, ("s.2.temp", "s.2"), "temporary name: s.1.temp", (2, 0)),
+    "gap": (
+        5,
+        ("s.0.temp", "s.0"),
+        "could not check where the file of section 0 is: s.0.temp or s.0",
+        (0, 0),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "shape, note",
+    [("cycle", "kept"), ("cycle", "lost"), ("gap", "kept"), ("gap", "garbled")],
+)
+def test_working_folder_a_reorder_could_not_put_back_is_never_saved_after_a_crash(
+    opened, tmp_path, monkeypatch, sigint, shape, note
+):
+    """Reorder sections with no inode numbers, and Ctrl+C just after a file
+    moves in the second phase, then open the series again from a copy of the
+    working folder, as after a crash. A Save is refused, so the .jser keeps
+    every section as it was.
+
+    cycle: section 0's file moves on to s.2 and stays there, and section 2's
+    file at s.1.temp, as s.2 is taken: the series has section 0's file under
+    number 2. The file under a temporary name refuses the Save even when the
+    folder's note of the reorder is lost (a write that failed).
+
+    gap: section 0's file moves from s.0.temp to s.0, but nothing shows that it
+    did. Every file is under its own name again, and the copy cannot show that
+    s.0 holds section 0's file, so the note refuses the Save, and so does a
+    note that cannot be read."""
+    at, call, refusal, (number, image) = CRASHES[shape]
+    path, series = opened(shape)
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    with monkeypatch.context() as patch:
+        calls = interrupt_rename(patch, directory, at, "after")
+        without_inodes(patch, directory)
+        with pytest.raises(KeyboardInterrupt) as info:
+            series.reorderSections(dict(MAPS[shape]))
+    assert calls[at - 1] == call
+    if shape == "cycle":
+        assert stranded(info.value) == {"s.1.temp": 2}
+    else:
+        assert error_notes(info.value) == "Reorder sections " + refusal
+        assert stranded(info.value) == {}
+        assert state(series) == before
+    destination = tmp_path / "recovery"
+    destination.mkdir()
+    shutil.copy2(path, destination / path.name)
+    shutil.copytree(directory, destination / directory.name)
+    if note == "lost":
+        (destination / directory.name / UNRESOLVED_REORDER).unlink()
+    elif note == "garbled":
+        (destination / directory.name / UNRESOLVED_REORDER).write_text("{")
+        refusal = "Reorder sections could not put every section file back"
+    recovered = reopen(destination / path.name)
+    try:
+        assert recovered.leave_open
+        assert recovered.loadSection(number).src == before["images"][image]
+        with pytest.raises(SeriesSaveError, match=refusal):
+            recovered.saveJser()
+    finally:
+        recovered.close()
+    assert (destination / path.name).read_bytes() == path.read_bytes()
+    assert_noted(series, info.value)
+
+
+@pytest.mark.parametrize("then", ["save", "reorder-then-save"])
+def test_save_goes_ahead_once_every_section_shows_its_own_file(
+    opened, monkeypatch, sigint, then
+):
+    """Lookups of both names of section 2's first move fail, and Ctrl+C comes
+    before it: section 2's file is still at s.2, but the error can only say
+    it is at s.2 or s.1.temp, and the folder keeps that note. Once lookups
+    work, each section shows its own file, so a Save goes ahead and drops the
+    note, and a fresh open finds every section as it was. When the reorder is
+    then done, the note follows section 2's file to number 1, where a lookup
+    shows it, so the Save after it goes ahead too."""
+    path, series = opened("gap")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    with monkeypatch.context() as patch:
+        interrupt_rename(
+            patch, directory, 2, "before", unreadable=lambda calls: set(calls[-1])
+        )
+        with pytest.raises(KeyboardInterrupt) as info:
+            series.reorderSections(dict(MAPS["gap"]))
+    assert error_notes(info.value) == (
+        "Reorder sections could not check where the file of section 2 is: s.2 or s.1.temp"
+    )
+    assert state(series) == before
+    assert_noted(series, info.value)
+    images = before["images"]
+    if then == "reorder-then-save":
+        series.reorderSections(dict(MAPS["gap"]))
+        assert set(
+            json.loads((directory / UNRESOLVED_REORDER).read_text())["sections"]
+        ) == {"1"}
+        images = {MAPS["gap"][n]: image for n, image in images.items()}
+    series.saveJser()
+    assert not (directory / UNRESOLVED_REORDER).exists()
+    series.close()
+    assert not directory.exists()
+    reopened = reopen(path)
+    try:
+        assert state(reopened)["images"] == images
+    finally:
+        reopened.close()
+
+
 @pytest.mark.gui
 @pytest.mark.parametrize("phase", ["first", "second", "last"])
 def test_section_list_reorder_interrupted_after_a_rename_keeps_every_section(
@@ -2651,3 +3005,72 @@ def test_section_list_reorder_whose_undo_moves_a_file_then_reports_an_error(
         window.changeSection(n)
         window.field.generateView()
         assert window.field.section.n == n
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("code", ["code-saved", "code-unsaved"])
+@pytest.mark.parametrize("lookup", ["no-inodes", "unreadable"])
+def test_section_list_insert_that_cannot_put_section_0_back_is_never_saved_over_it(
+    main_window, main_window_dialogs, gui_dialogs, series_jser, monkeypatch, sigint,
+    lookup, code
+):
+    """Insert a section above section 0 from the Section list, with sections 3
+    and 4 in the field's two slots, and Ctrl+C just after the last rename puts
+    the new section's file under section 0's number, where no lookup can show
+    it is that file. Save is refused, and the .jser keeps section 0's image.
+    Closing without saving keeps the working folder, with section 0's file
+    under a temporary name; a fresh open of it is refused a Save too, and
+    answering No to the unsaved version removes it, after which the .jser opens
+    with every section as it was. With a series code set at open and not yet
+    saved, which a close writes without asking, the close goes ahead all the
+    same and writes nothing."""
+    from test_section_renumber_unsaved import open_section_table, select_section
+
+    from PyReconstruct.modules.gui.main.main_window import MainWindow
+
+    window = main_window
+    series = window.series
+    name = series.name
+    directory = Path(series.hidden_dir)
+    window.changeSection(3)
+    window.changeSection(4)
+    assert (window.field.section.n, window.field.b_section.n) == (4, 3)
+    window.saveToJser()
+    saved = series_jser.read_bytes()
+    images = {n: series.loadSection(n).src for n in series.sections}
+    own = (directory / f"{name}.0").read_bytes()
+    at = 2 * (len(series.sections) + 1)  # the new section's move to its number
+    widget = open_section_table(window)
+    select_section(widget, 0)
+    gui_dialogs.responses.append((["new.tif", 0, 0.00254, 0.05], True))
+    with monkeypatch.context() as patch:
+        calls = interrupt_rename(
+            patch, directory, at, "after",
+            unreadable=UNREADABLE["last"] if lookup == "unreadable" else None,
+        )
+        if lookup == "no-inodes":
+            without_inodes(patch, directory)
+        with pytest.raises(KeyboardInterrupt):
+            widget.insertSection(before=True)
+    assert calls[at - 1] == (f"{name}.0.temp", f"{name}.0")
+    assert (directory / f"{name}.1.temp").read_bytes() == own
+    assert window.saveToJser() == "cancel"
+    assert series_jser.read_bytes() == saved
+    main_window_dialogs.save_response = "no"
+    series.unsaved_series_data = code == "code-unsaved"
+    assert window.saveToJser(notify=True, close=True) != "cancel"
+    assert series.closed
+    assert series_jser.read_bytes() == saved
+    assert (directory / f"{name}.1.temp").read_bytes() == own  # Close kept the folder
+    reopened = reopen(series_jser)
+    try:
+        assert reopened.leave_open
+        assert_save_refused(series_jser, reopened)
+    finally:
+        reopened.close()
+    MainWindow._clearHiddenSeriesDir(str(directory))
+    reopened = reopen(series_jser)
+    try:
+        assert {n: reopened.loadSection(n).src for n in reopened.sections} == images
+    finally:
+        reopened.close()

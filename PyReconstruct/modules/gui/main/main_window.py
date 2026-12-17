@@ -3541,7 +3541,14 @@ class MainWindow(QMainWindow):
             # for the code again otherwise. Through the store when Save
             # writes the store (the .jser is then written from it below). A
             # failed write keeps the series open, as any failed save does.
-            if self.series.unsaved_series_data and self.series.jser_fp:
+            # Not after a reorder that could not put every section file
+            # back: that Save is refused, and the close must still go ahead
+            # without one (Series.unresolvedReorder). The next open asks for
+            # the code again.
+            if (
+                self.series.unsaved_series_data and self.series.jser_fp
+                and not self.series.unresolvedReorder()
+            ):
                 try:
                     stored = self.series.saveToStore()
                 except (OSError, SeriesSaveError):

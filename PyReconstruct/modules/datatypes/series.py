@@ -950,6 +950,19 @@ def _shows(before : os.stat_result, name : str) -> bool:
     )
 
 
+class _Lookup:
+    """The parts of an os.lstat result that _shows compares, kept in a file."""
+
+    def __init__(self, st_dev, st_ino, st_size, st_mtime_ns):
+        self.st_dev, self.st_ino = st_dev, st_ino
+        self.st_size, self.st_mtime_ns = st_size, st_mtime_ns
+
+
+# In a working folder, the sections a failed reorder could not show are back
+# under their own names (Series._keepUnresolved)
+UNRESOLVED_REORDER = "reorder-unresolved.json"
+
+
 def _moved(before : os.stat_result, src : str, dst : str) -> Optional[bool]:
     """Whether os.rename(src, dst) moved the file os.lstat gave before, when
     it raised, or was interrupted just before or after it ran: some file
@@ -961,14 +974,29 @@ def _moved(before : os.stat_result, src : str, dst : str) -> Optional[bool]:
     is the only name it can have. None otherwise: a file that only may be at
     dst (no inode numbers, a failed lookup, another file of the same size and
     time, or the file under both names) is never taken to have moved.
+    Each name is looked up at most once per pass, so four lookups at most
+    (_placed, which also says which of the two False was).
+    """
+    return _placed(before, src, dst)[0]
 
-    Each name is looked up once (_shows), and if neither lookup shows the
-    file, once more (_looked_up): at most four lookups, none repeated after
-    that. In the second pair one lookup may fail and the next show the file
-    itself, which counts as in the first. Unlike the first, the second pair
+
+def _placed(before : os.stat_result, src : str, dst : str) -> tuple[Optional[bool], bool]:
+    """_moved's answer, and whether a lookup showed the file itself.
+
+    False with True: a lookup showed the file itself at src. False with False:
+    dst was ruled out, and src was not: no lookup showed that what src holds
+    is the file (no inode numbers, a failed lookup, another file of the same
+    size and time). That is enough to leave the file where it is, never to
+    rename what src holds anywhere.
+
+    Each pass looks each name up at most once: first _shows, then, if neither
+    lookup there shows the file, _looked_up. So at most four lookups, none
+    repeated after that, and none in the first pass when there are no inode
+    numbers. In the second pass one lookup may fail and the next show the file
+    itself, which counts as in the first. Unlike the first, the second pass
     stops at the first name that shows the file, src before dst: a file under
-    both names, which the first pair leaves in doubt, comes out False when
-    both lookups of the first pair failed. Neither takes it to have moved.
+    both names, which the first pass leaves in doubt, comes out False when
+    both lookups of the first pass failed. Neither takes it to have moved.
     """
     shown = [name for name in (src, dst) if _shows(before, name)]
     if not shown:
@@ -976,12 +1004,12 @@ def _moved(before : os.stat_result, src : str, dst : str) -> Optional[bool]:
         if exact:
             shown = held
         elif held == [src]:
-            return False
+            return False, False
     if shown == [dst]:
-        return True
+        return True, True
     if shown == [src]:
-        return False
-    return None
+        return False, True
+    return None, False
 
 
 def _return(before : os.stat_result, name : str, own : str) -> Optional[bool]:
@@ -2310,7 +2338,8 @@ class Series():
         half-written document.
 
             Raises:
-                SeriesSaveError: no sections, or a working file is missing
+                SeriesSaveError: no sections, a working file is missing, or a
+                    reorder could not put every section file back
         """
         snums = sorted(self.sections)
         if not snums:
@@ -2319,6 +2348,25 @@ class Series():
                 "the series has no sections. A .jser with no sections cannot be "
                 "reopened, so writing one would replace the existing file with "
                 "an unopenable one."
+            )
+
+        # After a reorder or insert that could not put every section file
+        # back, a section number can hold another section's file, or the new
+        # one's: a Save would make that the series (unresolvedReorder).
+        unresolved = self.unresolvedReorder()
+        if unresolved:
+            self._refuseSave(
+                jser_fp,
+                "a section file may be under the wrong number. "
+                + " ".join(
+                    line if line.endswith(".") else line + "." for line in unresolved
+                )
+                + "\n\nSaving now could replace a section with another file. "
+                "The existing file still has every section as last saved. "
+                "To go back to it, close this series without saving, open it "
+                "again and answer No when asked to open the unsaved version. "
+                "Until then the files stay in the working folder:\n"
+                f"{self.hidden_dir}"
             )
 
         missing = [
@@ -2681,6 +2729,19 @@ class Series():
             # closed even so: a series left open for the one replacing it in
             # the same hidden dir must not go on editing that one's files
             self.closed = True
+            return
+
+        if os.path.isdir(self.hidden_dir) and self.unresolvedReorder():
+            # A reorder could not put every section file back: the working
+            # folder may hold the only copy of a section under another name,
+            # so it stays where it is, as after a crash. The next open offers
+            # it as unsaved work, which cannot be saved until every section
+            # file is back (_refuseUnsaveable); answering No there removes it.
+            self.closed = True
+            local_stores.log_note(
+                f"Closing {self.name} kept its working folder at "
+                f"{self.hidden_dir}: a reorder could not put every section file back"
+            )
             return
 
         if os.path.isdir(self.hidden_dir):
@@ -7329,14 +7390,19 @@ class Series():
                     # rename failed, or the interrupt came just before or after
                     # it. Another file can have taken either name since, so
                     # only a lookup that shows this file itself at dst says it
-                    # moved there and is renamed back (_moved). A file at dst
+                    # moved there and is renamed back (_placed). A file at dst
                     # that only may be it (no inode numbers, a failed lookup,
                     # another file of the same size and time) stays where it
                     # is, and the error names both names for its section.
-                    moved = _moved(found[snum], src, dst)
+                    # The same at src. With dst ruled out the file did not
+                    # move, but a temporary name is renamed on from (by this
+                    # section's earlier move) only when a lookup shows the
+                    # file itself there. Otherwise what it holds stays where
+                    # it is, and the error names both names for its section.
+                    moved, shown = _placed(found[snum], src, dst)
                     if moved:
                         place[snum] = [dst]
-                    elif moved is False:
+                    elif moved is False and (shown or src == own[snum]):
                         place[snum] = [src]
                     else:
                         place[snum] = [src, dst]
@@ -7384,6 +7450,19 @@ class Series():
                         f"section {snum} is: "
                         + " or ".join(os.path.basename(f) for f in names)
                     )
+            # A section whose file is not back under its own name, or may not
+            # be, leaves the folder numbered wrong: Save and Close must not
+            # make that the series (see unresolvedReorder).
+            self._keepUnresolved(
+                {
+                    snum: found[snum] for snum, names in place.items()
+                    if names != [own[snum]]
+                },
+                [
+                    note for note in getattr(exc, "__notes__", [])
+                    if note.startswith("Reorder sections")
+                ],
+            )
             raise
 
         # update the ztraces
@@ -7398,6 +7477,9 @@ class Series():
         # each object's traces keep their id under the new numbers
         self.data.object_ids.renumber(d)
 
+        # a section a failed reorder noted keeps its note under its new number
+        self._renumberUnresolved(d)
+
         self.current_section = d[self.current_section]
 
         if log_event:
@@ -7406,6 +7488,126 @@ class Series():
         if save:
             self.saveAfterRenumbering()
         return d
+
+    def _keepUnresolved(self, lookups : dict, notes : list):
+        """Note the sections a failed reorder could not show are back under
+        their own names, in the series and in its working folder.
+
+        The note in the folder (UNRESOLVED_REORDER) is what a series opened
+        from that folder later knows them by: an open after a crash or a Close
+        reads the folder's numbered files as the sections, so the wrong file
+        can be under a section's number there. Writing it is best effort: if
+        it fails, the series still knows, and a file left under a temporary
+        name still stops a Save (unresolvedReorder).
+
+            Params:
+                lookups (dict): section number : its file's os.lstat from
+                    before the reorder
+                notes (list): the error's notes that name the files
+        """
+        if not lookups:
+            return
+        kept = self._loadUnresolved() or {"sections": {}, "notes": []}
+        for snum, before in lookups.items():
+            kept["sections"][str(snum)] = [
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns
+            ]
+        kept["notes"] = list(dict.fromkeys(kept["notes"] + list(notes)))
+        self._writeUnresolved(kept)
+
+    def _renumberUnresolved(self, d : dict):
+        """After a reorder that moved every file, the noted sections go by
+        their new numbers: each file was renamed, so it is still the same
+        file. A noted section the map does not name is no longer noted."""
+        kept = self._loadUnresolved()
+        if not kept or not kept["sections"] or kept.get("unreadable"):
+            return
+        kept["sections"] = {
+            str(d[int(snum)]): lookup
+            for snum, lookup in kept["sections"].items() if int(snum) in d
+        }
+        self._writeUnresolved(kept)
+
+    def _writeUnresolved(self, kept : dict):
+        self._unresolved_reorder = kept
+        try:
+            _atomicWrite(
+                os.path.join(self.hidden_dir, UNRESOLVED_REORDER),
+                json.dumps(kept).encode(),
+            )
+        except Exception:
+            pass  # never in place of the error that brought it here
+
+    def _loadUnresolved(self) -> Optional[dict]:
+        """The note _keepUnresolved made, from the series or its folder."""
+        kept = getattr(self, "_unresolved_reorder", None)
+        if kept is not None:
+            return kept
+        try:
+            with open(os.path.join(self.hidden_dir, UNRESOLVED_REORDER), "rb") as f:
+                kept = json.loads(f.read())
+            if not (
+                isinstance(kept["sections"], dict) and isinstance(kept["notes"], list)
+            ):
+                raise ValueError(UNRESOLVED_REORDER)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, LookupError, TypeError):
+            # a note that cannot be read still says a reorder failed here
+            kept = {"sections": {}, "notes": [], "unreadable": True}
+        self._unresolved_reorder = kept
+        return kept
+
+    def unresolvedReorder(self) -> list:
+        """What stops a Save after a reorder that could not put every section
+        file back: one line per problem, or none.
+
+        A section a failed reorder noted (_keepUnresolved) is back once a
+        lookup of its file in the index shows the very file it had before the
+        reorder (_shows): the same device, inode, size and modification time.
+        A file system without inode numbers never shows it, and neither does a
+        section written since, which replaces its file. A section no longer in
+        the index is not checked. A section file under a temporary name (a
+        reorder that could not undo, this one or an older one) stops a Save
+        too: it can be the only copy of a section. Once nothing is left, the
+        note is dropped, in the series and in the folder.
+        """
+        kept = self._loadUnresolved()
+        problems = []
+        if kept is not None:
+            try:
+                unresolved = kept.get("unreadable", False) or any(
+                    int(snum) in self.sections and not _shows(
+                        _Lookup(*lookup),
+                        os.path.join(self.hidden_dir, self.sections[int(snum)]),
+                    )
+                    for snum, lookup in kept["sections"].items()
+                )
+            except (ValueError, TypeError):
+                unresolved = True  # a note in another shape still says so
+            if unresolved:
+                problems = list(kept["notes"]) or [
+                    "Reorder sections could not put every section file back."
+                ]
+        try:
+            temporary = sorted(
+                f for f in os.listdir(self.hidden_dir)
+                if re.fullmatch(re.escape(self.name) + r"\.\d+\.temp", f)
+            )
+        except OSError:
+            temporary = []
+        if temporary:
+            problems.append(
+                "These section files are under a temporary name: "
+                + ", ".join(temporary)
+            )
+        if not problems and kept is not None:
+            self._unresolved_reorder = None
+            try:
+                os.remove(os.path.join(self.hidden_dir, UNRESOLVED_REORDER))
+            except OSError:
+                pass  # every section shows its own file: a stale note
+        return problems
 
     def saveAfterRenumbering(self):
         """Write the series file after the section files changed.
@@ -7488,7 +7690,9 @@ class Series():
             # the ones it could not). Take the new section out of the index and
             # the folder, so a later Save does not keep it. The file is removed
             # only if it still holds the new section: after an undo that failed,
-            # that name can hold one of the existing sections.
+            # that name can hold one of the existing sections. Anywhere else
+            # the new section's file stays, and so does any file the error
+            # names: a Save is refused until each is back (unresolvedReorder).
             self.sections.pop(max_snum, None)
             try:
                 with open(new_fp, "rb") as f:
