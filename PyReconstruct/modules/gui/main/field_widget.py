@@ -45,10 +45,11 @@ from .field_widget_5_mouse import (
 from .field_widget_7_view import FieldWidgetView
 from . import field_widget_2_trace
 
-# The mouse tools whose press can lead to a change of the section shown. The
-# host and z-trace tools change only series data, which keeps its own undo
-# history, and the rest select or view.
-SECTION_TOOLS = (KNIFE, SCISSORS, CLOSEDTRACE, OPENTRACE, STAMP, GRID, FLAG)
+# The mouse tools whose press can lead to an edit made from the section shown:
+# a change to it, or to series data taken from it. The host tool links the
+# traces it picks there, and the z-trace tool takes its points there. The rest
+# select or view.
+SECTION_TOOLS = (KNIFE, SCISSORS, CLOSEDTRACE, OPENTRACE, STAMP, GRID, FLAG, HOST, ZTOOL)
 
 
 class FieldWidget(QWidget, FieldWidgetView):
@@ -259,6 +260,9 @@ class FieldWidget(QWidget, FieldWidgetView):
             if len(event.buttons()) > 1:
                 return
             self.press_dropped = False
+        # a fresh press: a refused right press whose release never came owes
+        # no notice any more
+        self.held_notice_at_release = False
 
         # check what was clicked
         self.lclick, self.mclick, self.rclick = get_clicked(event)
@@ -367,14 +371,26 @@ class FieldWidget(QWidget, FieldWidgetView):
 
             return
 
-        # A tool that changes the section takes no press on a held copy
+        # A tool that edits from the section takes no press on a held copy
         # (refuseHeldSection): dropped, so its moves and release do nothing.
         # The scissors would take the trace out at this press. The pointer
         # still selects; a drag of what it selected is refused at its release
-        if (self.mouse_mode in SECTION_TOOLS
-                and field_widget_2_trace.refuseHeldSection(self)):
-            self.dropPress()
-            return
+        #
+        # A right press (the z-trace tool's finish, a host link's cancel)
+        # says why at its release instead. The notice is modal, and one
+        # opened during a right press took the release with it on macOS: Qt
+        # kept the right button down, so every later press joined the
+        # dropped one and the field and the palette took no click until the
+        # next right-click.
+        if self.mouse_mode in SECTION_TOOLS:
+            predates = getattr(self.section, "predatesPutBack", None)
+            if self.rclick and predates is not None and predates() is True:
+                self.dropPress()
+                self.held_notice_at_release = True
+                return
+            if field_widget_2_trace.refuseHeldSection(self):
+                self.dropPress()
+                return
 
         if self.mouse_mode == POINTER:
             self.pointerPress(event)
@@ -508,6 +524,14 @@ class FieldWidget(QWidget, FieldWidgetView):
 
         # Every button is up, so a dropped press is over (`dropPress`).
         press_dropped, self.press_dropped = self.press_dropped, False
+
+        # A right press refused on a held copy says why now that every
+        # button is up (mousePressEvent), and its tool finishes nothing.
+        if getattr(self, "held_notice_at_release", False):
+            self.held_notice_at_release = False
+            field_widget_2_trace.refuseHeldSection(self)
+            self.single_click = False
+            return
 
         # if any finger touch
         if self.is_gesturing:

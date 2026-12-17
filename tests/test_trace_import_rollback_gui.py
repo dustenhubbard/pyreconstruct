@@ -804,6 +804,7 @@ def _saved(window, tmp_path, label):
             "users": {n: a.get("last_user") for n, a in opened.obj_attrs.items()},
             "ztraces": {n: [[round(c, 6) for c in p[:2]] + [p[2]] for p in z.points]
                         for n, z in opened.ztraces.items()},
+            "hosts": opened.host_tree.getDict(),
             "traces": {
                 snum: sorted(
                     (t.name, t.hidden, tuple((round(x, 6), round(y, 6)) for x, y in t.points))
@@ -1233,3 +1234,233 @@ def test_one_operation_refused_on_a_held_copy_says_so_once(
     _draw(window, LATER, offset=0.6)
     assert held_notices == [_notice(first)] * 2
     assert _state(window) == before
+
+
+# The host and z-trace tools take what they act on from the section shown:
+# the traces a link joins, and the points of a z-trace. On a held copy each
+# press is refused like the other tools', before it reads anything there.
+
+
+def _click(field, point, right=False):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    QTest.mouseClick(
+        field, Qt.RightButton if right else Qt.LeftButton,
+        pos=QPoint(round(point[0]), round(point[1])))
+
+
+def _ztool(window, points, finish=True):
+    """Left-click each point with the z-trace tool, under AXIS, then
+    right-click the last one to finish."""
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import ZTOOL
+
+    field = window.field
+    field.setTracingTrace(Trace(AXIS, (255, 0, 0), True))
+    field.setMouseMode(ZTOOL)
+    field.generateView()
+    for point in points:
+        _click(field, point)
+    if finish:
+        _click(field, points[-1], right=True)
+
+
+def _on_trace(window, name):
+    """A pixel point on the first trace of name on the section shown."""
+    field = window.field
+    field.findTrace(name)
+    field.generateView()
+    x, y = field.section_layer.traceToPix(field.section.contours[name][0])[0]
+    closest, kind = field.section_layer.getTrace(round(x), round(y))
+    assert kind == "trace" and closest.name == name
+    return x, y
+
+
+def _host(window, names):
+    """Click a trace of each name in turn with the host tool."""
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST
+
+    window.field.setMouseMode(HOST)
+    for name in names:
+        _click(window.field, _on_trace(window, name))
+
+
+@pytest.mark.parametrize("begun", ["on the held copy", "on another section"])
+def test_a_held_copy_refuses_the_ztool(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        begun):
+    """The z-trace tool takes no point on the held copy and finishes no
+    z-trace there, also one begun on another section. It used to replace
+    the z-trace of the same name with points from the held copy, which Save
+    wrote, and the Undo of it could not read the section again and was
+    lost on close. Undo on the held copy is refused too. Saved and opened
+    on its own, the series is as before. Read again, the tool works."""
+    series = window.series
+    field = window.field
+    first, second = sorted(series.sections)[:2]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, _with_axis)
+    assert [p[2] for p in held["ztraces"][AXIS]] == [first, second]
+
+    before = _state(window)
+    states = len(field.series_states.undos)
+    points = [(50, 100), (100, 100)]
+    if begun == "on another section":
+        window.changeSection(second)
+        assert not field.section.predatesPutBack()
+        _ztool(window, points[:1], finish=False)
+        assert field.is_z_tracing
+        window.changeSection(first)
+        points = points[1:]
+    assert field.section.predatesPutBack()
+    _ztool(window, points)
+    assert held_notices == [_notice(first)] * (len(points) + 1)
+    assert _state(window) == before
+    assert len(field.series_states.undos) == states
+    assert _saved(window, tmp_path, "refused") == held
+
+    window.undo_act.trigger()
+    assert held_notices[-1] == _notice(first)
+    assert _state(window) == before
+    assert _saved(window, tmp_path, "undone") == held
+    assert raised[1:] == []
+
+    _read_again(window, unreadable)
+    count = len(held_notices)
+    _ztool(window, [(50, 100), (100, 100)])
+    assert len(held_notices) == count
+    drawn = _saved(window, tmp_path, "drawn")
+    assert drawn["ztraces"][AXIS] != held["ztraces"][AXIS]
+    assert first in [p[2] for p in drawn["ztraces"][AXIS]]
+    assert drawn["history"] != held["history"]
+    assert raised[1:] == []
+
+
+def _later_on_second(window):
+    """LATER drawn on the second section, saved; the first shown again."""
+    first, second = sorted(window.series.sections)[:2]
+    window.changeSection(second)
+    _draw(window, LATER, offset=0.6)
+    window.changeSection(first)
+    window.save_act.trigger()
+
+
+def _later_on_first(window):
+    _draw(window, LATER, offset=0.6)
+    window.save_act.trigger()
+
+
+@pytest.mark.parametrize("begun", [
+    "imported hosts mine", "mine hosts imported", "begun on another section"])
+def test_a_held_copy_refuses_the_host_tool(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        begun):
+    """The host tool picks no trace on the held copy, so it links nothing
+    from there, also a link begun on another section. It used to save a
+    host link to a trace the failed import had added and Save had left out.
+    Saved and opened on its own, the series is as before. Read again, the
+    tool links as usual."""
+    series = window.series
+    field = window.field
+    first, second = sorted(series.sections)[:2]
+    elsewhere = begun == "begun on another section"
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path,
+        _later_on_second if elsewhere else _later_on_first)
+    assert held["hosts"] == {}
+
+    before = _state(window)
+    states = len(field.series_states.undos)
+    if elsewhere:
+        window.changeSection(second)
+        assert not field.section.predatesPutBack()
+        _host(window, [LATER])
+        assert field.hosted_trace.name == LATER
+        window.changeSection(first)
+        clicked = [IMPORTED]
+    else:
+        clicked = [MINE, IMPORTED] if begun == "imported hosts mine" else [IMPORTED, MINE]
+    assert field.section.predatesPutBack()
+    if elsewhere:
+        assert field.hosted_trace.name == LATER
+    _host(window, clicked)
+    assert held_notices == [_notice(first)] * len(clicked)
+    assert series.host_tree.getDict() == {}
+    assert _state(window) == before
+    assert len(field.series_states.undos) == states
+    assert _saved(window, tmp_path, "refused") == held
+    assert raised[1:] == []
+
+    _read_again(window, unreadable)
+    if elsewhere:
+        # the refused click left the link from the second section pending;
+        # another tool ends it
+        from PyReconstruct.modules.gui.main.field_widget_5_mouse import POINTER
+
+        assert field.hosted_trace.name == LATER
+        field.setMouseMode(POINTER)
+        window.changeSection(second)
+        _host(window, [LATER])
+        window.changeSection(first)
+        _click(field, _on_trace(window, MINE))
+        linked = {LATER: [MINE]}
+    else:
+        _host(window, [MINE, LATER])
+        linked = {MINE: [LATER]}
+    assert len(held_notices) == len(clicked)
+    assert series.host_tree.getDict() == linked
+    assert _saved(window, tmp_path, "linked")["hosts"] == linked
+    assert raised[1:] == []
+
+
+def _right(field, kind, point):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    buttons = Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.RightButton
+    QApplication.sendEvent(field, QMouseEvent(
+        kind, QPointF(*point), QPointF(field.mapToGlobal(QPointF(*point).toPoint())),
+        Qt.RightButton, buttons, Qt.NoModifier,
+    ))
+
+
+@pytest.mark.parametrize("tool", ["ztool", "host"])
+def test_a_right_press_refused_on_a_held_copy_says_why_at_its_release(
+        window, main_window_dialogs, held_notices, monkeypatch, tmp_path, tool):
+    """The right-click that finishes a z-trace, or cancels a host link,
+    begun on another section is refused on the held copy, and the notice
+    opens at its release, not during the press. The notice is modal: opened
+    during a right press, it took the release with it on macOS, Qt kept the
+    right button down, and the field and the palette took no click until
+    the next right-click. The pending z-trace or link stays, nothing
+    changes, and the next press is refused as usual."""
+    from PySide6.QtCore import QEvent
+
+    field = window.field
+    first, second = sorted(window.series.sections)[:2]
+    _, _, held = _held_copy(
+        window, monkeypatch, tmp_path,
+        _with_axis if tool == "ztool" else _later_on_second)
+    window.changeSection(second)
+    if tool == "ztool":
+        _ztool(window, [(50, 100)], finish=False)
+    else:
+        _host(window, [LATER])
+    window.changeSection(first)
+    pending = (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace)
+    assert pending[0] or pending[2] is not None
+    before = _state(window)
+
+    point = (100, 100)
+    _right(field, QEvent.MouseButtonPress, point)
+    assert held_notices == []
+    _right(field, QEvent.MouseButtonRelease, point)
+    assert held_notices == [_notice(first)]
+    assert (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace) == pending
+    assert _state(window) == before
+
+    _click(field, _on_trace(window, IMPORTED))
+    assert held_notices == [_notice(first)] * 2
+    assert (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace) == pending
+    assert _state(window) == before
+    assert _saved(window, tmp_path, "refused") == held
