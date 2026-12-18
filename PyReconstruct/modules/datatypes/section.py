@@ -1614,6 +1614,10 @@ class Section():
             return
         if getattr(self.series, "closed", False) is True:
             self.series.refuseClosedWrite(self.filepath)
+        # a reorder stopped and a section number may hold another section's
+        # file: nothing is written over it (Series.reorderUnsettled)
+        if getattr(self.series, "_reorder_unsettled", None) is not None:
+            self.series.refuseUnsettledWrite(self.filepath)
 
         # A section the series no longer has is not written back. self.filepath
         # was resolved from series.sections at construction, so a Section object

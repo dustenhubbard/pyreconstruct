@@ -1,6 +1,7 @@
 import html
 import math
 import os
+from contextlib import contextmanager
 
 from PySide6.QtWidgets import (
     QTableWidgetItem, 
@@ -958,7 +959,10 @@ class SectionTableWidget(DataTable):
         d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.series.sections))))
         # saved below, once the field has the new numbers: an interrupt while
         # saving must not leave the field writing its sections under old ones
-        self.series.reorderSections(d, save=False)
+        with self._closedIfUnsettled():
+            self.series.reorderSections(d, save=False)
+        if self.series.closed:
+            return
         self.series.addLog(None, None, "Reorder sections")
         self.reloadRenumberedField(d)
         self.series.saveAfterRenumbering()
@@ -994,13 +998,16 @@ class SectionTableWidget(DataTable):
 
         self.mainwindow.saveAllData()
         
-        renumbered = self.series.insertSection(
-            index,
-            src,
-            mag,
-            thickness,
-            save=False,
-        )
+        with self._closedIfUnsettled():
+            renumbered = self.series.insertSection(
+                index,
+                src,
+                mag,
+                thickness,
+                save=False,
+            )
+        if self.series.closed:
+            return
         self.series.addLog(None, index, "Insert section")
         self.reloadRenumberedField(renumbered)
         self.series.saveAfterRenumbering()
@@ -1008,6 +1015,23 @@ class SectionTableWidget(DataTable):
         # refresh the data for all tables
         self.manager.recreateTables(refresh_data=True)
         self.manager.refresh()
+
+    @contextmanager
+    def _closedIfUnsettled(self):
+        """Close the series on the spot if a reorder stops and cannot put
+        every section file back (MainWindow.closeUnsettledSeries).
+
+        Its error is not raised then: the notice says what happened. An
+        interrupt (Ctrl+C) still is, once the series is closed.
+        """
+        try:
+            yield
+        except BaseException as e:
+            if not self.series.reorderUnsettled():
+                raise
+            self.mainwindow.closeUnsettledSeries()
+            if not isinstance(e, Exception):
+                raise
 
     def reloadRenumberedField(self, renumbered : dict):
         """Load the field's sections again after the section files were renumbered.

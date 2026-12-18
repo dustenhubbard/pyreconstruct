@@ -48,8 +48,9 @@ def inject_io_failure(patch, series, operation, call_to_fail):
 def snapshot(series):
     return {n: series.loadSection(n).src for n in sorted(series.sections)}
 
-# inserting at 2 in a five-section series renames six files twice: 12 renames
-@pytest.mark.parametrize("failed_rename", range(1, 13))
+# inserting at 2 in a five-section series renames the four files whose number
+# changes (2, 3, 4 and the new one) twice: 8 renames
+@pytest.mark.parametrize("failed_rename", range(1, 9))
 def test_failed_insert_does_not_save_its_provisional_section(
     small_series, series_jser, monkeypatch, failed_rename
 ):
@@ -59,8 +60,12 @@ def test_failed_insert_does_not_save_its_provisional_section(
         calls = inject_io_failure(patch, series, "rename", failed_rename)
         with pytest.raises(OSError, match="injected section I/O failure"):
             series.insertSection(2, "new-image", 0.00254, 0.05)
-    # the failed rename, then one rename back for each rename before it
-    assert len(calls) == 2 * failed_rename - 1
+    # every file is back under its own name and the record is gone
+    directory = Path(series.hidden_dir)
+    assert len(calls) > failed_rename - 1
+    assert not series.reorderUnsettled()
+    assert sorted(p.name for p in directory.glob("*.temp")) == []
+    assert not (directory / "reorder-record.json").exists()
     assert sorted(series.sections) == sorted(original)
 
     series.saveJser()
@@ -98,6 +103,8 @@ def test_insert_whose_undo_also_fails_keeps_every_existing_section(
     # the new section never stays in the index.
     original = os.rename
     for first, second in itertools.combinations(range(1, 13), 2):
+        if first > 8:
+            continue  # the insert's own renames are 8; a later one is after it
         series = reopen(series_jser)
         try:
             directory = Path(series.hidden_dir)

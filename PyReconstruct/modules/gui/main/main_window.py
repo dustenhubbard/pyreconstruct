@@ -26,6 +26,9 @@ from PyReconstruct.modules.datatypes.series import (
     SeriesClosedError,
     SeriesOpenError,
     SeriesOptionError,
+    settleWorkingFolder,
+    unsettledAside,
+    unsettledOpenText,
 )
 from PyReconstruct.modules.backend.crop_zarr import CropError, CropStopped, LOG_NAME
 from PyReconstruct.modules.backend.view.image_layer import dropReadAhead
@@ -73,6 +76,44 @@ def windowGeometrySettings():
     side, and a shared blob would put one window exactly over the other.
     """
     return settings_for("window/geometry")
+
+
+def unsettledStopNotify(parent, title : str, text : str):
+    """Say that a reorder stopped and the series closes (unsettledStopText).
+
+    A function here rather than a box built at the call site, so a test can
+    replace it by name. With no user present the text goes to the console.
+    """
+    if not user_is_present():
+        print(text)
+        return
+    QMessageBox.warning(parent, title, text, QMessageBox.Ok)
+
+
+UNSETTLED_OPEN_LAST_SAVED = "Open last saved"
+
+
+def unsettledOpenNotify(parent, title : str, text : str) -> bool:
+    """Ask whether to open the last save of a series whose working folder is
+    still unsettled (unsettledOpenText). True for "Open last saved".
+
+    Cancel, Escape and the close box open nothing and move nothing. With no
+    user present the answer is True: the folder is moved aside, not removed,
+    and the last save opens.
+    """
+    if not user_is_present():
+        print(text)
+        print("There is nobody to ask; opening the last save.")
+        return True
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(title)
+    box.setText(text)
+    open_saved = box.addButton(UNSETTLED_OPEN_LAST_SAVED, QMessageBox.AcceptRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(QMessageBox.Cancel)
+    box.exec()
+    return box.clickedButton() is open_saved
 
 
 def _notifyLabelProblem(problem):
@@ -1974,6 +2015,15 @@ class MainWindow(QMainWindow):
         scan = self._scanHiddenSeriesDir(hidden_series_dir)
         if scan is _OPEN_ABORTED:
             return _OPEN_ABORTED
+        # A reorder that stopped in it is settled first. A folder that cannot
+        # be settled is neither opened nor cleared: its record says which
+        # file is which section.
+        unsettled = settleWorkingFolder(hidden_series_dir)
+        if unsettled is not None:
+            return self._openLastSaved(hidden_series_dir, unsettled)
+        scan = self._scanHiddenSeriesDir(hidden_series_dir)
+        if scan is _OPEN_ABORTED:
+            return _OPEN_ABORTED
         new_series_fp, sections = scan
         # a stub left in it is filled first; one that cannot be sets it aside
         if new_series_fp and not lazy_sections.presentFolder(hidden_series_dir, jser_fp):
@@ -2001,6 +2051,49 @@ class MainWindow(QMainWindow):
             self._clearHiddenSeriesDir(hidden_series_dir)
 
         return None
+
+    def _openLastSaved(self, hidden_series_dir, unsettled):
+        """Offer the last save of a series whose working folder is unsettled.
+
+        "Open last saved" moves the folder aside, with its record, and the
+        open goes on from the .jser. PyReconstruct never removes the folder.
+
+            Returns:
+                None to open the .jser; _OPEN_ABORTED to open nothing
+        """
+        aside = unsettledAside(hidden_series_dir)
+        title = f"{unsettled.label} stopped"
+        if unsettledOpenNotify(self, title, unsettledOpenText(unsettled, aside)):
+            try:
+                os.rename(hidden_series_dir, aside)
+            except OSError as e:
+                notify(
+                    f"The working folder could not be moved, so nothing was "
+                    f"opened ({e}). It is at:\n{hidden_series_dir}"
+                )
+            else:
+                local_stores.log_note(
+                    f"Moved the unsettled working folder {hidden_series_dir} to {aside}"
+                )
+                return None
+        if not self.series:
+            # aborting the very first open (see sys.exit note above)
+            sys.exit()
+        return _OPEN_ABORTED
+
+    def closeUnsettledSeries(self):
+        """Close the series on the spot after a reorder that cannot be settled.
+
+        Every write of it is refused (Series.reorderUnsettled), and a section
+        number in its working folder can hold another section's file, so it
+        cannot stay open. The Section list saved the field before the reorder,
+        so closing drops nothing: the working folder is kept, the saved file
+        is untouched, and the next open settles the folder again.
+        """
+        title, text = self.series.reorderStoppedText()
+        unsettledStopNotify(self, title, text)
+        with self.seriesTransition():
+            self._releaseClosedSeries()
 
     def _scanHiddenSeriesDir(self, hidden_series_dir):
         """Find the series and section files in a hidden series dir.

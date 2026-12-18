@@ -7,6 +7,7 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
@@ -113,9 +114,10 @@ def section_bytes(directory, name):
 def test_reorder_whose_undo_also_fails_keeps_every_section(
     small_series, monkeypatch, retry
 ):
-    # The 8th rename (second move to a final name) fails, then so does the
-    # 9th, the first undo. The undo of an earlier move would land on the name
-    # the stranded file still holds; it must leave that file alone.
+    # The 5th rename (second move to a final name; section 0 keeps its
+    # number and does not move) fails, then so does the 6th, the first rename
+    # back. Putting back an earlier move would land on the name the stranded
+    # file still holds; it must leave that file alone.
     series = small_series
     series.deleteSections([1])
     series.saveJser()
@@ -129,7 +131,7 @@ def test_reorder_whose_undo_also_fails_keeps_every_section(
     def failing(src, *args, **kwargs):
         if Path(src).parent == directory:
             calls.append(Path(src).name)
-            if len(calls) in (8, 9):
+            if len(calls) in (5, 6):
                 raise OSError(errno.EIO, "injected section I/O failure", src)
         return original(src, *args, **kwargs)
 
@@ -138,13 +140,13 @@ def test_reorder_whose_undo_also_fails_keeps_every_section(
         with pytest.raises(OSError, match="injected section I/O failure") as info:
             series.reorderSections()
     assert section_bytes(directory, series.name) == contents
-    assert "could not put these section files back" in "".join(
+    assert "could not confirm that every section file is back" in "".join(
         getattr(info.value, "__notes__", [])
     )
     if retry:
         # a second try with nothing failing must refuse before it moves a
         # file, not rename over the copy left under a temporary name
-        with pytest.raises(OSError, match="changed no files"):
+        with pytest.raises(SeriesSaveError, match="Reorder sections skipped"):
             series.reorderSections()
         assert section_bytes(directory, series.name) == contents
 
