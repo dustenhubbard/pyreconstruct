@@ -4,15 +4,18 @@ Loading and drawing a section takes long enough that keys and wheel notches
 queue up behind it. Each one used to change the section and draw it in full,
 so a held key or a fast wheel left the view seconds behind the last input.
 Now a step sets where to go, and a zero timer moves there once the queued
-input is read.
+input is read. Any other input queued behind the steps (a key, a click,
+Undo, Close, an open) makes them first, so it acts on the section moved to.
 
 Driven against a real `MainWindow` on the fixture series, with the real
 Page Up and Page Down shortcuts and wheel events sent over the field. Input
 sent with no event loop pass between stands for input that queued.
 """
+import shutil
+
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -61,6 +64,34 @@ def wheel(window, notches):
             pos, QPointF(window.mapToGlobal(pos)), QPoint(0, 0), QPoint(0, 120 * n),
             Qt.NoButton, Qt.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
         ))
+
+
+def post_keys(window, *keys_):
+    """Queue key presses on the field, as the OS queue holds them."""
+    for key in keys_:
+        for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+            QApplication.postEvent(window.field, QKeyEvent(kind, key, Qt.NoModifier))
+
+
+def post_call(obj, slot):
+    """Queue a click or a menu command behind the input already queued."""
+    assert QMetaObject.invokeMethod(obj, slot, Qt.QueuedConnection)
+
+
+def run_queue():
+    QApplication.processEvents()
+    QApplication.processEvents()
+
+
+def select_a_trace(window):
+    section = window.field.section
+    count = len(section.tracesAsList())
+    section.selected_traces = [section.tracesAsList()[0]]
+    return count
+
+
+def traces_saved(window, section_num):
+    return len(window.series.loadSection(section_num).tracesAsList())
 
 
 def settle(window, qtbot, section):
@@ -125,3 +156,74 @@ def test_a_change_from_elsewhere_drops_queued_steps(window, qtbot):
     qtbot.wait(50)
     assert window.series.current_section == 10
     assert window.changes == [10]
+
+
+def test_delete_queued_behind_a_wheel_notch_keeps_the_section_left(window, qtbot):
+    count = select_a_trace(window)
+    wheel(window, [1])
+    post_keys(window, Qt.Key_Delete)
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count
+
+
+def test_delete_queued_behind_page_up_keeps_the_section_left(window, qtbot):
+    count = select_a_trace(window)
+    post_keys(window, Qt.Key_PageUp, Qt.Key_Delete)
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count
+
+
+def test_undo_after_a_queued_step_acts_on_the_section_moved_to(window, qtbot):
+    count = select_a_trace(window)
+    QTest.keyClick(window.field, Qt.Key_Delete)
+    assert len(window.field.section.tracesAsList()) == count - 1
+    keys(window, Qt.Key_PageUp, 1)
+    window.undo()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count - 1
+
+
+def test_palette_arrow_counts_from_a_queued_step(window, qtbot):
+    wheel(window, [1])
+    post_call(window.mouse_palette.up_bttn, "click")
+    run_queue()
+    assert window.series.current_section == START + 2
+
+
+def test_flicker_after_a_queued_step_returns_to_the_section_left(window, qtbot):
+    wheel(window, [1])
+    post_call(window.flicker_act, "trigger")
+    run_queue()
+    assert window.series.current_section == START
+
+
+def test_closing_with_a_queued_step_moves_first_and_closes_cleanly(window, qtbot):
+    window.series.modified = window.series.unsaved_series_data = False
+    with qtbot.captureExceptions() as errors:
+        wheel(window, [1])
+        post_call(window, "close")
+        run_queue()
+    assert errors == []
+    assert window.series.closed
+    assert window.series.current_section == START + 1
+
+
+def test_a_step_during_an_open_or_quit_changes_nothing_as_before(window, qtbot):
+    with window.seriesTransition():
+        window.nextsection_act.trigger()
+    run_queue()
+    assert window.series.current_section == START
+
+
+def test_a_series_opened_behind_a_queued_step_opens_where_it_was(
+        window, qtbot, series_jser):
+    other_jser = series_jser.with_name("other.jser")
+    shutil.copy(series_jser, other_jser)
+    other = type(window.series).openJser(str(other_jser))
+    window.nextsection_act.trigger()
+    window.openSeries(series_obj=other, query_prev=False)
+    run_queue()
+    assert window.series is other
+    assert other.current_section == START

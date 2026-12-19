@@ -12,7 +12,8 @@ import traceback
 from contextlib import contextmanager
 
 from shiboken6 import isValid
-from PySide6.QtCore import QEvent, QTimer
+from PySide6.QtCore import QEvent, QObject, QTimer
+from PySide6.QtGui import QKeySequence
 
 from .main_imports import *
 
@@ -412,6 +413,34 @@ def _seriesTransition(method):
     return transition
 
 
+class _SettleSectionSteps(QObject):
+    """Makes the queued section steps before any other input is handled.
+
+    Installed on the application only while steps wait (see
+    MainWindow.stepSection). A key, a click or a drop queued behind a step
+    would otherwise act on the section being left: Delete removed a trace
+    from it, and Undo, Redo and the palette arrows counted from it. More
+    Page Up, Page Down and wheel input keeps joining the steps.
+    """
+
+    SETTLE = {
+        QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress,
+        QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+        QEvent.Type.TabletPress, QEvent.Type.TouchBegin,
+        QEvent.Type.ContextMenu, QEvent.Type.Drop,
+    }
+
+    def __init__(self, mainwindow):
+        super().__init__(mainwindow)
+        self.mainwindow = mainwindow
+
+    def eventFilter(self, obj, event):
+        if (event.type() in self.SETTLE
+                and not self.mainwindow.isSectionStepKey(event)):
+            self.mainwindow.settleSectionSteps()
+        return False
+
+
 class MainWindow(QMainWindow):
 
     def __init__(self, filename, staged_update=None):
@@ -457,7 +486,9 @@ class MainWindow(QMainWindow):
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
         self._step_target           =  None   # where queued section steps lead
+        self._step_series           =  None   # the series they were made in
         self._step_timer            =  None   # moves there once the queue is read
+        self._step_settler          =  None   # makes them before other input
         self._stepping              =  False
         self.restart_mainwindow     =  False
         self._updater_pool          =  None   # in-flight update guard
@@ -1674,6 +1705,8 @@ class MainWindow(QMainWindow):
         if self._series_transition:
             yield
             return
+        # section steps queued before it are made in the series they were for
+        self.settleSectionSteps()
         self._series_transition = True
         try:
             yield
@@ -2898,7 +2931,7 @@ class MainWindow(QMainWindow):
         # and a change from elsewhere drops section steps not yet made
         self.wheel_steps.navigated()
         if not self._stepping:
-            self._step_target = None
+            self._clearSectionSteps()
         # save data
         if save:
             self.saveAllData()
@@ -2911,6 +2944,7 @@ class MainWindow(QMainWindow):
     
     def flickerSections(self):
         """Switch between the current and b sections."""
+        self.settleSectionSteps()
         if self.field.b_section:
             self.changeSection(self.field.b_section.n, save=False)
 
@@ -3249,6 +3283,7 @@ class MainWindow(QMainWindow):
                 down (bool): the direction to move
                 count (int): the number of sections to move, stopping at the ends
         """
+        self.settleSectionSteps()
         section_numbers = sorted(list(self.series.sections.keys()))  # get list of section numbers
         section_number_i = section_numbers.index(self.series.current_section)  # get current section index
         if down:
@@ -3266,7 +3301,9 @@ class MainWindow(QMainWindow):
         seconds behind a held key or a fast wheel. A step only sets where
         to go; a zero timer, which fires once the queued input is read,
         then moves there in one change. A step with nothing queued behind
-        it moves as before, one event loop pass later.
+        it moves as before, one event loop pass later. Any other input that
+        arrives first (a key, a click, Undo, Close, an open) makes the
+        steps before it is handled, so it acts on the section moved to.
 
             Params:
                 down (bool): the direction to move
@@ -3274,8 +3311,19 @@ class MainWindow(QMainWindow):
                 wheel (bool): the step came from the wheel, which keeps its
                     leftover scroll; any other step drops it
         """
+        if self._series_transition:
+            # an open, Save As or quit is under way: step at once, as before
+            # (the field drops a section change until it ends)
+            if wheel:
+                with self.wheel_steps.moving():
+                    self.incrementSection(down=down, count=count)
+            else:
+                self.incrementSection(down=down, count=count)
+            return
         if not wheel:
             self.wheel_steps.navigated()
+        if self._step_series is not self.series:
+            self._clearSectionSteps()
         section_numbers = sorted(self.series.sections)
         start = self._step_target
         if start not in self.series.sections:
@@ -3283,19 +3331,48 @@ class MainWindow(QMainWindow):
         i = section_numbers.index(start)
         i = max(i - count, 0) if down else min(i + count, len(section_numbers) - 1)
         self._step_target = section_numbers[i]
+        self._step_series = self.series
         if self._step_timer is None:
             self._step_timer = QTimer(self)
             self._step_timer.setSingleShot(True)
             self._step_timer.timeout.connect(self.applySectionSteps)
+            self._step_settler = _SettleSectionSteps(self)
         if not self._step_timer.isActive():
+            QApplication.instance().installEventFilter(self._step_settler)
             self._step_timer.start(0)
+
+    def isSectionStepKey(self, event) -> bool:
+        """True for a key event that is a Next or Previous section shortcut."""
+        if not hasattr(event, "keyCombination"):
+            return False
+        pressed = QKeySequence(event.keyCombination())
+        return any(
+            pressed == shortcut
+            for act in (getattr(self, "nextsection_act", None),
+                        getattr(self, "prevsection_act", None))
+            if act is not None
+            for shortcut in act.shortcuts()
+        )
+
+    def _clearSectionSteps(self):
+        """Drop the queued section steps without moving."""
+        self._step_target = None
+        self._step_series = None
+        if self._step_timer is not None:
+            self._step_timer.stop()
+            QApplication.instance().removeEventFilter(self._step_settler)
+
+    def settleSectionSteps(self):
+        """Make the queued section steps now, if any wait."""
+        if self._step_target is not None:
+            self.applySectionSteps()
 
     def applySectionSteps(self):
         """Move to where the queued section steps lead (see stepSection)."""
-        if self._step_timer is not None:
-            self._step_timer.stop()
-        target, self._step_target = self._step_target, None
-        if (target is None or self.series is None
+        target, series = self._step_target, self._step_series
+        self._clearSectionSteps()
+        if (target is None or self.series is None or series is not self.series
+                or getattr(self.series, "closed", False)
                 or target not in self.series.sections
                 or target == self.series.current_section):
             return
@@ -5453,6 +5530,9 @@ class MainWindow(QMainWindow):
             Params:
                 redo (bool): True if redo should be performed
         """
+        # a section step queued before it is made first: Undo acts on the
+        # section moved to
+        self.settleSectionSteps()
         # an ROI box drag ends here with the box as it was: with the trace
         # layer hidden, and on a series-wide undo, nothing below reaches
         # endPendingEvents, and the release would resize the box
@@ -6840,6 +6920,9 @@ class MainWindow(QMainWindow):
         # series, and capturing after it recorded nothing, so undocked lists
         # did not survive a relaunch. A canceled close leaves the early capture
         # behind, which is merely current.
+        # A section step queued before the close is made first, so the save
+        # below holds the section moved to.
+        self.settleSectionSteps()
         self._captureListLayout()
         try:
             response = self.saveToJser(notify=True, close=True)
@@ -6876,8 +6959,10 @@ class MainWindow(QMainWindow):
             self.restart_mainwindow = False
             return
         # the close is committed: an image read ahead for the series is of no
-        # use now, and a read under way finishes into nothing
+        # use now, and a read under way finishes into nothing, and a section
+        # step that came during the save prompt is not made in a closed series
         dropReadAhead()
+        self._clearSectionSteps()
         # and a label scan under way stops at its next chunk
         manager = getattr(getattr(self, "field", None), "table_manager", None)
         if manager is not None:
