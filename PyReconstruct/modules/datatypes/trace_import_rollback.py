@@ -82,6 +82,11 @@ class TraceImportRollback():
         # kept here; the restored traces take these ids back, so the links
         # and undo steps that name them still find them
         self.oids = {}
+        # section number -> (its row of the section data, {name: its measured
+        # traces there}) as the series data had them before the import: a
+        # section put back that will not read again cannot be measured, and
+        # gets these back instead (_putBackData)
+        self.measured = {}
         # each attribute the import adds to, and how to keep it. A stand-in
         # series in a test has only some of them, and keeps those it has
         self.attrs = {
@@ -132,6 +137,17 @@ class TraceImportRollback():
         issuer = getattr(self.series, "trace_id_issuer", None)
         if issuer is not None:
             self.ids[section.n] = issuer.sectionRecord(section.n)
+        data = getattr(self.series, "data", None)
+        if data is not None:
+            objects = data["objects"]
+            row = data["sections"].get(section.n)
+            self.measured[section.n] = (
+                None if row is None else dict(row),
+                {
+                    name: list(objects[name].traces.get(section.n, ()))
+                    for name in section.contours if name in objects
+                },
+            )
         registry = self._objectIds()
         if registry is not None:
             self.oids[section.n] = {
@@ -315,8 +331,10 @@ class TraceImportRollback():
             return section
 
         aligned = self._measuringAttributes(exc)
-        # the sections whose copies in the window were read again
+        # the sections whose copies in the window were read again, and
+        # those measured
         shown = set()
+        measured = set()
         # what measuring changes in the attributes, restore() puts back
         # after it
         try:
@@ -339,13 +357,14 @@ class TraceImportRollback():
                 )
                 # the file already holds what it held: a save would write it
                 # again, rounding rows the import never touched
-                self._step(
+                if self._step(
                     exc, f"the series data of section {snum}",
                     functools.partial(
                         series.data.updateSection,
                         section, update_traces=True, log_events=False,
                     ),
-                )
+                ):
+                    measured.add(snum)
                 # whatever measuring did: the window's copies hold the import
                 if self._step(
                     exc, f"the window's copies of section {snum}",
@@ -354,6 +373,16 @@ class TraceImportRollback():
                     shown.add(snum)
         except BaseException as stopped:
             exc.add_note(f"Measuring the sections put back stopped: {stopped!r}")
+        # a section that did not measure keeps in the series data what the
+        # import wrote there, and the Object List would offer an object no
+        # file has: it gets back what it had before the import, which the
+        # file it was measured from holds again
+        for snum in sorted(self.back - measured):
+            if snum in self.measured:
+                self._step(
+                    exc, f"the series data of section {snum} from before the import",
+                    self._putBackData, snum,
+                )
         not_shown = sorted(self.back - shown)
         if not_shown:
             exc.add_note(
@@ -361,6 +390,50 @@ class TraceImportRollback():
                 "the copies of them held during it were not read again: "
                 + ", ".join(str(snum) for snum in not_shown)
             )
+
+    def _putBackData(self, snum : int):
+        """Give the series data of a section put back what it had before
+        the import (keep): its row, and the measured traces of each name.
+        A name the import brought loses its traces there, and the object
+        goes when it has none left.
+
+            Params:
+                snum (int): the section, whose file is back
+        """
+        from .series_data import ObjectData
+
+        data = self.series.data
+        row, traces = self.measured[snum]
+        if row is not None:
+            data["sections"][snum] = dict(row)
+        objects = data["objects"]
+        # an object whose traces are still the ones read at open has not
+        # been measured since, so the import did not change it
+        names = {
+            name for name, obj in objects.items()
+            if obj.columnRows() is None and snum in obj.traces
+        }
+        # the object ids in step, as updateSection keeps them: each name
+        # with traces there takes back the id it had (restore's load)
+        registry = self._objectIds()
+        oids = self.oids.get(snum, {})
+        for name in names | self.sections[snum] | traces.keys():
+            obj = objects.get(name)
+            if obj is not None:
+                obj.clearSection(snum)
+            if traces.get(name):
+                if obj is None:
+                    obj = objects[name] = ObjectData()
+                obj.traces[snum] = list(traces[name])
+                if registry is not None:
+                    if name in oids:
+                        registry.place(snum, name, oids[name])
+                    else:
+                        registry.ensure(snum, name)
+            elif registry is not None:
+                registry.drop(snum, name, keep=True)
+            if obj is not None and obj.isEmpty():
+                del objects[name]
 
     def _keepCopies(self, exc : BaseException):
         """Keep the copies of the sections whose files are not back, and say
