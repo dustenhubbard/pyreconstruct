@@ -248,9 +248,15 @@ class ObjectData():
         """Section number -> list of TraceData."""
         if self._rows is not None:
             columns, start, stop = self._rows
-            self._rows = None
+            # built aside, and kept with the rows dropped only once all are
+            # read: a read stopped part way leaves the rows to read again,
+            # not an object without the sections after the stop
+            built : dict = {}
             for snum, td in columns.traceData(start, stop):
-                self._traces.setdefault(snum, []).append(td)
+                built.setdefault(snum, []).append(td)
+            for snum, tds in built.items():
+                self._traces.setdefault(snum, []).extend(tds)
+            self._rows = None
         return self._traces
 
     @traces.setter

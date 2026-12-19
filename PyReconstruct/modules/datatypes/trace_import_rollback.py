@@ -125,8 +125,29 @@ class TraceImportRollback():
             return
         if self.folder is None:
             self.folder = tempfile.mkdtemp(prefix="pyreconstruct-import-")
+        # the section is listed to put back only once all it had is kept: a
+        # keep stopped part way leaves a section the import has not changed
         try:
             shutil.copyfile(section.filepath, self._copy(section.n))
+            issuer = getattr(self.series, "trace_id_issuer", None)
+            ids = None if issuer is None else issuer.sectionRecord(section.n)
+            data = getattr(self.series, "data", None)
+            if data is not None:
+                objects = data["objects"]
+                row = data["sections"].get(section.n)
+                measured = (
+                    None if row is None else dict(row),
+                    {
+                        name: list(objects[name].traces.get(section.n, ()))
+                        for name in section.contours if name in objects
+                    },
+                )
+            registry = self._objectIds()
+            if registry is not None:
+                oids = {
+                    name: oid for name in section.contours
+                    if (oid := registry.peek(section.n, name)) is not None
+                }
         except BaseException:
             # a part copy is no copy: never listed as one, or left behind
             with contextlib.suppress(OSError):
@@ -134,26 +155,12 @@ class TraceImportRollback():
             raise
         self.paths[section.n] = section.filepath
         self.sections[section.n] = set()
-        issuer = getattr(self.series, "trace_id_issuer", None)
         if issuer is not None:
-            self.ids[section.n] = issuer.sectionRecord(section.n)
-        data = getattr(self.series, "data", None)
+            self.ids[section.n] = ids
         if data is not None:
-            objects = data["objects"]
-            row = data["sections"].get(section.n)
-            self.measured[section.n] = (
-                None if row is None else dict(row),
-                {
-                    name: list(objects[name].traces.get(section.n, ()))
-                    for name in section.contours if name in objects
-                },
-            )
-        registry = self._objectIds()
+            self.measured[section.n] = measured
         if registry is not None:
-            self.oids[section.n] = {
-                name: oid for name in section.contours
-                if (oid := registry.peek(section.n, name)) is not None
-            }
+            self.oids[section.n] = oids
 
     def changed(self, section):
         """Note the names the import changed on a section it was given."""

@@ -1518,3 +1518,65 @@ def test_a_copy_read_before_its_file_went_back_is_not_saved(pair, fault):
     assert found[0] == {MINE: 1, IMPORTED: 1, "after": 1}
     assert {snum: found[snum] for snum in (1, 2)} == {1: {"early": 1}, 2: {MINE: 1}}
     assert not logged
+
+
+@pytest.mark.parametrize("fails", ["at the first row", "after a row"])
+@pytest.mark.parametrize("pair", ["store on"], indirect=True)
+def test_an_object_left_out_of_the_import_keeps_every_section(pair, fails, monkeypatch):
+    """Opened from the local store, MINE's traces on sections 0 and 2 are
+    still rows, read when something first asks for them. An import of
+    IMPORTED alone into section 0 keeps what section 0 had before it
+    changes it (TraceImportRollback.keep), and reading MINE's rows for that
+    stops part way: before the first row, or after one. The error stops the
+    import. MINE was left out of it, and keeps both sections: in the object
+    list, in its object ids, and in the trace CSV, as the files have it.
+    Section 0, which the import never changed, is not put back."""
+    from PyReconstruct.modules.datatypes.series_data import TraceColumns
+
+    here, other, path = pair
+    here.saveJser(path, close=True)
+
+    def kept(series):
+        """What MINE has: its sections, its ids, the trace CSV, the files."""
+        return (
+            sorted(series.getObjectSections([MINE])),
+            {key: oid for key, oid in series.data.object_ids.placed.items() if key[1] == MINE},
+            _measured(series)["csv"],
+            _filled(series),
+        )
+
+    # read from an open of its own: reading it reads MINE's rows
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        before = kept(series)
+    finally:
+        series.close()
+    assert before[0] == [0, 2]
+    here = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        here.setProgressReporter(NullProgressReporter)
+        rows = here.data["objects"][MINE].columnRows()
+        assert rows is not None
+        read = TraceColumns.traceData
+        armed = [True]
+
+        def stopped(self, start, stop):
+            found = read(self, start, stop)
+            if armed[0] and (self, start, stop) == rows:
+                armed[0] = False
+                if fails == "after a row":
+                    yield next(found)
+                raise MemoryError("injected: reading MINE's rows")
+            yield from found
+
+        monkeypatch.setattr(TraceColumns, "traceData", stopped)
+        with pytest.raises(MemoryError, match="injected"):
+            here.importTraces(
+                other, srange=(0, 1), regex_filters=[IMPORTED], check_history=False,
+            )
+        assert not armed[0]
+        assert kept(here) == before
+        # the import stopped before it changed section 0: nothing to put back
+        assert here.sectionPutBack(0) == (0, None)
+    finally:
+        here.close()
