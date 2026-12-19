@@ -714,6 +714,15 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         """
         def wrapper(self, *args, **kwargs):
+
+            # a Page Up, Page Down or wheel step still waiting moves first,
+            # so an edit sent behind it, from a menu or from code, acts on
+            # the section moved to (see MainWindow.stepSection)
+            if self.interaction_depth == 0:
+                settle = getattr(getattr(self, "mainwindow", None),
+                                 "settleSectionSteps", None)
+                if settle is not None:
+                    settle()
             
             if self.hide_trace_layer:
                 return False

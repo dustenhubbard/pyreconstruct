@@ -24,7 +24,7 @@ import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from PyReconstruct.modules.gui.main import native_scroll
 from PyReconstruct.modules.gui.main.wheel_steps import WheelSteps
@@ -92,13 +92,23 @@ def production(main_window, qtbot, monkeypatch, local_series_settings):
     return main_window
 
 
+def section_after(window):
+    """The section once the window has made the step it was sent.
+
+    A step moves on the next event loop pass, so that steps queued behind a
+    slow section join into one change (`MainWindow.stepSection`).
+    """
+    QApplication.processEvents()
+    return window.series.current_section
+
+
 def scroll(window, events, modifiers=Qt.NoModifier):
     """Send wheel events over the field; the section after each one."""
     sections = []
     deliver(
         window.windowHandle(), QPointF(window.field.geometry().center()),
         events, modifiers,
-        after=lambda _: sections.append(window.series.current_section),
+        after=lambda _: sections.append(section_after(window)),
         native=window.native,
     )
     return sections
@@ -123,7 +133,7 @@ def over_status_bar(window, events):
     sections = []
     deliver(
         window.windowHandle(), pos, events,
-        after=lambda _: sections.append(window.series.current_section),
+        after=lambda _: sections.append(section_after(window)),
         native=window.native,
     )
     return sections
