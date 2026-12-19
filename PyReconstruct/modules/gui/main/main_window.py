@@ -43,6 +43,7 @@ from PyReconstruct.modules.gui.utils import appearance, bc_profile_name_taken
 from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
+from . import field_widget_2_trace
 from PyReconstruct.modules.constants import removeSeriesFiles
 from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 from PyReconstruct.modules.constants.settings_domain import (
@@ -5426,6 +5427,9 @@ class MainWindow(QMainWindow):
         self.saveAllData()
         can_3D, can_2D, linked = self.field.series_states.canUndo(redo=redo)
         def act2D():
+            # a held copy takes no step, and says why (refuseHeldSection)
+            if field_widget_2_trace.refuseHeldSection(self.field):
+                return
             self.field.undoState(redo)
             # a 2D undo/redo changes data relative to the last save without
             # passing through saveState() -- mark the series dirty so
@@ -6465,19 +6469,24 @@ class MainWindow(QMainWindow):
                     o_series.close()
                     return
 
-            self.series.importTraces(
-                o_series, 
-                srange, 
-                regex_filters,
-                group_filters,
-                threshold, 
-                flag_conflicts, 
-                check_history,
-                import_obj_attrs,
-                keep_above,
-                keep_below, 
-                self.field.series_states
-            )
+            series = self.series
+            try:
+                series.importTraces(
+                    o_series,
+                    srange,
+                    regex_filters,
+                    group_filters,
+                    threshold,
+                    flag_conflicts,
+                    check_history,
+                    import_obj_attrs,
+                    keep_above,
+                    keep_below,
+                    self.field.series_states
+                )
+            except BaseException as error:
+                self._readAgainAfterFailedImport(series, error)
+                raise
 
             # hosts checked on the Attributes tab come in with these traces,
             # as part of the same undo step: merge them before the next
@@ -6554,6 +6563,36 @@ class MainWindow(QMainWindow):
 
         notify("Import successful.")
     
+    def _readAgainAfterFailedImport(self, series, error : BaseException):
+        """Read the field's copies again from the section files once a trace
+        import into the series has failed and put them back.
+
+        The field read its copies again from each file the import wrote, and
+        undoing the import reads them again from each file put back, but a
+        section that would not read then, or a refresh that failed, left a
+        copy that still shows the import. Read here, before the error is
+        shown, nothing can be drawn on such a copy. The field saved its
+        copies before the import, so nothing unsaved is dropped. If this
+        fails too, the error says so, and a save leaves the copy out
+        (Section._readBeforePutBack). The series data is left as undoing the
+        import measured it: measuring the whole series again here would
+        measure each section with what an earlier one left of the object
+        alignments, not as it was.
+
+            Params:
+                series (Series): the series the traces were imported into
+                error (BaseException): the import's error
+        """
+        # a series opened during the import is not the one put back
+        if self.series is not series or getattr(series, "closed", False) is True:
+            return
+        try:
+            self.field.reload()
+        except BaseException as failed:
+            error.add_note(
+                f"The window could not read the sections it shows again: {failed!r}"
+            )
+
     def refreshPaletteAfterImport(self, names : set):
         """An import over the palette on screen replaces its buttons: show the
         new ones and draw with the new current button."""

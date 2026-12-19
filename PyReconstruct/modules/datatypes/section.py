@@ -56,6 +56,17 @@ StoredTraceID = namedtuple("StoredTraceID", ("trace_id", "fill_mode_key"))
 NO_MAG_DEFAULT = 0.00254  # microns per pixel
 
 
+def sectionPutBack(series, n : int) -> tuple:
+    """Series.sectionPutBack, or (0, None) for a stand-in series."""
+    get = getattr(series, "sectionPutBack", None)
+    return (0, None) if get is None else get(n)
+
+
+class ChangedAfterFailedImport(RuntimeError):
+    """A copy of a section read before a failed trace import put its file
+    back was changed, and Section.save did not write it."""
+
+
 def hasMag(section_data) -> bool:
     """True when the section data has a mag key, as updateJSON fills a missing one."""
     return "mag" in section_data
@@ -712,6 +723,9 @@ class Section():
         """
         self.n = n
         self.series = series
+        # before the file is read: see _readBeforePutBack
+        self._put_back_count = sectionPutBack(series, n)[0]
+        self._refused_digest : Optional[bytes] = None
 
         ## Declared here, before anything can fail, so that `self._columns is
         ## None` is true of a half-constructed Section rather than an
@@ -1627,6 +1641,12 @@ class Section():
         if self.n not in self.series.sections:
             return
 
+        # A copy read before a failed trace import put this section's file
+        # back can hold what the import wrote, and writing it would bring the
+        # import back with no history (TraceImportRollback, fork #1352)
+        if self._readBeforePutBack():
+            return
+
         # The series data gets this section's brightness/contrast profiles
         # before the write. Their names have to stay as the file has them:
         # Preserve Profile picks a name no section has from them. A write that
@@ -1768,6 +1788,70 @@ class Section():
             return call_with_retry(read) == data
         except BaseException:
             return False
+
+    def predatesPutBack(self) -> bool:
+        """True if this copy was read before a failed trace import put the
+        section's file back (Series.markSectionPutBack), and no save has
+        found it to hold what the file holds since (_readBeforePutBack).
+
+        Save does not write such a copy, so an edit on it is kept out of
+        what the series saves as well: its history entries (_addLog), its
+        undo step and the series data (SeriesStates.commitSection).
+        """
+        count = sectionPutBack(self.series, self.n)[0]
+        return getattr(self, "_put_back_count", count) != count
+
+    def _addLog(self, obj_name : Optional[str], event : str):
+        """Series.addLog for an event on this section, unless this copy
+        predates a put back: Save will not write the change, so the history
+        does not get it either."""
+        if not self.predatesPutBack():
+            self.series.addLog(obj_name, self.n, event)
+
+    def _readBeforePutBack(self) -> bool:
+        """True if save is not to write this copy: it was read before a failed
+        trace import put the section's file back (Series.markSectionPutBack).
+
+        Undoing the import reads the window's copies again, and the window
+        reads them again after the import's error; this is one neither could
+        read. A copy that holds what the file holds now is as good as one
+        read again, and is saved as usual. One that holds just what the import
+        wrote is not written, and nothing made after the import is lost. One
+        changed since then is refused out loud the first time each change is
+        saved, so that the save fails rather than lose the change or bring the
+        import back; a save of the same copy after that leaves it out.
+
+            Raises:
+                ChangedAfterFailedImport: the copy was changed after the
+                    failed import, and not written
+        """
+        if not self.predatesPutBack():
+            return False
+        count, written = sectionPutBack(self.series, self.n)
+        data = fast_dumps(self.getDict())
+        if self._fileHolds(data):
+            self._put_back_count = count
+            return False
+        digest = sectionFileDigest(data)
+        if digest != written and digest != getattr(self, "_refused_digest", None):
+            self._refused_digest = digest
+            raise ChangedAfterFailedImport(
+                f"Section {self.n} was not saved. Its copy in the window was "
+                "read before a failed trace import put the section's file "
+                "back, so it still holds what the import wrote, and it was "
+                "changed after that. Saving it would bring the import back "
+                "with no history. The file holds the section as it was before "
+                "the import. Save again to save the series without the "
+                "changes made to this copy, or note them and open the series "
+                "again."
+            )
+        # stderr reaches the log file (see _warnAboutTheStore)
+        print(
+            f"WARNING: section {self.n} was not saved: this copy of it was "
+            "read before a failed import put its file back",
+            file=sys.stderr,
+        )
+        return True
 
     def _fileHolds(self, data : bytes) -> bool:
         """True if the section file holds exactly these bytes.
@@ -2683,7 +2767,7 @@ class Section():
             trace.closed = False
         # add to log
         if log_event:
-            self.series.addLog(trace.name, self.n, "Create trace(s)")
+            self._addLog(trace.name, "Create trace(s)")
 
         if trace.name in self.contours:
             self.contours[trace.name].append(trace)
@@ -2726,7 +2810,7 @@ class Section():
             self.removed_traces.append(trace)
             self._dualWriteRemove(trace)  # test-only; see the harness block above
         if log_event:
-            self.series.addLog(trace.name, self.n, "Delete trace(s)")
+            self._addLog(trace.name, "Delete trace(s)")
     
     def addFlag(self, flag : Flag, log_event=True):
         """Add a flag to the section.
@@ -2738,7 +2822,7 @@ class Section():
         self.flags.append(flag)
         self.flags_modified = True
         if log_event:
-            self.series.addLog(None, self.n, "Create flag(s)")
+            self._addLog(None, "Create flag(s)")
     
     def removeFlag(self, flag : Flag, log_event=True):
         """Remove a flag from the section.
@@ -2751,7 +2835,7 @@ class Section():
             self.flags.remove(flag)
             self.flags_modified = True
             if log_event:
-                self.series.addLog(None, self.n, "Delete flag(s)")
+                self._addLog(None, "Delete flag(s)")
 
     def editTraceAttributes(self, traces : list[Trace], name : str, color : tuple, tags : set, mode : tuple, add_tags=False, log_event=True, tag_choices : dict = None):
         """Change the name and/or color of a trace or set of traces.
@@ -2816,10 +2900,10 @@ class Section():
             # log the event
             if log_event:
                 if trace.name != new_trace.name:
-                    self.series.addLog(trace.name, self.n, f"Rename to {new_trace.name}")
-                    self.series.addLog(new_trace.name, self.n, f"Create trace(s) from {trace.name}")
+                    self._addLog(trace.name, f"Rename to {new_trace.name}")
+                    self._addLog(new_trace.name, f"Create trace(s) from {trace.name}")
                 else:
-                    self.series.addLog(new_trace.name, self.n, f"Modify trace(s)")
+                    self._addLog(new_trace.name, f"Modify trace(s)")
             
             # add trace back to scene and highlight if needed
             self.addTrace(new_trace, log_event=False)
@@ -2858,7 +2942,7 @@ class Section():
             trace.resize(new_rad, tform)
             self.addTrace(trace, log_event=False)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify radius")
+                self._addLog(trace.name, "Modify radius")
     
     def editTraceShape(self, traces : list[Trace], new_shape : list, log_event=True):
         """Change the shape of a trace or set of traces.
@@ -2873,7 +2957,7 @@ class Section():
             trace.reshape(new_shape, self.tform)
             self.addTrace(trace, log_event=False)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify shape")
+                self._addLog(trace.name, "Modify shape")
     
     def findClosest(
             self,
@@ -3128,7 +3212,7 @@ class Section():
             self._dualWriteAttribute(trace, "hidden", True)  # test-only
             self.modified_contours.add(trace.name)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify trace(s)")
+                self._addLog(trace.name, "Modify trace(s)")
 
         # drop any traces that are now hidden from the selection
         self.selected_traces = [t for t in self.selected_traces if not t.hidden]
@@ -3156,7 +3240,7 @@ class Section():
             self._dualWriteAttribute(trace, "hidden", hide)  # test-only
             self.modified_contours.add(trace.name)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify trace(s)")
+                self._addLog(trace.name, "Modify trace(s)")
         
         self.selected_traces : list[Trace] = []
 
@@ -3241,7 +3325,7 @@ class Section():
             self._dualWriteAttribute(trace, "closed", closed)  # test-only
             self.modified_contours.add(trace.name)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify trace(s)")
+                self._addLog(trace.name, "Modify trace(s)")
         
         return modified
     
@@ -3262,7 +3346,7 @@ class Section():
                 self._dualWriteAttribute(trace, "hidden", False)  # test-only
                 self.modified_contours.add(trace.name)
                 if log_event:
-                    self.series.addLog(trace.name, self.n, "Modify trace(s)")
+                    self._addLog(trace.name, "Modify trace(s)")
         
         return modified
     
@@ -3285,7 +3369,7 @@ class Section():
             trace.negative = negative
             self.addTrace(trace, log_event=False)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify trace(s)")
+                self._addLog(trace.name, "Modify trace(s)")
             modified = True
         
         return modified
@@ -3350,7 +3434,7 @@ class Section():
                 trace.points[i] = (x, y)
             self.addTrace(trace, log_event=False)
             if log_event:
-                self.series.addLog(trace.name, self.n, "Modify trace(s)")
+                self._addLog(trace.name, "Modify trace(s)")
         
         for ztrace, i in self.selected_ztraces:
             # A series action may have regenerated this z-trace since the
@@ -3370,7 +3454,7 @@ class Section():
             # keep track of modified ztrace
             self.series.modified_ztraces.add(ztrace.name)
             if log_event:
-                self.series.addLog(ztrace.name, self.n, "Modify ztrace")
+                self._addLog(ztrace.name, "Modify ztrace")
         
         for flag in self.selected_flags:
             # apply forward tform
@@ -3384,7 +3468,7 @@ class Section():
             flag.x, flag.y = x, y
             # keep track of modified flag
             if log_event:
-                self.series.addLog(None, self.n, "Modify flag")
+                self._addLog(None, "Modify flag")
     
     def addImportFlag(self, prefix : str, cname : str, trace : Trace, comment : str):
         """Flag a trace an import acted on, with a comment saying why.
@@ -3435,7 +3519,7 @@ class Section():
                 f"Trace removed by an import: {reason}.",
             )
 
-        self.series.addLog(cname, self.n, "Remove trace(s) during import")
+        self._addLog(cname, "Remove trace(s) during import")
 
     def importTraces(
             self,

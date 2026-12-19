@@ -826,6 +826,39 @@ class TraceIDIssuer():
                 out[(cname, i)] = trace_id
         return out
 
+    def sectionRecord(self, section_number: int) -> tuple:
+        """What this issuer holds for one section file, for
+        `putBackSectionRecord`: the digest last read or written, the ids it
+        was saved with, the ids last derived for it, and whether it was
+        changed outside this session."""
+        return (
+            tuple(
+                record.get(section_number, _NONE)
+                for record in (self._known, self._saved, self._derived_files)
+            ),
+            section_number in self._changed_outside,
+        )
+
+    def putBackSectionRecord(self, section_number: int, record: tuple) -> None:
+        """Put back what `sectionRecord` gave for a section whose file was
+        put back to the bytes it had then (a failed trace import), so its
+        next load gives its traces the ids they had and is not taken for a
+        change made outside this session."""
+        values, changed_outside = record
+        for kept, value in zip((self._known, self._saved, self._derived_files), values):
+            if value is _NONE:
+                kept.pop(section_number, None)
+            else:
+                kept[section_number] = value
+        if changed_outside:
+            self._changed_outside.add(section_number)
+        else:
+            self._changed_outside.discard(section_number)
+
+
+## No entry for a section, in TraceIDIssuer.sectionRecord
+_NONE = object()
+
 
 def sectionFileDigest(data: bytes) -> bytes:
     """A digest of a section file's bytes, for `TraceIDIssuer.recordSaved`."""

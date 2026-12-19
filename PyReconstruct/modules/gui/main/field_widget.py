@@ -43,6 +43,13 @@ from .field_widget_5_mouse import (
     ROI_BOX
 )
 from .field_widget_7_view import FieldWidgetView
+from . import field_widget_2_trace
+
+# The mouse tools whose press can lead to an edit made from the section shown:
+# a change to it, or to series data taken from it. The host tool links the
+# traces it picks there, and the z-trace tool takes its points there. The rest
+# select or view.
+SECTION_TOOLS = (KNIFE, SCISSORS, CLOSEDTRACE, OPENTRACE, STAMP, GRID, FLAG, HOST, ZTOOL)
 
 
 class FieldWidget(QWidget, FieldWidgetView):
@@ -253,6 +260,9 @@ class FieldWidget(QWidget, FieldWidgetView):
             if len(event.buttons()) > 1:
                 return
             self.press_dropped = False
+        # a fresh press: a refused right press whose release never came owes
+        # no notice any more
+        self.held_notice_section = None
 
         # check what was clicked
         self.lclick, self.mclick, self.rclick = get_clicked(event)
@@ -360,6 +370,28 @@ class FieldWidget(QWidget, FieldWidgetView):
             self.mainwindow.checkActions()
 
             return
+
+        # A tool that edits from the section takes no press on a held copy
+        # (refuseHeldSection): dropped, so its moves and release do nothing.
+        # The scissors would take the trace out at this press. The pointer
+        # still selects; a drag of what it selected is refused at its release
+        #
+        # A right press (the z-trace tool's finish, a host link's cancel)
+        # says why at its release instead. The notice is modal, and one
+        # opened during a right press took the release with it on macOS: Qt
+        # kept the right button down, so every later press joined the
+        # dropped one and the field and the palette took no click until the
+        # next right-click. The notice names the section refused here, also
+        # if another section is shown by the release.
+        if self.mouse_mode in SECTION_TOOLS:
+            predates = getattr(self.section, "predatesPutBack", None)
+            if self.rclick and predates is not None and predates() is True:
+                self.dropPress()
+                self.held_notice_section = self.section.n
+                return
+            if field_widget_2_trace.refuseHeldSection(self):
+                self.dropPress()
+                return
 
         if self.mouse_mode == POINTER:
             self.pointerPress(event)
@@ -494,6 +526,18 @@ class FieldWidget(QWidget, FieldWidgetView):
         # Every button is up, so a dropped press is over (`dropPress`).
         press_dropped, self.press_dropped = self.press_dropped, False
 
+        # A right press refused on a held copy says why now that every
+        # button is up (mousePressEvent), and its tool finishes nothing. The
+        # notice names the section it was refused on: the section shown may
+        # have changed while the button was down.
+        refused = getattr(self, "held_notice_section", None)
+        if refused is not None:
+            self.held_notice_section = None
+            field_widget_2_trace.notify(
+                field_widget_2_trace.heldSectionNotice(refused))
+            self.single_click = False
+            return
+
         # if any finger touch
         if self.is_gesturing:
             return
@@ -516,6 +560,22 @@ class FieldWidget(QWidget, FieldWidgetView):
         # release, so without this it would start a link from a press it never
         # saw.
         if press_dropped:
+            self.single_click = False
+            return
+
+        # The host and z-trace tools act at the release, on the section shown
+        # then: Host picks a trace there, and the z-trace tool's right-click
+        # finishes the z-trace. Their press was checked on the section shown
+        # at the press, and another section may be shown by now, so a held
+        # copy is refused here too (refuseHeldSection), before either picks a
+        # trace or adds a step. A pending link or z-trace stays, to finish on
+        # a section that reads.
+        if (
+            (self.mouse_mode == HOST
+             or (self.mouse_mode == ZTOOL and self.rclick and self.is_z_tracing))
+            and field_widget_2_trace.refuseHeldSection(self)
+        ):
+            self.lclick = self.rclick = self.mclick = False
             self.single_click = False
             return
 

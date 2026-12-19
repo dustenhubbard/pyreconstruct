@@ -29,6 +29,7 @@ from PyReconstruct.modules.backend.func.state_manager import (
 )
 
 from .field_widget_3_object import FieldWidgetObject
+from . import field_widget_2_trace
 
 NO_MATCH_HEADER = "No reliable correlation match. The section was not moved.\n\n"
 NO_MATCH_HELP = {
@@ -173,7 +174,16 @@ class FieldWidgetData(FieldWidgetObject):
         self.reload()
     
     def prepareProfileAdjustment(self, kind):
-        """Preserve a profile before its first adjustment in this open series."""
+        """Preserve a profile before its first adjustment in this open series.
+
+        Every change to the section's transform or brightness/contrast comes
+        here first, so a held copy refuses it here (refuseHeldSection).
+
+            Returns:
+                (bool): False if the adjustment is not to be made
+        """
+        if field_widget_2_trace.refuseHeldSection(self):
+            return False
         alignment = kind == "alignment"
         series = self.series
         if series.isWelcomeSeries():
