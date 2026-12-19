@@ -9,9 +9,13 @@ one, an arrow key moved it with the visible selection, and Save kept the
 move. Both dialogs now deselect flags on both sections.
 
 Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
-the fixture series: pointer clicks select, the real Page Up, Page Down and
-arrow keys move, each dialog is answered by clicking its radio button and
-OK, and the saved .jser is read back from disk and reopened.
+the fixture series: pointer clicks select, and the real Page Up, Page Down and
+arrow keys move. The palette's flag dialog is answered by clicking its radio
+button and its OK button. The Options path runs `allOptions` with
+`QDialog.exec` replaced: the replacement clicks the radio in the Options
+window and calls its `accept`, as OK does. Whether the flag is shown is read
+from what the trace layer draws (`TraceLayer._drawFlag`), and the saved .jser
+is read back from disk and reopened.
 """
 import json
 
@@ -20,6 +24,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QRadioButton
 
+from PyReconstruct.modules.backend.view.trace_layer import TraceLayer
 from PyReconstruct.modules.datatypes import Flag, Trace, Ztrace
 from PyReconstruct.modules.gui.dialog import QuickDialog
 
@@ -32,6 +37,26 @@ RADIO = {"none": "No flags", "unresolved": "Only unresolved flags", "all": "All 
 
 # the real QuickDialog.get, before the main_window fixture replaces it
 _REAL_GET = QuickDialog.get
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    """The flag names each trace layer drew in its last render."""
+    renders = {}
+    generate = TraceLayer.generateTraceLayer
+    draw = TraceLayer._drawFlag
+
+    def generate_traced(self, *args, **kwargs):
+        renders[self] = []
+        return generate(self, *args, **kwargs)
+
+    def draw_traced(self, pixmap, flag, *args, **kwargs):
+        renders[self].append(flag.name)
+        return draw(self, pixmap, flag, *args, **kwargs)
+
+    monkeypatch.setattr(TraceLayer, "generateTraceLayer", generate_traced)
+    monkeypatch.setattr(TraceLayer, "_drawFlag", draw_traced)
+    return renders
 
 
 def _key(key):
@@ -150,22 +175,11 @@ def _save_and_read(window, n):
 
 
 def _file_flag_x(doc, n):
-    """The flag's x in the saved .jser, found without the app's reader."""
-    def walk(node):
-        if isinstance(node, dict):
-            if node.get("name") == FLAG or node.get("title") == FLAG:
-                yield node
-            for value in node.values():
-                yield from walk(value)
-        elif isinstance(node, list):
-            if FLAG in node and len(node) > 3:
-                yield node
-            for value in node:
-                yield from walk(value)
-    found = list(walk(doc))
-    assert len(found) == 1, found
-    node = found[0]
-    return node["x"] if isinstance(node, dict) else node[node.index(FLAG) + 1]
+    """The flag's x in section n of the saved .jser, read without the app's
+    reader. A flag row is [id, name, x, y, ...]."""
+    rows = [row for row in doc["sections"][n]["flags"] if row[1] == FLAG]
+    assert len(rows) == 1, rows
+    return rows[0][2]
 
 
 CONTROLS = {
@@ -180,21 +194,27 @@ CONTROLS = {
 @pytest.mark.parametrize("where", ["held", "displayed"])
 @pytest.mark.parametrize("dialog", ["palette", "options"])
 def test_a_hidden_flag_does_not_move(
-    main_window, local_series_settings, monkeypatch, shown, control, where, dialog
+    main_window, local_series_settings, monkeypatch, drawn,
+    shown, control, where, dialog
 ):
     window = main_window
     field = window.field
     settings = local_series_settings(window)
     n, trace, flag = _setup(window, settings, control)
+    # the flag is on the screen before it is hidden
+    assert FLAG in drawn[field.section_layer]
 
     if where == "held":
         _key(Qt.Key_PageUp)
         assert field.section.n != n and field.b_section.n == n
+    drawn.clear()   # only renders from the choice on count below
     _choose_flags(window, monkeypatch, shown, dialog)
     if where == "held":
         _key(Qt.Key_PageDown)
     assert field.section.n == n
-    assert not field.section_layer.flags_in_view
+    # section n was drawn again after the choice, without the flag
+    assert field.section_layer in drawn
+    assert FLAG not in drawn[field.section_layer]
     assert field.section.selected_flags == []
 
     key, trace_x, z_x = CONTROLS[control]
@@ -220,7 +240,10 @@ def test_a_visible_selection_still_moves(
         _key(Qt.Key_PageUp)
         _key(Qt.Key_PageDown)
     else:
+        # All flags was already chosen: an unchanged OK keeps the selection
         _choose_flags(window, monkeypatch, "all")
+        assert [f.name for f in field.section.selected_flags] == [FLAG]
+        assert [t.name for t in field.section.selected_traces] == [TRACE]
     assert field.section.n == n
 
     # select again, as a user does after a visibility change
