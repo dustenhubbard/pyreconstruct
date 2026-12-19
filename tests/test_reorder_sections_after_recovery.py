@@ -9,6 +9,7 @@ here is the real one, with ``os.listdir`` returning the files in reverse so the
 order is not left to the file system.
 """
 
+import json
 import os
 
 import pytest
@@ -46,6 +47,15 @@ def recovered_series(real_series, series_jser, monkeypatch):
         s.src = f"ORIG_{n}.png"
         s.align_locked = False
         s.save()
+    # The delete wrote a section map, which lists the sections in order
+    # (section_map.py). A folder from a session that never renumbered has
+    # none, and is read by its listing: take the map out to test that path.
+    ser = os.path.join(real_series.hidden_dir, f"{real_series.name}.ser")
+    with open(ser) as f:
+        data = json.load(f)
+    del data["section_files"]
+    with open(ser, "w") as f:
+        json.dump(data, f)
 
     series = reopen_from_working_folder(series_jser, monkeypatch)
     assert list(series.sections) != keys  # the dict really is out of order

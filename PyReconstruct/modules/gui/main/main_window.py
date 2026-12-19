@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent
 from .main_imports import *
 
 from PyReconstruct.modules.datatypes.section import Section, zarrHasScaleLevels
-from PyReconstruct.modules.datatypes import collector, lazy_sections, local_stores, store_open, store_recovery, store_save
+from PyReconstruct.modules.datatypes import collector, lazy_sections, local_stores, section_map, store_open, store_recovery, store_save
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 from PyReconstruct.modules.backend.image_name_match import (
     matchByNumber, zarrImageNames,
@@ -74,6 +74,28 @@ def windowGeometrySettings():
     side, and a shared blob would put one window exactly over the other.
     """
     return settings_for("window/geometry")
+
+
+def sectionMapNotify(parent, text : str) -> bool:
+    """Ask whether to open the last save of a series whose working folder's
+    section map cannot be used (section_map.py). True for the button that
+    opens the last save.
+
+    Cancel, Escape and the close box open nothing and move nothing. With no
+    user present the answer is True: the folder is moved aside, not removed.
+    """
+    if not user_is_present():
+        print(text)
+        return True
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(section_map.MAP_DIALOG_TITLE)
+    box.setText(text)
+    open_saved = box.addButton(section_map.MAP_OPEN_LAST_SAVED_BUTTON, QMessageBox.AcceptRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(QMessageBox.Cancel)
+    box.exec()
+    return box.clickedButton() is open_saved
 
 
 def _notifyLabelProblem(problem):
@@ -1976,6 +1998,10 @@ class MainWindow(QMainWindow):
         if scan is _OPEN_ABORTED:
             return _OPEN_ABORTED
         new_series_fp, sections = scan
+        # a section map that cannot be used: neither opened nor cleared
+        problem = new_series_fp and section_map.problemIn(new_series_fp)
+        if problem:
+            return self._openLastSaved(hidden_series_dir, problem)
         # a stub left in it is filled first; one that cannot be sets it aside
         if new_series_fp and not lazy_sections.presentFolder(hidden_series_dir, jser_fp):
             return None
@@ -2002,6 +2028,32 @@ class MainWindow(QMainWindow):
             self._clearHiddenSeriesDir(hidden_series_dir)
 
         return None
+
+    def _openLastSaved(self, hidden_series_dir, problem):
+        """Offer the last save of a series whose working folder's section map
+        cannot be used, in place of the unsaved-version question.
+
+        Opening the last save moves the folder aside, whole, and the open goes
+        on from the .jser. PyReconstruct never removes the folder.
+
+            Returns:
+                None to open the .jser; _OPEN_ABORTED to open nothing
+        """
+        try:
+            aside = section_map.asideName(hidden_series_dir)
+            text = (
+                f"{section_map.MAP_UNUSABLE}\n\n{problem}\n\n"
+                + section_map.MAP_OPEN_LAST_SAVED.format(aside=aside)
+            )
+            if sectionMapNotify(self, text):
+                os.rename(hidden_series_dir, aside)
+                return None
+        except OSError as e:
+            # the system's own words name the folder and why it could not move
+            notify(str(e))
+        if not self.series:
+            sys.exit()  # aborting the very first open (see sys.exit note above)
+        return _OPEN_ABORTED
 
     def _scanHiddenSeriesDir(self, hidden_series_dir):
         """Find the series and section files in a hidden series dir.

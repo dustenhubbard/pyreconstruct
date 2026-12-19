@@ -48,19 +48,45 @@ def inject_io_failure(patch, series, operation, call_to_fail):
 def snapshot(series):
     return {n: series.loadSection(n).src for n in sorted(series.sections)}
 
-# inserting at 2 in a five-section series renames six files twice: 12 renames
-@pytest.mark.parametrize("failed_rename", range(1, 13))
+def inject_steps(patch, series, failing):
+    """Insert's file-system steps, in order: the series file written before
+    the new file exists, the new file, the series file with the new numbers.
+    Each listed step (1-based) raises EIO and changes nothing."""
+    from PyReconstruct.modules.datatypes import Section
+    from PyReconstruct.modules.datatypes import series as series_module
+
+    steps = []
+    write, new = series_module._atomicWrite, Section.new
+
+    def step(kind, fn, *args, **kwargs):
+        steps.append(kind)
+        if len(steps) in failing:
+            raise OSError(errno.EIO, "injected section I/O failure")
+        return fn(*args, **kwargs)
+
+    patch.setattr(series_module, "_atomicWrite", lambda fp, data: step("series", write, fp, data))
+    patch.setattr(Section, "new", staticmethod(lambda *a, **k: step("new", new, *a, **k)))
+    patch.setattr(series, "_saveFailed", lambda *args: None)
+    return steps
+
+
+def files_of(directory):
+    return {p.name: p.read_bytes() for p in Path(directory).iterdir() if p.is_file()}
+
+
+# Insert renames no file: it writes the series file, creates the new file,
+# and writes the series file again
+@pytest.mark.parametrize("failed_step", [1, 2])
 def test_failed_insert_does_not_save_its_provisional_section(
-    small_series, series_jser, monkeypatch, failed_rename
+    small_series, series_jser, monkeypatch, failed_step
 ):
     series = small_series
     original = snapshot(series)
     with monkeypatch.context() as patch:
-        calls = inject_io_failure(patch, series, "rename", failed_rename)
+        steps = inject_steps(patch, series, {failed_step})
         with pytest.raises(OSError, match="injected section I/O failure"):
             series.insertSection(2, "new-image", 0.00254, 0.05)
-    # the failed rename, then one rename back for each rename before it
-    assert len(calls) == 2 * failed_rename - 1
+    assert steps == ["series", "new"][:failed_step]
     assert sorted(series.sections) == sorted(original)
 
     series.saveJser()
@@ -72,52 +98,79 @@ def test_failed_insert_does_not_save_its_provisional_section(
         reopened.close()
 
 
+def test_insert_whose_last_write_fails_keeps_the_old_numbering_on_disk(
+    small_series, series_jser, monkeypatch
+):
+    series = small_series
+    original = snapshot(series)
+    with monkeypatch.context() as patch:
+        steps = inject_steps(patch, series, {3})
+        series.insertSection(2, "new-image", 0.00254, 0.05)  # "Save failed", as on main
+    assert steps == ["series", "new", "series"]
+    # memory has the new numbering; the folder still has the old one, whole
+    assert sorted(series.sections) == [0, 1, 2, 3, 4, 5]
+    copy = series_jser.parent / "copy"
+    copy.mkdir()
+    shutil.copyfile(series_jser, copy / series_jser.name)
+    shutil.copytree(series.hidden_dir, copy / Path(series.hidden_dir).name)
+    recovered = reopen(copy / series_jser.name)
+    try:
+        assert snapshot(recovered) == original
+    finally:
+        recovered.close()
+    # the next save writes the new one
+    series.saveJser()
+    series.close()
+    reopened = reopen(series_jser)
+    try:
+        assert reopened.loadSection(2).src == "new-image"
+        assert sorted(reopened.sections) == [0, 1, 2, 3, 4, 5]
+    finally:
+        reopened.close()
+
+
 def section_bytes(directory, name):
-    pattern = re.compile(rf"{re.escape(name)}\.\d+(\.temp)?")
+    pattern = re.compile(rf"{re.escape(name)}\.\d+")
     return [
         path.read_bytes() for path in Path(directory).iterdir()
         if pattern.fullmatch(path.name)
     ]
 
 
-def test_insert_refuses_a_file_at_the_new_section_name(small_series):
+def test_insert_leaves_a_file_at_an_unused_number_alone(small_series):
+    """A stray file at the number past the last section: Insert takes a
+    number no file has, and the stray stays as it is, no section."""
     series = small_series
     stray = Path(series.hidden_dir) / f"{series.name}.5"
     stray.write_bytes(b"only copy")
     before = snapshot(series)
-    with pytest.raises(FileExistsError, match="changed no files"):
-        series.insertSection(2, "new-image", 0.00254, 0.05)
+    series.insertSection(2, "new-image", 0.00254, 0.05)
     assert stray.read_bytes() == b"only copy"
-    assert snapshot(series) == before
+    assert f"{series.name}.5" not in series.sections.values()
+    assert {k if k < 2 else k + 1: v for k, v in before.items()} == {
+        k: v for k, v in snapshot(series).items() if k != 2
+    }
 
 
-def test_insert_whose_undo_also_fails_keeps_every_existing_section(
+def test_insert_whose_steps_fail_twice_keeps_every_existing_section(
     series_jser, monkeypatch
 ):
-    # Any two failed renames: no existing section's bytes may be lost, and
-    # the new section never stays in the index.
-    original = os.rename
-    for first, second in itertools.combinations(range(1, 13), 2):
+    # Any two failed steps: no existing section's bytes are lost, and the
+    # index never names a file that is not there.
+    for failing in itertools.combinations(range(1, 4), 2):
         series = reopen(series_jser)
         try:
             directory = Path(series.hidden_dir)
             existing = section_bytes(directory, series.name)
-            calls = []
-
-            def failing(src, *args, **kwargs):
-                if Path(src).parent == directory:
-                    calls.append(Path(src).name)
-                    if len(calls) in (first, second):
-                        raise OSError(errno.EIO, "injected", src)
-                return original(src, *args, **kwargs)
-
             with monkeypatch.context() as patch:
-                patch.setattr(os, "rename", failing)
-                with pytest.raises(OSError):
+                inject_steps(patch, series, set(failing))
+                try:
                     series.insertSection(2, "new-image", 0.00254, 0.05)
+                except OSError:
+                    pass
             left = section_bytes(directory, series.name)
-            assert all(b in left for b in existing), (first, second)
-            assert 5 not in series.sections, (first, second)
+            assert all(b in left for b in existing), failing
+            assert all((directory / n).is_file() for n in series.sections.values()), failing
         finally:
             series.close()
             shutil.rmtree(directory, ignore_errors=True)

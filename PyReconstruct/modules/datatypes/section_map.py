@@ -1,0 +1,216 @@
+"""Which working file holds which section: the section map.
+
+A section file in a working folder keeps the name it was created with for as
+long as the folder lives. Once Insert, Reorder or Delete sections has run in a
+folder, the series file (`<name>.ser`) says which file holds each section
+number, under KEY: `{"0": 3, "1": 0, ...}`, section number to file number. A
+renumbering is then one write of the series file, with the atomic replace
+every save already uses, so a stop at any point leaves the folder holding the
+whole old numbering or the whole new one.
+
+The map holds file numbers, not names. Save As renames the files' prefix, and
+one that could not finish leaves files under both prefixes; a number is found
+under either, as the listing always found it. A map this module cannot use
+refuses the open. It never moves, renames or deletes anything.
+
+A folder with no map is read as every build has read it: each numbered file
+is the section of its number.
+
+With the first map, a marker is written beside it: a numbered file that is
+not JSON. A build that predates the map (v1.26.0 and older) reads it as a
+section and fails loudly, rather than numbering the sections by file name.
+Measured against v1.26.0: the open raises and the folder is left as it was.
+"""
+
+import os
+from datetime import datetime
+
+#: the series file's key for the map
+KEY = "section_files"
+
+#: the file number of the marker; never a section's file, never listed
+MARKER_NUMBER = 999_999_999
+
+## ---------------------------------------------------------------------------
+## User-facing text. Everything that shows one of these reads it from here.
+## ---------------------------------------------------------------------------
+
+#: the dialog that replaces the unsaved-version question, first paragraph
+MAP_UNUSABLE = (
+    "This series has unsaved work in its working folder, but PyReconstruct"
+    " cannot tell which file there is which section, so the unsaved version"
+    " cannot be opened."
+)
+#: the dialog's middle line, when a file the map names is gone
+MAP_FILE_MISSING = "Section {section} is listed as {name}, and that file is not in the folder."
+#: the dialog's middle line, when the map itself cannot be used: unreadable,
+#: or naming a file number the folder holds under two names
+MAP_UNREADABLE = "The list of section files in {ser} could not be read."
+#: the dialog's last paragraph, with the path the folder is moved to
+MAP_OPEN_LAST_SAVED = "Open the series as it was last saved? The working folder will be kept at:\n{aside}"
+#: the dialog's title, the one every notice uses (gui/utils notify)
+MAP_DIALOG_TITLE = "PyReconstruct"
+#: the dialog's button that opens the last save
+MAP_OPEN_LAST_SAVED_BUTTON = "Open last saved"
+#: Insert section could not write the new section's file
+INSERT_WRITE_FAILED = (
+    "Insert section changed nothing. PyReconstruct could not write the new"
+    " section's file: {error}"
+)
+#: a Save that finds another handle's numbering in the series file
+SAVE_OTHER_NUMBERING = (
+    "Save skipped. Another window or script changed the section numbers of"
+    " this series while it was open here. Nothing was written to {path}."
+)
+#: the marker file's contents; not JSON, whatever the wording
+MARKER_TEXT = (
+    "This working folder was renumbered by a newer PyReconstruct. Open the"
+    " series with that version to recover its unsaved work. This file is not"
+    " a section.\n"
+)
+
+
+def fileNumber(name : str):
+    """The file number in a working file's name (`<prefix>.<digits>`), or None."""
+    stem, _, ext = name.rpartition(".")
+    if not stem or not ext.isdigit() or not ext.isascii():
+        return None
+    return int(ext)
+
+
+def listing(folder : str) -> dict:
+    """{file number: [names]} for every numbered file in a working folder.
+
+    The marker is left out. Raises OSError when the folder cannot be listed.
+    """
+    found = {}
+    for name in os.listdir(folder):
+        number = fileNumber(name)
+        if number is None or number == MARKER_NUMBER:
+            continue
+        if os.path.isdir(os.path.join(folder, name)):
+            continue
+        found.setdefault(number, []).append(name)
+    return found
+
+
+def entries(sections : dict) -> dict:
+    """The map a series file holds for these sections ({number: file name})."""
+    return {str(snum): fileNumber(name) for snum, name in sorted(sections.items())}
+
+
+def resolve(folder : str, series_name : str, raw) -> tuple:
+    """The sections of a working folder, read through its map.
+
+        Params:
+            folder (str): the working folder
+            series_name (str): the series' name, for the messages
+            raw: the series file's KEY value
+        Returns:
+            (dict, None): {section number: file name}
+            (None, str): the map cannot be used; the line that says why
+    """
+    ser = f"{series_name}.ser"
+    unreadable = (None, MAP_UNREADABLE.format(ser=ser))
+    if not isinstance(raw, dict) or not raw:
+        return unreadable
+    found = listing(folder)
+    sections, used = {}, set()
+    for key, number in raw.items():
+        if not (
+            isinstance(key, str) and key.isdigit() and key.isascii()
+            and type(number) is int and 0 <= number != MARKER_NUMBER
+            and number not in used
+        ):
+            return unreadable
+        used.add(number)
+        names = found.get(number, [])
+        if not names:
+            return None, MAP_FILE_MISSING.format(
+                section=int(key), name=f"{series_name}.{number}"
+            )
+        if len(names) > 1:
+            return unreadable
+        sections[int(key)] = names[0]
+    return sections, None
+
+
+def nextFileNumber(folder : str, sections : dict) -> int:
+    """A file number no file in the folder has and no section names:
+    the highest in use, plus one. A number is never reused while the
+    folder lives, so a file left by a stopped Insert is never taken."""
+    used = set(listing(folder))
+    used.update(fileNumber(name) for name in sections.values())
+    used.discard(None)
+    return max(used, default=-1) + 1
+
+
+def writeMarker(folder : str, series_name : str):
+    """Write the marker, once; an existing one is kept."""
+    try:
+        with open(os.path.join(folder, f"{series_name}.{MARKER_NUMBER}"), "x", encoding="utf-8") as f:
+            f.write(MARKER_TEXT)
+    except FileExistsError:
+        pass
+
+
+def namedNumbers(folder : str):
+    """The file numbers the map in a working folder's series file names, or
+    None when it has no map or it cannot be read (lazy_sections)."""
+    from PyReconstruct.modules.constants import fast_loads
+    try:
+        sers = [n for n in os.listdir(folder) if n.endswith(".ser")]
+        if len(sers) != 1:
+            return None
+        with open(os.path.join(folder, sers[0]), "rb") as f:
+            raw = fast_loads(f.read()).get(KEY)
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    return {n for n in raw.values() if type(n) is int}
+
+
+def problemIn(ser_fp : str):
+    """Why the map in a working folder's series file cannot be used, or None
+    (no map, a usable one, or a series file that cannot be read, which the
+    open reports as it always has). For the window's open, before it asks."""
+    from PyReconstruct.modules.constants import fast_loads
+    try:
+        with open(ser_fp, "rb") as f:
+            data = fast_loads(f.read())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or KEY not in data:
+        return None
+    folder = os.path.dirname(ser_fp)
+    name = os.path.basename(ser_fp)[:-len(".ser")]
+    try:
+        return resolve(folder, name, data[KEY])[1]
+    except OSError as e:
+        return MAP_UNREADABLE.format(ser=f"{name}.ser")
+
+
+def asideName(folder : str) -> str:
+    """A free name beside a working folder to move it to:
+    `<folder>.unopened-<local date and time>`, the folder's name shortened to
+    fit the file system's longest name.
+
+        Raises:
+            FileExistsError: no free name was found
+    """
+    parent, base = os.path.split(folder)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    try:
+        limit = os.pathconf(parent or os.curdir, "PC_NAME_MAX")
+    except (OSError, ValueError, AttributeError):
+        limit = 255
+    for n in range(1, 100):
+        ending = f".unopened-{stamp}" + (f"-{n}" if n > 1 else "")
+        name = base
+        while name and len(os.fsencode(name + ending)) > limit:
+            name = name[:-1]
+        aside = os.path.join(parent, name + ending)
+        if not os.path.lexists(aside):
+            return aside
+    raise FileExistsError(f"no free name beside {folder}")

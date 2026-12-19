@@ -166,6 +166,14 @@ class ObjectIds():
         else:
             tree.deleted(oid)
 
+    def state(self) -> tuple:
+        """The placements, as restore() puts them back (Series._switchNumbers)."""
+        return dict(self.placed), {n: dict(c) for n, c in self._live.items()}, self.version
+
+    def restore(self, state : tuple):
+        """Put back the placements state() returned."""
+        self.placed, self._live, self.version = state
+
     def dropSection(self, snum : int):
         """The section was deleted: its traces' ids lose that placement, and
         the host tree keeps any left with no traces."""

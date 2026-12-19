@@ -507,9 +507,12 @@ def _fillFolder(folder : str, jser_fp : str):
         names = sorted(os.listdir(folder))
     except OSError as e:
         raise SectionUnavailable(f"{folder} could not be read ({e})") from e
+    # with a section map, only the files it names are sections (section_map.py)
+    from .section_map import fileNumber, namedNumbers
+    named = namedNumbers(folder)
     for name in names:
         stem, _, ext = name.rpartition(".")
-        if stem and ext.isnumeric():
+        if stem and ext.isnumeric() and (named is None or fileNumber(name) in named):
             fill(os.path.join(folder, name), jser_fp)
     for name in os.listdir(folder):
         if FILL_TEMP.fullmatch(name) or name.endswith(OLD_FILL_SUFFIX) or name == MARKER:

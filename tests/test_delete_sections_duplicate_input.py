@@ -72,13 +72,19 @@ def series(tmp_path):
 
 
 def section_files(series):
-    """snum -> filename, for every numbered file actually in the hidden dir."""
+    """snum -> filename, for every numbered file actually in the hidden dir.
+
+    A delete moves no file, so each file's number is its section's. The marker
+    a renumbering writes for older builds is no section (section_map.py).
+    """
+    from PyReconstruct.modules.datatypes.section_map import MARKER_NUMBER
+
     found = {}
     for filename in os.listdir(series.hidden_dir):
         if "." not in filename:  # the timer file
             continue
         ext = filename[filename.rfind(".") + 1:]
-        if ext.isnumeric():
+        if ext.isnumeric() and int(ext) != MARKER_NUMBER:
             found[int(ext)] = filename
     return found
 

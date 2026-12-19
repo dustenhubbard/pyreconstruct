@@ -1,0 +1,878 @@
+"""Insert, Reorder and Delete sections through one section map.
+
+No section file is renamed. The series file names each section's file
+(section_map.py), and a renumbering is one write of it, so a stop at any point
+leaves the working folder holding the whole old numbering or the whole new
+one.
+
+One oracle judges every case (``assert_whole``): a copy of the working folder,
+opened fresh, is exactly the series before the operation or exactly the
+series after it (every section's bytes once, the z-traces, the current
+section); the series in memory is one of the same two; and the next write of
+the series file commits what memory holds. The grid runs it with an interrupt
+at every line of the operation and of the writes it makes.
+"""
+
+import json
+import os
+import shutil
+import signal
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from PyReconstruct.modules.backend.progress import NullProgressReporter
+from PyReconstruct.modules.datatypes import Section, Series
+from PyReconstruct.modules.datatypes import series as series_module
+
+FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
+
+# The operations the grid runs, on a saved copy of the fixture (five
+# sections, 0 to 4, with z-traces). "gap" closes the hole a deleted section 1
+# leaves; "cycle" sends three sections round a cycle and swaps two; "insert0"
+# and "insert_end" are Insert section at 0 and past the last section;
+# "delete" removes two sections, one of them current.
+SHAPES = ("gap", "cycle", "insert0", "insert_end", "delete")
+CYCLE = {0: 2, 1: 0, 2: 1, 3: 4, 4: 3}
+
+
+def api(name):
+    """A name the model B change adds, or None on a build without it."""
+    from PyReconstruct.modules.datatypes import section_map  # noqa: F401
+    return getattr(sys.modules["PyReconstruct.modules.datatypes.section_map"], name)
+
+
+def section_map_module():
+    try:
+        from PyReconstruct.modules.datatypes import section_map
+    except ImportError:
+        pytest.fail("no section map on this build")
+    return section_map
+
+
+def reopen(path):
+    series = Series.openJser(str(path), progress=NullProgressReporter)
+    series.setProgressReporter(NullProgressReporter)
+    return series
+
+
+@pytest.fixture
+def sigint():
+    """Python's own SIGINT handler, which raises KeyboardInterrupt."""
+    assert threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, previous)
+
+
+def prepare(folder, shape):
+    """A saved copy of the fixture in folder, left open as a working folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "s.jser"
+    shutil.copyfile(FIXTURE, path)
+    series = reopen(path)
+    if shape == "gap":
+        series.deleteSections([1])
+    series.current_section = 2
+    series.saveJser()
+    return path, series
+
+
+def run(series, shape):
+    if shape in ("gap", "cycle"):
+        return series.reorderSections(None if shape == "gap" else dict(CYCLE))
+    if shape == "insert0":
+        return series.insertSection(0, "new.tif", 0.001, 0.05)
+    if shape == "insert_end":
+        return series.insertSection(6, "new.tif", 0.001, 0.05)
+    return series.deleteSections([2, 3])
+
+
+def memory(series):
+    """The series as a handle holds it: each section's file bytes, by the
+    handle's own index, and the z-traces."""
+    folder = Path(series.getwdir())
+    return {
+        "sections": {n: (folder / name).read_bytes() for n, name in sorted(series.sections.items())},
+        "ztraces": {n: sorted(map(tuple, t.points)) for n, t in sorted(series.ztraces.items())},
+    }
+
+
+def on_disk(path, series, where):
+    """A copy of the .jser and the working folder, opened fresh."""
+    where.mkdir()
+    shutil.copyfile(path, where / path.name)
+    shutil.copytree(series.getwdir(), where / Path(series.getwdir()).name)
+    copy = reopen(where / path.name)
+    try:
+        seen = memory(copy)
+        seen["current"] = copy.current_section
+        return seen
+    finally:
+        copy.close()
+
+
+def parsed(view):
+    return {**view, "sections": {n: json.loads(b) for n, b in view["sections"].items()}}
+
+
+def without_current(view):
+    return {k: v for k, v in view.items() if k != "current"}
+
+
+def assert_whole(path, series, before, after, scratch):
+    """The one oracle. Returns "before" or "after", what memory holds."""
+    disk = on_disk(path, series, scratch / "disk")
+    assert disk in (before, after), "the folder holds neither numbering, whole"
+    held = memory(series)
+    assert held in (without_current(before), without_current(after)), (
+        "memory holds neither numbering"
+    )
+    which = "before" if held == without_current(before) else "after"
+    # the next write of the series file commits what memory holds
+    series.save()
+    committed = on_disk(path, series, scratch / "committed")
+    assert without_current(committed) == held
+    return which
+
+
+class Interrupt:
+    """A tracer that raises KeyboardInterrupt before the at-th line run in
+    the operation's own code (series.py, section.py, section_map.py,
+    object_ids.py), as a SIGINT there would."""
+
+    FILES = ("series.py", "section.py", "section_map.py", "object_ids.py")
+
+    def __init__(self, at=None):
+        self.at = at
+        self.count = 0
+        self.fired = False
+
+    def _ours(self, frame):
+        return frame.f_code.co_filename.endswith(self.FILES) and "datatypes" in frame.f_code.co_filename
+
+    def __call__(self, frame, event, arg):
+        if not self._ours(frame):
+            return None
+        return self.local
+
+    def local(self, frame, event, arg):
+        if event == "line" and not self.fired:
+            self.count += 1
+            if self.count == self.at:
+                self.fired = True
+                raise KeyboardInterrupt
+        return self.local
+
+    def run(self, fn):
+        previous = sys.gettrace()
+        sys.settrace(self)
+        try:
+            return fn()
+        finally:
+            sys.settrace(previous)
+
+
+@pytest.fixture(scope="module")
+def outcomes(tmp_path_factory):
+    """For each shape: the series before and after a clean run, and how many
+    lines the run takes."""
+    results = {}
+    for shape in SHAPES:
+        base = tmp_path_factory.mktemp(f"clean-{shape}")
+        path, series = prepare(base / "s", shape)
+        before = on_disk(path, series, base / "before")
+        counter = Interrupt()
+        counter.run(lambda: run(series, shape))
+        after = on_disk(path, series, base / "after")
+        series.close()
+        assert before != after
+        results[shape] = (before, after, counter.count)
+    return results
+
+
+#: more lines than any operation runs (test_grid_bound_covers_every_line)
+GRID_BOUND = 800
+#: the fast suite stops at every STRIDE-th line; the full grid is slow
+STRIDE = 23
+
+
+def grid_points():
+    """(shape, line) for every line up to GRID_BOUND; lines past a shape's
+    count are skipped. All but every STRIDE-th line are marked slow."""
+    return [
+        pytest.param(shape, at, marks=() if at % STRIDE == 1 else pytest.mark.slow)
+        for shape in SHAPES for at in range(1, GRID_BOUND + 1)
+    ]
+
+
+def test_grid_bound_covers_every_line(outcomes):
+    assert all(count < GRID_BOUND for _, _, count in outcomes.values())
+
+
+@pytest.mark.parametrize("shape,at", grid_points())
+def test_grid_interrupt_at_every_line_leaves_one_numbering_whole(
+    shape, at, outcomes, tmp_path, sigint
+):
+    before, after, count = outcomes[shape]
+    if at > count:
+        pytest.skip(f"{shape} runs {count} lines")
+    path, series = prepare(tmp_path / "s", shape)
+    try:
+        assert on_disk(path, series, tmp_path / "start") == before
+        try:
+            Interrupt(at).run(lambda: run(series, shape))
+        except KeyboardInterrupt:
+            pass
+        assert_whole(path, series, before, after, tmp_path)
+    finally:
+        series.close()
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_clean_run_and_reopen(shape, outcomes, tmp_path):
+    """Each operation finishes as on main: the .jser it saves opens to the new
+    numbering, and the working folder's map stays out of it."""
+    before, after, _ = outcomes[shape]
+    path, series = prepare(tmp_path / "s", shape)
+    run(series, shape)
+    series.saveJser()
+    series.close()
+    saved = json.loads(path.read_bytes())
+    assert "section_files" not in saved["series"]
+    reopened = reopen(path)
+    try:
+        # through the .jser, so each section's contents, not its bytes
+        assert parsed(memory(reopened)) == parsed(without_current(after))
+    finally:
+        reopened.close()
+
+
+def numbered(folder):
+    return sorted(p.name for p in Path(folder).iterdir() if p.name.rpartition(".")[2].isdigit())
+
+
+def test_reorder_moves_no_file(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    files = {p.name: p.read_bytes() for p in folder.iterdir() if p.name.rpartition(".")[2].isdigit()}
+    series.reorderSections(dict(CYCLE))
+    marker = f"s.{api('MARKER_NUMBER')}"
+    now = {p.name: p.read_bytes() for p in folder.iterdir() if p.name.rpartition(".")[2].isdigit()}
+    assert {k: v for k, v in now.items() if k != marker} == files
+    series.close()
+
+
+# --- 727: a section save already started writes its own file ---------------
+
+def test_727_a_save_already_started_writes_its_own_file_not_a_neighbor(tmp_path):
+    """Handle A has section 2 loaded. Handle B, on the same working folder,
+    reorders and commits. A's section then saves: it writes the file it was
+    read from, and no other section's file changes."""
+    path, a = prepare(tmp_path / "s", "cycle")
+    folder = Path(a.hidden_dir)
+    section = a.loadSection(2)
+    b = reopen(path)
+    try:
+        b.reorderSections(dict(CYCLE))
+        others = {n: (folder / name).read_bytes() for n, name in b.sections.items() if n != CYCLE[2]}
+        section.thickness = 0.123  # an edit made before B's reorder
+        section.save()
+        assert {n: (folder / name).read_bytes() for n, name in b.sections.items() if n != CYCLE[2]} == others
+        fresh = on_disk(path, b, tmp_path / "fresh")
+        assert (folder / b.sections[CYCLE[2]]).read_bytes() == fresh["sections"][CYCLE[2]]
+        assert json.loads(fresh["sections"][CYCLE[2]])["src"] == json.loads(
+            (folder / a.sections[2]).read_bytes()
+        )["src"]
+    finally:
+        b.leave_open = True
+        b.close()
+        a.close()
+
+
+def test_section_save_after_reorder_on_the_same_handle_takes_the_new_number(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    section = series.loadSection(2)
+    src = section.src
+    series.reorderSections(dict(CYCLE))
+    section.save()
+    assert section.n == CYCLE[2]
+    assert series.loadSection(CYCLE[2]).src == src
+    series.close()
+
+
+# --- 728: the lists are emptied before the numbers change -----------------
+
+def table_rows(table, column):
+    rows = {}
+    for r in range(table.rowCount()):
+        rows[int(table.item(r, 0).text().split()[0])] = table.item(r, column).text()
+    return rows
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("operation", ["insert", "reorder", "delete"])
+@pytest.mark.parametrize("stop", ["recreateTables", "createTable"])
+def test_728_an_interrupt_in_the_rebuild_leaves_no_stale_row(
+    main_window, gui_dialogs, operation, stop, sigint
+):
+    """A SIGINT as the rebuild starts, or as it builds the list: every row
+    the Section list shows names its section by the number it has now."""
+    from test_section_renumber_unsaved import open_section_table, select_section, tag_sections
+
+    window = main_window
+    series = window.series
+    tag_sections(window)
+    window.seriesModified(True)
+    widget = open_section_table(window)
+    headers = [widget.table.horizontalHeaderItem(c).text() for c in range(widget.table.columnCount())]
+    column = headers.index("Image Source")
+    if operation == "insert":
+        select_section(widget, 0)
+        gui_dialogs.responses.append((["new.tif", 0, 0.00254, 0.05], True))
+        act = widget.insertSection
+    elif operation == "reorder":
+        series.deleteSections([1])
+        window.field.table_manager.recreateTables(refresh_data=True)
+        act = widget.reorderSections
+    else:
+        select_section(widget, 2)
+        act = widget.deleteSections
+    calls = []
+
+    def trace(frame, event, arg):
+        if event == "call" and frame.f_code.co_name == stop:
+            calls.append(frame)
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        try:
+            act()
+        except KeyboardInterrupt:
+            pass
+    finally:
+        sys.settrace(previous)
+    assert calls
+    rows = table_rows(widget.table, column) if widget.table is not None else {}
+    folder = Path(series.hidden_dir)
+    for snum, shown in rows.items():
+        assert snum in series.sections
+        on_file = json.loads((folder / series.sections[snum]).read_bytes())["src"]
+        assert shown == on_file, f"row {snum} shows {shown}, the section is {on_file}"
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("operation", ["insert", "reorder", "delete"])
+def test_728_an_interrupt_in_the_renumbering_still_rebuilds_the_list(
+    main_window, gui_dialogs, operation, sigint
+):
+    """A SIGINT before the numbers switch: the operation stops, and the
+    Section list it emptied is rebuilt with every section, not left empty."""
+    from test_section_renumber_unsaved import open_section_table, select_section, tag_sections
+
+    window = main_window
+    series = window.series
+    tag_sections(window)
+    window.seriesModified(True)
+    widget = open_section_table(window)
+    if operation == "insert":
+        select_section(widget, 0)
+        gui_dialogs.responses.append((["new.tif", 0, 0.00254, 0.05], True))
+        act = widget.insertSection
+    elif operation == "reorder":
+        series.deleteSections([1])
+        window.field.table_manager.recreateTables(refresh_data=True)
+        act = widget.reorderSections
+    else:
+        select_section(widget, 2)
+        act = widget.deleteSections
+    calls = []
+
+    def trace(frame, event, arg):
+        if event == "call" and frame.f_code.co_name == "_switchNumbers":
+            calls.append(frame)
+            raise KeyboardInterrupt
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            act()
+    finally:
+        sys.settrace(previous)
+    assert calls
+    assert widget.table.rowCount() == len(series.sections)
+
+
+# --- 729: a closed handle starts no operation ------------------------------
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_729_a_closed_handle_changes_nothing_in_a_reopened_folder(tmp_path, shape):
+    path, old = prepare(tmp_path / "s", shape)
+    old.close()
+    new = reopen(path)
+    folder = Path(new.hidden_dir)
+    files = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    try:
+        with pytest.raises(series_module.SeriesClosedError):
+            run(old, shape)
+        assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == files
+    finally:
+        new.close()
+
+
+# --- 730: no lock; an interrupted operation leaves nothing to release ------
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_730_after_an_interrupt_the_same_handle_and_a_new_one_both_work(tmp_path, shape, outcomes, sigint):
+    before, after, count = outcomes[shape]
+    path, series = prepare(tmp_path / "s", shape)
+    try:
+        Interrupt(count // 2).run(lambda: run(series, shape))
+    except KeyboardInterrupt:
+        pass
+    series.reorderSections()
+    series.saveJser()
+    other = reopen(path)
+    other.leave_open = True
+    other.close()
+    series.close()
+
+
+# --- 731 and 732: a failed Insert deletes nothing ----------------------------
+
+def test_731_a_stopped_insert_leaves_its_file_edited_or_not(tmp_path, sigint):
+    """Insert stops after its file exists. Another program edits that file.
+    Nothing removes it, and the series does not name it."""
+    path, series = prepare(tmp_path / "s", "insert0")
+    folder = Path(series.hidden_dir)
+    created = []
+    original = Section.new
+
+    def new_then_stop(*args, **kwargs):
+        original(*args, **kwargs)
+        created.extend(set(numbered(folder)) - set(series.sections.values()))
+        for name in created:
+            if name != f"s.{api('MARKER_NUMBER')}":
+                (folder / name).write_bytes(b'{"edited": true}')  # another program
+        raise KeyboardInterrupt
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Section, "new", staticmethod(new_then_stop))
+        with pytest.raises(KeyboardInterrupt):
+            series.insertSection(0, "new.tif", 0.001, 0.05)
+    new_files = [n for n in created if n != f"s.{api('MARKER_NUMBER')}"]
+    assert len(new_files) == 1
+    series.save()
+    series.saveJser()
+    assert (folder / new_files[0]).read_bytes() == b'{"edited": true}'
+    assert new_files[0] not in series.sections.values()
+    series.close()
+
+
+def test_732_a_failed_insert_never_removes_a_file(tmp_path):
+    """Insert fails after its file exists, and another program puts a file
+    in its place: no removal reaches the working folder."""
+    path, series = prepare(tmp_path / "s", "insert0")
+    folder = Path(series.hidden_dir)
+    removed = []
+    original_remove = os.remove
+
+    def watch(p, *args, **kwargs):
+        if Path(p).parent == folder:
+            removed.append(Path(p).name)
+            # another program has just replaced the new file
+            Path(p).write_bytes(b"replacement")
+            return None
+        return original_remove(p, *args, **kwargs)
+
+    def failing_ids(ids, d):
+        raise OSError(5, "injected failure after the new file exists")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "remove", watch)
+        patch.setattr(type(series.data.object_ids), "renumber", failing_ids)
+        with pytest.raises(OSError):
+            series.insertSection(0, "new.tif", 0.001, 0.05)
+    assert removed == []
+    series.close()
+
+
+# --- the map's check: it can only refuse ------------------------------------
+
+def mapped_folder(tmp_path):
+    """A working folder left with a map, as after a renumbering and a crash."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    return path, folder
+
+
+def edit_map(folder, change):
+    ser = folder / "s.ser"
+    data = json.loads(ser.read_bytes())
+    change(data)
+    ser.write_text(json.dumps(data))
+
+
+def files_of(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+
+
+def test_a_crash_after_the_commit_reopens_the_new_numbering(tmp_path, outcomes):
+    path, folder = mapped_folder(tmp_path)
+    series = reopen(path)
+    try:
+        assert memory(series) == without_current(outcomes["cycle"][1])
+    finally:
+        series.close()
+
+
+@pytest.mark.parametrize("damage", [
+    "missing", "twice", "two_prefixes", "not_a_dict", "bad_value", "empty", "marker_named",
+])
+def test_a_map_that_cannot_be_used_refuses_the_open_and_changes_nothing(tmp_path, damage):
+    path, folder = mapped_folder(tmp_path)
+    marker = api("MARKER_NUMBER")
+    if damage == "missing":
+        edit_map(folder, lambda d: d["section_files"].__setitem__("4", 77))
+        expected = api("MAP_FILE_MISSING").format(section=4, name="s.77")
+    elif damage == "twice":
+        edit_map(folder, lambda d: d["section_files"].__setitem__("4", d["section_files"]["3"]))
+        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+    elif damage == "two_prefixes":
+        number = json.loads((folder / "s.ser").read_bytes())["section_files"]["4"]
+        shutil.copyfile(folder / f"s.{number}", folder / f"t.{number}")
+        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+    elif damage == "not_a_dict":
+        edit_map(folder, lambda d: d.__setitem__("section_files", [0, 1, 2]))
+        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+    elif damage == "bad_value":
+        edit_map(folder, lambda d: d["section_files"].__setitem__("4", "3"))
+        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+    elif damage == "empty":
+        edit_map(folder, lambda d: d.__setitem__("section_files", {}))
+        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+    else:
+        edit_map(folder, lambda d: d["section_files"].__setitem__("4", marker))
+        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+    files = files_of(folder)
+    with pytest.raises(series_module.SeriesOpenError) as refused:
+        reopen(path)
+    assert refused.value.problem == expected
+    assert str(refused.value) == f"{api('MAP_UNUSABLE')}\n\n{expected}\n\n{folder}"
+    assert files_of(folder) == files
+
+
+def test_a_file_the_map_does_not_name_is_no_section(tmp_path, outcomes):
+    path, folder = mapped_folder(tmp_path)
+    shutil.copyfile(folder / "s.0", folder / "s.50")
+    series = reopen(path)
+    try:
+        assert 50 not in series.sections
+        assert memory(series) == without_current(outcomes["cycle"][1])
+    finally:
+        series.close()
+
+
+def test_a_folder_with_no_map_reads_as_before(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.leave_open = True
+    series.close()
+    folder = Path(series.hidden_dir)
+    assert "section_files" not in json.loads((folder / "s.ser").read_bytes())
+    again = reopen(path)
+    try:
+        assert again.sections == {n: f"s.{n}" for n in range(5)}
+    finally:
+        again.close()
+
+
+# --- the marker: an older build fails loudly ------------------------------
+
+def test_the_first_map_comes_with_a_marker_an_older_reader_fails_on(tmp_path):
+    path, folder = mapped_folder(tmp_path)
+    marker = folder / f"s.{api('MARKER_NUMBER')}"
+    assert marker.read_text() == api("MARKER_TEXT")
+    # what v1.26.0 does with a working folder: every numbered file is a
+    # section, read as JSON (Series.openJser, MainWindow._scanHiddenSeriesDir)
+    with pytest.raises(ValueError):
+        for name in sorted(os.listdir(folder)):
+            if name.rpartition(".")[2].isnumeric():
+                json.loads((folder / name).read_bytes())
+
+
+def test_a_session_that_never_renumbers_writes_no_marker_and_no_map(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.saveJser()
+    folder = Path(series.hidden_dir)
+    assert numbered(folder) == [f"s.{n}" for n in range(5)]
+    assert "section_files" not in json.loads((folder / "s.ser").read_bytes())
+    series.close()
+
+
+# --- Delete: the map first, then the files ---------------------------------
+
+def test_delete_names_no_missing_file_at_any_point(tmp_path, sigint, outcomes):
+    """Every removal Delete makes happens after a series file that no longer
+    names the file is in place."""
+    path, series = prepare(tmp_path / "s", "delete")
+    folder = Path(series.hidden_dir)
+    seen = []
+    original_remove = os.remove
+
+    def check(p, *args, **kwargs):
+        if Path(p).parent == folder:
+            named = json.loads((folder / "s.ser").read_bytes()).get("section_files", {})
+            seen.append((Path(p).name, sorted(named.values())))
+        return original_remove(p, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "remove", check)
+        series.deleteSections([2, 3])
+    assert sorted(name for name, _ in seen) == ["s.2", "s.3"]
+    for name, named in seen:
+        assert int(name.rpartition(".")[2]) not in named
+    series.close()
+
+
+def test_delete_whose_series_write_fails_keeps_every_file(tmp_path, monkeypatch):
+    path, series = prepare(tmp_path / "s", "delete")
+    folder = Path(series.hidden_dir)
+    files = files_of(folder)
+
+    def no_write(fp, data):
+        raise OSError(5, "injected write failure", fp)
+
+    monkeypatch.setattr(series_module, "_atomicWrite", no_write)
+    monkeypatch.setattr(series, "_saveFailed", lambda *args: None)
+    series.deleteSections([2, 3])
+    monkeypatch.undo()
+    assert {k: v for k, v in files_of(folder).items() if k in files} == files
+    assert sorted(series.sections) == [0, 1, 4]
+    series.save()
+    assert not (folder / "s.2").exists() and not (folder / "s.3").exists()
+    series.close()
+
+
+# --- Save As keeps the map's file numbers ---------------------------------
+
+def test_save_as_after_a_reorder_renames_the_prefix_and_keeps_the_map(tmp_path, outcomes):
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    other = tmp_path / "s" / "t.jser"
+    series.saveAs(str(other))
+    folder = Path(series.hidden_dir)
+    assert folder.name == ".t"
+    assert all(name.startswith("t.") for name in series.sections.values())
+    series.leave_open = True
+    series.close()
+    reopened = reopen(other)
+    try:
+        assert memory(reopened) == without_current(outcomes["cycle"][1])
+    finally:
+        reopened.close()
+    saved = json.loads(other.read_bytes())
+    assert "section_files" not in saved["series"]
+
+
+# --- two handles: a save never mixes two views -----------------------------
+
+def test_a_save_refuses_a_series_file_another_handle_renumbered_in_between(tmp_path):
+    path, a = prepare(tmp_path / "s", "cycle")
+    b = reopen(path)
+    saved = path.read_bytes()
+    notices = []
+    a.setNotifier(type("N", (), {"notify": lambda self, m: notices.append(m) or True})())
+    original_save = a.save
+
+    def save_then_other():
+        original_save()
+        b.reorderSections(dict(CYCLE))  # another handle's write comes between
+
+    a.save = save_then_other
+    try:
+        with pytest.raises(series_module.SeriesSaveError):
+            a.saveJser()
+        assert notices == [api("SAVE_OTHER_NUMBERING").format(path=str(path))]
+        assert path.read_bytes() == saved
+    finally:
+        b.leave_open = True
+        b.close()
+        a.close()
+
+
+def test_an_old_handle_saving_after_another_reorders_leaves_its_own_view_whole(tmp_path, outcomes):
+    """The last whole view wins, as on main: A, opened before B renumbered,
+    saves; the folder is A's numbering, whole."""
+    path, a = prepare(tmp_path / "s", "cycle")
+    b = reopen(path)
+    b.reorderSections(dict(CYCLE))
+    a.save()
+    seen = on_disk(path, a, tmp_path / "after")
+    assert without_current(seen) == without_current(outcomes["cycle"][0])
+    b.leave_open = True
+    b.close()
+    a.close()
+
+
+def test_an_open_during_a_renumbering_changes_nothing(tmp_path, outcomes):
+    """A second open, between the switch in memory and the commit, sees the
+    old numbering and moves no file (round 3, T)."""
+    path, a = prepare(tmp_path / "s", "cycle")
+    folder = Path(a.hidden_dir)
+    a.reorderSections(dict(CYCLE), save=False)
+    files = files_of(folder)
+    b = reopen(path)
+    try:
+        assert memory(b) == without_current(outcomes["cycle"][0])
+        assert files_of(folder) == files
+    finally:
+        b.leave_open = True
+        b.close()
+    a.saveAfterRenumbering()
+    assert without_current(on_disk(path, a, tmp_path / "after")) == without_current(outcomes["cycle"][1])
+    a.close()
+
+
+def test_insert_refuses_a_file_that_appears_at_its_number(tmp_path):
+    """Another program creates a file at the number Insert picked, after it
+    looked (rounds 1 and 2, R5, C, E): Insert creates nothing over it and
+    says so; the file is untouched and no section."""
+    path, series = prepare(tmp_path / "s", "insert0")
+    folder = Path(series.hidden_dir)
+    smap = section_map_module()
+    original = smap.nextFileNumber
+
+    def taken(folder_, sections):
+        number = original(folder_, sections)
+        (folder / f"s.{number}").write_bytes(b"theirs")
+        return number
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(smap, "nextFileNumber", taken)
+        with pytest.raises(FileExistsError) as refused:
+            series.insertSection(0, "new.tif", 0.001, 0.05)
+    assert any(
+        note.startswith(smap.INSERT_WRITE_FAILED.split("{")[0])
+        for note in getattr(refused.value, "__notes__", [])
+    )
+    theirs = [p for p in folder.iterdir() if p.is_file() and p.read_bytes() == b"theirs"]
+    assert len(theirs) == 1 and theirs[0].name not in series.sections.values()
+    assert sorted(series.sections) == [0, 1, 2, 3, 4]
+    series.close()
+
+
+# --- the window: the refusal dialog ----------------------------------------
+
+@pytest.mark.gui
+@pytest.mark.parametrize("answer", [True, False])
+def test_the_window_offers_the_last_save_for_a_map_it_cannot_use(
+    tmp_path, answer, monkeypatch, qapp
+):
+    from PyReconstruct.modules.gui.main import main_window as mw_module
+
+    path, folder = mapped_folder(tmp_path)
+    edit_map(folder, lambda d: d["section_files"].__setitem__("4", 77))
+    files = files_of(folder)
+    asked = []
+
+    def answer_box(parent, text):
+        asked.append(text)
+        return answer
+
+    monkeypatch.setattr(mw_module, "sectionMapNotify", answer_box)
+    monkeypatch.setattr(mw_module, "unsavedNotify", lambda *a, **k: pytest.fail("asked the unsaved-version question"))
+    window = mw_module.MainWindow.__new__(mw_module.MainWindow)
+    window.series = object()  # not the first open: no exit
+    result = window._recoverUnsavedSeries(str(path))
+    smap = section_map_module()
+    problem = smap.MAP_FILE_MISSING.format(section=4, name="s.77")
+    assert len(asked) == 1
+    assert asked[0].startswith(f"{smap.MAP_UNUSABLE}\n\n{problem}\n\n")
+    if answer:
+        assert result is None
+        assert not folder.exists()
+        asides = [p for p in folder.parent.iterdir() if p.name.startswith(".s.unopened-")]
+        assert len(asides) == 1 and files_of(asides[0]) == files
+        assert smap.MAP_OPEN_LAST_SAVED.format(aside=str(asides[0])) in asked[0]
+    else:
+        assert result is mw_module._OPEN_ABORTED
+        assert files_of(folder) == files
+
+
+def test_a_folder_that_cannot_be_moved_aside_opens_nothing_and_stays(
+    tmp_path, monkeypatch, qapp
+):
+    """Open last saved, but the move fails: the system's error is shown, the
+    open stops, and the folder stays where it was, whole."""
+    from PyReconstruct.modules.gui.main import main_window as mw_module
+
+    path, folder = mapped_folder(tmp_path)
+    edit_map(folder, lambda d: d["section_files"].__setitem__("4", 77))
+    files = files_of(folder)
+    notices = []
+    monkeypatch.setattr(mw_module, "sectionMapNotify", lambda parent, text: True)
+    monkeypatch.setattr(mw_module, "notify", notices.append)
+    error = PermissionError(13, "injected: cannot move", str(folder))
+
+    def refuse(src, dst):
+        raise error
+
+    monkeypatch.setattr(mw_module.os, "rename", refuse)
+    window = mw_module.MainWindow.__new__(mw_module.MainWindow)
+    window.series = object()  # not the first open: no exit
+    result = window._recoverUnsavedSeries(str(path))
+    assert result is mw_module._OPEN_ABORTED
+    assert notices == [str(error)]
+    assert files_of(folder) == files
+
+
+# --- a stub left unnamed is not filled --------------------------------------
+
+def test_a_resumed_folder_fills_only_the_files_its_map_names(tmp_path):
+    """A file the map no longer names (a deleted section's, not removed yet)
+    that starts as a stub no source holds does not set the folder aside."""
+    from PyReconstruct.modules.datatypes import lazy_sections
+
+    path, folder = mapped_folder(tmp_path)
+    (folder / "s.40").write_bytes(lazy_sections.MAGIC + b"not a stub body")
+    (folder / lazy_sections.MARKER).write_text("{}")
+    files = files_of(folder)
+    assert lazy_sections.presentFolder(str(folder), str(path))
+    assert folder.is_dir()
+    assert {k: v for k, v in files_of(folder).items() if k != lazy_sections.MARKER} == {
+        k: v for k, v in files.items() if k != lazy_sections.MARKER
+    }
+
+
+@pytest.mark.gui
+def test_the_section_list_says_insert_changed_nothing_when_its_file_cannot_be_written(
+    main_window, gui_dialogs, monkeypatch
+):
+    from test_section_renumber_unsaved import open_section_table, select_section
+
+    series = main_window.series
+    before = dict(series.sections)
+    widget = open_section_table(main_window)
+    select_section(widget, 0)
+    gui_dialogs.responses.append((["new.tif", 0, 0.00254, 0.05], True))
+
+    def no_room(*args, **kwargs):
+        raise OSError(28, "injected disk full")
+
+    monkeypatch.setattr(Section, "new", staticmethod(no_room))
+    widget.insertSection()
+    smap = section_map_module()
+    assert gui_dialogs.notices == [smap.INSERT_WRITE_FAILED.format(error=OSError(28, "injected disk full"))]
+    assert series.sections == before
+    assert widget.table.rowCount() == len(before)

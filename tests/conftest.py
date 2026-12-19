@@ -44,6 +44,7 @@ different: it is carried from the day it lands, by the tests that use the
 fixtures below.
 """
 
+import contextlib
 import importlib.util
 import os
 import shutil
@@ -464,6 +465,14 @@ class StubTableManager:
 
     def recreateTables(self, refresh_data=False):
         pass
+
+    @contextlib.contextmanager
+    def renumbering(self):
+        """TableManager.renumbering: the lists are rebuilt after, always."""
+        try:
+            yield
+        finally:
+            self.recreateTables(refresh_data=True)
 
 
 @pytest.fixture
