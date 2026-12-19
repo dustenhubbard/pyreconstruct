@@ -262,7 +262,7 @@ class FieldWidget(QWidget, FieldWidgetView):
             self.press_dropped = False
         # a fresh press: a refused right press whose release never came owes
         # no notice any more
-        self.held_notice_at_release = False
+        self.held_notice_section = None
 
         # check what was clicked
         self.lclick, self.mclick, self.rclick = get_clicked(event)
@@ -381,12 +381,13 @@ class FieldWidget(QWidget, FieldWidgetView):
         # opened during a right press took the release with it on macOS: Qt
         # kept the right button down, so every later press joined the
         # dropped one and the field and the palette took no click until the
-        # next right-click.
+        # next right-click. The notice names the section refused here, also
+        # if another section is shown by the release.
         if self.mouse_mode in SECTION_TOOLS:
             predates = getattr(self.section, "predatesPutBack", None)
             if self.rclick and predates is not None and predates() is True:
                 self.dropPress()
-                self.held_notice_at_release = True
+                self.held_notice_section = self.section.n
                 return
             if field_widget_2_trace.refuseHeldSection(self):
                 self.dropPress()
@@ -526,10 +527,14 @@ class FieldWidget(QWidget, FieldWidgetView):
         press_dropped, self.press_dropped = self.press_dropped, False
 
         # A right press refused on a held copy says why now that every
-        # button is up (mousePressEvent), and its tool finishes nothing.
-        if getattr(self, "held_notice_at_release", False):
-            self.held_notice_at_release = False
-            field_widget_2_trace.refuseHeldSection(self)
+        # button is up (mousePressEvent), and its tool finishes nothing. The
+        # notice names the section it was refused on: the section shown may
+        # have changed while the button was down.
+        refused = getattr(self, "held_notice_section", None)
+        if refused is not None:
+            self.held_notice_section = None
+            field_widget_2_trace.notify(
+                field_widget_2_trace.heldSectionNotice(refused))
             self.single_click = False
             return
 
@@ -555,6 +560,22 @@ class FieldWidget(QWidget, FieldWidgetView):
         # release, so without this it would start a link from a press it never
         # saw.
         if press_dropped:
+            self.single_click = False
+            return
+
+        # The host and z-trace tools act at the release, on the section shown
+        # then: Host picks a trace there, and the z-trace tool's right-click
+        # finishes the z-trace. Their press was checked on the section shown
+        # at the press, and another section may be shown by now, so a held
+        # copy is refused here too (refuseHeldSection), before either picks a
+        # trace or adds a step. A pending link or z-trace stays, to finish on
+        # a section that reads.
+        if (
+            (self.mouse_mode == HOST
+             or (self.mouse_mode == ZTOOL and self.rclick and self.is_z_tracing))
+            and field_widget_2_trace.refuseHeldSection(self)
+        ):
+            self.lclick = self.rclick = self.mclick = False
             self.single_click = False
             return
 

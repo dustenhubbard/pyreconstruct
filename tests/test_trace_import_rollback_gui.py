@@ -1464,3 +1464,304 @@ def test_a_right_press_refused_on_a_held_copy_says_why_at_its_release(
     assert (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace) == pending
     assert _state(window) == before
     assert _saved(window, tmp_path, "refused") == held
+
+
+# The host tool picks its trace, and the z-trace tool's right-click finishes,
+# at the release, on the section shown then. "/" can show another section
+# while the button is down, so a held copy is refused at the release too, and
+# a right press refused there names its own section at the release.
+
+PARTNER = "rollback_partner"
+SWITCHES = ["to the held copy", "from the held copy", "there and back"]
+
+
+def _button(field, kind, point, right=False):
+    """A press or release of one button at a pixel point, sent to the field."""
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    button = Qt.RightButton if right else Qt.LeftButton
+    buttons = Qt.NoButton if kind == QEvent.MouseButtonRelease else button
+    at = QPointF(*point)
+    QApplication.sendEvent(field, QMouseEvent(
+        kind, at, QPointF(field.mapToGlobal(at.toPoint())),
+        button, buttons, Qt.NoModifier,
+    ))
+
+
+def _flick(window, snum):
+    """Press "/": the other of the two sections shown last."""
+    _shortcut(window, "/").trigger()
+    assert window.field.section.n == snum
+
+
+def _pixel(window, name):
+    """A pixel point on the first trace of name on the section shown, in the
+    view as it is."""
+    from PySide6.QtCore import QPoint
+
+    field = window.field
+    field.generateView()
+    x, y = field.section_layer.traceToPix(field.section.contours[name][0])[0]
+    point = (round(x), round(y))
+    assert field.rect().contains(QPoint(*point))
+    closest, kind = field.section_layer.getTrace(*point)
+    assert kind == "trace" and closest.name == name
+    return point
+
+
+def _frame(window, names):
+    """The view set around the traces of names on the two sections the field
+    holds, so a pixel point means the same place on either."""
+    field = window.field
+    xs, ys = [], []
+    for section in (field.section, field.b_section):
+        for name in names:
+            if name in section.contours:
+                for x, y in section.contours[name][0].points:
+                    x, y = section.tform.map(x, y)
+                    xs.append(x)
+                    ys.append(y)
+    side = max(max(xs) - min(xs), max(ys) - min(ys)) * 1.5
+    x, y = (max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2
+    window.series.window = [x - side / 2, y - side / 2, side, side]
+    field.generateView()
+
+
+def _two_on_second(window):
+    """LATER and PARTNER drawn on the second section, saved; the first shown
+    again."""
+    first, second = sorted(window.series.sections)[:2]
+    window.changeSection(second)
+    _draw(window, LATER, offset=0.6)
+    _draw(window, PARTNER, offset=0.8)
+    window.changeSection(first)
+    window.save_act.trigger()
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+@pytest.mark.parametrize("endpoint", ["first", "second"])
+def test_a_host_release_on_a_held_copy_picks_no_trace(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        endpoint, switch):
+    """A Host click pressed on a section that reads and released after "/"
+    showed the held copy picks no trace there, as the first or the second
+    trace of a link. It used to pick the trace the failed import had added,
+    and Save wrote the link. Pressed on the held copy and released on a
+    section that reads, it is refused at the press as before. A pending link
+    stays. Undo on the held copy is refused, and saved and opened on its
+    own, the series is as before. Released back on a section that reads, or
+    finished there afterwards, the tool links as usual."""
+    from PySide6.QtCore import QEvent
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST as HOST_TOOL
+
+    series = window.series
+    field = window.field
+    first, second = sorted(series.sections)[:2]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, _two_on_second)
+    assert held["hosts"] == {}
+    field.setMouseMode(HOST_TOOL)
+    _frame(window, [IMPORTED, LATER, PARTNER])
+    stale = _pixel(window, IMPORTED)
+    _flick(window, second)
+    later, partner = _pixel(window, LATER), _pixel(window, PARTNER)
+    if endpoint == "second":
+        _click(field, later)
+        assert field.hosted_trace.name == LATER
+    pending = field.hosted_trace
+    states = len(field.series_states.undos)
+
+    if switch == "to the held copy":
+        _button(field, QEvent.MouseButtonPress, stale)
+        _flick(window, first)
+        assert held_notices == []
+        _button(field, QEvent.MouseButtonRelease, stale)
+    elif switch == "from the held copy":
+        _flick(window, first)
+        _button(field, QEvent.MouseButtonPress, stale)
+        assert held_notices == [_notice(first)]
+        _flick(window, second)
+        _button(field, QEvent.MouseButtonRelease, later)
+    else:
+        at = partner if endpoint == "second" else later
+        _button(field, QEvent.MouseButtonPress, at)
+        _flick(window, first)
+        _flick(window, second)
+        _button(field, QEvent.MouseButtonRelease, at)
+        assert held_notices == []
+        if endpoint == "first":
+            assert field.hosted_trace.name == LATER
+            assert series.host_tree.getDict() == {}
+            _click(field, partner)
+        assert field.hosted_trace is None
+        assert series.host_tree.getDict() == {LATER: [PARTNER]}
+        assert len(field.series_states.undos) == states + 1
+        assert _saved(window, tmp_path, "linked")["hosts"] == {LATER: [PARTNER]}
+        assert raised[1:] == []
+        return
+
+    assert held_notices == [_notice(first)]
+    assert field.hosted_trace is pending
+    assert series.host_tree.getDict() == {}
+    assert len(field.series_states.undos) == states
+    assert _saved(window, tmp_path, "refused") == held
+
+    # Undo on the held copy is refused and loses nothing
+    if field.section.n != first:
+        _flick(window, first)
+    window.undo_act.trigger()
+    assert held_notices == [_notice(first)] * 2
+    assert field.hosted_trace is pending
+    assert len(field.series_states.undos) == states
+    assert _saved(window, tmp_path, "undone") == held
+    assert raised[1:] == []
+
+    # finished on the section that reads, the link is made as usual
+    _flick(window, second)
+    if pending is None:
+        _click(field, later)
+    _click(field, partner)
+    assert len(held_notices) == 2
+    assert series.host_tree.getDict() == {LATER: [PARTNER]}
+    assert _saved(window, tmp_path, "linked")["hosts"] == {LATER: [PARTNER]}
+    assert raised[1:] == []
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_a_ztool_finish_on_a_held_copy_is_refused(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        switch):
+    """The right-click that finishes a z-trace, pressed on a section that
+    reads and released after "/" showed the held copy, finishes nothing. It
+    used to replace the z-trace of the same name, which Save wrote, and the
+    Undo of it was lost on close. Pressed on the held copy and released on a
+    section that reads, it finishes nothing either. The pending points stay,
+    no series step is added, Undo on the held copy is refused, and saved and
+    opened on its own, the series is as before. Released back on a section
+    that reads, or finished there afterwards, the z-trace is made as usual."""
+    from PySide6.QtCore import QEvent
+
+    series = window.series
+    field = window.field
+    first, second = sorted(series.sections)[:2]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, _with_axis)
+    assert [p[2] for p in held["ztraces"][AXIS]] == [first, second]
+    _flick(window, second)
+    _ztool(window, [(50, 100), (100, 100)], finish=False)
+    pending = list(field.current_ztrace)
+    assert field.is_z_tracing and [p[2] for p in pending] == [second, second]
+    states = len(field.series_states.undos)
+
+    point = (100, 100)
+    if switch == "from the held copy":
+        _flick(window, first)
+    _button(field, QEvent.MouseButtonPress, point, right=True)
+    if switch == "from the held copy":
+        _flick(window, second)
+    else:
+        _flick(window, first)
+        if switch == "there and back":
+            _flick(window, second)
+    assert held_notices == []
+    _button(field, QEvent.MouseButtonRelease, point, right=True)
+
+    if switch == "there and back":
+        assert held_notices == []
+        assert not field.is_z_tracing
+        assert len(field.series_states.undos) == states + 1
+        made = _saved(window, tmp_path, "made")
+        assert [p[2] for p in made["ztraces"][AXIS]] == [second, second]
+        assert raised[1:] == []
+        return
+
+    assert held_notices == [_notice(first)]
+    assert field.is_z_tracing and list(field.current_ztrace) == pending
+    assert len(field.series_states.undos) == states
+    assert [p[2] for p in series.ztraces[AXIS].points] == [first, second]
+    assert _saved(window, tmp_path, "refused") == held
+
+    # Undo on the held copy is refused and loses nothing
+    if field.section.n != first:
+        _flick(window, first)
+    window.undo_act.trigger()
+    assert held_notices == [_notice(first)] * 2
+    assert len(field.series_states.undos) == states
+    assert [p[2] for p in series.ztraces[AXIS].points] == [first, second]
+    assert _saved(window, tmp_path, "undone") == held
+    assert raised[1:] == []
+
+    # finished on the section that reads, the z-trace is made as usual
+    _flick(window, second)
+    _click(field, point, right=True)
+    assert len(held_notices) == 2
+    assert not field.is_z_tracing
+    assert len(field.series_states.undos) == states + 1
+    made = _saved(window, tmp_path, "made")
+    assert [p[2] for p in made["ztraces"][AXIS]] == [second, second]
+    assert raised[1:] == []
+
+
+@pytest.mark.parametrize("switch", ["to a section that reads", "to the held copy"])
+@pytest.mark.parametrize("tool", ["ztool", "host"])
+def test_a_refused_right_press_names_its_section_at_the_release(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        tool, switch):
+    """A right press (the z-trace finish, a host link's cancel) refused on
+    the held copy and released after "/" showed a section that reads still
+    says why at its release, and names the held section. It used to say
+    nothing. Pressed on a section that reads and released on the held copy,
+    it is refused at the release and names the held section. Either way the
+    pending z-trace or link stays and nothing changes."""
+    from PySide6.QtCore import QEvent
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST as HOST_TOOL
+
+    field = window.field
+    first, second = sorted(window.series.sections)[:2]
+    _, _, held = _held_copy(
+        window, monkeypatch, tmp_path,
+        _with_axis if tool == "ztool" else _later_on_second)
+    _flick(window, second)
+    if tool == "ztool":
+        _ztool(window, [(50, 100)], finish=False)
+    else:
+        field.setMouseMode(HOST_TOOL)
+        _click(field, _pixel(window, LATER))
+    pending = (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace)
+    assert pending[0] or pending[2] is not None
+    states = len(field.series_states.undos)
+
+    point = (100, 100)
+    reads = switch == "to a section that reads"
+    if reads:
+        _flick(window, first)
+    _button(field, QEvent.MouseButtonPress, point, right=True)
+    _flick(window, second if reads else first)
+    assert held_notices == []
+    _button(field, QEvent.MouseButtonRelease, point, right=True)
+    assert held_notices == [_notice(first)]
+    assert (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace) == pending
+    assert len(field.series_states.undos) == states
+    assert _saved(window, tmp_path, "refused") == held
+
+
+def test_a_fresh_press_owes_no_notice_for_a_right_press_never_released(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path):
+    """A right press refused on the held copy whose release never came owes
+    no notice once a fresh press starts, also after "/" showed a section
+    that reads: the fresh click works there as usual."""
+    from PySide6.QtCore import QEvent
+
+    field = window.field
+    first, second = sorted(window.series.sections)[:2]
+    _held_copy(window, monkeypatch, tmp_path, _with_axis)
+    _flick(window, second)
+    _ztool(window, [(50, 100)], finish=False)
+
+    _flick(window, first)
+    _button(field, QEvent.MouseButtonPress, (100, 100), right=True)
+    _flick(window, second)
+    _button(field, QEvent.MouseButtonPress, (150, 100))
+    _button(field, QEvent.MouseButtonRelease, (150, 100))
+    assert held_notices == []
+    assert [p[2] for p in field.current_ztrace] == [second, second]
