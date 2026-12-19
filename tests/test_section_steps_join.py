@@ -6,6 +6,8 @@ so a held key or a fast wheel left the view seconds behind the last input.
 Now a step sets where to go, and a zero timer moves there once the queued
 input is read. Any other input queued behind the steps (a key, a click,
 Undo, Close, an open) makes them first, so it acts on the section moved to.
+While a trace is dragged or an alignment is recorded, each step moves at once,
+as before.
 
 Driven against a real `MainWindow` on the fixture series, with the real
 Page Up and Page Down shortcuts and wheel events sent over the field. Input
@@ -15,9 +17,12 @@ import shutil
 
 import pytest
 from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QWheelEvent
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+
+from PyReconstruct.modules.datatypes import Transform
+from test_drag_across_sections import _visible_trace, field_notices  # noqa: F401
 
 pytestmark = pytest.mark.gui
 
@@ -66,11 +71,11 @@ def wheel(window, notches):
         ))
 
 
-def post_keys(window, *keys_):
+def post_keys(window, *keys_, modifiers=Qt.NoModifier):
     """Queue key presses on the field, as the OS queue holds them."""
     for key in keys_:
         for kind in (QEvent.KeyPress, QEvent.KeyRelease):
-            QApplication.postEvent(window.field, QKeyEvent(kind, key, Qt.NoModifier))
+            QApplication.postEvent(window.field, QKeyEvent(kind, key, modifiers))
 
 
 def post_call(obj, slot):
@@ -227,3 +232,67 @@ def test_a_series_opened_behind_a_queued_step_opens_where_it_was(
     run_queue()
     assert window.series is other
     assert other.current_section == START
+
+
+def test_keypad_page_up_keys_join_like_page_up(window, qtbot):
+    post_keys(window, *[Qt.Key_PageUp] * 4, modifiers=Qt.KeypadModifier)
+    run_queue()
+    settle(window, qtbot, START + 4)
+    assert window.changes == [START + 4]
+
+
+def test_a_delete_command_queued_behind_a_step_keeps_the_section_left(window, qtbot):
+    count = select_a_trace(window)
+    wheel(window, [1])
+    post_call(window.delete_act, "trigger")
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count
+
+
+def test_a_wheel_notch_during_a_trace_drag_cancels_the_drag_as_before(
+        window, field_notices):  # noqa: F811
+    field = window.field
+    trace = _visible_trace(field)
+    field.section.addSelectedTrace(trace)
+    before = list(trace.points)
+    start = QPointF(*field.section_layer.traceToPix(trace)[0])
+    end = start + QPointF(40, 30)
+
+    def mouse(kind, pos, button, held):
+        return QMouseEvent(kind, pos, QPointF(field.mapToGlobal(pos)),
+                           button, held, Qt.NoModifier)
+
+    QApplication.sendEvent(field, mouse(QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton))
+    QApplication.sendEvent(field, mouse(QEvent.MouseMove, end, Qt.NoButton, Qt.LeftButton))
+    assert field.is_moving_trace
+    wheel(window, [1])
+    QApplication.postEvent(field, mouse(QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton))
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert len(field_notices) == 1
+    saved = window.series.loadSection(START).contours[trace.name].getTraces()
+    assert any(t.points == before for t in saved)
+
+
+def test_wheel_steps_while_recording_an_alignment_shift_each_section(window, qtbot):
+    field = window.field
+    field.profile_adjustments["alignment", window.series.alignment] = window.series.alignment
+    field.section.align_locked = False
+    before = {}
+    for n in (START + 1, START + 2):
+        section = window.series.loadSection(n)
+        section.align_locked = False
+        section.save()
+        before[n] = section.tform.copy()
+    window.startpt_act.trigger()
+    assert field.propagate_tform
+    shift = Transform([1, 0, 2, 0, 1, 0])
+    field.changeTform(shift * field.section.tform)
+    wheel(window, [1, 1])
+    run_queue()
+    assert window.series.current_section == START + 2
+    window.endpt_act.trigger()
+    window.saveAllData()
+    for n in (START + 1, START + 2):
+        assert window.series.loadSection(n).tform.equals(shift * before[n])

@@ -12,7 +12,7 @@ import traceback
 from contextlib import contextmanager
 
 from shiboken6 import isValid
-from PySide6.QtCore import QEvent, QObject, QTimer
+from PySide6.QtCore import QEvent, QKeyCombination, QObject, QTimer
 from PySide6.QtGui import QKeySequence
 
 from .main_imports import *
@@ -426,8 +426,9 @@ class _SettleSectionSteps(QObject):
     SETTLE = {
         QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress,
         QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
-        QEvent.Type.TabletPress, QEvent.Type.TouchBegin,
-        QEvent.Type.ContextMenu, QEvent.Type.Drop,
+        QEvent.Type.MouseButtonRelease, QEvent.Type.TabletPress,
+        QEvent.Type.TabletRelease, QEvent.Type.TouchBegin,
+        QEvent.Type.TouchEnd, QEvent.Type.ContextMenu, QEvent.Type.Drop,
     }
 
     def __init__(self, mainwindow):
@@ -3304,6 +3305,10 @@ class MainWindow(QMainWindow):
         it moves as before, one event loop pass later. Any other input that
         arrives first (a key, a click, Undo, Close, an open) makes the
         steps before it is handled, so it acts on the section moved to.
+        While a button is held on the field (a trace being moved, a line
+        being drawn) or an alignment is being recorded, each step moves at
+        once as before: the move ends the drag, and recording visits every
+        section on the way.
 
             Params:
                 down (bool): the direction to move
@@ -3311,9 +3316,11 @@ class MainWindow(QMainWindow):
                 wheel (bool): the step came from the wheel, which keeps its
                     leftover scroll; any other step drops it
         """
-        if self._series_transition:
-            # an open, Save As or quit is under way: step at once, as before
-            # (the field drops a section change until it ends)
+        if self._series_transition or self._stepAtOnce():
+            # an open, Save As or quit is under way (the field drops a section
+            # change until it ends), a drag is under way, or an alignment is
+            # being recorded: step at once, as before
+            self.settleSectionSteps()
             if wheel:
                 with self.wheel_steps.moving():
                     self.incrementSection(down=down, count=count)
@@ -3341,13 +3348,28 @@ class MainWindow(QMainWindow):
             QApplication.instance().installEventFilter(self._step_settler)
             self._step_timer.start(0)
 
+    def _stepAtOnce(self) -> bool:
+        """True while a step must move at once instead of joining others."""
+        field = getattr(self, "field", None)
+        if field is None:
+            return False
+        return bool(
+            field.propagate_tform  # recording visits each section
+            or field.is_moving_trace
+            or field.lclick or field.rclick or field.mclick  # a drag
+        )
+
     def isSectionStepKey(self, event) -> bool:
         """True for a key event that is a Next or Previous section shortcut."""
         if not hasattr(event, "keyCombination"):
             return False
-        pressed = QKeySequence(event.keyCombination())
+        combo = event.keyCombination()
+        # keypad Page Up and Page Down match the plain shortcuts too
+        mods = combo.keyboardModifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        pressed = (QKeySequence(combo),
+                   QKeySequence(QKeyCombination(mods, combo.key())))
         return any(
-            pressed == shortcut
+            shortcut in pressed
             for act in (getattr(self, "nextsection_act", None),
                         getattr(self, "prevsection_act", None))
             if act is not None
@@ -6880,8 +6902,10 @@ class MainWindow(QMainWindow):
     def getFocusWidget(self):
         """Get the widget the user is focused on.
         
-        Currently will only return a DataTable or the FieldWidget.
+        Currently will only return a DataTable or the FieldWidget. Queued
+        section steps are made first, so an edit acts on the section moved to.
         """
+        self.settleSectionSteps()
         table = self.field.table_manager.hasFocus()
         if table:
             return table
