@@ -43,6 +43,7 @@ import secrets
 import sqlite3
 import stat
 import threading
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -176,10 +177,33 @@ def _mayHoldStubsOf(folder : str, store_name : str) -> bool:
         return True
 
 
+## the series of this process whose working folder may hold stubs (attach)
+_ATTACHED : "weakref.WeakSet" = weakref.WeakSet()
+
+
 def attach(series, snums):
     """The series' working folder holds stubs for `snums`."""
     series._lazy = set(snums)
     series._lazy_lock = threading.Lock()
+    _ATTACHED.add(series)
+
+
+def heldOpen(folder : str) -> bool:
+    """True when a series open in this process still has stubs in `folder`.
+
+    Another open of the same .jser resumes that folder (Series.openJser) and
+    fills its stubs as a resume after a crash does (`presentFolder`). It must
+    not move that series' folder aside when a stub cannot be filled.
+    """
+    for series in list(_ATTACHED):
+        if series.closed or not series._lazy:
+            continue
+        try:
+            if os.path.samefile(series.getwdir(), folder):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 ## ---------------------------------------------------------------------------
@@ -478,13 +502,18 @@ def presentFolder(folder : str, jser_fp : str, notifier=None) -> bool:
 
     True when the folder holds no stub now. False when a stub could not be
     filled: the folder is renamed aside whole and the user told where, so
-    the .jser opens instead; nothing is deleted.
+    the .jser opens instead; nothing is deleted. A folder a series open in
+    this process works in (`heldOpen`) is never moved: the stub's
+    SectionUnavailable is raised, and the folder is as it was, less the
+    stubs filled before it.
     """
     if not _mayExist(os.path.join(folder, MARKER)):
         return True
     try:
         _fillFolder(folder, jser_fp)
     except SectionUnavailable as e:
+        if heldOpen(folder):
+            raise
         aside = f"{folder}.lazy-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
         os.rename(folder, aside)
         _tell(notifier, (

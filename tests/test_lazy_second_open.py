@@ -1,0 +1,333 @@
+"""A second, independent open of a .jser already open in this process (lazy_sections.py).
+
+`Series.openJser` on a .jser whose working folder exists resumes that folder
+(Import from series, or the 3D scene, choosing the open series' own file).
+When the series open on it came from the local store, the folder holds its
+stubs, and the resume fills them all (`presentFolder`): its Series reads
+every section to list the objects. These show that the fill writes only the
+bytes each stub names, so what the first open then does (page, save, close,
+reopen) is byte for byte what one open alone does; and that a stub no source
+holds fails the second open, rather than moving the first's folder aside as
+for a folder a crash left.
+"""
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from PyReconstruct.modules.datatypes import lazy_sections, local_stores, store_save
+from PyReconstruct.modules.datatypes.hybrid_store import storePaths
+from PyReconstruct.modules.datatypes.series import SeriesOpenError
+
+from test_hybrid_store import PARITY, SERIES_FILES
+from test_hybrid_store import store_root  # noqa: F401  (fixture)
+from test_store_open import _copy, _open
+from test_store_open import switch_on  # noqa: F401  (fixture)
+from test_store_save import log_clock  # noqa: F401  (fixture)
+from test_lazy_sections import _edit, _kept, _stubbed
+
+
+def _folder(series) -> dict:
+    """name -> bytes of every file in the series' working folder."""
+    wdir = series.getwdir()
+    return {name: Path(wdir, name).read_bytes() for name in sorted(os.listdir(wdir))}
+
+
+## meta that holds a time or a path, which differ between two runs in two folders
+TIMED_META = {
+    "created_utc", "opened_utc", "imported_utc", "saved_utc", "jser_mtime_ns", "jser_path",
+    "open_stats", lazy_sections.META_FOLDERS,
+}
+
+
+def _metaValue(key, value):
+    """A meta value without the time or the file identity two runs differ by."""
+    if isinstance(value, bytes):
+        value = value.decode()
+    if key == "keys_for" and value:
+        return value.split(" ", 1)[1]  # "<UTC> <sha256>"
+    if key == "open_splice" and value:
+        doc = json.loads(value)
+        doc.pop("stat_key", None)  # the file's inode and times
+        return doc
+    return value
+
+
+def _rows(fp) -> dict:
+    """What the .jser's store holds: section keys and section rows, by table."""
+    db_fp = storePaths(str(fp))[0]
+    if not os.path.exists(db_fp):
+        return {}
+    # read-only and without the store's lock: the series may hold it
+    con = sqlite3.connect(Path(db_fp).as_uri() + "?mode=ro", uri=True)
+    try:
+        out = {}
+        for (table,) in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        ).fetchall():
+            if table == "meta":
+                # times and the recorded folders; the folders are compared by name below
+                out[table] = sorted(
+                    repr((k, _metaValue(k, v))) for k, v in con.execute("SELECT * FROM meta").fetchall()
+                    if k not in TIMED_META
+                )
+                continue
+            out[table] = sorted(map(repr, con.execute(f"SELECT * FROM {table}").fetchall()))
+        folders = con.execute(
+            "SELECT value FROM meta WHERE key=?", (lazy_sections.META_FOLDERS,)
+        ).fetchone()
+        out["lazy_folders"] = [os.path.basename(f) for f in json.loads(folders[0] if folders and folders[0] else "[]")]
+        return out
+    finally:
+        con.close()
+
+
+def _run(fp, second, mode : str, monkeypatch, tmp_path):
+    """Open fp; with `second`, open it again ("closed": and close that copy at
+    once; "kept": keep it, page one section in it, write a .jser from it, and
+    close it last). Then edit, Save, page every section and close the first.
+
+    Returns what a test compares between runs.
+    """
+    monkeypatch.setenv(store_save.ENV_MODE, mode)
+    series = _open(fp)
+    stubs_before = _stubbed(series)
+    folder_before = _folder(series)
+    other = other_jser = None
+    if second:
+        other = _open(fp)
+        assert other.getwdir() == series.getwdir()
+        if second == "closed":
+            other.close()
+        else:
+            other.loadSection(min(other.sections))
+            other_jser = tmp_path / f"{fp.parent.name}-second.jser"
+            other.saveJser(str(other_jser))
+        assert os.path.isdir(series.getwdir())
+    stubs_after = _stubbed(series)
+    folder_after = _folder(series)
+    edited = _edit(series)
+    # Save first, while the other sections are still stubs
+    if not series.saveToStore():
+        series.saveJser()
+    saved = fp.read_bytes()
+    rows_saved = _rows(fp)
+    # paging: every section loads, from its file or its stub
+    loaded = {
+        snum: sorted((name, len(c)) for name, c in series.loadSection(snum).contours.items())
+        for snum in sorted(series.sections)
+    }
+    if other is not None and second == "kept":
+        other.close()
+    series.close()
+    closed = fp.read_bytes()
+    rows = _rows(fp)
+    # reopen: every section as the Save left it
+    again = _open(fp)
+    try:
+        for snum in sorted(again.sections):
+            again.loadSection(snum)
+        reopened = _folder(again)
+    finally:
+        again.close()
+    return {
+        "stubs_before": stubs_before,
+        "stubs_after": stubs_after,
+        "folder_before": folder_before,
+        "folder_after": folder_after,
+        "edited": edited,
+        "loaded": loaded,
+        "saved": saved,
+        "rows_saved": rows_saved,
+        "closed": closed,
+        "rows": rows,
+        "reopened": reopened,
+        "other_jser": other_jser,
+    }
+
+
+SRC = [PARITY, SERIES_FILES[1]]
+IDS = [p.stem for p in SRC]
+
+
+@pytest.mark.parametrize("src", SRC, ids=IDS)
+def test_a_second_open_fills_the_first_opens_stubs_with_the_bytes_they_name(src, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    # control: one open that pages every section, so fills every stub itself
+    fp = _kept(_copy(src, tmp_path / "control"))
+    one = _open(fp)
+    try:
+        for snum in sorted(one.sections):
+            one.loadSection(snum)
+        assert not one._lazy and _stubbed(one) == set()
+        paged = _folder(one)
+    finally:
+        one.close()
+    fp = _kept(_copy(src, tmp_path / "twice"))
+    first = _open(fp)
+    try:
+        wdir = first.getwdir()
+        assert _stubbed(first) == set(first.sections)
+        assert lazy_sections.MARKER in os.listdir(wdir)
+        keys = {
+            snum: lazy_sections.readStub(os.path.join(wdir, name))["key"]
+            for snum, name in first.sections.items()
+        }
+        second = _open(fp)
+        try:
+            assert second.getwdir() == wdir
+            # every stub filled, the marker gone: the folder the control's paging leaves
+            assert _stubbed(first) == set()
+            assert _folder(first) == paged
+            for snum, name in first.sections.items():
+                assert hashlib.sha256(Path(wdir, name).read_bytes()).hexdigest() == keys[snum]
+            # the first open still lists them; its loads find files, and write nothing
+            assert first._lazy == set(first.sections)
+        finally:
+            second.close()
+        filled = []
+        real = lazy_sections.fill
+        monkeypatch.setattr(
+            lazy_sections, "fill", lambda fp_, *a, **k: real(fp_, *a, **k) and (filled.append(fp_) or True)
+        )
+        for snum in sorted(first.sections):
+            first.loadSection(snum)
+        assert filled == [] and not first._lazy
+        assert _folder(first) == paged
+    finally:
+        first.close()
+
+
+@pytest.mark.parametrize("second", ["closed", "kept"])
+@pytest.mark.parametrize("mode", [store_save.MODE_STORE, store_save.MODE_JSER])
+@pytest.mark.parametrize("src", SRC, ids=IDS)
+def test_the_first_open_saves_and_reopens_the_same_bytes_with_or_without_a_second_open(
+    src, mode, second, tmp_path, switch_on, log_clock, monkeypatch,  # noqa: F811
+):
+    control = _run(_kept(_copy(src, tmp_path / "control")), None, mode, monkeypatch, tmp_path)
+    twice = _run(_kept(_copy(src, tmp_path / "twice")), second, mode, monkeypatch, tmp_path)
+    assert control["stubs_before"] == twice["stubs_before"] != set()
+    assert control["stubs_after"] == control["stubs_before"]
+    # the second open filled every stub of the first
+    assert twice["stubs_after"] == set()
+    for k in ("edited", "loaded", "saved", "closed", "reopened"):
+        assert control[k] == twice[k], k
+    for k in ("rows_saved", "rows"):
+        assert set(control[k]) == set(twice[k]), k
+        for table in control[k]:
+            a, b = control[k][table], twice[k][table]
+            assert a == b, (k, table, sorted(set(a) - set(b)), sorted(set(b) - set(a)))
+
+
+@pytest.mark.parametrize("src", SRC, ids=IDS)
+def test_the_second_open_writes_the_jser_one_open_writes(src, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A .jser written from the second open, its stubs unfilled, is the one a
+    single open writes, and reopens to the same sections."""
+    fp = _kept(_copy(src, tmp_path / "control"))
+    one = _open(fp)
+    try:
+        expected = tmp_path / "one.jser"
+        one.saveJser(str(expected))
+    finally:
+        one.close()
+    fp = _kept(_copy(src, tmp_path / "twice"))
+    first = _open(fp)
+    try:
+        stubs = _stubbed(first)
+        second = _open(fp)
+        try:
+            got = tmp_path / "second.jser"
+            second.saveJser(str(got))
+        finally:
+            second.close()
+        assert _stubbed(first) == set() and stubs
+    finally:
+        first.close()
+    assert got.read_bytes() == expected.read_bytes()
+    sections = []
+    for path in (expected, got):
+        copy = _copy(path, tmp_path / f"reopen-{path.stem}")
+        series = _open(copy)
+        try:
+            sections.append({
+                snum: sorted((n, len(c)) for n, c in series.loadSection(snum).contours.items())
+                for snum in sorted(series.sections)
+            })
+        finally:
+            series.close()
+    assert sections[0] == sections[1]
+
+
+def test_a_stub_no_source_holds_fails_the_second_open_and_never_moves_the_first_opens_folder(
+    tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    """Before the fix the second open set the first's live folder aside,
+    unpacked a new one at its path from the .jser, and its close deleted
+    that: the first open was left with no working folder."""
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    first = _open(fp)
+    wdir = first.getwdir()
+    try:
+        before = _folder(first)
+
+        def refuse(stub, *a, **k):
+            raise lazy_sections.SectionUnavailable(f"section {stub['snum']} is in no source (test)")
+
+        with monkeypatch.context() as m:
+            m.setattr(lazy_sections, "sectionBytes", refuse)
+            with pytest.raises(SeriesOpenError, match="already open") as raised:
+                _open(fp)
+        assert isinstance(raised.value.__cause__, lazy_sections.SectionUnavailable)
+        # nothing moved, nothing written
+        assert sorted(os.listdir(fp.parent)) == [f".{fp.stem}", fp.name]
+        assert _folder(first) == before
+        # the first goes on: it pages, saves and closes as one open does
+        for snum in sorted(first.sections):
+            first.loadSection(snum)
+        _edit(first)
+        if not first.saveToStore():
+            first.saveJser()
+    finally:
+        first.close()
+    assert sorted(os.listdir(fp.parent)) == [fp.name]
+    again = _open(fp)
+    again.close()
+
+
+def test_a_folder_a_crash_left_is_still_filled_at_resume(tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """No series open on it: the resume fills every stub first, as before."""
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    first = _open(fp)
+    stubs = _stubbed(first)
+    assert stubs
+    store_save.release(first)  # what a crash leaves: no process holds the store
+    first.leave_open = True
+    first.close()
+    assert not lazy_sections.heldOpen(first.getwdir())
+    again = _open(fp)
+    try:
+        assert _stubbed(again) == set() and not again._lazy
+        assert lazy_sections.MARKER not in os.listdir(again.getwdir())
+    finally:
+        again.close()
+
+
+def test_with_the_store_off_a_second_open_writes_nothing(tmp_path, store_root, monkeypatch):  # noqa: F811
+    """No store, no stubs: the second open resumes the folder as it always did."""
+    monkeypatch.delenv(local_stores.ENV_SWITCH, raising=False)
+    fp = _copy(PARITY, tmp_path / "s")
+    first = _open(fp)
+    try:
+        assert not first._lazy and _stubbed(first) == set()
+        before = _folder(first)
+        second = _open(fp)
+        try:
+            assert second.getwdir() == first.getwdir() and not second._lazy
+            assert _folder(first) == before
+        finally:
+            second.close()
+        assert _folder(first) == before
+    finally:
+        first.close()
