@@ -932,9 +932,26 @@ _RECORD_VERSION = 2
 _HEARTBEAT_SECONDS = 7
 
 #: The ending of the name Insert section writes its new section's file under,
-#: after `<series>.<number>`: not a section number, so no open takes the file
-#: for a section before it is moved to its own number.
+#: after `<series>.<number>`: the name does not end in a section number, so no
+#: open takes the file for a section before it is moved to its own number.
 _INSERTED_ENDING = ".insert"
+
+#: The label of a record whose operation could not be read.
+_EITHER_LABEL = "Reorder sections or Insert section"
+
+
+def isTimerName(name : str) -> bool:
+    """True for the name of a window's timer file (FieldWidget.markTime):
+    ASCII digits only, the epoch second it was written."""
+    return name.isascii() and name.isdigit()
+
+
+def _number(text : str) -> Optional[int]:
+    """The section number a name ends in, written as PyReconstruct writes it
+    (ASCII digits, no leading zero), or None."""
+    if re.fullmatch(r"0|[1-9][0-9]*", text):
+        return int(text)
+    return None
 
 
 def _taken(path : str) -> Optional[bool]:
@@ -944,7 +961,7 @@ def _taken(path : str) -> Optional[bool]:
     """
     try:
         os.lstat(path)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
         return None
@@ -954,6 +971,23 @@ def _taken(path : str) -> Optional[bool]:
 def _lookup(result : os.stat_result) -> tuple:
     """The four numbers of an os.lstat result that _shows compares."""
     return (result.st_dev, result.st_ino, result.st_size, result.st_mtime_ns)
+
+
+def _removeCreated(path : str, made : tuple, data : bytes) -> bool:
+    """Remove the file Insert section created, only if it is still at `path`:
+    the same device and inode number (`made`, none on a drive that gives no
+    inode numbers) and the bytes it wrote. True once nothing has the name."""
+    try:
+        with open(path, "rb") as f:
+            mine = (
+                made[1] != 0 and _lookup(os.fstat(f.fileno()))[:2] == made
+                and f.read() == data
+            )
+        if mine:
+            os.remove(path)
+    except OSError:
+        pass
+    return _taken(path) is False
 
 
 def _shows(lookup : tuple, path : str) -> Optional[bool]:
@@ -1038,23 +1072,35 @@ def _renameNoReplace(src : str, dst : str):
 
     On Linux and macOS the system refuses a taken target in the rename itself
     (_platformNoReplace). On Windows os.rename never replaces a file. Where
-    the file system offers neither (some network shares), the target is
-    looked up just before the rename: a file another program creates there in
-    between can still be replaced.
+    the file system offers neither (some network shares), the file gets dst
+    as a second name (os.link, which refuses a taken name too), then loses
+    src. If that cannot be done either, nothing is renamed: an OSError says
+    so. A stop between the two steps leaves the file under both names, which
+    no lookup locates (_MovedFile.located), so it stays where it is.
 
         Raises:
             FileExistsError: dst is taken; nothing was renamed
-            OSError: the rename failed, or a lookup of dst could not tell
+            OSError: the rename failed, or this file system has no rename
+                that refuses a taken name
     """
-    if _NO_REPLACE is not None and _NO_REPLACE(src, dst):
+    if _NO_REPLACE is not None:
+        if _NO_REPLACE(src, dst):
+            return
+    elif os.name == "nt":
+        os.rename(src, dst)
         return
     try:
-        os.lstat(dst)
-    except FileNotFoundError:
-        pass
-    else:
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), src, None, dst)
-    os.rename(src, dst)
+        os.link(src, dst)
+    except FileExistsError:
+        raise
+    except OSError as e:
+        raise OSError(
+            e.errno,
+            "this drive offers no rename that refuses a name another file has, "
+            f"so nothing was renamed ({e.strerror or e})",
+            src, None, dst,
+        ) from e
+    os.remove(src)
 
 
 class _MovedFile:
@@ -1084,14 +1130,18 @@ class _MovedFile:
                 shown.append(name)
         return shown[0] if len(shown) == 1 else None
 
-    def gone(self, folder : str) -> bool:
+    def gone(self, folder : str, owned : set) -> bool:
         """For Insert's new file: True once nothing is under its own or
-        temporary name and a lookup shows its new name holds another file
-        or none."""
+        temporary name, and its new name is free, or is the own name of a
+        file of the index (`owned`) and a lookup shows another file there."""
+        new = os.path.join(folder, self.new)
         return (
             _taken(os.path.join(folder, self.own)) is False
             and _taken(os.path.join(folder, self.temp)) is False
-            and _shows(self.lookup, os.path.join(folder, self.new)) is False
+            and (
+                _shows(self.lookup, new) is False if self.new in owned
+                else _taken(new) is False
+            )
         )
 
     def describe(self, folder : str) -> str:
@@ -1181,11 +1231,17 @@ class _ReorderRecord:
             return type(value) is int and value >= 0
 
         def plain(name) -> bool:
-            return (
+            if not (
                 isinstance(name, str) and name not in ("", ".", "..")
                 and os.path.basename(name) == name
                 and not any(c in name for c in "/\\\0")
-            )
+            ):
+                return False
+            try:
+                os.fsencode(name)  # a name the file system cannot take
+            except UnicodeError:
+                return False
+            return True
 
         def lookup(value) -> bool:
             return isinstance(value, list) and len(value) == 4 and all(number(n) for n in value)
@@ -1217,8 +1273,9 @@ class _ReorderRecord:
             ):
                 raise ValueError(f"{REORDER_RECORD} has an entry not as written")
             own, temp, new = entry["names"]
+            prefix, _, ending = new.rpartition(".")
             if not (
-                temp == new + ".temp" and re.fullmatch(r".+\.\d+", new)
+                temp == new + ".temp" and prefix and _number(ending) is not None
                 and own not in (new, temp)
                 and ownName(own, entry["section"], _INSERTED_ENDING if entry["inserted"] else "")
             ):
@@ -1241,20 +1298,31 @@ class _ReorderRecord:
 
     def _check(self):
         """Raise ValueError unless this is a possible Reorder sections or
-        Insert section: each section and name once, no two sections sent to
-        one number, and an insert that only makes room for its new section."""
+        Insert section: each section, name and file once, every new name and
+        every kept name `<series>.<number>` with one series name, no two
+        sections sent to one number, and an insert that only makes room for
+        its new section."""
         moved = [f for f in self.files if not f.inserted]
         inserted = [f for f in self.files if f.inserted]
         index = [f.section for f in moved] + [k.section for k in self.kept]
         kept_names = {k.name for k in self.kept}
+        # a lookup is of one file: two entries cannot show the same one
+        # (a drive with no inode numbers gives none to compare)
+        files = [tuple(e.lookup[:2]) for e in self.files + self.kept if e.lookup[1]]
         if (
             not index
             or len(set(index)) != len(index)
             or any(len({getattr(f, n) for f in self.files}) != len(self.files) for n in ("own", "temp", "new"))
             or len(kept_names) != len(self.kept)
             or kept_names & {n for f in self.files for n in f.names}
+            or len(set(files)) != len(files)
         ):
             raise ValueError(f"{REORDER_RECORD} names a section or a file twice")
+        prefixes = {f.new.rpartition(".")[0] for f in self.files}
+        if len(prefixes) != 1 or any(
+            k.name != f"{next(iter(prefixes))}.{k.section}" for k in self.kept
+        ):
+            raise ValueError(f"{REORDER_RECORD} has new names for more than one series")
         final = {f.section: f.target for f in moved}
         final.update({k.section: k.section for k in self.kept})
         targets = list(final.values()) + [f.target for f in inserted]
@@ -1299,15 +1367,17 @@ def _running(label : str) -> _Unsettled:
 
 def _settle(folder : str, record : _ReorderRecord) -> Optional[_Unsettled]:
     """Put back under its own name every file of the record a lookup locates,
-    and remove the record once every file of the index shows there.
+    and remove the record once every file of the index shows there and no
+    file is under a number that no section had.
 
     Holds no state of its own, so running it again is always safe. Pass 1
     renames each located file from a numbered name that is not its own to its
     temporary name, pass 2 each one from its temporary name to its own. Each
     rename needs a free target and never replaces a file (_renameNoReplace);
     one that raises leaves the file for the last look to find. Insert's new
-    file is deleted where it is located. A file no lookup locates is left
-    where it is.
+    file is deleted where it is located, and the record names no other file
+    that lookup could show (_ReorderRecord._check). A file no lookup locates
+    is left where it is.
 
         Returns:
             None once every file is back and the record is gone, otherwise
@@ -1339,10 +1409,19 @@ def _settle(folder : str, record : _ReorderRecord) -> Optional[_Unsettled]:
         if not f.inserted and f.located(folder) == f.temp:
             rename(f.temp, f.own)
 
-    unconfirmed = [
-        f.describe(folder) for f in record.files
-        if not (f.gone(folder) if f.inserted else f.located(folder) == f.own)
-    ] + [k.describe(folder) for k in record.kept if not k.there(folder)]
+    # a number no section had before must be free again: a file there would
+    # be read as a section at the next open
+    owned = {f.own for f in record.files if not f.inserted} | {k.name for k in record.kept}
+    unconfirmed = []
+    for f in record.files:
+        if f.inserted:
+            if not f.gone(folder, owned):
+                unconfirmed.append(f.describe(folder))
+        elif f.located(folder) != f.own:
+            unconfirmed.append(f.describe(folder))
+        elif f.new not in owned and _taken(path(f.new)) is not False:
+            unconfirmed.append(f"{f.new} (a file PyReconstruct did not expect there)")
+    unconfirmed += [k.describe(folder) for k in record.kept if not k.there(folder)]
     if unconfirmed:
         return _Unsettled(record.label, unconfirmed)
     try:
@@ -1446,7 +1525,7 @@ def _openElsewhere(folder : str) -> Optional[str]:
             f"another window has this series open: {e}"
         )
     if any(
-        name.isdigit() and round(time.time()) - int(name) <= _HEARTBEAT_SECONDS
+        isTimerName(name) and round(time.time()) - int(name) <= _HEARTBEAT_SECONDS
         for name in names
     ):
         return "This series is open in another window, and a reorder there has not finished."
@@ -1457,6 +1536,16 @@ def holdsReorderRecord(folder : str) -> bool:
     """True if the working folder holds a reorder's record, or a lookup of
     it could not tell."""
     return _taken(os.path.join(folder, REORDER_RECORD)) is not False
+
+
+def _recordLabel(folder : str) -> str:
+    """The operation the record in this folder names, for a message about a
+    record that is not checked whole; _EITHER_LABEL if it cannot be read."""
+    try:
+        with open(os.path.join(folder, REORDER_RECORD), "rb") as f:
+            return _ReorderRecord.OPERATIONS[json.loads(f.read())["operation"]]
+    except Exception:
+        return _EITHER_LABEL
 
 
 def settleWorkingFolder(folder : str) -> Optional[_Unsettled]:
@@ -1474,12 +1563,12 @@ def settleWorkingFolder(folder : str) -> Optional[_Unsettled]:
         return None
     elsewhere = _openElsewhere(folder)
     if elsewhere is not None:
-        return _Unsettled("Reorder sections", [], elsewhere, in_use=True)
+        return _Unsettled(_recordLabel(folder), [], elsewhere, in_use=True)
     try:
         record = _ReorderRecord.read(folder)
     except (OSError, ValueError) as e:
         return _Unsettled(
-            "Reorder sections", [],
+            _recordLabel(folder), [],
             f"PyReconstruct could not read its record of the section numbers, "
             f"{REORDER_RECORD}: {e}",
         )
@@ -1733,8 +1822,15 @@ class Series():
     _lazy : "set | frozenset" = frozenset()
     ## The mag a section whose working file has none takes, once read (missingMag)
     _missing_mag : Optional[float] = None
-    ## Set while the working folder holds a reorder's record (reorderUnsettled)
+    ## The guard (reorderUnsettled), besides the record on disk: set while a
+    ## reorder of this series runs, and from a reorder that left its record
+    _reorder_running : Optional[_Unsettled] = None
     _reorder_unsettled : Optional[_Unsettled] = None
+    ## The record this series wrote, until saveAfterRenumbering removes it
+    _reorder_record : Optional[_ReorderRecord] = None
+    ## The name of the timer file the window that has this series writes
+    ## (FieldWidget.markTime); None for a series a script opened
+    heartbeat : Optional[str] = None
 
     def __init__(self, filepath : str, sections : dict, get_series_data=True):
         """Load the series file.
@@ -1772,13 +1868,6 @@ class Series():
         self.jser_fp = ""
         self._recovered_jser = None
         self.hidden_dir = os.path.dirname(self.filepath)
-        # a working folder that still holds a reorder's record is unsettled
-        # (settleWorkingFolder runs before an open builds a series from one)
-        if _taken(os.path.join(self.hidden_dir, REORDER_RECORD)) is not False:
-            self._reorder_unsettled = _Unsettled(
-                "Reorder sections", [],
-                f"The working folder still holds {REORDER_RECORD}.",
-            )
         self.modified = False
         ## True when the series' own data holds a change that is not a user
         ## edit (the series code set at open) and the .jser lacks it: the
@@ -2039,8 +2128,9 @@ class Series():
         sname = sname[:sname.rfind(".")]
         hidden_dir = os.path.join(sdir, f".{sname}")
         ser_filepath = os.path.join(hidden_dir, f"{sname}.ser")
-        if os.path.isdir(hidden_dir):
-            Series.settleOrRefuse(hidden_dir, fp)
+        # first, whatever a lookup of the folder says: a folder that is not
+        # there holds no record, and one that cannot be checked is refused
+        Series.settleOrRefuse(hidden_dir, fp)
         if (
             os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
             # a stub left in it is filled first; one that cannot be sets it aside
@@ -3204,9 +3294,11 @@ class Series():
         An unsettled series (reorderUnsettled) writes nothing, its .jser
         included, and always closes: its store is let go of with any Save the
         .jser lacks still in it, which the next open offers (store_recovery),
-        and its working folder is kept for the next open to settle.
+        and its working folder is kept for the next open to settle, whatever
+        any other lookup of it says.
         """
-        unsettled = self._reorder_unsettled
+        was_closed = self.closed
+        unsettled = self._unsettledState()
         if unsettled is None:
             store_save.closing(self)
         else:
@@ -3226,24 +3318,24 @@ class Series():
             self.closed = True
             return
 
-        if unsettled is not None and os.path.isdir(self.hidden_dir):
+        if unsettled is not None:
             # A section number in the working folder can hold another
             # section's file, and the record says which file is which: the
-            # folder stays, and the next open settles it (settleOrRefuse). Its
-            # timer file goes, so that open does not take it for a window.
-            # Closing it again keeps it again.
-            if not self.closed:
-                local_stores.log_note(
-                    f"Closing {self.name} kept its working folder at "
-                    f"{self.hidden_dir}: {unsettled.label} stopped there"
-                )
+            # folder stays, and the next open settles it (settleOrRefuse).
+            # This window's own timer file goes, so that open does not take
+            # it for a window. Closing it again changes nothing.
             self.closed = True
-            try:
-                for name in os.listdir(self.hidden_dir):
-                    if name.isdigit():
-                        os.remove(os.path.join(self.hidden_dir, name))
-            except OSError:
-                pass
+            if was_closed:
+                return
+            local_stores.log_note(
+                f"Closing {self.name} kept its working folder at "
+                f"{self.hidden_dir}: {unsettled.label} stopped there"
+            )
+            if self.heartbeat is not None and isTimerName(self.heartbeat):
+                try:
+                    os.remove(os.path.join(self.hidden_dir, self.heartbeat))
+                except OSError:
+                    pass
             return
 
         if os.path.isdir(self.hidden_dir):
@@ -7765,23 +7857,48 @@ class Series():
                 self.addLog(name, None, "Mark as curated")
     
     def reorderUnsettled(self) -> bool:
-        """True while a reorder runs, and while the working folder holds its
-        record.
+        """True while a reorder of this series runs, while its working folder
+        holds a reorder's record, and once a reorder of this series stopped
+        and left one.
 
-        Set before Insert section writes its new section's file, or Reorder
-        sections its record, and cleared only once the record is gone (_settle,
-        or a reorder that finished) or none was left. A section number in the
-        folder can hold another section's file until then, so every write of
-        the series is refused (refuseUnsettledWrite), whatever step a signal
-        stops. An attribute read, with no file access.
+        The record goes on disk before the first rename, and only
+        saveAfterRenumbering removes it, once the caller is done with the
+        new numbers (the Section list, once the field has them). A section
+        number in the folder can hold another section's file until then, so
+        every write of the series is refused (refuseUnsettledWrite), whatever
+        step a signal stops. Every series open on the folder sees the record:
+        each check looks it up (one lookup, no read), and a lookup that fails
+        counts as a record.
         """
-        return self._reorder_unsettled is not None
+        return self._unsettledState() is not None
+
+    def _unsettledState(self) -> Optional[_Unsettled]:
+        """Why the series is unsettled (reorderUnsettled), or None."""
+        unsettled = self._reorder_running or self._reorder_unsettled
+        if unsettled is not None or not self.hidden_dir:
+            return unsettled
+        try:
+            os.lstat(os.path.join(self.hidden_dir, REORDER_RECORD))
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as e:
+            return _Unsettled(
+                _EITHER_LABEL, [],
+                f"PyReconstruct could not check the working folder for {REORDER_RECORD}: {e}",
+            )
+        record = self._reorder_record
+        if record is not None:
+            return _Unsettled(record.label, [f.describe(self.hidden_dir) for f in record.files])
+        return _Unsettled(
+            _recordLabel(self.hidden_dir), [],
+            f"The working folder still holds {REORDER_RECORD}.",
+        )
 
     def reorderStoppedText(self) -> tuple:
         """The title and text of the notice that closes an unsettled series
         (MainWindow.closeUnsettledSeries)."""
-        unsettled = self._reorder_unsettled or _Unsettled(
-            "Reorder sections", [], f"The working folder still holds {REORDER_RECORD}."
+        unsettled = self._unsettledState() or _Unsettled(
+            _EITHER_LABEL, [], f"The working folder still holds {REORDER_RECORD}."
         )
         return (
             f"{unsettled.label} stopped",
@@ -7800,7 +7917,7 @@ class Series():
                 fp (str): what the write would have written
                 what (str): the write, in the user's terms
         """
-        unsettled = self._reorder_unsettled
+        unsettled = self._unsettledState()
         if unsettled is None:
             return
         if unsettled.unconfirmed:
@@ -7820,22 +7937,23 @@ class Series():
         Each section file that changes number moves to a temporary name, then
         to its new number. Before the first rename, the working folder gets a
         record of every section file (_recordMoves); if it cannot be written,
-        no file moves. From then until the record is gone the series is
-        unsettled (reorderUnsettled): every write of it is refused. If a
-        rename fails or is interrupted, _settle puts back every file a lookup
-        locates, and the error says so when every one is back. A stop after
-        the last rename is not settled in place. When it cannot confirm that
-        every file is back, the series stays unsettled, and the next open
-        settles the folder again.
+        no file moves. From then until saveAfterRenumbering removes the record
+        the series is unsettled (reorderUnsettled): every write of it is
+        refused. If a rename fails or is interrupted, _settle puts back every
+        file a lookup locates, and the error says so when every one is back.
+        A stop after the last rename is not settled in place. When it cannot
+        confirm that every file is back, the series stays unsettled, and the
+        next open settles the folder again.
 
             Params:
                 d (dict): old_snum : new_snum for every section
                 log_event (bool): True if event should be logged
-                save (bool): write the series file afterward. A caller with
-                    more to update after the renumbering (Insert section, the
-                    Section list's field) passes False and calls
-                    saveAfterRenumbering() once it is done, so an interrupt
-                    while saving cannot stop that update halfway.
+                save (bool): remove the record and write the series file
+                    afterward (saveAfterRenumbering). A caller with more to
+                    update after the renumbering (Insert section, the Section
+                    list's field) passes False and calls saveAfterRenumbering()
+                    once it is done: until then the record stays, so a stop
+                    before that update is done leaves the series unsettled.
             Returns:
                 (dict): the old_snum : new_snum map that was applied
         """
@@ -7877,44 +7995,43 @@ class Series():
         from .section_read_ahead import READ_AHEAD
         READ_AHEAD.stop()
 
-        # The guard is on from here until the record is gone, so a signal
-        # between any two steps leaves every write refused. Each step that
-        # can tell what is left sets it: the record write (_recordMoves), the
-        # moves (_moveFiles) and the removal of the record. A stop anywhere
-        # else leaves the series unsettled while a record is in the folder.
-        running = self._reorder_unsettled or _running(label)
+        # The guard is on from here: while this runs (_reorder_running), and
+        # then while the record is on disk. A signal between any two steps
+        # leaves every write refused while a record is in the folder.
+        running = self._reorder_running
+        owner = running is None
+        if owner:
+            running = _running(label)
         record = None
         try:
             # inside the try: a signal before it leaves the guard off and
             # nothing done, one after it is handled below
-            self._reorder_unsettled = running
+            self._reorder_running = running
             record = self._recordMoves(d, inserted, label)
             if record is not None:
                 self._moveFiles(record, label)
 
             # every rename returned: the z-traces, the index and the current
-            # section, then the record goes, and with it the guard
+            # section. The record stays until saveAfterRenumbering.
             for name, pts in ztrace_points.items():
                 self.ztraces[name].points = pts
             self.sections = sections
             # each object's traces keep their id under the new numbers
             self.data.object_ids.renumber(d)
             self.current_section = d[self.current_section]
-            if record is not None:
-                unsettled = self._removeRecord(label)
-                if unsettled is not None:
-                    self._reorder_unsettled = unsettled
-                    raise OSError(unsettled.problem)
-            self._reorder_unsettled = None
         except BaseException as exc:
-            if self._reorder_unsettled is running:
+            if self._reorder_unsettled is None:
                 self._reorder_unsettled = self._leftUnsettled(label, record)
                 if self._reorder_unsettled is not None:
                     exc.add_note(
                         f"{label} could not confirm that every section file is "
                         f"back under its own number. {self._reorder_unsettled.explain()}"
                     )
+            if owner:
+                self._reorder_running = None
             raise
+        if owner:
+            self._reorder_running = None
 
         if log_event:
             self.addLog(None, None, label)
@@ -7925,9 +8042,10 @@ class Series():
 
     def _leftUnsettled(self, label : str, record : Optional[_ReorderRecord]) -> Optional[_Unsettled]:
         """What a reorder that stopped between its steps leaves: unsettled
-        while the working folder holds a record, otherwise settled. A stop
-        after the last rename is not put back in place: the next open settles
-        the folder back to the numbers the series file has."""
+        while the working folder holds a record, or a lookup cannot tell,
+        otherwise settled. A stop after the last rename is not put back in
+        place: the next open settles the folder back to the numbers the
+        series file has."""
         folder = self.hidden_dir
         if _taken(os.path.join(folder, REORDER_RECORD)) is False:
             return None
@@ -7941,18 +8059,20 @@ class Series():
         A file moves when its name changes: one already under its new number
         stays where it is, and the record keeps a lookup of it too. Nothing
         moves unless every file of the index is where the index says, and no
-        temporary name, nor the record's, is taken: a file under a temporary
-        name can be the only copy of a section.
+        temporary name, no new number that no file of the index has, nor the
+        record's name, is taken: a file under a temporary name can be the
+        only copy of a section, and one under a new number is not the
+        series' own.
 
             Returns:
                 (_ReorderRecord): the record written; None if no file moves
             Raises:
                 FileNotFoundError, FileExistsError, OSError: nothing moved
         """
-        moving = [
-            (old, new) for old, new in d.items()
+        moving = {
+            old: new for old, new in d.items()
             if self.sections[old] != f"{self.name}.{new}"
-        ]
+        }
         if not moving:
             return None
         folder = self.hidden_dir
@@ -7976,7 +8096,11 @@ class Series():
                 f"{label} changed no files; these section files could not be "
                 f"checked: {', '.join(unchecked)}"
             )
-        names = [f"{self.name}.{new}.temp" for _, new in moving] + [REORDER_RECORD]
+        index_names = set(self.sections.values())
+        names = [f"{self.name}.{new}.temp" for new in moving.values()] + [
+            f"{self.name}.{new}" for new in moving.values()
+            if f"{self.name}.{new}" not in index_names
+        ] + [REORDER_RECORD]
         taken = [n for n in names if _taken(os.path.join(folder, n)) is not False]
         if taken:
             raise FileExistsError(
@@ -7992,11 +8116,11 @@ class Series():
                     found[old],
                     old == inserted,
                 )
-                for old, new in moving
+                for old, new in moving.items()
             ],
             [
                 _KeptFile(old, self.sections[old], found[old])
-                for old, new in d.items() if (old, new) not in moving
+                for old in d if old not in moving
             ],
         )
         try:
@@ -8010,6 +8134,7 @@ class Series():
                     f"record of the section numbers to the working folder: {e}"
                 ) from e
             raise
+        self._reorder_record = record
         return record
 
     def _moveFiles(self, record : _ReorderRecord, label : str):
@@ -8050,16 +8175,13 @@ class Series():
                     unsettled = _Unsettled(label, [f.describe(folder) for f in record.files])
             self._reorder_unsettled = unsettled
             if unsettled is None:
-                if record.operation == "insert":
-                    exc.add_note(
-                        "Insert section changed nothing. Every section file is "
-                        "back under its own number, and the new section was removed."
-                    )
-                else:
-                    exc.add_note(
-                        "Reorder sections changed nothing. Every section file is "
-                        "back under its own number."
-                    )
+                self._reorder_record = None
+                # Insert section says what became of its new file itself,
+                # once it has looked (insertSection)
+                exc.add_note(
+                    f"{label} changed nothing. Every section file is back "
+                    "under its own number."
+                )
             elif unsettled.unconfirmed:
                 exc.add_note(
                     f"{label} could not confirm that every section file is back "
@@ -8095,7 +8217,19 @@ class Series():
         first section left, the one the Section list moves to next, while
         current_section itself stays as it was until the caller moves the field
         off the deleted section.
+
+        After Reorder sections or Insert section, the record is removed first,
+        and with it the guard (reorderUnsettled): the caller is done with the
+        new numbers. If it cannot be removed, the series stays unsettled and
+        an OSError says so. A record a reorder left when it stopped stays.
         """
+        record = self._reorder_record
+        if record is not None and self._reorder_unsettled is None and self._reorder_running is None:
+            unsettled = self._removeRecord(record.label)
+            if unsettled is not None:
+                self._reorder_unsettled = unsettled
+                raise OSError(unsettled.problem)
+            self._reorder_record = None
         current = self.current_section
         if current not in self.sections:
             self.current_section = min(self.sections)
@@ -8111,12 +8245,14 @@ class Series():
 
         The series is unsettled (reorderUnsettled) from before the new
         section's file is written until the reorder that makes room for it is
-        done. The file is written under a name that is not a section number
-        (`<series>.<next number>.insert`), so no open takes it for a section,
-        and the reorder moves it to `index` with the files it renumbers (see
-        reorderSections). If that stops, the new file is removed: before the
-        reorder's record is written, here; after, by _settle, only where a
-        lookup locates it.
+        done. The file is written only where no file is, under a name that
+        does not end in a section number (`<series>.<next number>.insert`), so
+        no open takes it for a section, and the reorder moves it to `index`
+        with the files it renumbers (see reorderSections). If that stops, the
+        new file is removed: before the reorder's record is written, here,
+        only if a lookup shows the very file this insert created, with the
+        bytes it wrote; after, by _settle, only where a lookup locates it. A
+        file this insert did not create is never removed.
 
             Params:
                 index (int): the index of the new section
@@ -8140,18 +8276,25 @@ class Series():
         provisional_name = new_name + _INSERTED_ENDING
         new_fp = os.path.join(self.hidden_dir, provisional_name)
         for name in (new_name, provisional_name):
-            if os.path.lexists(os.path.join(self.hidden_dir, name)):
+            held = _taken(os.path.join(self.hidden_dir, name))
+            if held is None:
+                raise OSError(
+                    f"Insert section changed no files; {name} in the series "
+                    "folder could not be checked"
+                )
+            if held:
                 raise FileExistsError(
                     f"Insert section changed no files; {name} is already in "
                     "the series folder"
                 )
-        running = _running("Insert section")
-        provisional = None
+        # the device and inode number of the file this insert created, and
+        # the bytes it wrote: set only once that file exists
+        created = None
         try:
             # the guard is on before the new file exists (see _reorderSections)
-            self._reorder_unsettled = running
-            # written only where no file is (exclusive), and read back
-            Section.new(
+            self._reorder_running = _running("Insert section")
+            # written only where no file is (exclusive)
+            made = Section.new(
                 self.name,
                 max_snum,
                 src,
@@ -8161,7 +8304,13 @@ class Series():
                 filename=provisional_name,
             )
             with open(new_fp, "rb") as f:
-                provisional = f.read()
+                if _lookup(os.fstat(f.fileno()))[:2] == made:
+                    created = (made, f.read())
+            if created is None:
+                raise FileExistsError(
+                    f"Insert section changed no files; {provisional_name} in the "
+                    "series folder is not the file it wrote"
+                )
             self.sections[max_snum] = provisional_name
 
             # reorder the sections
@@ -8182,25 +8331,23 @@ class Series():
                 del self.sections[max_snum]
             # While a record is left every file stays where it is: the next
             # open settles it. Otherwise no file moved, or every one is back
-            # and _settle removed the new file: one still under its own name,
-            # with the bytes it was written with, is removed here.
-            if self._reorder_unsettled is None or self._reorder_unsettled is running:
-                try:
-                    with open(new_fp, "rb") as f:
-                        mine = provisional is None or f.read() == provisional
-                    if mine:
-                        os.remove(new_fp)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    pass
-                self._reorder_unsettled = None
-                if _taken(new_fp) is not False:
+            # and _settle removed the new file. One still under its own name
+            # is removed only if it is the very file this insert created.
+            if (
+                created is not None and self._reorder_unsettled is None
+                and _taken(os.path.join(self.hidden_dir, REORDER_RECORD)) is False
+            ):
+                if _removeCreated(new_fp, *created):
+                    exc.add_note("The new section was removed.")
+                else:
                     exc.add_note(
-                        "The new section's file could not be removed. It is not "
-                        f"part of the series: {new_fp}"
+                        "The new section's file is still in the working folder. "
+                        "It is not part of the series, but Insert section stops "
+                        f"at this number until the file is removed: {new_fp}"
                     )
+            self._reorder_running = None
             raise
+        self._reorder_running = None
 
         if log_event:
             self.addLog(None, None, "Insert section")

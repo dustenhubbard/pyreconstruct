@@ -14,6 +14,7 @@ from PyReconstruct.modules.calc import (
 )
 from PyReconstruct.modules.calc import correlation
 from PyReconstruct.modules.datatypes import Transform
+from PyReconstruct.modules.datatypes.series import isTimerName
 from PyReconstruct.modules.gui.utils import (
     notify, 
     notifyLocked, 
@@ -87,11 +88,13 @@ class FieldWidgetData(FieldWidgetObject):
             return  # its folder is no longer its own (Series.close)
         try:
             for f in os.listdir(self.series.getwdir()):
-                if "." not in f and f.isnumeric():
+                if isTimerName(f):
                     os.remove(os.path.join(self.series.getwdir(), f))
                     break
             self.time = str(round(time.time()))
             open(os.path.join(self.series.getwdir(), self.time), "w").close()
+            # the series' Close removes this one when it keeps the folder
+            self.series.heartbeat = self.time
         except FileNotFoundError:
             pass
     

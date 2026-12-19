@@ -322,6 +322,8 @@ class FieldWidgetBase:
         if not self.series.isWelcomeSeries():
             self.time = str(round(time.time()))
             open(os.path.join(self.series.getwdir(), self.time), "w").close()
+            # the series' Close removes this one when it keeps the folder
+            self.series.heartbeat = self.time
             # identity beside the heartbeat, so the "series in use" guard can
             # say WHICH app holds the series (stable and Dev install side by
             # side); see modules/datatypes/series_owner.py

@@ -957,16 +957,16 @@ class SectionTableWidget(DataTable):
         self.mainwindow.saveAllData()
 
         d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.series.sections))))
-        # saved below, once the field has the new numbers: an interrupt while
-        # saving must not leave the field writing its sections under old ones
+        # the record stays, and every write is refused, until the field has
+        # the new numbers: a stop before that closes the series
         with self._closedIfUnsettled():
             self.series.reorderSections(d, save=False)
+            self.series.addLog(None, None, "Reorder sections")
+            self.reloadRenumberedField(d)
+            self.series.saveAfterRenumbering()
         if self.series.closed:
             return
-        self.series.addLog(None, None, "Reorder sections")
-        self.reloadRenumberedField(d)
-        self.series.saveAfterRenumbering()
-        
+
         # refresh all table data
         self.manager.recreateTables(refresh_data=True)
         self.manager.refresh()
@@ -998,6 +998,8 @@ class SectionTableWidget(DataTable):
 
         self.mainwindow.saveAllData()
         
+        # as in reorderSections: the record stays until the field has the
+        # new numbers
         with self._closedIfUnsettled():
             renumbered = self.series.insertSection(
                 index,
@@ -1006,11 +1008,11 @@ class SectionTableWidget(DataTable):
                 thickness,
                 save=False,
             )
+            self.series.addLog(None, index, "Insert section")
+            self.reloadRenumberedField(renumbered)
+            self.series.saveAfterRenumbering()
         if self.series.closed:
             return
-        self.series.addLog(None, index, "Insert section")
-        self.reloadRenumberedField(renumbered)
-        self.series.saveAfterRenumbering()
 
         # refresh the data for all tables
         self.manager.recreateTables(refresh_data=True)
@@ -1018,8 +1020,10 @@ class SectionTableWidget(DataTable):
 
     @contextmanager
     def _closedIfUnsettled(self):
-        """Close the series on the spot if a reorder stops and cannot put
-        every section file back (MainWindow.closeUnsettledSeries).
+        """Close the series on the spot if it is unsettled when anything in
+        the block raises: a reorder that cannot put every section file back,
+        or a stop before the field has the new numbers and the record is gone
+        (MainWindow.closeUnsettledSeries).
 
         Its error is not raised then: the notice says what happened. An
         interrupt (Ctrl+C) still is, once the series is closed.

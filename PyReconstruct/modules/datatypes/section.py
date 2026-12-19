@@ -1596,7 +1596,8 @@ class Section():
                     no file has it (FileExistsError otherwise), instead of
                     `<series_name>.<snum>`
             Returns:
-                (Section): the newly created section object
+                (tuple): with `filename`, the device and inode number of the
+                    file it created; otherwise None
         """
         section_data = Section.getEmptyDict()
         section_data["src"] = os.path.basename(image_location)  # image location
@@ -1609,6 +1610,8 @@ class Section():
             section_fp, mode = os.path.join(wdir, filename), "x"
         with open(section_fp, mode) as section_file:
             section_file.write(json.dumps(section_data, indent=2))
+            made = os.fstat(section_file.fileno())
+        return (made.st_dev, made.st_ino) if filename is not None else None
    
     def save(self, update_series_data=True):
         """Save file into json.
@@ -1620,10 +1623,12 @@ class Section():
             return
         if getattr(self.series, "closed", False) is True:
             self.series.refuseClosedWrite(self.filepath)
-        # a reorder stopped and a section number may hold another section's
-        # file: nothing is written over it (Series.reorderUnsettled)
-        if getattr(self.series, "_reorder_unsettled", None) is not None:
-            self.series.refuseUnsettledWrite(self.filepath)
+        # while a reorder's record is in the working folder a section number
+        # may hold another section's file: nothing is written over it
+        # (Series.reorderUnsettled, one lookup)
+        refuse = getattr(self.series, "refuseUnsettledWrite", None)
+        if refuse is not None:
+            refuse(self.filepath)
 
         # A section the series no longer has is not written back. self.filepath
         # was resolved from series.sections at construction, so a Section object

@@ -27,6 +27,7 @@ from PyReconstruct.modules.datatypes.series import (
     SeriesOpenError,
     SeriesOptionError,
     holdsReorderRecord,
+    isTimerName,
     settleWorkingFolder,
     unsettledAside,
     unsettledOpenText,
@@ -2173,7 +2174,7 @@ class MainWindow(QMainWindow):
                 (str): the holder, for a message; None if nobody has it open
         """
         for f in os.listdir(hidden_series_dir):
-            if "." in f or not f.isdigit():
+            if not isTimerName(f):
                 continue  # not a timer file (e.g. stray editor/OS file)
             if os.path.isdir(os.path.join(hidden_series_dir, f)):
                 continue
