@@ -2007,6 +2007,12 @@ class SeriesStates():
         
         # undo/redo the series attributes
         state.applySeriesAttributes(self.series, pre_series_attrs)
+        # The profile put back was the one displayed when the step was taken,
+        # and a profile edit refused part way leaves some sections without
+        # it: the status bar offers a written section's new name. Displayed
+        # anyway, it raised KeyError on a section the edit did not reach, so
+        # the series falls back as it does after that refusal and on open.
+        self.series._repointBCProfile()
 
         # move the state accordingly, stamped as it goes onto the other stack
         # the way SectionStates stamps its states: favor3D compares these

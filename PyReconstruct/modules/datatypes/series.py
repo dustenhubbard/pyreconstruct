@@ -9114,7 +9114,10 @@ class Series():
         that way opens on the default profile, or on the first profile every
         section has. Sections that share no profile are left as they are: no
         name fits them all, and the error that follows names the one held.
-        Called once the series data holds every section (__init__, openJser).
+        Called once the series data holds every section (__init__, openJser),
+        after a profile edit fails part way, and after each series Undo or
+        Redo (SeriesStates.undoState), whose step can put back a profile that
+        only the sections a refused edit wrote have.
         """
         profiles = [
             set(d["bc_profiles"]) for d in self.data["sections"].values()
