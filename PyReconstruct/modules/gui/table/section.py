@@ -958,18 +958,13 @@ class SectionTableWidget(DataTable):
 
         d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.series.sections))))
         # the record stays, and every write is refused, until the field has
-        # the new numbers: a stop before that closes the series
-        with self._closedIfUnsettled():
+        # the new numbers: a stop before that closes the series. The lists
+        # are rebuilt however the block ends.
+        with self._renumbering():
             self.series.reorderSections(d, save=False)
             self.series.addLog(None, None, "Reorder sections")
             self.reloadRenumberedField(d)
             self.series.saveAfterRenumbering()
-        if self.series.closed:
-            return
-
-        # refresh all table data
-        self.manager.recreateTables(refresh_data=True)
-        self.manager.refresh()
     
     def insertSection(self, before=True):
         """Insert a section into the series."""
@@ -999,8 +994,8 @@ class SectionTableWidget(DataTable):
         self.mainwindow.saveAllData()
         
         # as in reorderSections: the record stays until the field has the
-        # new numbers
-        with self._closedIfUnsettled():
+        # new numbers, and the lists are rebuilt however the block ends
+        with self._renumbering():
             renumbered = self.series.insertSection(
                 index,
                 src,
@@ -1011,22 +1006,19 @@ class SectionTableWidget(DataTable):
             self.series.addLog(None, index, "Insert section")
             self.reloadRenumberedField(renumbered)
             self.series.saveAfterRenumbering()
-        if self.series.closed:
-            return
-
-        # refresh the data for all tables
-        self.manager.recreateTables(refresh_data=True)
-        self.manager.refresh()
 
     @contextmanager
-    def _closedIfUnsettled(self):
-        """Close the series on the spot if it is unsettled when anything in
-        the block raises: a reorder that cannot put every section file back,
-        or a stop before the field has the new numbers and the record is gone
-        (MainWindow.closeUnsettledSeries).
+    def _renumbering(self):
+        """Run a renumbering of the sections, then rebuild every list from the
+        series, however the block ends, so no row keeps a section's old
+        number for a later action to use (a comment, an edit, Delete).
 
-        Its error is not raised then: the notice says what happened. An
-        interrupt (Ctrl+C) still is, once the series is closed.
+        If anything in the block raises while the series is unsettled (a
+        reorder that cannot put every section file back, or a stop before the
+        field has the new numbers and the record is gone), the series closes
+        on the spot instead (MainWindow.closeUnsettledSeries). Its error is
+        not raised then: the notice says what happened. An interrupt (Ctrl+C)
+        still is, once the series is closed.
         """
         try:
             yield
@@ -1036,6 +1028,10 @@ class SectionTableWidget(DataTable):
             self.mainwindow.closeUnsettledSeries()
             if not isinstance(e, Exception):
                 raise
+        finally:
+            if not self.series.closed:
+                self.manager.recreateTables(refresh_data=True)
+                self.manager.refresh()
 
     def reloadRenumberedField(self, renumbered : dict):
         """Load the field's sections again after the section files were renumbered.

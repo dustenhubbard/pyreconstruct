@@ -876,7 +876,8 @@ def writeJser(series, *, recover=False):
         Raises:
             SeriesSaveError: if the store cannot be read, a section in it
                 is not the one its key names and no other source holds it,
-                or another save of this series is running. The .jser is not
+                another save of this series is running, or the series is
+                unsettled (Series.refuseUnsettledWrite). The .jser is not
                 replaced.
             OSError: if the file cannot be written. The .jser is not replaced.
     """
@@ -888,6 +889,11 @@ def writeJser(series, *, recover=False):
     held = heldStore(series)
     store = held.store
     jser_fp = series.jser_fp
+    # nothing is written while Reorder sections or Insert section is not done
+    # (Series.reorderUnsettled): not even the last Save the store holds
+    refuse = getattr(series, "refuseUnsettledWrite", None)
+    if refuse is not None:
+        refuse(jser_fp)
     if series.jserSaveRunning():
         raise series.refuseNestedSave(jser_fp)
     try:

@@ -1597,21 +1597,28 @@ class Section():
                     `<series_name>.<snum>`
             Returns:
                 (tuple): with `filename`, the device and inode number of the
-                    file it created; otherwise None
+                    file it created, from the handle it wrote with, and the
+                    bytes it wrote; otherwise None
         """
         section_data = Section.getEmptyDict()
         section_data["src"] = os.path.basename(image_location)  # image location
         section_data["mag"] = mag  # microns per pixel
         section_data["thickness"] = thickness  # section thickness
 
+        text = json.dumps(section_data, indent=2)
         if filename is None:
-            section_fp, mode = os.path.join(wdir, series_name + "." + str(snum)), "w"
-        else:
-            section_fp, mode = os.path.join(wdir, filename), "x"
-        with open(section_fp, mode) as section_file:
-            section_file.write(json.dumps(section_data, indent=2))
+            section_fp = os.path.join(wdir, series_name + "." + str(snum))
+            with open(section_fp, "w") as section_file:
+                section_file.write(text)
+            return None
+        # the bytes text mode writes, made once: the caller keeps them to
+        # know the file as it was written, without reading it back
+        data = text.replace("\n", os.linesep).encode("ascii")
+        with open(os.path.join(wdir, filename), "xb") as section_file:
+            section_file.write(data)
+            section_file.flush()
             made = os.fstat(section_file.fileno())
-        return (made.st_dev, made.st_ino) if filename is not None else None
+        return (made.st_dev, made.st_ino), data
    
     def save(self, update_series_data=True):
         """Save file into json.
