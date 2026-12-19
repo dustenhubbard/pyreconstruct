@@ -1435,11 +1435,19 @@ class Series():
         sname = sname[:sname.rfind(".")]
         hidden_dir = os.path.join(sdir, f".{sname}")
         ser_filepath = os.path.join(hidden_dir, f"{sname}.ser")
-        if (
-            os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
-            # a stub left in it is filled first; one that cannot be sets it aside
-            and lazy_sections.presentFolder(hidden_dir, fp, notifier)
-        ):
+        try:
+            resumable = (
+                os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
+                # a stub left in it is filled first; one that cannot be sets
+                # it aside, unless a series open in this process works in it
+                and lazy_sections.presentFolder(hidden_dir, fp, notifier)
+            )
+        except lazy_sections.SectionUnavailable as e:
+            raise SeriesOpenError(
+                f"{os.path.basename(fp)} is already open, and this second copy "
+                f"could not be opened: {e}. The open series is unchanged."
+            ) from e
+        if resumable:
             # gather sections
             sections = {}
             for f in os.listdir(hidden_dir):
