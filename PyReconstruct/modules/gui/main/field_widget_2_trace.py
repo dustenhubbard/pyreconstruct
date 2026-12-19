@@ -502,6 +502,18 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.selected_flags.append(flag)
         
         self.generateView(generate_image=False)
+
+    def deselectFlags(self):
+        """Deselect the flags on both sections the field holds.
+
+        Called when the flag display changes. A flag the new setting hides
+        cannot be seen or clicked, so it must not stay selected: an arrow key
+        would move it with the visible selection. The held (B) section counts
+        too, since paging back swaps it in with its selection.
+        """
+        for section in (self.section, self.b_section):
+            if section is not None:
+                section.selected_flags = []
     
     # FIELD FUNCTIONS
     
