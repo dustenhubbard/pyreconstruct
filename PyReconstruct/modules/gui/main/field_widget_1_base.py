@@ -102,6 +102,10 @@ class FieldWidgetBase:
         self.roi_dropped : list             = []
         self.new_traces : list              = []
         self.interaction_depth : int        = 0
+        # set while a kept section step is made on the way to the last one
+        # (MainWindow.applySectionSteps): the change leaves the drawing out
+        self.defer_view : bool              = False
+        self.view_stale : bool              = False
         self.inner_modified : bool          = False
         # Keep whole every object with a trace touching the box on any
         # section: all its traces are shown on every section (roiKeep). The
@@ -382,6 +386,8 @@ class FieldWidgetBase:
                 generate_traces (bool): True if traces should be regenerated
                 update (bool): True if view widget should be updated
         """
+        self.view_stale = False
+
         ## Resize series window to match view proportions
         self.resizeWindow(self.pixmap_dim)
 
@@ -952,7 +958,8 @@ class FieldWidgetBase:
 
             # the next change is most often one more step the same way:
             # read that section's image while this one is on the screen
-            self.readAheadImage(new_section_num - self.b_section.n)
+            if not self.defer_view:
+                self.readAheadImage(new_section_num - self.b_section.n)
 
         # in focus mode the focused object is the selection on every section,
         # the swapped-in B section too, which kept its selection from before
@@ -986,6 +993,13 @@ class FieldWidgetBase:
             self.series.logTransformChange(self.section.n)
             self.saveState()
             self.propagated_sections.add(new_section_num)
+
+        if self.defer_view:
+            # a step on the way to where kept steps end: only that section
+            # is drawn; the selection rule of a redraw still holds here
+            self.view_stale = True
+            self.dropSelectedOutsideRoiBox()
+            return
 
         # generate view and update status bar
         self.generateView()

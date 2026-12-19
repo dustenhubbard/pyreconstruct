@@ -351,6 +351,14 @@ def applySeriesShortcut(action, act_name: str, series):
     action.setShortcuts(sequences)
 
 
+def _settled_slot(settle, f):
+    """f behind a call to settle, taking no arguments as addAction calls f."""
+    def slot():
+        settle()
+        return f()
+    return slot
+
+
 def newAction(widget : QWidget, container : QMenu, action_tuple : tuple):
     """Create an action within a menu.
 
@@ -362,8 +370,16 @@ def newAction(widget : QWidget, container : QMenu, action_tuple : tuple):
     """
     act_name, text, kbd, f = action_tuple[:4]
     tooltip = action_tuple[4] if len(action_tuple) > 4 else None
+    # a Page Up, Page Down or wheel step still kept moves first, so the
+    # command acts on the section moved to (MainWindow.stepSection)
+    # looked up on the class: a widget such as the 3D viewer answers any
+    # name through its own __getattr__
+    slot = f
+    if (hasattr(type(widget), "settleSectionSteps")
+            and act_name not in ("nextsection_act", "prevsection_act")):
+        slot = _settled_slot(widget.settleSectionSteps, f)
     # create the action attribute
-    action : QAction = container.addAction(text, f, "")
+    action : QAction = container.addAction(text, slot, "")
 
     # optional fifth element: a hover tooltip. setToolTip alone does nothing in
     # a menu -- QMenu only shows action tooltips once the menu itself opts in

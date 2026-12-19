@@ -487,7 +487,7 @@ class MainWindow(QMainWindow):
         self.shortcuts_widget       =  None
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
-        self._step_target           =  None   # where queued section steps lead
+        self._step_queue            =  []     # kept section steps, in order
         self._step_series           =  None   # the series they were made in
         self._step_timer            =  None   # moves there once the queue is read
         self._step_settler          =  None   # makes them before other input
@@ -3296,51 +3296,41 @@ class MainWindow(QMainWindow):
             self.changeSection(section_numbers[target_i])
     
     def stepSection(self, down=False, count=1, wheel=False):
-        """Move count sections for a key or the mouse wheel, joining queued steps.
+        """Move count sections for a key or the mouse wheel, drawing only the last.
 
-        Loading a section takes long enough that keys and wheel notches
-        queue up behind it, and drawing every section in turn left the view
-        seconds behind a held key or a fast wheel. A step only sets where
-        to go; a zero timer, which fires once the queued input is read,
-        then moves there in one change. A step with nothing queued behind
-        it moves as before, one event loop pass later. Any other input that
-        arrives first (a key, a click, Undo, Close, an open) makes the
-        steps before it is handled, so it acts on the section moved to.
-        Steps join only while the user is just looking: with a trace
-        selected or a line open on the field, a button held on it (a trace
-        being moved), or an alignment being recorded, each step moves at
-        once as before, since loading each section on the way is what
-        clears the selection, ends the line or the drag, and records the
-        alignment on every section passed.
+        Drawing a section takes about a tenth of a second, so keys and wheel
+        notches queue up behind each draw, and drawing every section in turn
+        left the view seconds behind a held key or a fast wheel. A step is
+        now kept; a zero timer, which fires once the queued input is read,
+        makes the kept steps in order, each the same section change as
+        before (selection, focus mode, lists, flicker and the rest), and
+        draws only the section they end on. A step with nothing queued
+        behind it moves as before, one event loop pass later. Any other input
+        that arrives first (a key, a click, an edit, a menu command, Close,
+        an open) makes the steps before it is handled, so it acts on the
+        section moved to. During an open, Save As or quit, a drag, or an
+        alignment record, each step moves and draws at once, as before.
 
             Params:
                 down (bool): the direction to move
                 count (int): the number of sections to move, stopping at the ends
                 wheel (bool): the step came from the wheel, which keeps its
-                    leftover scroll; any other step drops it
+                    leftover scroll; any other step that moves drops it
         """
         if self._series_transition or self._stepAtOnce():
             # an open, Save As or quit is under way (the field drops a section
             # change until it ends), a drag is under way, or an alignment is
             # being recorded: step at once, as before
             self.settleSectionSteps()
-            if wheel:
-                with self.wheel_steps.moving():
-                    self.incrementSection(down=down, count=count)
-            else:
-                self.incrementSection(down=down, count=count)
+            self._makeSectionStep(down, count, wheel)
             return
-        if not wheel:
-            self.wheel_steps.navigated()
         if self._step_series is not self.series:
             self._clearSectionSteps()
-        section_numbers = sorted(self.series.sections)
-        start = self._step_target
-        if start not in self.series.sections:
-            start = self.series.current_section
-        i = section_numbers.index(start)
-        i = max(i - count, 0) if down else min(i + count, len(section_numbers) - 1)
-        self._step_target = section_numbers[i]
+        if not wheel and self._stepEnd((down, count, wheel)) != self._stepEnd():
+            # the change this key stands for drops the leftover scroll now,
+            # as it did when it moved at once; one stopped at an end does not
+            self.wheel_steps.navigated()
+        self._step_queue.append((down, count, wheel))
         self._step_series = self.series
         if self._step_timer is None:
             self._step_timer = QTimer(self)
@@ -3351,25 +3341,31 @@ class MainWindow(QMainWindow):
             QApplication.instance().installEventFilter(self._step_settler)
             self._step_timer.start(0)
 
+    def _makeSectionStep(self, down, count, wheel):
+        """Make one step now, as a key or the wheel did before steps were kept."""
+        if wheel:
+            with self.wheel_steps.moving():
+                self.incrementSection(down=down, count=count)
+        else:
+            self.incrementSection(down=down, count=count)
+
+    def _stepEnd(self, *more) -> int:
+        """The section the kept steps end on, with the steps in more after them."""
+        numbers = sorted(self.series.sections)
+        i = numbers.index(self.series.current_section)
+        for down, count, _ in (*self._step_queue, *more):
+            i = max(i - count, 0) if down else min(i + count, len(numbers) - 1)
+        return numbers[i]
+
     def _stepAtOnce(self) -> bool:
-        """True unless the user is just looking (see stepSection)."""
+        """True while each step must move and draw at once (see stepSection)."""
         field = getattr(self, "field", None)
         if field is None:
             return False
-
-        def selected(section):
-            return section is not None and bool(
-                section.selected_traces or section.selected_ztraces)
-
         return bool(
-            field.propagate_tform  # recording visits each section
+            field.propagate_tform  # recording can stop at a section to ask
             or field.is_moving_trace
             or field.lclick or field.rclick or field.mclick  # a drag
-            or field.current_trace  # an open line
-            or field.current_ztrace
-            # a selection, also on the section kept for flicker, which a
-            # joined step can swap back in with its selection
-            or selected(field.section) or selected(field.b_section)
         )
 
     def isSectionStepKey(self, event) -> bool:
@@ -3390,34 +3386,40 @@ class MainWindow(QMainWindow):
         )
 
     def _clearSectionSteps(self):
-        """Drop the queued section steps without moving."""
-        self._step_target = None
+        """Drop the kept section steps without moving."""
+        self._step_queue = []
         self._step_series = None
         if self._step_timer is not None:
             self._step_timer.stop()
             QApplication.instance().removeEventFilter(self._step_settler)
 
     def settleSectionSteps(self):
-        """Make the queued section steps now, if any wait."""
-        if self._step_target is not None:
+        """Make the kept section steps now, if any wait."""
+        if self._step_queue:
             self.applySectionSteps()
 
     def applySectionSteps(self):
-        """Move to where the queued section steps lead (see stepSection)."""
-        target, series = self._step_target, self._step_series
+        """Make the kept section steps in order, drawing only the last section."""
+        steps, series = self._step_queue, self._step_series
         self._clearSectionSteps()
-        if (target is None or self.series is None or series is not self.series
-                or getattr(self.series, "closed", False)
-                or target not in self.series.sections
-                or target == self.series.current_section):
+        if (not steps or self.series is None or series is not self.series
+                or getattr(self.series, "closed", False)):
             return
-        # the wheel's leftover scroll was kept, or dropped, when each step came
+        field = self.field
         self._stepping = True
         try:
+            # the wheel's leftover scroll was kept, or dropped, when each step
+            # came, so making them leaves it alone
             with self.wheel_steps.moving():
-                self.changeSection(target)
+                for i, (down, count, _) in enumerate(steps):
+                    field.defer_view = i < len(steps) - 1
+                    self.incrementSection(down=down, count=count)
         finally:
+            field.defer_view = False
             self._stepping = False
+            if field.view_stale:
+                # the last step stopped at an end: draw where the others ended
+                field.generateView()
 
     def wheelEvent(self, event):
         """Called when mouse scroll is used."""

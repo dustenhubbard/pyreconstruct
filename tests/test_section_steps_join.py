@@ -1,14 +1,14 @@
-"""Page Up, Page Down and wheel steps that queue up make one section change.
+"""Page Up, Page Down and wheel steps that queue up draw only the last section.
 
-Loading and drawing a section takes long enough that keys and wheel notches
-queue up behind it. Each one used to change the section and draw it in full,
-so a held key or a fast wheel left the view seconds behind the last input.
-Now a step sets where to go, and a zero timer moves there once the queued
-input is read. Any other input queued behind the steps (a key, a click,
-Undo, Close, an open) makes them first, so it acts on the section moved to.
-Steps join only while the user is just looking: with a trace selected, a
-line open, a trace dragged or an alignment recorded, each step moves at once,
-as before.
+Drawing a section takes long enough that keys and wheel notches queue up
+behind it. Each one used to change the section and draw it in full, so a held
+key or a fast wheel left the view seconds behind the last input. Now steps
+are kept, and a zero timer makes them in order once the queued input is read:
+each is the same section change as before, and only the last section is
+drawn. Any other input queued behind the steps (a key, a click, an edit, a
+menu command, Close, an open) makes them first, so it acts on the section
+moved to. While a trace is dragged or an alignment recorded, each step moves
+and draws at once, as before.
 
 Driven against a real `MainWindow` on the fixture series, with the real
 Page Up and Page Down shortcuts and wheel events sent over the field. Input
@@ -39,15 +39,22 @@ def window(main_window, qtbot, local_series_settings):
     main_window.field.setFocus()
     QApplication.processEvents()
     assert main_window.series.current_section == START
-    changes = []
+    changes, drawn = [], []
     real = main_window.changeSection
+    real_view = main_window.field.generateView
 
     def counted(section_num=None, save=True):
         changes.append(section_num)
         return real(section_num, save)
 
+    def drawing(*args, **kwargs):
+        drawn.append(main_window.field.section.n)
+        return real_view(*args, **kwargs)
+
     main_window.changeSection = counted
+    main_window.field.generateView = drawing
     main_window.changes = changes
+    main_window.drawn = drawn
     return main_window
 
 
@@ -106,29 +113,34 @@ def settle(window, qtbot, section):
     QApplication.processEvents()
 
 
-def test_queued_page_up_keys_make_one_change(window, qtbot):
+def test_queued_page_up_keys_draw_only_the_last_section(window, qtbot):
     keys(window, Qt.Key_PageUp, 5)
     settle(window, qtbot, START + 5)
-    assert window.changes == [START + 5]
+    assert window.changes == [START + n for n in range(1, 6)]
+    assert window.drawn == [START + 5]
 
 
-def test_queued_page_down_keys_make_one_change(window, qtbot):
+def test_queued_page_down_keys_draw_only_the_last_section(window, qtbot):
     keys(window, Qt.Key_PageDown, 4)
     settle(window, qtbot, START - 4)
-    assert window.changes == [START - 4]
+    assert window.changes == [START - n for n in range(1, 5)]
+    assert window.drawn == [START - 4]
 
 
-def test_queued_wheel_notches_make_one_change(window, qtbot):
+def test_queued_wheel_notches_draw_only_the_last_section(window, qtbot):
     wheel(window, [1, 1, 1, 1, 1, 1])
     settle(window, qtbot, START + 6)
-    assert window.changes == [START + 6]
+    assert window.changes == [START + n for n in range(1, 7)]
+    assert window.drawn == [START + 6]
 
 
 def test_queued_wheel_and_keys_add_up(window, qtbot):
+    # posted, so the keys queue behind the notches in the order sent
     wheel(window, [1, 1, -1])
-    keys(window, Qt.Key_PageUp, 2)
+    post_keys(window, Qt.Key_PageUp, Qt.Key_PageUp)
     settle(window, qtbot, START + 3)
-    assert window.changes == [START + 3]
+    assert window.changes == [START + 1, START + 2, START + 1, START + 2, START + 3]
+    assert window.drawn == [START + 3]
 
 
 def test_each_step_waits_for_the_last_change(window, qtbot):
@@ -137,24 +149,28 @@ def test_each_step_waits_for_the_last_change(window, qtbot):
         keys(window, Qt.Key_PageUp, 1)
         settle(window, qtbot, START + n)
     assert window.changes == [START + 1, START + 2, START + 3]
+    assert window.drawn == [START + 1, START + 2, START + 3]
 
 
 def test_steps_past_the_last_section_stop_there_before_coming_back(window, qtbot):
     last = max(window.series.sections)
     window.changeSection(last)
     window.changes.clear()
+    window.drawn.clear()
     keys(window, Qt.Key_PageUp, 3)
     keys(window, Qt.Key_PageDown, 2)
     settle(window, qtbot, last - 2)
-    assert window.changes == [last - 2]
+    assert window.changes == [last - 1, last - 2]
+    assert window.drawn == [last - 2]
 
 
-def test_steps_back_to_the_start_change_nothing(window, qtbot):
+def test_steps_back_to_the_start_visit_each_section_and_draw_the_start(window, qtbot):
     keys(window, Qt.Key_PageUp, 2)
     keys(window, Qt.Key_PageDown, 2)
     qtbot.wait(50)
     assert window.series.current_section == START
-    assert window.changes == []
+    assert window.changes == [START + 1, START + 2, START + 1, START]
+    assert window.drawn == [START]
 
 
 def test_a_change_from_elsewhere_drops_queued_steps(window, qtbot):
@@ -163,6 +179,7 @@ def test_a_change_from_elsewhere_drops_queued_steps(window, qtbot):
     qtbot.wait(50)
     assert window.series.current_section == 10
     assert window.changes == [10]
+    assert window.drawn == [10]
 
 
 def test_delete_queued_behind_a_wheel_notch_keeps_the_section_left(window, qtbot):
@@ -240,7 +257,8 @@ def test_keypad_page_up_keys_join_like_page_up(window, qtbot):
     post_keys(window, *[Qt.Key_PageUp] * 4, modifiers=Qt.KeypadModifier)
     run_queue()
     settle(window, qtbot, START + 4)
-    assert window.changes == [START + 4]
+    assert window.changes == [START + n for n in range(1, 5)]
+    assert window.drawn == [START + 4]
 
 
 def test_a_delete_command_queued_behind_a_step_keeps_the_section_left(window, qtbot):
@@ -343,3 +361,10 @@ def test_steps_out_and_back_with_a_line_open_end_the_line_as_before(window, qtbo
     assert not field.current_trace
     window.saveAllData()
     assert "openline" in window.series.loadSection(START).contours
+
+
+def test_flicker_after_two_queued_steps_returns_to_the_section_passed(window, qtbot):
+    wheel(window, [1, 1])
+    post_call(window.flicker_act, "trigger")
+    run_queue()
+    assert window.series.current_section == START + 1
