@@ -39,3 +39,23 @@ def test_locate_names_the_group_it_cannot_read(tmp_path, monkeypatch, problem):
     assert local_copy_problem(fp, "labels") == expected
     assert scan_source(fp, "labels") == ({}, False)
     assert contents() == before
+
+
+@pytest.mark.parametrize("body", [b"", b"[]", b"null", b"0", b'"x"', b"{}"])
+def test_locate_names_the_group_when_its_attributes_are_not_an_object(tmp_path, body):
+    fp = _source(tmp_path, [0, 1, 2])
+    (tmp_path / "seg.zarr" / "labels" / ".zattrs").write_bytes(body)
+
+    def contents():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = contents()
+    if body == b"{}":
+        # the control: an empty object is valid, so the group still locates
+        assert local_copy_problem(fp, "labels") is None
+    else:
+        assert local_copy_problem(fp, "labels") == (
+            "The label group labels in this zarr cannot be read."
+        )
+        assert scan_source(fp, "labels") == ({}, False)
+    assert contents() == before

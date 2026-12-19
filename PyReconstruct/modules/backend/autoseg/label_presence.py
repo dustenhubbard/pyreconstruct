@@ -382,8 +382,12 @@ def _checked_source(fp, group, series):
             "This zarr has no raw group, which places the labels."
         ) from error
     # Zarr loads and caches attributes on first use. Read the labels' own
-    # metadata before handling errors in raw placement.
-    labels_array.attrs.asdict()
+    # metadata before handling errors in raw placement. Zarr returns any
+    # valid JSON here, so a list, a number, a string or null is caught too.
+    if not isinstance(labels_array.attrs.asdict(), dict):
+        raise SourceProblem(
+            f"The label group {group} in this zarr cannot be read."
+        )
     try:
         z_size = get_label_resolutions(labels_array, raw, series)[0][0]
         # the fields import_placement reads from raw; it makes sections a tuple
