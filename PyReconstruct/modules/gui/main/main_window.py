@@ -26,6 +26,7 @@ from PyReconstruct.modules.datatypes.series import (
     SeriesClosedError,
     SeriesOpenError,
     SeriesOptionError,
+    holdsReorderRecord,
     settleWorkingFolder,
     unsettledAside,
     unsettledOpenText,
@@ -2015,15 +2016,20 @@ class MainWindow(QMainWindow):
         scan = self._scanHiddenSeriesDir(hidden_series_dir)
         if scan is _OPEN_ABORTED:
             return _OPEN_ABORTED
-        # A reorder that stopped in it is settled first. A folder that cannot
-        # be settled is neither opened nor cleared: its record says which
-        # file is which section.
-        unsettled = settleWorkingFolder(hidden_series_dir)
-        if unsettled is not None:
-            return self._openLastSaved(hidden_series_dir, unsettled)
-        scan = self._scanHiddenSeriesDir(hidden_series_dir)
-        if scan is _OPEN_ABORTED:
-            return _OPEN_ABORTED
+        # A reorder that stopped in it is settled first, and the folder read
+        # again. A folder that cannot be settled is neither opened nor
+        # cleared: its record says which file is which section. One that a
+        # window may have open is left as it is.
+        if holdsReorderRecord(hidden_series_dir):
+            unsettled = settleWorkingFolder(hidden_series_dir)
+            if unsettled is not None and unsettled.in_use:
+                notify(f"{unsettled.problem} Nothing in its working folder was changed:\n{hidden_series_dir}")
+                return self._abortOpen()
+            if unsettled is not None:
+                return self._openLastSaved(hidden_series_dir, unsettled)
+            scan = self._scanHiddenSeriesDir(hidden_series_dir)
+            if scan is _OPEN_ABORTED:
+                return _OPEN_ABORTED
         new_series_fp, sections = scan
         # a stub left in it is filled first; one that cannot be sets it aside
         if new_series_fp and not lazy_sections.presentFolder(hidden_series_dir, jser_fp):
@@ -2061,7 +2067,15 @@ class MainWindow(QMainWindow):
             Returns:
                 None to open the .jser; _OPEN_ABORTED to open nothing
         """
-        aside = unsettledAside(hidden_series_dir)
+        try:
+            aside = unsettledAside(hidden_series_dir)
+        except OSError as e:
+            notify(
+                "PyReconstruct could not find a free name beside the working "
+                f"folder to move it to, so nothing was opened ({e}). It is at:\n"
+                f"{hidden_series_dir}"
+            )
+            return self._abortOpen()
         title = f"{unsettled.label} stopped"
         if unsettledOpenNotify(self, title, unsettledOpenText(unsettled, aside)):
             try:
@@ -2076,8 +2090,11 @@ class MainWindow(QMainWindow):
                     f"Moved the unsettled working folder {hidden_series_dir} to {aside}"
                 )
                 return None
+        return self._abortOpen()
+
+    def _abortOpen(self):
+        """_OPEN_ABORTED; on the very first open, exit (see sys.exit note above)."""
         if not self.series:
-            # aborting the very first open (see sys.exit note above)
             sys.exit()
         return _OPEN_ABORTED
 

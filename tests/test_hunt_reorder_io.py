@@ -7,6 +7,7 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import series as series_module
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
 
@@ -32,7 +33,10 @@ def small_series(series_jser):
         series.close()
 
 def inject_io_failure(patch, series, operation, call_to_fail):
-    original = getattr(os, operation)
+    # section files are renamed through series._renameNoReplace, which never
+    # renames over a file; other operations are the os functions themselves
+    owner, name = (series_module, "_renameNoReplace") if operation == "rename" else (os, operation)
+    original = getattr(owner, name)
     calls = []
 
     def one_failure(src, *args, **kwargs):
@@ -42,7 +46,7 @@ def inject_io_failure(patch, series, operation, call_to_fail):
                 raise OSError(errno.EIO, "injected section I/O failure", src)
         return original(src, *args, **kwargs)
 
-    patch.setattr(os, operation, one_failure)
+    patch.setattr(owner, name, one_failure)
     return calls
 
 def snapshot(series):
@@ -125,7 +129,7 @@ def test_reorder_whose_undo_also_fails_keeps_every_section(
     contents = sorted(
         (directory / name).read_bytes() for name in series.sections.values()
     )
-    original = os.rename
+    original = series_module._renameNoReplace
     calls = []
 
     def failing(src, *args, **kwargs):
@@ -136,7 +140,7 @@ def test_reorder_whose_undo_also_fails_keeps_every_section(
         return original(src, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "rename", failing)
+        patch.setattr(series_module, "_renameNoReplace", failing)
         with pytest.raises(OSError, match="injected section I/O failure") as info:
             series.reorderSections()
     assert section_bytes(directory, series.name) == contents

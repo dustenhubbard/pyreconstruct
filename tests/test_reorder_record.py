@@ -38,6 +38,8 @@ from PyReconstruct.modules.datatypes.series import (
 )
 
 
+from test_store_save import store_mode, store_root, store_save, switch_on  # noqa: F401  (fixtures)
+
 FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
 
 # old number : new number. "gap" closes the hole a deleted section 1 leaves
@@ -125,6 +127,7 @@ def state(series):
             for n, name in sorted(series.sections.items())
         },
         "temporary": sorted(p.name for p in directory.glob("*.temp")),
+        "provisional": sorted(p.name for p in directory.glob("*.insert")),
         "numbered": sorted(
             p.name for p in directory.iterdir()
             if re.fullmatch(rf"{re.escape(series.name)}\.\d+", p.name)
@@ -198,7 +201,14 @@ def assert_every_write_refused(series, path):
 
 
 def assert_outcome(path, series, before, contents, error, shape):
-    """The one oracle. Returns "settled" or "unsettled"."""
+    """The one oracle. Returns "settled" or "unsettled".
+
+    Settled: everything as before the reorder. Unsettled: the record is
+    there, and judged by it: each section's file is under exactly one of the
+    names the record gives it, each file that keeps its name is as it was, no
+    other file is in the folder, nothing is there twice (Insert's new file at
+    most once, at one of its names), the index, z-traces and current section
+    are as before, and every write refuses with nothing written."""
     directory = Path(series.hidden_dir)
     notes = getattr(error, "__notes__", [])
     if not series.reorderUnsettled():
@@ -206,11 +216,30 @@ def assert_outcome(path, series, before, contents, error, shape):
         settled = SETTLED_INSERT if shape.startswith("insert") else SETTLED_REORDER
         assert settled in notes
         return "settled"
-    # unsettled: the record is there, no section's bytes are gone, and every
-    # write refuses with nothing written
     assert (directory / REORDER_RECORD).exists()
-    left = section_bytes(directory, series.name)
-    assert all(b in left for b in contents)
+    record = json.loads((directory / REORDER_RECORD).read_bytes())
+    assert dict(series.sections) == before["sections"]
+    assert series.current_section == before["current"]
+    assert {
+        name: [tuple(point) for point in trace.points]
+        for name, trace in series.ztraces.items()
+    } == before["ztraces"]
+    pattern = re.compile(rf"{re.escape(series.name)}\.\d+(\.temp|\.insert)?")
+    left = {p.name: p.read_bytes() for p in directory.iterdir() if pattern.fullmatch(p.name)}
+    named = {k["name"] for k in record["kept"]} | {n for f in record["files"] for n in f["names"]}
+    assert set(left) <= named
+    for kept in record["kept"]:
+        assert left.get(kept["name"]) == before["files"][kept["name"]]
+    new_bytes = []
+    for entry in record["files"]:
+        if entry["inserted"]:
+            new_bytes = [left[n] for n in entry["names"] if n in left and left[n] not in contents]
+            assert len(new_bytes) <= 1
+            continue
+        own = before["files"][entry["names"][0]]
+        assert [n for n in entry["names"] if left.get(n) == own] != []
+        assert len([n for n in entry["names"] if left.get(n) == own]) == 1
+    assert sorted(left.values()) == sorted(contents + new_bytes)
     assert any("could not confirm that every section file is back" in n for n in notes)
     assert_every_write_refused(series, path)
     return "unsettled"
@@ -221,7 +250,7 @@ def interrupt_rename(patch, directory, at, when, broken=None):
     or with when="fails", that rename fails and moves nothing. From the at-th
     rename on, every lookup (os.lstat) of the target of that rename fails with
     EIO with broken="target", and of every name in the folder with "all"."""
-    original, original_lstat = os.rename, os.lstat
+    original, original_lstat = series_module._renameNoReplace, os.lstat
     calls = []
     failing = []
 
@@ -250,7 +279,7 @@ def interrupt_rename(patch, directory, at, when, broken=None):
             raise OSError(errno.EIO, "injected lookup failure", path)
         return original_lstat(path, *args, **kwargs)
 
-    patch.setattr(os, "rename", rename)
+    patch.setattr(series_module, "_renameNoReplace", rename)
     patch.setattr(os, "lstat", lstat)
     return calls
 
@@ -351,7 +380,7 @@ def test_lookalike_is_never_taken_for_the_section(opened, tmp_path, monkeypatch,
     path, series = opened("cycle")
     directory = Path(series.hidden_dir)
     saved = path.read_bytes()
-    original = os.rename
+    original = series_module._renameNoReplace
     calls = []
     planted = []
 
@@ -363,7 +392,7 @@ def test_lookalike_is_never_taken_for_the_section(opened, tmp_path, monkeypatch,
         if len(calls) == at:
             moved = Path(dst)
             aside = tmp_path / "aside"
-            original(moved, aside)
+            os.rename(moved, aside)
             if side == "own":
                 name = Path(src).name if not Path(src).name.endswith(".temp") else Path(src).name[:-5]
             elif side == "temp":
@@ -372,7 +401,7 @@ def test_lookalike_is_never_taken_for_the_section(opened, tmp_path, monkeypatch,
                 name = moved.name[:-5] if moved.name.endswith(".temp") else moved.name
             fake = directory / name
             if fake.exists():
-                original(fake, tmp_path / "occupant")
+                os.rename(fake, tmp_path / "occupant")
             fake.write_bytes(aside.read_bytes().replace(b"shapes_", b"SHAPES_"))
             shutil.copystat(aside, fake)
             assert fake.stat().st_size == aside.stat().st_size
@@ -381,7 +410,7 @@ def test_lookalike_is_never_taken_for_the_section(opened, tmp_path, monkeypatch,
         return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "rename", rename)
+        patch.setattr(series_module, "_renameNoReplace", rename)
         with pytest.raises(OSError):
             run(series, shape)
     name, inode = planted[0]
@@ -401,7 +430,7 @@ def test_file_under_two_names_is_not_located(opened, monkeypatch):
     name is taken to be the file's, and nothing is renamed or removed."""
     path, series = opened("cycle")
     directory = Path(series.hidden_dir)
-    original = os.rename
+    original = series_module._renameNoReplace
     calls = []
 
     def rename(src, dst, *args, **kwargs):
@@ -414,7 +443,7 @@ def test_file_under_two_names_is_not_located(opened, monkeypatch):
             raise OSError(errno.EIO, "injected failure after the move", src)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "rename", rename)
+        patch.setattr(series_module, "_renameNoReplace", rename)
         with pytest.raises(OSError):
             series.reorderSections(dict(MAPS["cycle"]))
     src, dst = calls[5]
@@ -434,7 +463,7 @@ def test_file_whose_other_name_cannot_be_checked_is_not_located(opened, monkeypa
         with pytest.raises(OSError):
             series.reorderSections()
         assert series.reorderUnsettled()
-        assert series._reorder_unsettled.describe() == "section 2 (s.2 or s.1.temp)"
+        assert series._reorder_unsettled.unconfirmed == ["section 2 (s.2 or s.1.temp)"]
     series.close()
     again = reopen(path)
     assert not again.reorderUnsettled()
@@ -480,9 +509,9 @@ def test_record_that_cannot_be_written_moves_nothing(opened, monkeypatch, operat
         return write(fp, data)
 
     renames = []
-    real = os.rename
+    real = series_module._renameNoReplace
     monkeypatch.setattr(series_module, "_atomicWrite", full)
-    monkeypatch.setattr(os, "rename", lambda *a, **k: (renames.append(a), real(*a, **k)))
+    monkeypatch.setattr(series_module, "_renameNoReplace", lambda *a, **k: (renames.append(a), real(*a, **k)))
     with pytest.raises(OSError) as caught:
         if operation == "insert":
             series.insertSection(0, "new.tif", 0.001, 0.05)
@@ -540,7 +569,7 @@ def test_file_put_at_a_target_is_never_replaced(opened, monkeypatch, when):
     target = directory / ("s.1.temp" if when == "first" else "s.1")
     contents = section_bytes(directory, series.name)
     write = series_module._atomicWrite
-    real = os.rename
+    real = series_module._renameNoReplace
     renames = []
 
     def record(fp, data):
@@ -559,7 +588,7 @@ def test_file_put_at_a_target_is_never_replaced(opened, monkeypatch, when):
 
     with monkeypatch.context() as patch:
         patch.setattr(series_module, "_atomicWrite", record)
-        patch.setattr(os, "rename", rename)
+        patch.setattr(series_module, "_renameNoReplace", rename)
         with pytest.raises(FileExistsError, match=f"{target.name} is already in the series folder") as caught:
             series.reorderSections()
     assert target.read_bytes() == b"another program"
@@ -611,7 +640,7 @@ def test_record_written_then_an_error_and_not_removable_leaves_the_series_unsett
     write = series_module._atomicWrite
     real = os.remove
     renames = []
-    rename = os.rename
+    rename = series_module._renameNoReplace
 
     def written_then_error(fp, data):
         write(fp, data)
@@ -627,7 +656,7 @@ def test_record_written_then_an_error_and_not_removable_leaves_the_series_unsett
     with monkeypatch.context() as patch:
         patch.setattr(series_module, "_atomicWrite", written_then_error)
         patch.setattr(os, "remove", remove)
-        patch.setattr(os, "rename", lambda *a, **k: (renames.append(a), rename(*a, **k)))
+        patch.setattr(series_module, "_renameNoReplace", lambda *a, **k: (renames.append(a), rename(*a, **k)))
         with pytest.raises(OSError, match="changed no files"):
             series.reorderSections(dict(MAPS["cycle"]))
     assert renames == []
@@ -643,38 +672,98 @@ def test_record_written_then_an_error_and_not_removable_leaves_the_series_unsett
         reopened.close()
 
 
+def _entry(section, own, new, inserted=False):
+    return {
+        "section": section, "names": [own, f"{new}.temp", new],
+        "lookup": [1, 2, 3, 4], "inserted": inserted,
+    }
+
+
+def _kept(section, name):
+    return {"section": section, "name": name, "lookup": [1, 2, 3, 4]}
+
+
+def _record(operation="reorder", files=None, kept=None, **changed):
+    record = {
+        "version": 2, "operation": operation,
+        "files": [_entry(0, "s.0", "s.2")] if files is None else files,
+        "kept": [] if kept is None else kept,
+    }
+    record.update(changed)
+    return json.dumps(record).encode()
+
+
+# each a record that is not one a Reorder sections or Insert section writes
 BAD_RECORDS = {
     "not json": b"{",
     "a list": b"[]",
-    "a key more": {"extra": 1},
-    "a section as text": {"section": "2"},
-    "a section as true": {"section": True},
-    "a negative lookup": {"lookup": [1, -2, 3, 4]},
-    "a name with a folder": {"names": ["../s.0", "s.2.temp", "s.2"]},
-    "a temporary name not of its new name": {"names": ["s.0", "s.3.temp", "s.2"]},
-    "an inserted file in a reorder": {"inserted": True},
-    "a section twice": "twice",
+    # on Python 3.11 json.loads raises RecursionError here, not ValueError
+    "nested too deep": b"[" * 100000 + b"]" * 100000,
+    "a key more": _record(extra=1),
+    "no kept files": json.dumps({"version": 2, "operation": "reorder", "files": [_entry(0, "s.0", "s.2")]}).encode(),
+    "an older version": _record(version=1),
+    "an operation as a list": _record(operation=[]),
+    "an operation as an object": _record(operation={}),
+    "files as an object": _record(files={}),
+    "a section as text": _record(files=[{**_entry(0, "s.0", "s.2"), "section": "2"}]),
+    "a section as true": _record(files=[{**_entry(0, "s.0", "s.2"), "section": True}]),
+    "a negative lookup": _record(files=[{**_entry(0, "s.0", "s.2"), "lookup": [1, -2, 3, 4]}]),
+    "a name with a folder": _record(files=[_entry(0, "../s.0", "s.2")]),
+    "a name as a list": _record(files=[{**_entry(0, "s.0", "s.2"), "names": [["s.0"], "s.2.temp", "s.2"]}]),
+    "a temporary name not of its new name": _record(
+        files=[{**_entry(0, "s.0", "s.2"), "names": ["s.0", "s.3.temp", "s.2"]}]
+    ),
+    "an own name of another section": _record(files=[_entry(0, "s.1", "s.2")]),
+    "a kept name of another section": _record(kept=[_kept(1, "s.3")]),
+    "an inserted file in a reorder": _record(files=[_entry(0, "s.0.insert", "s.2", True)]),
+    "a section twice": _record(files=[_entry(0, "s.0", "s.2"), _entry(0, "s.0", "s.2")]),
+    "a moved section also kept": _record(kept=[_kept(0, "t.0")]),
+    "a kept file under a moved file's name": _record(kept=[_kept(2, "s.2")]),
+    "two sections sent to one number": _record(kept=[_kept(2, "t.2")]),
+    "an insert with no new section": _record(operation="insert"),
+    "an insert with two new sections": _record(operation="insert", files=[
+        _entry(0, "s.0", "s.1"), _entry(2, "s.2.insert", "s.0", True), _entry(3, "s.3.insert", "s.5", True),
+    ]),
+    "a new section that is not after the last": _record(operation="insert", files=[
+        _entry(0, "s.0.insert", "s.2", True),
+    ], kept=[_kept(1, "s.1")]),
+    "a new section under a section number": _record(operation="insert", files=[
+        _entry(2, "s.2", "s.0", True), _entry(0, "s.0", "s.1"), _entry(1, "s.1", "s.2"),
+    ]),
+    "an insert that moves a section it does not make room for": _record(operation="insert", files=[
+        _entry(2, "s.2.insert", "s.0", True), _entry(0, "s.0", "s.5"),
+    ], kept=[_kept(1, "s.1")]),
 }
+
+
+def test_a_record_an_insert_or_reorder_writes_is_read():
+    """The checks above refuse only what is wrong: these pass them."""
+    for raw in (
+        _record(),
+        _record(kept=[_kept(1, "s.1"), _kept(3, "t.3")]),
+        # Insert section at 0 of 0, 1: both move up, the new one to 0
+        _record(operation="insert", files=[
+            _entry(0, "s.0", "s.1"), _entry(1, "s.1", "s.2"), _entry(2, "s.2.insert", "s.0", True),
+        ]),
+        # at 5, past the last: only the new one moves
+        _record(operation="insert", files=[_entry(2, "s.2.insert", "s.5", True)],
+                kept=[_kept(0, "s.0"), _kept(1, "s.1")]),
+    ):
+        record = series_module._ReorderRecord._parse(raw)
+        record._check()
 
 
 @pytest.mark.parametrize("bad", BAD_RECORDS, ids=list(BAD_RECORDS))
 def test_record_is_checked_whole_and_a_bad_one_changes_nothing(opened, bad):
     path, series = opened("cycle")
     directory = Path(series.hidden_dir)
-    entry = {"section": 0, "names": ["s.0", "s.2.temp", "s.2"], "lookup": [1, 2, 3, 4], "inserted": False}
-    value = BAD_RECORDS[bad]
-    if isinstance(value, bytes):
-        raw = value
-    elif value == "twice":
-        raw = json.dumps({"version": 1, "operation": "reorder", "files": [entry, entry]}).encode()
-    else:
-        raw = json.dumps({"version": 1, "operation": "reorder", "files": [{**entry, **value}]}).encode()
-    (directory / REORDER_RECORD).write_bytes(raw)
+    (directory / REORDER_RECORD).write_bytes(BAD_RECORDS[bad])
     series.leave_open = True
     series.close()  # as after a crash: the folder stays
     files = folder_files(directory)
     unsettled = settleWorkingFolder(str(directory))
-    assert unsettled is not None and "could not read" in unsettled.describe()
+    assert unsettled is not None and "could not read" in unsettled.explain()
+    assert not unsettled.in_use
     with pytest.raises(SeriesUnsettledError):
         reopen(path)
     assert folder_files(directory) == files
@@ -683,6 +772,32 @@ def test_record_is_checked_whole_and_a_bad_one_changes_nothing(opened, bad):
     built.jser_fp = str(path)
     assert built.reorderUnsettled()
     assert_every_write_refused(built, path)
+
+
+def test_insert_record_with_its_roles_swapped_deletes_nothing(opened, monkeypatch, sigint):
+    """A real record of a stopped Insert section, with the new file's flag
+    moved to an existing section: no file is removed or moved, and the only
+    copy of an edit stays."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    section = series.loadSection(0)
+    section.thickness = 0.123456789
+    section.save()
+    with monkeypatch.context() as patch:
+        interrupt_rename(patch, directory, 1, "after", broken="all")
+        with pytest.raises(KeyboardInterrupt):
+            series.insertSection(0, "probe.tif", 0.01, 0.05)
+    series.close()
+    record = json.loads((directory / REORDER_RECORD).read_bytes())
+    assert [f["section"] for f in record["files"] if f["inserted"]] == [5]
+    for entry in record["files"]:
+        entry["inserted"] = entry["section"] == 0
+    (directory / REORDER_RECORD).write_text(json.dumps(record))
+    files = folder_files(directory)
+    with pytest.raises(SeriesUnsettledError, match="could not read its record"):
+        reopen(path)
+    assert folder_files(directory) == files
+    assert [n for n, b in files.items() if b"0.123456789" in b] == ["s.1.temp"]
 
 
 def test_close_keeps_the_unsettled_folder_and_drops_its_timer(opened, monkeypatch, sigint):
@@ -782,15 +897,15 @@ def test_insert_names_the_new_section(opened, monkeypatch, sigint):
             series.insertSection(0, "new.tif", 0.001, 0.05)
     note = caught.value.__notes__[0]
     assert note.startswith("Insert section could not confirm")
-    assert "the new section (s.5 or s.0)" in note
+    assert "the new section (s.0)" in note
     assert "section 5" not in note
     assert series.reorderStoppedText()[0] == "Insert section stopped"
 
 
 def test_oracle_rejects_damage(opened, monkeypatch, sigint):
-    """The oracle is not satisfied by a state the reorder did not leave: a
-    file moved to a temporary name, a stray numbered file, or another current
-    section."""
+    """The oracle is not satisfied by a state the reorder did not leave, when
+    the reorder settled: a file moved to a temporary name, a stray numbered
+    file, or another current section."""
     for damage in ("temporary", "stray", "current"):
         path, series = opened("cycle")
         directory = Path(series.hidden_dir)
@@ -811,6 +926,49 @@ def test_oracle_rejects_damage(opened, monkeypatch, sigint):
             assert_outcome(path, series, before, contents, caught.value, "cycle")
         series.close()
         shutil.rmtree(directory, ignore_errors=True)
+
+
+UNSETTLED_DAMAGE = ("current", "ztrace", "kept-moved", "kept-changed", "duplicate", "elsewhere", "stray")
+
+
+@pytest.mark.parametrize("damage", UNSETTLED_DAMAGE)
+def test_oracle_rejects_damage_when_unsettled(opened, monkeypatch, sigint, damage):
+    """The same when the reorder left the series unsettled: the oracle judges
+    by the record, so a file that is not where the record puts it, a file
+    that keeps its name but changed, a file twice, a stray file, or another
+    current section or z-trace fails it."""
+    path, series = opened("gap")
+    directory = Path(series.hidden_dir)
+    before = state(series)
+    contents = section_bytes(directory, series.name)
+    with monkeypatch.context() as patch:
+        interrupt_rename(patch, directory, 1, "after")
+        without_inodes(patch, directory)
+        with pytest.raises(KeyboardInterrupt) as caught:
+            series.reorderSections()
+    assert series.reorderUnsettled()
+    # undamaged, it passes
+    assert assert_outcome(path, series, before, contents, caught.value, "gap") == "unsettled"
+    if damage == "current":
+        series.current_section = 4
+    elif damage == "ztrace":
+        trace = next(iter(series.ztraces.values()))
+        trace.points = trace.points[1:]
+    elif damage == "kept-moved":
+        # section 0 keeps its number: moved to a temporary name no move uses
+        os.rename(directory / "s.0", directory / "s.9.temp")
+    elif damage == "kept-changed":
+        (directory / "s.0").write_bytes(b"changed")
+    elif damage == "duplicate":
+        shutil.copyfile(directory / "s.3", directory / "s.2.temp")
+    elif damage == "elsewhere":
+        # section 2's file, moved by the first rename, put under section 3's
+        # temporary name and its own taken by a copy of nothing
+        os.rename(directory / "s.1.temp", directory / "s.2.temp")
+    else:
+        (directory / "s.9").write_bytes(b"extra")
+    with pytest.raises(AssertionError):
+        assert_outcome(path, series, before, contents, caught.value, "gap")
 
 
 # --- the window ---------------------------------------------------------------
@@ -966,3 +1124,574 @@ def test_window_failure_that_settles_keeps_the_series_open(
     assert recorded["stop"] == []
     assert window.series is series and not series.closed
     assert sorted(series.sections) == numbers
+
+
+# --- a signal between any two steps (round 2) ---------------------------------
+
+#: the functions a reorder or insert runs through, from the guard check to
+#: the record's removal
+STEPS = (
+    "insertSection", "_reorderSections", "_recordMoves", "_moveFiles",
+    "_removeRecord", "_renameNoReplace", "_atomicWrite", "new",
+)
+
+
+def _step_codes():
+    codes = {getattr(Series, name).__code__ for name in STEPS if hasattr(Series, name)}
+    codes.add(series_module._renameNoReplace.__code__)
+    codes.add(series_module._atomicWrite.__code__)
+    codes.add(Section.new.__code__)
+    return codes
+
+
+def _lines_run(series, shape):
+    """How many lines of STEPS a reorder or insert of this shape runs."""
+    import sys
+    codes = _step_codes()
+    count = [0]
+
+    def trace(frame, event, arg):
+        if frame.f_code in codes:
+            if event == "line":
+                count[0] += 1
+            return trace
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        run(series, shape)
+    finally:
+        sys.settrace(previous)
+    return count[0]
+
+
+def _interrupt_at_line(series, shape, at):
+    """Run the shape with SIGINT raised at its at-th line of STEPS."""
+    import sys
+    codes = _step_codes()
+    count = [0]
+
+    def trace(frame, event, arg):
+        if frame.f_code in codes:
+            if event == "line":
+                count[0] += 1
+                if count[0] == at:
+                    signal.raise_signal(signal.SIGINT)
+            return trace
+        return None
+
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        run(series, shape)
+    except KeyboardInterrupt:
+        return True
+    finally:
+        sys.settrace(previous)
+    return False
+
+
+def _images(path):
+    return [s and s["src"] for s in json.loads(Path(path).read_bytes())["sections"]]
+
+
+@pytest.mark.parametrize("shape", ["cycle", "insert0", "insert_gap"])
+def test_a_signal_at_any_line_never_saves_a_section_under_another_number(tmp_path, sigint, shape):
+    """SIGINT at each line the operation runs, inside a step or between two:
+    either nothing changed and Save works, the operation finished and Save
+    works, or the series is unsettled, every write refuses, Close keeps the
+    folder, and the next open puts every file back. Save never writes a
+    section under another's number, and no section is ever dropped."""
+    # how many lines, on a copy
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    shutil.copyfile(FIXTURE, probe / "s.jser")
+    series = reopen(probe / "s.jser")
+    series.current_section = 2
+    series.saveJser()
+    total = _lines_run(series, shape)
+    series.saveJser()
+    finished = _images(probe / "s.jser")
+    series.close()
+    assert total > 20
+    outcomes = set()
+    for at in range(1, total + 1):
+        folder = tmp_path / str(at)
+        folder.mkdir()
+        path = folder / "s.jser"
+        shutil.copyfile(FIXTURE, path)
+        series = reopen(path)
+        series.current_section = 2
+        series.saveJser()
+        original = _images(path)
+        directory = Path(series.hidden_dir)
+        interrupted = _interrupt_at_line(series, shape, at)
+        assert interrupted, at
+        if series.reorderUnsettled():
+            outcomes.add("unsettled")
+            assert (directory / REORDER_RECORD).exists(), at
+            for write in (series.saveJser, series.save, series.saveToStore):
+                with pytest.raises(SeriesSaveError, match="skipped"):
+                    write()
+            assert _images(path) == original, at
+            series.close()
+            assert directory.is_dir(), at
+            reopened = reopen(path)
+            try:
+                assert not reopened.reorderUnsettled(), at
+                reopened.saveJser()
+            finally:
+                reopened.close()
+            assert _images(path) == original, at
+        else:
+            series.saveJser()
+            saved = _images(path)
+            assert saved in (original, finished), (at, saved)
+            outcomes.add("nothing" if saved == original else "finished")
+            series.close()
+            reopened = reopen(path)
+            try:
+                assert _images(path) == saved
+                assert [reopened.loadSection(n).src for n in sorted(reopened.sections)] == [
+                    s for s in saved if s
+                ], at
+            finally:
+                reopened.close()
+        assert not list(directory.parent.glob(".s.unsettled-*")), at
+    # the grid reached all three outcomes
+    assert outcomes == {"nothing", "finished", "unsettled"}
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("step", ["before-record", "_moveFiles", "_removeRecord"])
+@pytest.mark.parametrize("shape", ["insert0", "insert_gap", "cycle"])
+def test_a_process_killed_at_a_step_reopens_with_every_section(opened, shape, step):
+    """The process is killed as it enters a step: before the record (after
+    Insert wrote its new file), with the record and no file moved, and with
+    every file moved and the record still there. The next open has every
+    original section under its own number, and no extra one."""
+    import sys
+    path, series = opened("cycle")
+    original = _images(path)
+    directory = Path(series.hidden_dir)
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - the child dies
+        target = "_recordMoves" if step == "before-record" else step
+
+        def trace(frame, event, arg):
+            if event == "call" and frame.f_code.co_name == target and frame.f_code.co_filename == series_module.__file__:
+                os.kill(os.getpid(), signal.SIGKILL)
+            return None
+
+        sys.settrace(trace)
+        try:
+            run(series, shape)
+        finally:
+            os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    if step == "before-record":
+        assert (directory / "s.5.insert").exists() == shape.startswith("insert")
+        assert not (directory / REORDER_RECORD).exists()
+    else:
+        assert (directory / REORDER_RECORD).exists()
+    series.leave_open = True
+    reopened = reopen(path)
+    try:
+        assert sorted(reopened.sections) == [0, 1, 2, 3, 4]
+        assert [reopened.loadSection(n).src for n in range(5)] == original
+        reopened.saveJser()
+    finally:
+        reopened.close()
+    assert _images(path) == original
+
+
+def test_insert_writes_its_new_file_only_where_none_is(opened):
+    """A file under the new file's name is the only copy of something: the
+    insert changes nothing."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    (directory / "s.5.insert").write_bytes(b"only copy")
+    before = state(series)
+    with pytest.raises(FileExistsError, match="s.5.insert is already in the series folder"):
+        series.insertSection(0, "new.tif", 0.001, 0.05)
+    assert (directory / "s.5.insert").read_bytes() == b"only copy"
+    assert not series.reorderUnsettled()
+    assert {k: v for k, v in state(series).items() if k != "provisional"} == {
+        k: v for k, v in before.items() if k != "provisional"
+    }
+
+
+def test_insert_whose_record_and_new_file_cannot_be_removed_adds_no_section(opened, monkeypatch):
+    """The record cannot be written and the new file cannot be removed: the
+    file is not under a section number, so no open takes it for a section."""
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    original = _images(path)
+    write, remove = series_module._atomicWrite, os.remove
+
+    def full(fp, *args):
+        if Path(fp).name == REORDER_RECORD:
+            raise OSError(errno.ENOSPC, "No space left on device", fp)
+        return write(fp, *args)
+
+    def locked(fp, *args, **kwargs):
+        if Path(fp).name == "s.5.insert":
+            raise PermissionError(errno.EACCES, "Permission denied", fp)
+        return remove(fp, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(series_module, "_atomicWrite", full)
+        patch.setattr(os, "remove", locked)
+        with pytest.raises(OSError, match="changed no files") as caught:
+            series.insertSection(0, "probe.tif", 0.01, 0.05)
+    assert any("could not be removed" in n for n in caught.value.__notes__)
+    assert not series.reorderUnsettled()
+    assert sorted(series.sections) == [0, 1, 2, 3, 4]
+    series.saveJser()
+    assert _images(path) == original
+    series.leave_open = True
+    reopened = reopen(path)
+    try:
+        assert sorted(reopened.sections) == [0, 1, 2, 3, 4]
+        reopened.saveJser()
+    finally:
+        reopened.close()
+    assert _images(path) == original
+
+
+# --- a window may have the folder (R4) ----------------------------------------
+
+
+def test_a_folder_that_cannot_be_listed_is_not_settled(opened, monkeypatch, sigint):
+    """Whether a window has the folder open cannot be told: nothing in it is
+    renamed or removed, and the open is refused."""
+    path, series = opened("gap")
+    directory = Path(series.hidden_dir)
+    with monkeypatch.context() as patch:
+        interrupt_rename(patch, directory, 1, "after", broken="all")
+        with pytest.raises(KeyboardInterrupt):
+            series.reorderSections()
+    series.close()
+    files = folder_files(directory)
+    real = os.listdir
+    failed = []
+
+    def listdir(folder="."):
+        if Path(folder) == directory and not failed:
+            failed.append(folder)
+            raise OSError(errno.EIO, "Input/output error", folder)
+        return real(folder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", listdir)
+        with pytest.raises(SeriesUnsettledError, match="could not read the working folder") as caught:
+            reopen(path)
+    assert failed and caught.value.unsettled.in_use
+    assert folder_files(directory) == files
+    # once it can be listed, the next open settles it
+    again = reopen(path)
+    assert not again.reorderUnsettled()
+    again.close()
+
+
+# --- a file another program puts at a target (R5) -----------------------------
+
+
+def test_rename_never_replaces_a_file(tmp_path):
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.write_bytes(b"a")
+    dst.write_bytes(b"b")
+    with pytest.raises(FileExistsError):
+        series_module._renameNoReplace(str(src), str(dst))
+    assert src.read_bytes() == b"a" and dst.read_bytes() == b"b"
+    dst.unlink()
+    series_module._renameNoReplace(str(src), str(dst))
+    assert not src.exists() and dst.read_bytes() == b"a"
+
+
+@pytest.mark.skipif(series_module._NO_REPLACE is None, reason="no rename that refuses a taken name here")
+def test_the_system_rename_refuses_a_taken_name_by_itself(tmp_path, monkeypatch):
+    """With no lookup before it and no os.rename, the system's rename alone
+    refuses a taken target, so a file created after any check stays."""
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.write_bytes(b"a")
+    dst.write_bytes(b"another program")
+
+    def unused(*args, **kwargs):
+        raise AssertionError("not the system's own rename")
+
+    monkeypatch.setattr(os, "lstat", unused)
+    monkeypatch.setattr(os, "rename", unused)
+    with pytest.raises(FileExistsError):
+        series_module._renameNoReplace(str(src), str(dst))
+    monkeypatch.undo()
+    assert dst.read_bytes() == b"another program" and src.read_bytes() == b"a"
+
+
+@pytest.mark.skipif(series_module._NO_REPLACE is None, reason="no rename that refuses a taken name here")
+@pytest.mark.parametrize("where", ["settle", "move"])
+def test_a_file_put_at_a_target_after_its_check_stays(opened, monkeypatch, sigint, where):
+    """Another program creates a file at a name right after it was checked
+    free: neither the moves nor _settle replace it, and the series is
+    unsettled until it is gone."""
+    path, series = opened("gap")
+    directory = Path(series.hidden_dir)
+    if where == "settle":
+        with monkeypatch.context() as patch:
+            interrupt_rename(patch, directory, 1, "after", broken="all")
+            with pytest.raises(KeyboardInterrupt):
+                series.reorderSections()
+        series.close()
+        target = directory / "s.2"
+        check = series_module._taken
+
+        def checked(name):
+            result = check(name)
+            if Path(name) == target and result is False:
+                with open(name, "xb") as f:
+                    f.write(b"another program")
+            return result
+
+        monkeypatch.setattr(series_module, "_taken", checked)
+        unsettled = settleWorkingFolder(str(directory))
+        assert unsettled is not None and not unsettled.in_use
+        assert target.read_bytes() == b"another program"
+        assert (directory / REORDER_RECORD).exists()
+        assert (directory / "s.1.temp").exists()
+    else:
+        target = directory / "s.1"
+        lookup = os.lstat
+
+        def late(name, *args, **kwargs):
+            try:
+                return lookup(name, *args, **kwargs)
+            finally:
+                if Path(name) == target and not target.exists() and (directory / "s.1.temp").exists():
+                    target.write_bytes(b"another program")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "lstat", late)
+            with pytest.raises(FileExistsError, match="s.1 is already in the series folder"):
+                series.reorderSections()
+        assert target.read_bytes() == b"another program"
+        # every section file is still there, under one name or another
+        assert len(section_bytes(directory, series.name)) == 5
+
+
+# --- a section that keeps its number (R6) -------------------------------------
+
+
+def test_a_missing_section_that_keeps_its_number_stops_the_reorder(opened, tmp_path):
+    path, series = opened("gap")
+    directory = Path(series.hidden_dir)
+    os.rename(directory / "s.0", tmp_path / "s.0")
+    before = state(series)
+    with pytest.raises(FileNotFoundError, match="missing: s.0"):
+        series.reorderSections()
+    assert state(series) == before
+    assert not series.reorderUnsettled()
+
+
+@pytest.mark.parametrize("damage", ["missing", "replaced"])
+def test_a_record_is_not_cleared_while_a_kept_section_is_not_there(opened, monkeypatch, sigint, tmp_path, damage):
+    """After a stop, the section that kept its number goes missing or is
+    replaced: every moved file goes back, but the record stays, and the
+    folder is not opened."""
+    path, series = opened("gap")
+    series.current_section = 0
+    series.saveJser()
+    directory = Path(series.hidden_dir)
+    with monkeypatch.context() as patch:
+        interrupt_rename(patch, directory, 1, "after", broken="all")
+        with pytest.raises(KeyboardInterrupt):
+            series.reorderSections()
+    series.close()
+    if damage == "missing":
+        os.rename(directory / "s.0", tmp_path / "held")
+    else:
+        data = (directory / "s.0").read_bytes()
+        os.rename(directory / "s.0", tmp_path / "held")
+        (directory / "s.0").write_bytes(data)
+    with pytest.raises(SeriesUnsettledError, match="section 0"):
+        reopen(path)
+    assert (directory / REORDER_RECORD).exists()
+    assert (directory / "s.2").exists() and not (directory / "s.1.temp").exists()
+    assert json.loads(path.read_bytes())["sections"][0] is not None
+
+
+# --- the store's Save at close (R8) --------------------------------------------
+
+
+def test_an_unsettled_close_writes_no_jser_and_keeps_the_stores_save(
+    switch_on, store_mode, opened, monkeypatch, sigint  # noqa: F811
+):
+    path, series = opened("cycle")
+    directory = Path(series.hidden_dir)
+    section = series.loadSection(1)
+    section.thickness = 0.9876
+    section.save()
+    assert series.saveToStore() and store_save.ahead(series)
+    saved = path.read_bytes()
+    with monkeypatch.context() as patch:
+        interrupt_rename(patch, directory, 1, "after", broken="target")
+        with pytest.raises(KeyboardInterrupt):
+            series.reorderSections(dict(MAPS["cycle"]))
+    assert series.reorderUnsettled()
+    write = series_module._atomicWrite
+
+    def blocked(fp, *args, **kwargs):
+        if Path(fp) == path:
+            raise OSError(errno.ENOSPC, "No space left on device", fp)
+        return write(fp, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(series_module, "_atomicWrite", blocked)
+        series.close()
+    assert series.closed
+    assert path.read_bytes() == saved
+    assert (directory / REORDER_RECORD).exists()
+    # the next open settles the folder and opens the store's Save
+    reopened = reopen(path)
+    try:
+        assert reopened.loadSection(1).thickness == 0.9876
+        # the store still holds its Save, which the .jser lacks
+        assert store_save.ahead(reopened)
+    finally:
+        reopened.close()
+
+
+# --- a name for the folder set aside (R10) ------------------------------------
+
+
+def test_the_aside_name_fits_a_long_series_name(tmp_path):
+    hidden = tmp_path / ("." + "a" * 240)
+    hidden.mkdir()
+    aside = series_module.unsettledAside(str(hidden))
+    assert len(os.fsencode(Path(aside).name)) <= 255
+    assert Path(aside).parent == tmp_path
+    assert ".unsettled-" in Path(aside).name and Path(aside).name.startswith(".aaa")
+    os.mkdir(aside)
+    second = series_module.unsettledAside(str(hidden))
+    assert second != aside and len(os.fsencode(Path(second).name)) <= 255
+
+
+def test_an_aside_name_a_lookup_cannot_check_stops_the_search(tmp_path, monkeypatch):
+    """A name beside the working folder whose lookup fails is not taken for a
+    free one, nor passed over for the next: the search stops with EIO."""
+    hidden = tmp_path / ".s"
+    hidden.mkdir()
+    asked = []
+
+    def unknown(path):
+        asked.append(path)
+        return None
+
+    monkeypatch.setattr(series_module, "_taken", unknown)
+    with pytest.raises(OSError) as raised:
+        series_module.unsettledAside(str(hidden))
+    assert raised.value.errno == errno.EIO
+    assert len(asked) == 1
+
+
+# --- the window, round 2 -------------------------------------------------------
+
+
+@pytest.mark.gui
+def test_window_leaves_a_folder_another_window_may_have(
+    main_window, gui_dialogs, main_window_dialogs, series_jser, monkeypatch, recorded
+):
+    """At the next open, whether another window has the folder cannot be
+    ruled out: nothing in it is settled or moved, and no question is asked."""
+    window = main_window
+    window.series.deleteSections([1])
+    window.series.saveJser()
+    series, directory = stop_in_window(window, gui_dialogs, monkeypatch, "reorder", "failing")
+    files = folder_files(directory)
+    reason = "This series is open in another window, and a reorder there has not finished."
+    monkeypatch.setattr(series_module, "_openElsewhere", lambda folder: reason)
+    window.openSeries(jser_fp=str(series_jser))
+    assert recorded["open"] == []
+    assert any(reason in n and "Nothing in its working folder was changed" in n for n in main_window_dialogs.notices)
+    assert folder_files(directory) == files
+    assert window.series.isWelcomeSeries()
+
+
+@pytest.mark.gui
+def test_window_closes_an_unsettled_series_whose_store_is_ahead(
+    switch_on, store_mode, main_window, gui_dialogs, main_window_dialogs, monkeypatch, recorded  # noqa: F811
+):
+    """The store holds a Save the .jser lacks, and the .jser cannot be
+    written: the series still closes, the .jser is not written, and the
+    store keeps its Save."""
+    window = main_window
+    series = window.series
+    series.deleteSections([1])
+    series.saveJser()
+    section = series.loadSection(4)
+    section.thickness = 0.777
+    section.save()
+    assert series.saveToStore() and store_save.ahead(series)
+    saved = Path(series.jser_fp).read_bytes()
+    write = series_module._atomicWrite
+
+    def blocked(fp, *args, **kwargs):
+        if Path(fp) == Path(series.jser_fp):
+            raise OSError(errno.ENOSPC, "No space left on device", fp)
+        return write(fp, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(series_module, "_atomicWrite", blocked)
+        stopped, directory = stop_in_window(window, gui_dialogs, patch, "reorder", "no-inode")
+    assert stopped is series
+    assert [t for t, _ in recorded["stop"]] == ["Reorder sections stopped"]
+    assert series.closed and window.series is not series and window.series.isWelcomeSeries()
+    assert Path(series.jser_fp).read_bytes() == saved
+    assert (directory / REORDER_RECORD).exists()
+
+
+@pytest.mark.gui
+def test_window_asks_once_for_a_long_series_name(
+    tmp_path, main_window, main_window_dialogs, recorded, monkeypatch
+):
+    """A series name near the longest a file name can be: the folder set
+    aside still gets a name, and the question is asked."""
+    path = tmp_path / ("a" * 232 + ".jser")
+    shutil.copyfile(FIXTURE, path)
+    series = reopen(path)
+    directory = Path(series.hidden_dir)
+    with monkeypatch.context() as patch:
+        interrupt_rename(patch, directory, 2, "fails")
+        without_inodes(patch, directory)
+        with pytest.raises(OSError):
+            series.reorderSections(dict(MAPS["cycle"]))
+    series.close()
+    recorded["answers"].append(False)
+    with monkeypatch.context() as patch:
+        without_inodes(patch, directory)
+        main_window._recoverUnsavedSeries(str(path))
+    assert len(recorded["open"]) == 1
+    aside = recorded["open"][0][1].rsplit("\n", 1)[1]
+    assert Path(aside).parent == tmp_path and len(os.fsencode(Path(aside).name)) <= 255
+    assert (directory / REORDER_RECORD).is_file()
+
+
+@pytest.mark.gui
+def test_window_reads_a_folder_with_no_record_once(
+    tmp_path, main_window, main_window_dialogs, monkeypatch
+):
+    """An ordinary leftover working folder: listed once, not settled."""
+    path = tmp_path / "other.jser"
+    shutil.copyfile(FIXTURE, path)
+    left = reopen(path)
+    left.leave_open = True
+    left.close()
+    scans = []
+    scan = main_window._scanHiddenSeriesDir
+    monkeypatch.setattr(main_window, "_scanHiddenSeriesDir", lambda d: (scans.append(d), scan(d))[1])
+    settles = []
+    from PyReconstruct.modules.gui.main import main_window as mw
+    monkeypatch.setattr(mw, "settleWorkingFolder", lambda d: settles.append(d))
+    main_window._recoverUnsavedSeries(str(path))
+    assert len(scans) == 1 and settles == []

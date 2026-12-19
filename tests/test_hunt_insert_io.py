@@ -8,6 +8,7 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import series as series_module
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
@@ -32,7 +33,10 @@ def small_series(series_jser):
         series.close()
 
 def inject_io_failure(patch, series, operation, call_to_fail):
-    original = getattr(os, operation)
+    # section files are renamed through series._renameNoReplace, which never
+    # renames over a file; other operations are the os functions themselves
+    owner, name = (series_module, "_renameNoReplace") if operation == "rename" else (os, operation)
+    original = getattr(owner, name)
     calls = []
 
     def one_failure(src, *args, **kwargs):
@@ -42,14 +46,14 @@ def inject_io_failure(patch, series, operation, call_to_fail):
                 raise OSError(errno.EIO, "injected section I/O failure", src)
         return original(src, *args, **kwargs)
 
-    patch.setattr(os, operation, one_failure)
+    patch.setattr(owner, name, one_failure)
     return calls
 
 def snapshot(series):
     return {n: series.loadSection(n).src for n in sorted(series.sections)}
 
 # inserting at 2 in a five-section series renames the four files whose number
-# changes (2, 3, 4 and the new one) twice: 8 renames
+# changes (2, 3, 4 and the new one, last) twice: 8 renames
 @pytest.mark.parametrize("failed_rename", range(1, 9))
 def test_failed_insert_does_not_save_its_provisional_section(
     small_series, series_jser, monkeypatch, failed_rename
@@ -60,11 +64,19 @@ def test_failed_insert_does_not_save_its_provisional_section(
         calls = inject_io_failure(patch, series, "rename", failed_rename)
         with pytest.raises(OSError, match="injected section I/O failure"):
             series.insertSection(2, "new-image", 0.00254, 0.05)
-    # every file is back under its own name and the record is gone
+    # the failed rename, then one rename back for each existing file moved
+    # before it (each from its new number first, then from its temporary
+    # name); the new file is removed where it is, not renamed back
+    if failed_rename <= 4:
+        assert len(calls) == 2 * failed_rename - 1
+    else:
+        assert len(calls) == 2 * failed_rename - 2
+    # every file is back under its own name, and the new one and the record
+    # are gone
     directory = Path(series.hidden_dir)
-    assert len(calls) > failed_rename - 1
     assert not series.reorderUnsettled()
     assert sorted(p.name for p in directory.glob("*.temp")) == []
+    assert sorted(p.name for p in directory.glob("*.insert")) == []
     assert not (directory / "reorder-record.json").exists()
     assert sorted(series.sections) == sorted(original)
 
@@ -101,10 +113,12 @@ def test_insert_whose_undo_also_fails_keeps_every_existing_section(
 ):
     # Any two failed renames: no existing section's bytes may be lost, and
     # the new section never stays in the index.
-    original = os.rename
-    for first, second in itertools.combinations(range(1, 13), 2):
+    original = series_module._renameNoReplace
+    # the insert's own renames are 8, and putting files back takes at most 7
+    # more: every second failure up to the last rename back
+    for first, second in itertools.combinations(range(1, 17), 2):
         if first > 8:
-            continue  # the insert's own renames are 8; a later one is after it
+            continue  # a first failure after the insert's own renames is none
         series = reopen(series_jser)
         try:
             directory = Path(series.hidden_dir)
@@ -119,7 +133,7 @@ def test_insert_whose_undo_also_fails_keeps_every_existing_section(
                 return original(src, *args, **kwargs)
 
             with monkeypatch.context() as patch:
-                patch.setattr(os, "rename", failing)
+                patch.setattr(series_module, "_renameNoReplace", failing)
                 with pytest.raises(OSError):
                     series.insertSection(2, "new-image", 0.00254, 0.05)
             left = section_bytes(directory, series.name)

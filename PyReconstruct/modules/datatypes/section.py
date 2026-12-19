@@ -1582,7 +1582,7 @@ class Section():
         return section_data
     
     @staticmethod
-    def new(series_name : str, snum : int, image_location : str, mag : float, thickness : float, wdir : str):
+    def new(series_name : str, snum : int, image_location : str, mag : float, thickness : float, wdir : str, filename : Optional[str] = None):
         """Create a new blank section file.
         
             Params:
@@ -1592,6 +1592,9 @@ class Section():
                 mag (float): microns per pixel for the section
                 thickness (float): the section thickness in microns
                 wdir (str): the working directory for the sections
+                filename (str): write the file under this name, and only where
+                    no file has it (FileExistsError otherwise), instead of
+                    `<series_name>.<snum>`
             Returns:
                 (Section): the newly created section object
         """
@@ -1600,8 +1603,11 @@ class Section():
         section_data["mag"] = mag  # microns per pixel
         section_data["thickness"] = thickness  # section thickness
 
-        section_fp = os.path.join(wdir, series_name + "." + str(snum))
-        with open(section_fp, "w") as section_file:
+        if filename is None:
+            section_fp, mode = os.path.join(wdir, series_name + "." + str(snum)), "w"
+        else:
+            section_fp, mode = os.path.join(wdir, filename), "x"
+        with open(section_fp, mode) as section_file:
             section_file.write(json.dumps(section_data, indent=2))
    
     def save(self, update_series_data=True):
