@@ -98,6 +98,9 @@ class FieldWidgetData(FieldWidgetObject):
     
     def unlockSection(self):
         """Unlock the current section."""
+        # the lock is section data, so a held copy keeps it (refuseHeldSection)
+        if field_widget_2_trace.refuseHeldSection(self):
+            return
         self.section.align_locked = False
         # only the lock changed, so only the section list is refreshed. A
         # full updateData here would publish a scissors cut in progress: the
