@@ -1478,3 +1478,51 @@ def test_an_edit_to_a_section_whose_file_number_is_not_ascii_is_saved(tmp_path, 
     finally:
         last.close()
 
+
+def marker_bytes(newline, cut):
+    full = api("MARKER_TEXT").replace("\n", newline).encode("utf-8")
+    return full if cut is None else full[:len(full) - cut]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("cut", [None, 1, 2, 60], ids=["whole", "less_1", "less_2", "less_60"])
+def test_a_marker_with_either_line_ending_whole_or_cut_short_reopens_and_saves_as(tmp_path, newline, cut):
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    folder = Path(series.hidden_dir)
+    (folder / f"s.{api('MARKER_NUMBER')}").write_bytes(marker_bytes(newline, cut))
+    series.leave_open = True
+    series.close()
+    assert api("problemIn")(str(folder / "s.ser")) is None
+    again = reopen(path)
+    try:
+        assert [again.loadSection(n).src for n in range(5)] == CYCLED
+        again.saveAs(str(tmp_path / "moved.jser"))
+    finally:
+        again.close()
+    moved = reopen(tmp_path / "moved.jser")
+    try:
+        assert [moved.loadSection(n).src for n in range(5)] == CYCLED
+    finally:
+        moved.close()
+
+
+def test_the_marker_is_written_as_the_same_bytes_whatever_the_line_ending(tmp_path, monkeypatch):
+    """A text stream would write CRLF on Windows; the marker's bytes are fixed."""
+    import builtins
+
+    smap = section_map_module()
+
+    def windows_text(path, mode="r", *args, **kwargs):
+        if "b" not in mode:
+            kwargs["newline"] = "\r\n"
+        return builtins.open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(smap, "open", windows_text, raising=False)
+    path, series = prepare(tmp_path / "s", "cycle")
+    try:
+        series.reorderSections(dict(CYCLE))
+        marker = Path(series.hidden_dir) / f"s.{api('MARKER_NUMBER')}"
+        assert marker.read_bytes() == api("MARKER_TEXT").encode("utf-8")
+    finally:
+        series.close()

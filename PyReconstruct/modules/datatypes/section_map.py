@@ -174,13 +174,16 @@ def hasMarker(folder : str) -> bool:
 
 def _isMarker(path : str) -> bool:
     """True for the marker: MARKER_TEXT, or the start of it (a write a stop
-    cut short), which no build reads as a section either."""
-    expected = MARKER_TEXT.encode("utf-8")
+    cut short), which no build reads as a section either. Its line ending
+    may be CRLF too (a copy that changed line endings)."""
+    lf = MARKER_TEXT.encode("utf-8")
+    crlf = MARKER_TEXT.replace("\n", "\r\n").encode("utf-8")
     try:
         with open(path, "rb") as f:
-            return expected.startswith(f.read(len(expected) + 1))
+            data = f.read(len(crlf) + 1)
     except OSError:
         return False
+    return lf.startswith(data) or crlf.startswith(data)
 
 
 def foreignMarker(folder : str):
@@ -222,8 +225,8 @@ def _writeMarker(folder : str, series_name : str):
         return
     path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
     try:
-        with open(path, "x", encoding="utf-8") as f:
-            f.write(MARKER_TEXT)
+        with open(path, "xb") as f:  # the same bytes on every system
+            f.write(MARKER_TEXT.encode("utf-8"))
     except FileExistsError:
         if not _isMarker(path):
             raise
