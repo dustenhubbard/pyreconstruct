@@ -18,10 +18,13 @@ paging to a section that lacks it moves to one that section has
 displayed profile. The refusal itself still enables Undo and the prompt to
 save, with the section list open or sections blended.
 """
+import errno
 import json
 import sys
 
 import pytest
+
+from PyReconstruct.modules.datatypes import Series
 
 from test_section_read_back_lock import (
     FAR, ORIGINAL, PROFILES, SHOWN, TONE, _dialog, _displays, _fault, _files,
@@ -544,3 +547,95 @@ def test_a_refused_rename_is_marked_even_if_drawing_the_view_again_fails(
     main_window_dialogs.save_response = "cancel"
     main_window.saveToJser(notify=True, close=True)
     assert main_window_dialogs.save_prompts == 1
+
+
+## The rename replaced section FAR's file, but the read-back that confirms it
+## failed: Section.save put back the series data's names, so FAR is not in the
+## undo step and the series data says it still has tone while its file has
+## bright. Undo and Redo then picked the displayed profile from the series
+## data, and Redo on FAR displayed tone over a section with only bright
+## (KeyError). Each series Undo and Redo reads such a file again, and the
+## field fits the displayed profile to the section it reads.
+
+def _read_back_fails(main_window, monkeypatch, problem):
+    """Rename tone to bright; FAR's file is replaced, and reading it back is
+    refused while the save checks it ("recovers": the lock clears)."""
+    series = main_window.series
+    _dialog(monkeypatch, "renameProfile", ["bright"])
+    refusals, error = {
+        "locked": (9, None),
+        "io": (2, OSError(errno.EIO, "Input/output error")),
+        "recovers": (2, None),
+    }[problem]
+    with monkeypatch.context() as patch, _fault(
+        patch, series.loadSection(FAR).filepath, when="after",
+        refusals=refusals, read_error=error,
+    ) as fault:
+        with pytest.raises(OSError) as raised:
+            main_window.changeBCProfiles()
+    assert raised.value is fault.error
+    assert dict(_files(series)[FAR]).keys() == {"bright"}
+    confirmed = problem == "recovers"
+    assert ("bright" in series.data["sections"][FAR]["bc_profiles"]) is confirmed
+
+
+def _list_matches_files(main_window):
+    """Each section's cells hold its file's values for the displayed
+    profile, or nothing on a section without it."""
+    series = main_window.series
+    for header in ("Brightness", "Contrast"):
+        cells = _column(main_window, header)
+        for snum in (SHOWN, FAR, BEYOND):
+            assert cells[snum] == _value(series, snum, series.bc_profile, header), (header, snum)
+
+
+@pytest.mark.parametrize("problem", ["locked", "io", "recovers", "unreadable at replay"])
+def test_redo_after_a_rename_whose_read_back_failed(
+    tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch, problem,
+):
+    series = main_window.series
+    _list_with(main_window, ("Brightness", "Contrast"))
+    _read_back_fails(main_window, monkeypatch, "locked" if problem.endswith("replay") else problem)
+    if problem.endswith("replay"):
+        # the file still cannot be read when Undo and Redo look at it again;
+        # the field reads it when it displays it
+        real = Series._fileBCProfileNames
+
+        def unreadable(s, snum):
+            if snum == FAR:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(s, snum)
+
+        monkeypatch.setattr(Series, "_fileBCProfileNames", staticmethod(unreadable))
+    replay = not problem.endswith("replay")
+
+    _pick(main_window, "bright")
+    main_window.undo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, TONE)
+    if replay:
+        _list_matches_files(main_window)
+
+    main_window.changeSection(FAR)
+    assert recorded_excepthook == []
+    _shows(main_window, TONE if problem == "recovers" else "bright")
+    if replay:
+        _list_matches_files(main_window)
+
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, "bright")
+    _list_matches_files(main_window)
+
+    main_window.undo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, TONE if problem == "recovers" else "bright")
+    _list_matches_files(main_window)
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, "bright")
+    for snum in (SHOWN, BEYOND):
+        main_window.changeSection(snum)
+        assert recorded_excepthook == []
+        _shows(main_window, "bright" if snum == SHOWN else TONE)
+        _list_matches_files(main_window)

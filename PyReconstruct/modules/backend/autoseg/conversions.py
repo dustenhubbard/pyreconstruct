@@ -552,8 +552,10 @@ def seriesToZarr(series : Series,
             the filepath for the zarr (None if a section failed)
 
         Raises:
-            ValueError: bc is set and a section lacks the current profile,
-                before anything is written
+            ValueError: bc is set and a section file lacks the current
+                profile, before anything is written
+            OSError: bc is set and a section file cannot be read, before
+                anything is written
     """
     ## raw.attrs names one profile, so every section is drawn with that one.
     ## A profile rename refused part way leaves sections that share none: the
@@ -561,9 +563,14 @@ def seriesToZarr(series : Series,
     ## the same wrote another profile's pixels under this name.
     bc_profile = series.bc_profile if bc else None
     if bc:
+        # The workers draw what each section file holds (exportSection), and
+        # the series data can list other names: a save whose read-back fails
+        # keeps the names from before a write that replaced the file
+        # (Section.save). So the files are read, before the zarr at data_fp
+        # is replaced. One that cannot be read raises here.
         lacking = [
             snum for snum in sections
-            if bc_profile not in series.data["sections"][snum]["bc_profiles"]
+            if bc_profile not in Series._fileBCProfileNames(series, snum)
         ]
         if lacking:
             numbers = ", ".join(str(n) for n in lacking)

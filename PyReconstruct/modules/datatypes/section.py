@@ -62,6 +62,13 @@ def sectionPutBack(series, n : int) -> tuple:
     return (0, None) if get is None else get(n)
 
 
+def markBCProfilesUnconfirmed(series, n : int):
+    """Series.markBCProfilesUnconfirmed, or nothing for a stand-in series."""
+    mark = getattr(series, "markBCProfilesUnconfirmed", None)
+    if mark is not None:
+        mark(n)
+
+
 class ChangedAfterFailedImport(RuntimeError):
     """A copy of a section read before a failed trace import put its file
     back was changed, and Section.save did not write it."""
@@ -1693,6 +1700,11 @@ class Section():
             if writing is None or not self._replacedAnyway(writing):
                 if profiles is not None:
                     self.series.data["sections"][self.n]["bc_profiles"] = profiles
+                    if writing is not None:
+                        # The file may hold the profiles written all the
+                        # same: each series Undo and Redo reads it again
+                        # (Series.recheckBCProfiles).
+                        markBCProfilesUnconfirmed(self.series, self.n)
                 raise
             try:
                 self._afterWrite(writing)

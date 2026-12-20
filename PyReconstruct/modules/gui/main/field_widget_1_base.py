@@ -1066,6 +1066,11 @@ class FieldWidgetBase:
         if self.b_section:
             self.b_section = self.series.loadSection(self.b_section.n)
             self.b_section_layer.section = self.b_section
+        # the files read may list other profiles than the series data (a
+        # write that could not be confirmed): display one this section has,
+        # and show the list what was read (Series.fitLoadedBCProfiles)
+        if self.series.fitLoadedBCProfiles(self.section, self.b_section):
+            self.table_manager.updateSectionBC()
         # clear all the section states
         if clear_states:
             self.clearStates()

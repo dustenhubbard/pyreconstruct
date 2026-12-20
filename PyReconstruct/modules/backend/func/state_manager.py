@@ -2007,6 +2007,10 @@ class SeriesStates():
         
         # undo/redo the series attributes
         state.applySeriesAttributes(self.series, pre_series_attrs)
+        # A section file whose write could not be confirmed may have the
+        # profiles written, which the series data does not: read it again
+        # before the displayed profile is picked from the series data.
+        self.series.recheckBCProfiles()
         # The profile put back was the one displayed when the step was taken,
         # and a profile edit refused part way leaves some sections without
         # it: the status bar offers a written section's new name. Displayed

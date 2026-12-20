@@ -3991,6 +3991,79 @@ class Series():
                 profiles = self.loadSection(snum).bc_profiles
                 self.data["sections"][snum]["bc_profiles"] = profiles.copy()
 
+    def markBCProfilesUnconfirmed(self, snum : int):
+        """Note that a write of section snum could not be confirmed.
+
+        Section.save puts back the series data's profiles when a write
+        raised and reading the file back could not show it was replaced. The
+        file may hold the profiles written all the same, and the section is
+        not in the undo step. recheckBCProfiles reads such a file again.
+
+            Params:
+                snum (int): the section number
+        """
+        # this series' own record, made on first use and changed in place
+        self.__dict__.setdefault("_bc_unconfirmed", set()).add(snum)
+
+    def recheckBCProfiles(self):
+        """Give the series data the brightness/contrast profiles the section
+        files markBCProfilesUnconfirmed noted have now.
+
+        Called by each series Undo and Redo (SeriesStates.undoState) before
+        it picks the displayed profile from the series data. A file that can
+        be read is no longer noted; one that cannot stays noted, and the
+        field fits the displayed profile to the section it reads
+        (fitLoadedBCProfiles). Nothing is written and no undo step is added.
+        """
+        pending = self.__dict__.get("_bc_unconfirmed")
+        if not pending:
+            return
+        for snum in sorted(pending):
+            if snum not in self.data["sections"]:
+                pending.discard(snum)
+                continue
+            try:
+                names = Series._fileBCProfileNames(self, snum)
+                self.cacheFileBCProfiles([snum], {snum: names})
+            except Exception:
+                continue  # read again at the next Undo or Redo
+            pending.discard(snum)
+
+    def fitLoadedBCProfiles(self, section, *others) -> bool:
+        """Give the series data the profiles of sections just read from
+        their files, and display one the first has (fitBCProfile).
+
+        A section file can list other profiles than the series data: a write
+        that could not be confirmed (markBCProfilesUnconfirmed), and a file
+        changed outside the open series. Nothing is written.
+
+            Params:
+                section (Section): the displayed section, just read
+                others (Section): other sections just read (the B section)
+            Returns:
+                (bool): True if the displayed profile or the series data's
+                    profiles changed, so the section list is out of date
+        """
+        def pairs(profiles):
+            # a value read from a file is a list, one from the GUI a tuple
+            return [(k, tuple(v)) for k, v in profiles.items()]
+
+        changed = False
+        pending = self.__dict__.get("_bc_unconfirmed", set())
+        for read in (section, *others):
+            if read is None:
+                continue
+            cached = self.data["sections"].get(read.n)
+            if cached is None:
+                continue
+            if pairs(cached["bc_profiles"]) != pairs(read.bc_profiles):
+                cached["bc_profiles"] = read.bc_profiles.copy()
+                changed = True
+            pending.discard(read.n)
+        shown = self.bc_profile
+        self.fitBCProfile(section.bc_profiles)
+        return changed or self.bc_profile != shown
+
     @staticmethod
     def _fileBCProfileNames(series, snum : int) -> list:
         """The brightness/contrast profile names a section file loads with.

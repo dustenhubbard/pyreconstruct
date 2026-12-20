@@ -310,3 +310,100 @@ def test_an_export_worker_draws_only_the_named_profile(split_series, tmp_path, m
     with pytest.raises(KeyError, match="bright"):
         _split_export(split_series, [0], tmp_path / "lost.zarr", bc=True)
     assert blocks
+
+
+## The series data can list profiles a section file no longer has: a save
+## whose read-back fails puts back the series data's names after the file was
+## replaced (Section.save), and a section saved without updating the series
+## data. The workers draw what the files hold, so the check reads the files,
+## and a zarr already at the path is kept when the export is refused.
+
+def _existing_zarr(fp):
+    """A zarr at fp with a real raw dataset, and its files' bytes."""
+    raw = zarr.open(str(fp), "w").create_dataset(
+        "raw", shape=(1, 32, 32), chunks=(1, 32, 32), dtype=np.uint8
+    )
+    raw[:] = 42
+    return {p: p.read_bytes() for p in fp.rglob("*") if p.is_file()}
+
+
+def _dialogs(monkeypatch):
+    """The Task Error windows the real worker pool would show."""
+    from PySide6.QtWidgets import QMessageBox
+
+    shown = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", lambda parent, title, text, *a, **k: shown.append(text)
+    )
+    return shown
+
+
+def test_export_refuses_a_section_whose_file_lacks_the_profile(
+    split_series, tmp_path, monkeypatch
+):
+    """The real worker pool: the series data says section 0 has bright, its
+    file does not. The export is refused before the zarr there is touched."""
+    series = split_series
+    section = series.loadSection(0)
+    del section.bc_profiles["bright"]
+    section.save(update_series_data=False)
+    assert "bright" in series.data["sections"][0]["bc_profiles"]
+    assert "bright" not in series.loadSection(0).bc_profiles
+    fp = tmp_path / "existing.zarr"
+    before = _existing_zarr(fp)
+    shown = _dialogs(monkeypatch)
+
+    with pytest.raises(ValueError, match=r"Section 0 has no brightness/contrast profile 'bright'"):
+        _split_export(series, [0], fp, bc=True)
+
+    assert shown == []
+    assert {p: p.read_bytes() for p in fp.rglob("*") if p.is_file()} == before
+    assert int(zarr.open(str(fp), "r")["raw"][0, 0, 0]) == 42
+
+
+def test_export_takes_a_section_whose_file_has_the_profile(
+    split_series, tmp_path, monkeypatch
+):
+    """The other way round: the series data says section 1 lacks bright, its
+    file has it. The export draws bright from the file, with the real pool."""
+    series = split_series
+    section = series.loadSection(1)
+    section.bc_profiles["bright"] = (-50, 0)
+    section.save(update_series_data=False)
+    assert "bright" not in series.data["sections"][1]["bc_profiles"]
+    fp = tmp_path / "existing.zarr"
+    _existing_zarr(fp)
+    shown = _dialogs(monkeypatch)
+
+    out = _split_export(series, [0, 1], fp, bc=True)
+
+    assert shown == []
+    raw = zarr.open(out, "r")["raw"]
+    assert raw.attrs["bc_profile"] == "bright"
+    assert int(raw[0, 16, 16]) == int(raw[1, 16, 16]) < SPLIT_PIXEL
+
+
+def test_export_refuses_a_section_file_it_cannot_read(
+    split_series, tmp_path, monkeypatch
+):
+    """A section file that cannot be read is not taken to have the profile:
+    the read's error is raised and the zarr there is kept."""
+    series = split_series
+    fp = tmp_path / "existing.zarr"
+    before = _existing_zarr(fp)
+    shown = _dialogs(monkeypatch)
+    target = series.presentSection(0)
+    real_open = open
+
+    def refusing(file, *args, **kwargs):
+        if isinstance(file, str) and file == target:
+            raise PermissionError(13, "Permission denied", file)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", refusing)
+    with pytest.raises(PermissionError):
+        _split_export(series, [0], fp, bc=True)
+    monkeypatch.undo()
+
+    assert shown == []
+    assert {p: p.read_bytes() for p in fp.rglob("*") if p.is_file()} == before
