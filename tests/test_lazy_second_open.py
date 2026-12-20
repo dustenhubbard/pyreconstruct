@@ -10,6 +10,7 @@ reopen) is byte for byte what one open alone does; and that a stub no source
 holds fails the second open, rather than moving the first's folder aside as
 for a folder a crash left.
 """
+import errno
 import hashlib
 import json
 import os
@@ -27,7 +28,7 @@ from test_hybrid_store import store_root  # noqa: F401  (fixture)
 from test_store_open import _copy, _open
 from test_store_open import switch_on  # noqa: F401  (fixture)
 from test_store_save import log_clock  # noqa: F401  (fixture)
-from test_lazy_sections import _edit, _kept, _stubbed
+from test_lazy_sections import BAD_STUBS, _Quiet, _crash, _edit, _kept, _stubbed
 
 
 def _folder(series) -> dict:
@@ -110,7 +111,8 @@ def _run(fp, second, mode : str, monkeypatch, tmp_path):
     stubs_after = _stubbed(series)
     folder_after = _folder(series)
     edited = _edit(series)
-    # Save first, while the other sections are still stubs
+    # Save before paging: one open alone still has the other sections as
+    # stubs here; after a second open its resume has filled them
     if not series.saveToStore():
         series.saveJser()
     saved = fp.read_bytes()
@@ -223,8 +225,9 @@ def test_the_first_open_saves_and_reopens_the_same_bytes_with_or_without_a_secon
 
 @pytest.mark.parametrize("src", SRC, ids=IDS)
 def test_the_second_open_writes_the_jser_one_open_writes(src, tmp_path, switch_on, monkeypatch):  # noqa: F811
-    """A .jser written from the second open, its stubs unfilled, is the one a
-    single open writes, and reopens to the same sections."""
+    """A .jser written from the second open, whose resume filled every stub,
+    is the one a single open writes from its stubs, and reopens to the same
+    sections."""
     fp = _kept(_copy(src, tmp_path / "control"))
     one = _open(fp)
     try:
@@ -312,6 +315,149 @@ def test_a_folder_a_crash_left_is_still_filled_at_resume(tmp_path, switch_on, mo
         assert lazy_sections.MARKER not in os.listdir(again.getwdir())
     finally:
         again.close()
+
+
+def _refuse(stub, *a, **k):
+    raise lazy_sections.SectionUnavailable(f"section {stub['snum']} is in no source (test)")
+
+
+def _goesOn(first, fp):
+    """The first open pages, saves and closes as one open does; the .jser reopens."""
+    for snum in sorted(first.sections):
+        first.loadSection(snum)
+    _edit(first)
+    if not first.saveToStore():
+        first.saveJser()
+    first.close()
+    assert sorted(os.listdir(fp.parent)) == [fp.name]
+    again = _open(fp)
+    try:
+        for snum in sorted(again.sections):
+            again.loadSection(snum)
+    finally:
+        again.close()
+
+
+@pytest.mark.parametrize("fault", ["link gone", "stat error"])
+def test_a_second_open_that_cannot_tell_the_folders_apart_never_moves_the_first_opens_folder(
+    fault, tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    """When the open series' folder cannot be compared with the one the second
+    open resumes, they may be one folder: the second open fails, as for one
+    that is. Before the fix the failed comparison counted as "not the same",
+    and the first open's folder was set aside."""
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    link = tmp_path / "link"
+    if fault == "link gone":
+        # the first open through a link to the folder, which then goes away
+        link.symlink_to(fp.parent, target_is_directory=True)
+        first = _open(link / fp.name)
+    else:
+        first = _open(fp)
+    wdir = Path(first.getwdir())
+    assert os.path.samefile(wdir, fp.parent / wdir.name)
+    try:
+        before = _folder(first)
+        with monkeypatch.context() as m:
+            m.setattr(lazy_sections, "sectionBytes", _refuse)
+            if fault == "link gone":
+                link.rename(tmp_path / "away")
+            else:
+                real = os.path.samefile
+
+                def samefile(a, b):
+                    if Path(a).name == Path(b).name == wdir.name:
+                        raise OSError(errno.EIO, "I/O error")
+                    return real(a, b)
+
+                m.setattr(os.path, "samefile", samefile)
+            try:
+                with pytest.raises(SeriesOpenError, match="already open"):
+                    _open(fp, _Quiet())
+            finally:
+                if fault == "link gone":
+                    (tmp_path / "away").rename(link)
+        assert sorted(os.listdir(fp.parent)) == [f".{fp.stem}", fp.name]
+        assert _folder(first) == before
+        _goesOn(first, fp)
+    finally:
+        if not first.closed:
+            first.close()
+
+
+def test_a_first_open_that_pages_its_last_stub_during_a_failed_second_open_keeps_its_folder(
+    tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    """The first open fills its last stub between the second open's failed
+    fill and its check: an open series with no stub left still works in the
+    folder, so it is not moved aside. Before the fix only a series with stubs
+    left counted."""
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    first = _open(fp)
+    wdir = Path(first.getwdir())
+    try:
+        keys = {
+            name: lazy_sections.readStub(str(wdir / name))["key"]
+            for name in first.sections.values()
+        }
+        real = lazy_sections.sectionBytes
+        paged = []
+
+        def race(stub, *a, **k):
+            # the first open pages every section with the real reader, then
+            # the second open's fill fails
+            with monkeypatch.context() as m:
+                m.setattr(lazy_sections, "sectionBytes", real)
+                for snum in sorted(first.sections):
+                    first.loadSection(snum)
+            paged.append(not first._lazy and not (wdir / lazy_sections.MARKER).exists())
+            raise lazy_sections.SectionUnavailable(f"section {stub['snum']} is in no source (test)")
+
+        with monkeypatch.context() as m:
+            m.setattr(lazy_sections, "sectionBytes", race)
+            with pytest.raises(SeriesOpenError, match="already open"):
+                _open(fp, _Quiet())
+        # the first had no stub left when the second open checked
+        assert paged == [True]
+        assert sorted(os.listdir(fp.parent)) == [f".{fp.stem}", fp.name]
+        for name, key in keys.items():
+            assert hashlib.sha256((wdir / name).read_bytes()).hexdigest() == key
+        _goesOn(first, fp)
+    finally:
+        if not first.closed:
+            first.close()
+
+
+def test_a_folder_a_crash_left_is_set_aside_while_another_series_is_open(tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A series open in this process does not keep another .jser's crashed
+    folder in place: a stub there that cannot be filled sets it aside whole,
+    and the .jser opens, as with no series open."""
+    live_fp = _kept(_copy(PARITY, tmp_path / "live"))
+    live = _open(live_fp)
+    try:
+        live_before = _folder(live)
+        assert live._lazy
+        fp = _kept(_copy(PARITY, tmp_path / "crashed"))
+        crashed = _open(fp)
+        wdir = Path(crashed.getwdir())
+        _crash(crashed)
+        # the first stub, so none is filled before it
+        Path(wdir, f"{fp.stem}.0").write_bytes(BAD_STUBS["truncated"])
+        before = {p.name: p.read_bytes() for p in wdir.iterdir()}
+        asker = _Quiet()
+        opened = _open(fp, notifier=asker)
+        try:
+            for snum in opened.sections:
+                opened.loadSection(snum)
+        finally:
+            opened.close()
+        aside = [p for p in wdir.parent.iterdir() if p.name.startswith(f"{wdir.name}.lazy-")]
+        assert len(aside) == 1 and {p.name: p.read_bytes() for p in aside[0].iterdir()} == before
+        assert len(asker.told) == 1 and str(aside[0]) in asker.told[0]
+        # the open series is untouched
+        assert _folder(live) == live_before
+    finally:
+        live.close()
 
 
 def test_with_the_store_off_a_second_open_writes_nothing(tmp_path, store_root, monkeypatch):  # noqa: F811

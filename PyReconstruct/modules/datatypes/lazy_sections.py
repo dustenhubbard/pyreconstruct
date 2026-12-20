@@ -189,20 +189,23 @@ def attach(series, snums):
 
 
 def heldOpen(folder : str) -> bool:
-    """True when a series open in this process still has stubs in `folder`.
+    """True when a series open in this process may work in `folder`.
 
     Another open of the same .jser resumes that folder (Series.openJser) and
     fills its stubs as a resume after a crash does (`presentFolder`). It must
-    not move that series' folder aside when a stub cannot be filled.
+    not move that series' folder aside when a stub cannot be filled. The
+    series counts while it is open, with stubs left or not (it may have
+    filled the last one meanwhile), and a folder that cannot be compared
+    with its own may be it.
     """
     for series in list(_ATTACHED):
-        if series.closed or not series._lazy:
+        if series.closed:
             continue
         try:
             if os.path.samefile(series.getwdir(), folder):
                 return True
         except OSError:
-            continue
+            return True
     return False
 
 
@@ -503,9 +506,9 @@ def presentFolder(folder : str, jser_fp : str, notifier=None) -> bool:
     True when the folder holds no stub now. False when a stub could not be
     filled: the folder is renamed aside whole and the user told where, so
     the .jser opens instead; nothing is deleted. A folder a series open in
-    this process works in (`heldOpen`) is never moved: the stub's
-    SectionUnavailable is raised, and the folder is as it was, less the
-    stubs filled before it.
+    this process may work in (`heldOpen`) is never moved: the stub's
+    SectionUnavailable is raised, and the folder stays at its path, the
+    stubs filled before it holding the bytes they named.
     """
     if not _mayExist(os.path.join(folder, MARKER)):
         return True
