@@ -59,6 +59,7 @@ from PyReconstruct.modules.backend.progress import (
     ProgressReporter,
 )
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import section_map
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
 FIXTURE = os.path.join(
@@ -117,7 +118,7 @@ def numbered_files(series):
         if "." not in filename:  # the timer file
             continue
         ext = filename[filename.rfind(".") + 1:]
-        if ext.isnumeric():
+        if ext.isnumeric() and int(ext) != section_map.MARKER_NUMBER:  # not a section
             found[int(ext)] = filename
     return found
 

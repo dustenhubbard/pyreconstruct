@@ -97,6 +97,7 @@ attributes, so ``enrich`` adds them: an invariant that data survives an
 operation proves nothing when the data is not there to begin with.
 """
 
+import contextlib
 import copy
 import json
 import os
@@ -107,6 +108,7 @@ import pytest
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import section_map
 from PyReconstruct.modules.datatypes.section import Section
 
 pytestmark = pytest.mark.gui
@@ -214,13 +216,16 @@ def unlock(series):
 # ---------------------------------------------------------------------------
 
 def _section_files(series):
-    """snum -> filename, for every numbered file actually in the hidden dir."""
+    """snum -> filename, for every numbered file actually in the hidden dir.
+
+    The marker for older builds (section_map.py) is numbered but is never a
+    section's file, so it is left out."""
     found = {}
     for filename in os.listdir(series.hidden_dir):
         if "." not in filename:  # the timer file
             continue
         ext = filename[filename.rfind(".") + 1:]
-        if ext.isnumeric():
+        if ext.isnumeric() and int(ext) != section_map.MARKER_NUMBER:
             found[int(ext)] = filename
     return found
 
@@ -1054,6 +1059,14 @@ class _StubTableManager:
 
     def recreateTables(self, refresh_data=False):
         pass
+
+    @contextlib.contextmanager
+    def renumbering(self):
+        """As ``TableManager.renumbering``: rebuild the lists in a finally."""
+        try:
+            yield
+        finally:
+            self.recreateTables(refresh_data=True)
 
 
 @pytest.fixture

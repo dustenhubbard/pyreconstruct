@@ -42,6 +42,7 @@ from PyReconstruct.modules.constants import fast_json
 from PyReconstruct.modules.constants.jser_format import PRETTY_ENV_VAR
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.datatypes import series as series_mod
+from PyReconstruct.modules.datatypes import section_map
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -97,6 +98,7 @@ def old_path_bytes(series):
     with open(series.filepath, "rb") as f:
         filedata = fast_loads(f.read())
     filedata.pop("log_set", None)
+    filedata.pop(section_map.KEY, None)  # the working folder's map, never in the .jser
     log_set_str = str(series.log_set)
     if log_set_str:
         jser_data["log"] += "\n" + log_set_str

@@ -16,6 +16,7 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import series as series_module
+from PyReconstruct.modules.datatypes import section_map
 from PyReconstruct.modules.datatypes import hybrid_store, lazy_sections, store_open, store_save
 from PyReconstruct.modules.datatypes.series import Series
 
@@ -974,13 +975,21 @@ def test_an_open_after_a_crash_resumes_the_folder_a_save_as_left_part_way_back(
         window.close()
 
 
-def _one_name_again(series):
+def _each_section_one_file(series):
+    """Every section's file is in the folder, each number under one name, and
+    each section loads as its number. A renumbering renames nothing (the
+    series file says which file holds which section, section_map.py), so files
+    a stopped Save As left under the new name keep it; a number is found under
+    either name."""
     names = sorted(
-        f for f in os.listdir(series.hidden_dir) if "." in f and f.rsplit(".", 1)[1].isdigit()
+        f for f in os.listdir(series.hidden_dir)
+        if "." in f and f.rsplit(".", 1)[1].isdigit()
+        and int(f.rsplit(".", 1)[1]) != section_map.MARKER_NUMBER  # not a section
     )
     assert sorted(series.sections.values()) == names
+    numbers = [section_map.fileNumber(name) for name in names]
+    assert len(set(numbers)) == len(numbers)
     for n in sorted(series.sections):
-        assert series.sections[n] == f"{series.name}.{n}"
         assert series.loadSection(n).n == n
 
 
@@ -998,7 +1007,7 @@ def test_reorder_after_a_save_as_that_stops_part_way_back(
         order = {n: i for i, n in enumerate(sorted(series.sections))}
         _section_list(window).reorderSections()
         assert gui_dialogs.notices == []
-        _one_name_again(series)
+        _each_section_one_file(series)
         after = series.loadSection(order[snum]).getDict()
         assert after == edited
         window.saveToJser()
@@ -1019,7 +1028,7 @@ def test_insert_after_a_save_as_that_stops_part_way_back(
         first = min(series.sections)
         series.insertSection(first, _image(str(tmp_path)), 0.00254, 0.05)
         assert len(series.sections) == before + 1
-        _one_name_again(series)
+        _each_section_one_file(series)
     finally:
         window.close()
 
