@@ -1238,7 +1238,7 @@ def test_a_map_key_not_written_as_its_number_refuses_the_open(tmp_path, key):
     assert files_of(folder) == files
 
 
-@pytest.mark.parametrize("target", [False, True, -1, 1.0, "1"])
+@pytest.mark.parametrize("target", [False, True, -1, 1.0, "1", 10 ** 10])
 def test_reorder_refuses_a_target_that_is_not_a_section_number(tmp_path, target):
     """Refused before anything changes: no marker, no map, the same numbers."""
     path, series = prepare(tmp_path / "s", "cycle")
@@ -1250,6 +1250,37 @@ def test_reorder_refuses_a_target_that_is_not_a_section_number(tmp_path, target)
             series.reorderSections(d)
         assert files_of(folder) == files
         assert sorted(series.sections) == [0, 1, 2, 3, 4]
+    finally:
+        series.close()
+
+
+@pytest.mark.parametrize("index", [True, 1.0, 10 ** 10, -1], ids=["bool", "float", "eleven_digits", "negative"])
+def test_insert_refuses_an_index_that_is_not_a_section_number(tmp_path, index):
+    """Refused before anything changes, as its own open would refuse the map."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    files = files_of(folder)
+    try:
+        with pytest.raises(ValueError):
+            series.insertSection(index, "new.tif", 0.001, 0.05)
+        assert files_of(folder) == files
+        assert sorted(series.sections) == [0, 1, 2, 3, 4]
+    finally:
+        series.close()
+
+
+def test_insert_refuses_to_shift_a_section_past_the_largest_number(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    top = 10 ** 10 - 1
+    try:
+        series.reorderSections({0: 0, 1: 1, 2: 2, 3: 3, 4: top})
+        assert api("problemIn")(series.filepath) is None
+        files = files_of(folder)
+        with pytest.raises(ValueError):
+            series.insertSection(0, "new.tif", 0.001, 0.05)
+        assert files_of(folder) == files
+        assert sorted(series.sections) == [0, 1, 2, 3, top]
     finally:
         series.close()
 

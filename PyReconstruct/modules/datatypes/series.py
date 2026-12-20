@@ -7266,7 +7266,7 @@ class Series():
         if len(set(d.values())) != len(d):
             raise ValueError("reorder map sends two sections to one number")
         for n in d.values():
-            if type(n) is not int or n < 0:
+            if not section_map.isSectionNumber(n):
                 raise ValueError(f"reorder map sends a section to {n!r}, not a section number")
 
         # A point on a section the series no longer has (an older release
@@ -7419,7 +7419,7 @@ class Series():
                 (dict): the old_snum : new_snum map for the sections that were
                     already in the series
         """
-        if index < 0:
+        if type(index) is int and index < 0:
             raise ValueError(f"Section number cannot be negative: {index}")
         if self.closed:
             self.refuseClosedWrite(self.filepath)
@@ -7430,6 +7430,9 @@ class Series():
             )
         else:
             reorder = dict((n, n) for n in self.sections)
+        for n in (index, *reorder.values()):
+            if not section_map.isSectionNumber(n):
+                raise ValueError(f"Insert section gives a section {n!r}, not a section number")
         ztrace_points = {
             name: [(pt[0], pt[1], reorder[pt[2]]) for pt in ztrace.points if pt[2] in reorder]
             for name, ztrace in self.ztraces.items()

@@ -78,6 +78,12 @@ MARKER_TEXT = (
 )
 
 
+def isSectionNumber(n) -> bool:
+    """True for a number a map can name: a plain int, 0 to ten digits.
+    The same rule for a map read (resolve) and for a renumbering's keys."""
+    return type(n) is int and 0 <= n < 10 ** 10
+
+
 def fileNumber(name : str):
     """The file number in a working file's name (`<prefix>.<digits>`), or None."""
     stem, _, ext = name.rpartition(".")
@@ -156,8 +162,9 @@ def resolve(folder : str, series_name : str, raw) -> tuple:
     for key, number in raw.items():
         # a key is one section number, written one way: "1", never "01"
         if not (
+            # (the length first, so int() never reads a huge key)
             isinstance(key, str) and key.isascii() and key.isdigit()
-            and len(key) <= 10 and key == str(int(key))
+            and len(key) <= 10 and key == str(int(key)) and isSectionNumber(int(key))
             and type(number) is int and 0 <= number != MARKER_NUMBER
             and number not in used
         ):
