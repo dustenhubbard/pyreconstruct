@@ -7275,6 +7275,7 @@ class Series():
             Params:
                 d (dict): old_snum : new_snum
         """
+        section_map.entries(self.sections)  # a map can name every file, or raise
         for old_snum, new_snum in d.items():
             if old_snum != new_snum:
                 self.presentSection(old_snum)

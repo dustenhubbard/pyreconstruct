@@ -97,8 +97,16 @@ def listing(folder : str) -> dict:
 
 
 def entries(sections : dict) -> dict:
-    """The map a series file holds for these sections ({number: file name})."""
-    return {str(snum): fileNumber(name) for snum, name in sorted(sections.items())}
+    """The map a series file holds for these sections ({number: file name}).
+
+    Raises ValueError for a file name whose number is not ASCII digits (an
+    older listing took any numeric suffix): resolve would refuse that map.
+    """
+    found = {str(snum): fileNumber(name) for snum, name in sorted(sections.items())}
+    for snum, number in found.items():
+        if number is None:
+            raise ValueError(f"no file number in {sections[int(snum)]!r}")
+    return found
 
 
 def resolve(folder : str, series_name : str, raw) -> tuple:

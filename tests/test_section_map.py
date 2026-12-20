@@ -1259,3 +1259,30 @@ def test_insert_puts_its_file_on_disk_before_the_map_names_it(tmp_path, monkeypa
         assert synced < named
     finally:
         series.close()
+
+
+def test_a_file_number_a_map_cannot_hold_refuses_the_renumbering(tmp_path):
+    """An unmapped folder read by the older listing can hold a section file
+    whose number is not ASCII digits. A renumbering refuses before anything
+    changes, rather than write a map its own open refuses."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    os.rename(folder / "s.3", folder / "s.\u0663")  # ARABIC-INDIC DIGIT THREE
+    again = reopen(path)
+    files = files_of(folder)
+    try:
+        assert again.sections[3] == "s.\u0663"
+        with pytest.raises(ValueError):
+            again.reorderSections(dict(CYCLE))
+        assert files_of(folder) == files
+        assert sorted(again.sections) == [0, 1, 2, 3, 4]
+    finally:
+        again.leave_open = True
+        again.close()
+    last = reopen(path)
+    try:
+        assert sorted(last.sections) == [0, 1, 2, 3, 4]
+    finally:
+        last.close()
