@@ -148,6 +148,13 @@ def nextFileNumber(folder : str, sections : dict) -> int:
     return number + 1 if number == MARKER_NUMBER else number
 
 
+def hasMarker(folder : str) -> bool:
+    """True when the folder holds a file with the marker's number, under any
+    prefix: a renumbering has run in it, so every series file written there
+    names each section's file. Raises OSError when it cannot be listed."""
+    return any(fileNumber(name) == MARKER_NUMBER for name in os.listdir(folder))
+
+
 def writeMarker(folder : str, series_name : str):
     """Write the marker, once; an existing one is kept."""
     try:

@@ -1188,9 +1188,12 @@ class Series():
         # A folder renumbered in place names each section's file in its
         # series file (section_map.py); read through that, or refuse before
         # anything is read or changed. The callers' listing is not used then.
+        # A folder with the marker is renumbered, map or not: this handle
+        # writes a map with every series file (save).
         self.hidden_dir = os.path.dirname(self.filepath)
-        self._mapped = isinstance(series_data, dict) and section_map.KEY in series_data
-        if self._mapped:
+        has_map = isinstance(series_data, dict) and section_map.KEY in series_data
+        self._mapped = has_map or section_map.hasMarker(self.hidden_dir)
+        if has_map:
             mapped, problem = section_map.resolve(
                 self.hidden_dir, self.name, series_data.pop(section_map.KEY)
             )
@@ -3185,10 +3188,13 @@ class Series():
         if self.closed:
             self.refuseClosedWrite(self.filepath)
 
-        d = self.getDict()
         try:
+            # another handle renumbered this folder since it was opened here:
+            # this series file names each section's file too (section_map.py)
+            if not self._mapped and section_map.hasMarker(self.getwdir()):
+                self._mapped = True
             # internal hidden working file -- write compact bytes atomically
-            _atomicWrite(self.filepath, fast_dumps(d))
+            _atomicWrite(self.filepath, fast_dumps(self.getDict()))
         except OSError as e:
             self._saveFailed(self.filepath, e)
             raise

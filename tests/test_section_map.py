@@ -941,3 +941,52 @@ def test_insert_never_takes_the_markers_number(tmp_path):
         assert (folder / f"s.{marker}").read_text() == api("MARKER_TEXT")
     finally:
         series.close()
+
+
+# --- two handles on one folder: a fresh open is one handle's view, whole ------
+
+@pytest.mark.parametrize("shape", ["cycle", "insert0", "delete"])
+@pytest.mark.parametrize("other_mapped", [False, True])
+@pytest.mark.parametrize("write", ["save", "saveJser"])
+@pytest.mark.parametrize("order", ["renumber_first", "save_first"])
+def test_two_handles_leave_one_handles_view_whole(tmp_path, shape, other_mapped, write, order):
+    """Handle A saves and handle B renumbers, in either order, with A
+    opened before the folder's first map or after it. A fresh open of the
+    folder is exactly A's view or exactly B's."""
+    path, a = prepare(tmp_path / "s", shape)
+    if other_mapped:
+        a.reorderSections()  # the folder's first map, no number changes
+    b = reopen(path)
+    try:
+        if order == "renumber_first":
+            run(b, shape)
+            getattr(a, write)()
+        else:
+            getattr(a, write)()
+            run(b, shape)
+        views = (memory(a), memory(b))
+        fresh = on_disk(path, a, tmp_path / "fresh")
+        assert without_current(fresh) in views
+        if order == "save_first":
+            assert without_current(fresh) == views[1]
+    finally:
+        a.leave_open = b.leave_open = True
+        a.close()
+        b.close()
+
+
+def test_a_folder_with_the_marker_and_no_map_gets_a_map_at_the_next_save(tmp_path):
+    """A stop between the marker and the first map: the next open reads the
+    folder by its listing, and its first save writes a map."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    section_map_module().writeMarker(str(folder), "s")
+    series.leave_open = True
+    series.close()
+    again = reopen(path)
+    try:
+        assert sorted(again.sections) == [0, 1, 2, 3, 4]
+        again.save()
+        assert json.loads((folder / "s.ser").read_bytes())["section_files"] == {str(n): n for n in range(5)}
+    finally:
+        again.close()
