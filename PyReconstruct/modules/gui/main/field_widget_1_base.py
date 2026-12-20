@@ -463,6 +463,18 @@ class FieldWidgetBase:
         if self.mainwindow.mouse_palette:
             self.mainwindow.mouse_palette.setScale()
 
+        self.syncViewState()
+
+        if update:
+            self.update()
+
+    def syncViewState(self):
+        """Bring the menus, the lists and the focus hint up to the section.
+
+        Part of every redraw, and of a section change that leaves the drawing
+        out (defer_view), so a list row or an action never keeps the state of
+        a section passed on the way.
+        """
         self.mainwindow.checkActions()
 
         # a redraw follows every selection change
@@ -471,9 +483,6 @@ class FieldWidgetBase:
 
         # every focus mode change and every resize ends in a redraw
         self.updateFocusHint()
-
-        if update:
-            self.update()
 
     def roiBox(self) -> tuple:
         """The ROI box as (center x, center y, width, height) in field units,
@@ -996,9 +1005,10 @@ class FieldWidgetBase:
 
         if self.defer_view:
             # a step on the way to where kept steps end: only that section
-            # is drawn; the selection rule of a redraw still holds here
+            # is drawn; the rest of a redraw still happens here
             self.view_stale = True
             self.dropSelectedOutsideRoiBox()
+            self.syncViewState()
             return
 
         # generate view and update status bar

@@ -368,3 +368,45 @@ def test_flicker_after_two_queued_steps_returns_to_the_section_passed(window, qt
     post_call(window.flicker_act, "trigger")
     run_queue()
     assert window.series.current_section == START + 1
+
+
+def test_an_object_list_row_left_behind_two_queued_steps_is_not_deleted(window, qtbot):
+    field = window.field
+    trace = field.section.tracesAsList()[0]
+    window.series.setAttr(trace.name, "locked", False)
+    field.selectTrace(trace)
+    window.selectedobjectlist_act.trigger()
+    table = field.table_manager.tables["object"][-1]
+    table.table.setFocus()
+    QApplication.processEvents()
+    table.table.selectRow(0)
+    assert table.getSelected() == [trace.name]
+    # out and back: the section passed has nothing selected, so the row goes
+    window.nextsection_act.trigger()
+    window.prevsection_act.trigger()
+    run_queue()
+    assert window.series.current_section == START
+    assert not table.getSelected()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Delete)
+    QApplication.processEvents()
+    window.saveAllData()
+    assert trace.name in window.series.loadSection(START).contours
+
+
+def test_a_nudge_queued_behind_a_step_moves_the_section_moved_to(window, qtbot):
+    field = window.field
+    field.profile_adjustments["alignment", window.series.alignment] = window.series.alignment
+    field.section.align_locked = False
+    other = window.series.loadSection(START + 1)
+    other.align_locked = False
+    other.save()
+    before = [window.series.loadSection(n).tform for n in (START, START + 1)]
+    right = next(a for a in window.actions() if a.shortcut().toString() == "Right")
+    wheel(window, [1])
+    post_call(right, "trigger")
+    run_queue()
+    assert window.series.current_section == START + 1
+    window.saveAllData()
+    after = [window.series.loadSection(n).tform for n in (START, START + 1)]
+    assert after[0].equals(before[0])
+    assert not after[1].equals(before[1])

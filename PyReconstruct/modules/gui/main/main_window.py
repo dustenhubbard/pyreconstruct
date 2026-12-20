@@ -1005,8 +1005,20 @@ class MainWindow(QMainWindow):
         ]
 
         for kbd, act in shortcuts:
-            self.addAction("", kbd, act)
+            self.addAction("", kbd, MainWindow._settledShortcut(self, act))
     
+    def _settledShortcut(self, act):
+        """act behind settleSectionSteps: a shortcut not in any menu acts on
+        the section that kept Page Up, Page Down or wheel steps move to.
+
+        Looked up on the class, as newAction does, so a stand-in window
+        without section steps gets act unchanged.
+        """
+        if not hasattr(type(self), "settleSectionSteps"):
+            return act
+        from PyReconstruct.modules.gui.utils.utils import settled_slot
+        return settled_slot(self.settleSectionSteps, act)
+
     def createPaletteShortcuts(self):
         """Create shortcuts associate with the mouse palette."""
         # trace palette shortcuts (1-20)
@@ -1028,7 +1040,7 @@ class MainWindow(QMainWindow):
             trace_shortcuts.append(s_modify)
         
         for kbd, act in trace_shortcuts:
-            self.addAction("", kbd, act)
+            self.addAction("", kbd, MainWindow._settledShortcut(self, act))
 
         
         # mouse mode shortcuts (F1-F8)
@@ -1054,7 +1066,7 @@ class MainWindow(QMainWindow):
             setattr(
                 self, 
                 act_name, 
-                self.addAction("", self.series.getOption(act_name), act)
+                self.addAction("", self.series.getOption(act_name), MainWindow._settledShortcut(self, act))
             )
     
     def findImagesBesideJser(self) -> bool:
@@ -4031,6 +4043,9 @@ class MainWindow(QMainWindow):
                 direction (str): left, right, up, or down
                 amount (str): small, med, or big
         """
+        # a kept Page Up, Page Down or wheel step moves first: the nudge
+        # belongs to the section moved to
+        self.settleSectionSteps()
         if amount == "small":
             num = self.series.getOption("small_dist")
         elif amount == "med":

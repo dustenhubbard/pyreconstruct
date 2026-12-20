@@ -351,7 +351,7 @@ def applySeriesShortcut(action, act_name: str, series):
     action.setShortcuts(sequences)
 
 
-def _settled_slot(settle, f):
+def settled_slot(settle, f):
     """f behind a call to settle, taking no arguments as addAction calls f."""
     def slot():
         settle()
@@ -377,7 +377,7 @@ def newAction(widget : QWidget, container : QMenu, action_tuple : tuple):
     slot = f
     if (hasattr(type(widget), "settleSectionSteps")
             and act_name not in ("nextsection_act", "prevsection_act")):
-        slot = _settled_slot(widget.settleSectionSteps, f)
+        slot = settled_slot(widget.settleSectionSteps, f)
     # create the action attribute
     action : QAction = container.addAction(text, slot, "")
 
