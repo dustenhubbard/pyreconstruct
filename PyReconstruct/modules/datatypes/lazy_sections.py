@@ -486,25 +486,13 @@ def present(series, snum : int, fp : str):
             return
         fill(fp, series.jser_fp, getattr(series, "_jser_splice_index", None))
         series._lazy.discard(snum)
-        if not series._lazy and not getattr(series, "_stub_left", False):
+        # a stub Delete took out stays, and a series file may still name it
+        if not series._lazy and not series._stub_left:
             # the folder holds no stub now: cleanup need not keep the store for it
             try:
                 os.remove(os.path.join(os.path.dirname(fp), MARKER))
             except FileNotFoundError:
                 pass
-
-
-def forget(series, snum : int):
-    """Section snum was deleted while its file was a stub (Series.deleteSections).
-
-    The stub stays in the folder until Close, and so does MARKER, even once
-    every other stub is filled (present): a series file written before the
-    delete, or one whose write failed, still names the stub, and a resume
-    from it fills the stub first.
-    """
-    with series._lazy_lock:
-        series._lazy.discard(snum)
-        series._stub_left = True
 
 
 def workingSection(series, snum : int):

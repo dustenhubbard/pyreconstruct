@@ -1284,3 +1284,56 @@ def test_a_delete_whose_series_file_is_not_written_keeps_the_marker_for_its_stub
     finally:
         reopened.close()
 
+
+class _StopIn:
+    """Raises KeyboardInterrupt at the at-th line run in Delete's own steps."""
+
+    NAMES = {"deleteSections", "_switchNumbers", "forget"}
+
+    def __init__(self, at=None):
+        self.at, self.count, self.fired = at, 0, False
+
+    def __call__(self, frame, event, arg):
+        return self.local if frame.f_code.co_name in self.NAMES else None
+
+    def local(self, frame, event, arg):
+        if event == "line" and not self.fired:
+            self.count += 1
+            if self.count == self.at:
+                self.fired = True
+                raise KeyboardInterrupt
+        return self.local
+
+
+def _delete_a_stub(fp, tracer):
+    series = _open(fp)
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        series.deleteSections([1])
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.settrace(previous)
+    return series
+
+
+def test_an_interrupted_delete_leaves_no_stub_number_the_series_lacks(tmp_path, switch_on):  # noqa: F811
+    """Stop Delete of a stubbed section at each of its lines. The stubs the
+    series counts are always sections it has, so filling every stub (as Save
+    As does) and Save As itself still work."""
+    fp = _kept(_copy(PARITY, tmp_path / "count"))
+    counter = _StopIn()
+    _delete_a_stub(fp, counter).close()
+    assert counter.count > 5
+    for at in range(1, counter.count + 1):
+        fp = _kept(_copy(PARITY, tmp_path / f"at{at}"))
+        stop = _StopIn(at)
+        series = _delete_a_stub(fp, stop)
+        try:
+            assert stop.fired
+            assert not series._lazy - set(series.sections), at
+            series.save()
+            series.saveAs(str(fp.parent / "moved.jser"))
+        finally:
+            series.close()

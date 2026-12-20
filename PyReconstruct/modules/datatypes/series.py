@@ -1152,6 +1152,9 @@ class Series():
 
     ## The section numbers whose working file is still a stub (lazy_sections.py)
     _lazy : "set | frozenset" = frozenset()
+    ## True once Delete took a stubbed section out: its stub stays in the
+    ## folder until Close, and so does the marker (lazy_sections.present)
+    _stub_left = False
     ## The mag a section whose working file has none takes, once read (missingMag)
     _missing_mag : Optional[float] = None
     ## True once the series file names each section's file (section_map.py)
@@ -7312,7 +7315,9 @@ class Series():
         ids and the current section.
 
         The working folder is not touched; the next write of the series file
-        commits the new numbering. An interrupt among these statements puts
+        commits the new numbering. A stub keeps its number where its file
+        does (_startRenumbering filled the rest); one Delete takes out stays
+        in the folder (_stub_left). An interrupt among these statements puts
         back every reference they replaced and the object id tables. It does
         not put back the host tree's kept ids: an id whose last placement was
         dropped before the interrupt stays in that set though it is placed
@@ -7326,19 +7331,21 @@ class Series():
                 current (int): the new current section
         """
         object_ids = self.data.object_ids
+        lazy = {n for n in self._lazy if sections.get(n) == self.sections[n]}
         old = (
-            self.sections, self.current_section, self._mapped, object_ids.state(),
+            self.sections, self.current_section, self._mapped, self._lazy, object_ids.state(),
             {name: ztrace.points for name, ztrace in self.ztraces.items()},
         )
         try:
             for name, points in ztrace_points.items():
                 self.ztraces[name].points = points
             ids(object_ids)
-            self.sections = sections
+            self._stub_left = self._stub_left or len(lazy) < len(self._lazy)
+            self.sections, self._lazy = sections, lazy
             self.current_section = current
             self._mapped = True
         except BaseException:
-            self.sections, self.current_section, self._mapped, id_state, points = old
+            self.sections, self.current_section, self._mapped, self._lazy, id_state, points = old
             object_ids.restore(id_state)
             for name, pts in points.items():
                 self.ztraces[name].points = pts
@@ -8952,10 +8959,8 @@ class Series():
             self.current_section,
         )
 
-        for snum in snums:
-            if snum in self._lazy:
-                lazy_sections.forget(self, snum)  # it was a stub
-            if log_event:
+        if log_event:
+            for snum in snums:
                 self.addLog(None, snum, "Delete section")
 
         if save:
