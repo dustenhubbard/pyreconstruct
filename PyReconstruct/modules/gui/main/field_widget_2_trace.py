@@ -1260,6 +1260,11 @@ class FieldWidgetTrace(FieldWidgetBase):
     def editFlag(self, event=None):
         """Edit a flag. (Triggered by action when a flag is right-clicked)"""
         flag : Flag = self.clicked_trace  # clicked_trace is defined later in the GUI functions
+        # The dialog opens on the release. A press on one section and a
+        # release after a section change would edit a flag the field no
+        # longer shows, and the deselect and undo below act on this section.
+        if not any(f is flag for f in self.section.flags):
+            return False
         response, confirmed = FlagDialog(self, flag).exec()
         if confirmed:
             flag.name, flag.color, flag.comments, new_comment, resolved = response
