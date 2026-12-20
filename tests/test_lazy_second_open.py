@@ -14,6 +14,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -21,7 +22,7 @@ import pytest
 
 from PyReconstruct.modules.datatypes import lazy_sections, local_stores, store_save
 from PyReconstruct.modules.datatypes.hybrid_store import storePaths
-from PyReconstruct.modules.datatypes.series import SeriesOpenError
+from PyReconstruct.modules.datatypes.series import Series, SeriesOpenError
 
 from test_hybrid_store import PARITY, SERIES_FILES
 from test_hybrid_store import store_root  # noqa: F401  (fixture)
@@ -280,7 +281,7 @@ def test_a_stub_no_source_holds_fails_the_second_open_and_never_moves_the_first_
 
         with monkeypatch.context() as m:
             m.setattr(lazy_sections, "sectionBytes", refuse)
-            with pytest.raises(SeriesOpenError, match="already open") as raised:
+            with pytest.raises(SeriesOpenError, match=_proven(fp)) as raised:
                 _open(fp)
         assert isinstance(raised.value.__cause__, lazy_sections.SectionUnavailable)
         # nothing moved, nothing written
@@ -319,6 +320,23 @@ def test_a_folder_a_crash_left_is_still_filled_at_resume(tmp_path, switch_on, mo
 
 def _refuse(stub, *a, **k):
     raise lazy_sections.SectionUnavailable(f"section {stub['snum']} is in no source (test)")
+
+
+def _proven(fp) -> str:
+    """The refusal when the open series is proven to work in the folder."""
+    return (
+        rf"^{re.escape(fp.name)} is already open, and this second copy could not be "
+        r"opened: section \d+ is in no source \(test\)\. The open series is unchanged\.$"
+    )
+
+
+def _unknown(fp) -> str:
+    """The refusal when the open series' folder could not be compared."""
+    return (
+        rf"^{re.escape(fp.name)} could not be opened: section \d+ is in no source "
+        r"\(test\)\. PyReconstruct could not check whether a series it has open uses "
+        r"this file's working folder, so it left the folder in place\.$"
+    )
 
 
 def _goesOn(first, fp):
@@ -372,8 +390,9 @@ def test_a_second_open_that_cannot_tell_the_folders_apart_never_moves_the_first_
 
                 m.setattr(os.path, "samefile", samefile)
             try:
-                with pytest.raises(SeriesOpenError, match="already open"):
+                with pytest.raises(SeriesOpenError, match=_unknown(fp)) as raised:
                     _open(fp, _Quiet())
+                assert "already open" not in str(raised.value)
             finally:
                 if fault == "link gone":
                     (tmp_path / "away").rename(link)
@@ -415,7 +434,7 @@ def test_a_first_open_that_pages_its_last_stub_during_a_failed_second_open_keeps
 
         with monkeypatch.context() as m:
             m.setattr(lazy_sections, "sectionBytes", race)
-            with pytest.raises(SeriesOpenError, match="already open"):
+            with pytest.raises(SeriesOpenError, match=_proven(fp)):
                 _open(fp, _Quiet())
         # the first had no stub left when the second open checked
         assert paged == [True]
@@ -458,6 +477,48 @@ def test_a_folder_a_crash_left_is_set_aside_while_another_series_is_open(tmp_pat
         assert _folder(live) == live_before
     finally:
         live.close()
+
+
+def test_an_open_that_failed_part_way_keeps_no_crash_folder_in_place(tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """An open of another .jser fails after its Series is built: its folder is
+    removed, but the Series lives on (here kept; in the app until garbage
+    collection). It is not an open series, so it never keeps a crash folder
+    in place. Before the fix it stayed registered, its missing folder could
+    not be compared, and the crash folder's .jser was refused as open."""
+    other_fp = _kept(_copy(PARITY, tmp_path / "other"))
+    built = []
+
+    def fail(self):
+        built.append(self)
+        raise RuntimeError("stopped part way (test)")
+
+    with monkeypatch.context() as m:
+        m.setattr(Series, "_repointBCProfile", fail)
+        with pytest.raises(RuntimeError, match="stopped part way"):
+            _open(other_fp)
+    # the failed Series, kept alive, is not closed and has no folder
+    [failed] = built
+    assert not failed.closed and failed._lazy
+    assert not os.path.exists(failed.getwdir())
+
+    fp = _kept(_copy(PARITY, tmp_path / "crashed"))
+    crashed = _open(fp)
+    wdir = Path(crashed.getwdir())
+    _crash(crashed)
+    # the first stub, so none is filled before it
+    Path(wdir, f"{fp.stem}.0").write_bytes(BAD_STUBS["truncated"])
+    before = {p.name: p.read_bytes() for p in wdir.iterdir()}
+    asker = _Quiet()
+    opened = _open(fp, notifier=asker)
+    try:
+        for snum in opened.sections:
+            opened.loadSection(snum)
+    finally:
+        opened.close()
+    aside = [p for p in wdir.parent.iterdir() if p.name.startswith(f"{wdir.name}.lazy-")]
+    assert len(aside) == 1 and {p.name: p.read_bytes() for p in aside[0].iterdir()} == before
+    assert len(asker.told) == 1 and str(aside[0]) in asker.told[0]
+    assert built == [failed]  # still alive to the end
 
 
 def test_with_the_store_off_a_second_open_writes_nothing(tmp_path, store_root, monkeypatch):  # noqa: F811
