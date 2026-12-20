@@ -1279,7 +1279,7 @@ def test_insert_refuses_to_shift_a_section_past_the_largest_number(tmp_path):
         series.reorderSections({0: 0, 1: 1, 2: 2, 3: 3, 4: top})
         assert api("problemIn")(series.filepath) is None
         files = files_of(folder)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"^Invalid section number for Insert section: 10000000000$"):
             series.insertSection(0, "new.tif", 0.001, 0.05)
         assert files_of(folder) == files
         assert sorted(series.sections) == [0, 1, 2, 3, top]

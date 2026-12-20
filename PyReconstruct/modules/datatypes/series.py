@@ -7435,7 +7435,7 @@ class Series():
             reorder = dict((n, n) for n in self.sections)
         for n in (index, *reorder.values()):
             if not section_map.isSectionNumber(n):
-                raise ValueError(f"Insert section gives a section {n!r}, not a section number")
+                raise ValueError(f"Invalid section number for Insert section: {n!r}")
         ztrace_points = {
             name: [(pt[0], pt[1], reorder[pt[2]]) for pt in ztrace.points if pt[2] in reorder]
             for name, ztrace in self.ztraces.items()
