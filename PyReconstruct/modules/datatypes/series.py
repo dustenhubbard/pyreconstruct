@@ -3728,6 +3728,7 @@ class Series():
             # The undo step keeps the profile displayed before the edit, so
             # Undo displays it again and Redo displays the one set here.
             self._repointBCProfile()
+            self.fitBCProfile()
             raise
 
         if log_event:
@@ -9113,7 +9114,7 @@ class Series():
         one. Such a save is refused now (seriesStep); a series already saved
         that way opens on the default profile, or on the first profile every
         section has. Sections that share no profile are left as they are: no
-        name fits them all, and the error that follows names the one held.
+        name fits them all (fitBCProfile then fits the displayed section).
         Called once the series data holds every section (__init__, openJser),
         after a profile edit fails part way, and after each series Undo or
         Redo (SeriesStates.undoState), whose step can put back a profile that
@@ -9128,6 +9129,32 @@ class Series():
         if self.bc_profile in common or not common:
             return
         self.bc_profile = "default" if "default" in common else sorted(common)[0]
+
+    def fitBCProfile(self, names=None):
+        """Display a brightness/contrast profile the displayed section has.
+
+        A profile rename refused part way can leave sections that share no
+        profile: the rename of the only one they shared reached some of them.
+        _repointBCProfile leaves those as they are, and Section.brightness
+        raised KeyError on a section without the displayed profile. Such a
+        section displays its default profile, or its first profile by name.
+        Called after _repointBCProfile, which keeps a profile every section
+        has, when a profile edit fails part way and after each series Undo or
+        Redo, and on each change of the displayed section
+        (FieldWidget.changeSection).
+
+            Params:
+                names (iterable): the displayed section's profile names; by
+                    default, those the series data holds for current_section
+        """
+        if names is None:
+            data = self.data["sections"].get(self.current_section)
+            if data is None:
+                return
+            names = data["bc_profiles"]
+        if self.bc_profile in names or not names:
+            return
+        self.bc_profile = "default" if "default" in names else sorted(names)[0]
 
     
 class SeriesIterator():

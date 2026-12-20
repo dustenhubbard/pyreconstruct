@@ -2011,8 +2011,10 @@ class SeriesStates():
         # and a profile edit refused part way leaves some sections without
         # it: the status bar offers a written section's new name. Displayed
         # anyway, it raised KeyError on a section the edit did not reach, so
-        # the series falls back as it does after that refusal and on open.
+        # the series falls back as it does after that refusal and on open,
+        # and to one the displayed section has when the sections share none.
         self.series._repointBCProfile()
+        self.series.fitBCProfile()
 
         # move the state accordingly, stamped as it goes onto the other stack
         # the way SectionStates stamps its states: favor3D compares these

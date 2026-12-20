@@ -954,6 +954,10 @@ class FieldWidgetBase:
             # read that section's image while this one is on the screen
             self.readAheadImage(new_section_num - self.b_section.n)
 
+        # sections a refused profile rename split may share no profile: show
+        # one this section has rather than raise KeyError (Series.fitBCProfile)
+        self.series.fitBCProfile(self.section.bc_profiles)
+
         # in focus mode the focused object is the selection on every section,
         # the swapped-in B section too, which kept its selection from before
         if self.focus_mode:
