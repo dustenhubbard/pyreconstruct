@@ -990,3 +990,48 @@ def test_a_folder_with_the_marker_and_no_map_gets_a_map_at_the_next_save(tmp_pat
         assert json.loads((folder / "s.ser").read_bytes())["section_files"] == {str(n): n for n in range(5)}
     finally:
         again.close()
+
+
+# --- the map never crosses into a working folder -----------------------------
+
+@pytest.mark.parametrize("store", ["off", "on"])
+def test_a_jser_that_carries_a_map_opens_every_section(tmp_path, monkeypatch, store):
+    """A .jser holding the working folder's map key (another tool's file, or
+    a stray copy) opens every section, writes no map into the working
+    folder, and saves every section."""
+    monkeypatch.setenv("PYRECON_HYBRID_STORE", "1" if store == "on" else "0")
+    folder = tmp_path / "s"
+    folder.mkdir()
+    path = folder / "fresh.jser"
+    data = json.loads(FIXTURE.read_bytes())
+    data["series"]["section_files"] = {"0": 2}
+    path.write_text(json.dumps(data))
+    series = reopen(path)
+    try:
+        assert sorted(series.sections) == [0, 1, 2, 3, 4]
+        assert "section_files" not in json.loads(Path(series.filepath).read_bytes())
+        assert [series.loadSection(n).src for n in range(5)] == [f"shapes_{n}.tif" for n in range(5)]
+        series.saveJser()
+        assert len(json.loads(path.read_bytes())["sections"]) == 5
+    finally:
+        series.close()
+    again = reopen(path)
+    try:
+        assert sorted(again.sections) == [0, 1, 2, 3, 4]
+    finally:
+        again.close()
+
+
+def test_the_store_import_of_a_working_folder_leaves_its_map_out(tmp_path, monkeypatch):
+    """The store's import of an opened working folder reads its series file
+    raw (store_open); the folder's map does not go into the store."""
+    from PyReconstruct.modules.datatypes import store_open
+
+    monkeypatch.setenv("PYRECON_HYBRID_STORE", "0")
+    path, series = prepare(tmp_path / "s", "cycle")
+    try:
+        series.reorderSections(dict(CYCLE))
+        assert "section_files" in json.loads(Path(series.filepath).read_bytes())
+        assert "section_files" not in store_open._WorkingFolderSource(series).series
+    finally:
+        series.close()

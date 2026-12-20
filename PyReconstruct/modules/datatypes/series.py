@@ -1724,6 +1724,8 @@ class Series():
 
             # extract JSON series data (LAST: the .ser is the completion sentinel)
             series_data = source.series
+            # a working folder's own map never comes in from a .jser or a store
+            series_data.pop(section_map.KEY, None)
             # add empty log_set for opening/saving purposes
             series_data["log_set"] = []
             Series.updateJSON(series_data)
