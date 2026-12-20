@@ -1457,6 +1457,14 @@ class Series():
                 (Series): the series object created from the jser, or None if
                     the user declined the object merge
         """
+        # a working folder whose section map cannot be used is refused
+        # before anything is filled, moved or read (section_map.py)
+        stem = os.path.basename(fp)[:os.path.basename(fp).rfind(".")]
+        folder = os.path.join(os.path.dirname(fp), f".{stem}")
+        problem = section_map.problemIn(os.path.join(folder, f"{stem}.ser"))
+        if problem:
+            raise SectionMapError(problem, folder)
+
         use_store = store_open.enabled()
         if not use_store:
             # one look for this series' local store: work in it is named
@@ -7225,6 +7233,9 @@ class Series():
             )
         if len(set(d.values())) != len(d):
             raise ValueError("reorder map sends two sections to one number")
+        for n in d.values():
+            if type(n) is not int or n < 0:
+                raise ValueError(f"reorder map sends a section to {n!r}, not a section number")
 
         # A point on a section the series no longer has (an older release
         # could save one after a failed delete) is dropped, as deleteSections

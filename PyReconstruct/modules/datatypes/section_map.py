@@ -118,8 +118,10 @@ def resolve(folder : str, series_name : str, raw) -> tuple:
     found = listing(folder)
     sections, used = {}, set()
     for key, number in raw.items():
+        # a key is one section number, written one way: "1", never "01"
         if not (
-            isinstance(key, str) and key.isdigit() and key.isascii()
+            isinstance(key, str) and key.isascii() and key.isdigit()
+            and len(key) <= 10 and key == str(int(key)) and int(key) not in sections
             and type(number) is int and 0 <= number != MARKER_NUMBER
             and number not in used
         ):

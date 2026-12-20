@@ -1227,3 +1227,29 @@ def test_delete_of_a_stub_reopens_one_numbering_whole(tmp_path, switch_on, monke
             reopened.loadSection(snum)
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("damage", ["unmapped_folder", "file_named_twice"])
+def test_a_map_that_cannot_be_used_refuses_the_open_before_any_stub_is_filled(tmp_path, switch_on, damage):  # noqa: F811
+    """openJser refuses a bad map before it fills a stub or moves anything:
+    every file in the working folder keeps its bytes."""
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    series = _open(fp)
+    if damage == "file_named_twice":
+        series.reorderSections()
+    ser = Path(series.filepath)
+    folder = ser.parent
+    data = json.loads(ser.read_bytes())
+    if damage == "unmapped_folder":
+        data["section_files"] = {"0": 777, "1": 1, "2": 2}
+    else:
+        data["section_files"]["2"] = data["section_files"]["1"]
+    ser.write_text(json.dumps(data))
+    _crash(series)
+    before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    assert lazy_sections.MARKER in before
+    with pytest.raises(SectionMapError):
+        _open(fp, notifier=_Quiet())
+    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before

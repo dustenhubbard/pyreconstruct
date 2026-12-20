@@ -1035,3 +1035,38 @@ def test_the_store_import_of_a_working_folder_leaves_its_map_out(tmp_path, monke
         assert "section_files" not in store_open._WorkingFolderSource(series).series
     finally:
         series.close()
+
+
+# --- one check of the map, before anything changes -------------------------
+
+@pytest.mark.parametrize("key", ["01", "00", "1" * 5000, "0" * 4600 + "1", "12345678901", "+1", " 1", "١"], ids=[
+    "zero_padded", "two_zeros", "5000_digits", "4601_digits", "eleven_digits", "plus_sign", "space", "arabic_indic",
+])
+def test_a_map_key_not_written_as_its_number_refuses_the_open(tmp_path, key):
+    """Two spellings of one section number, an oversized one, and keys
+    that are not plain decimal digits: refused with the usual dialog line,
+    and the folder is unchanged."""
+    path, folder = mapped_folder(tmp_path)
+    edit_map(folder, lambda d: d["section_files"].__setitem__(key, d["section_files"].pop("2")))
+    files = files_of(folder)
+    assert section_map_module().problemIn(str(folder / "s.ser")) == api("MAP_UNREADABLE").format(ser="s.ser")
+    with pytest.raises(series_module.SectionMapError) as refused:
+        reopen(path)
+    assert refused.value.problem == api("MAP_UNREADABLE").format(ser="s.ser")
+    assert files_of(folder) == files
+
+
+@pytest.mark.parametrize("target", [False, True, -1, 1.0, "1"])
+def test_reorder_refuses_a_target_that_is_not_a_section_number(tmp_path, target):
+    """Refused before anything changes: no marker, no map, the same numbers."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    files = files_of(folder)
+    d = {0: target, 1: 5, 2: 2, 3: 3, 4: 4}  # no other section has the target's value
+    try:
+        with pytest.raises(ValueError):
+            series.reorderSections(d)
+        assert files_of(folder) == files
+        assert sorted(series.sections) == [0, 1, 2, 3, 4]
+    finally:
+        series.close()
