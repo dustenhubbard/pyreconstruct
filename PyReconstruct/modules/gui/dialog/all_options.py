@@ -879,10 +879,15 @@ class AllOptionsDialog(QDialog):
                 return False
         # All pages must save their edits under the same series code.
         code = self.all_widgets["series_code"]
+        show_flags = self.series.getOption("show_flags")
         code.set()
         for widget in self.all_widgets.values():
             if widget is not code:
                 widget.set()
+        # a flag the new display hides must not stay selected (and movable)
+        field = getattr(self.parent(), "field", None)
+        if field is not None and self.series.getOption("show_flags") != show_flags:
+            field.deselectFlags()
         # the caller redraws the field after OK, now from the stored options
         self._endStylePreview(redraw=False)
         super().accept()

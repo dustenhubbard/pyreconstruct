@@ -1522,7 +1522,7 @@ class MousePalette():
         # open keeps the values the dialog showed as defaults
         stored = {key: self.series.getOption(key) for key in drawn}
         if stored["show_flags"] != drawn["show_flags"]:
-            self.mainwindow.field.section.selected_flags = []
+            self.mainwindow.field.deselectFlags()
         self.setFlag()
         if stored != drawn:
             self.mainwindow.field.generateView(generate_image=False)
