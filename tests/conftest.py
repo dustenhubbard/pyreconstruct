@@ -114,7 +114,7 @@ _store_folder_numbers = iter(range(1, 1 << 62))
 
 
 @pytest.fixture(autouse=True)
-def _local_store_folder(_local_store_base, _session_local_store_folder, monkeypatch):
+def _local_store_folder(_local_store_base, _session_local_store_folder):
     """Give each test an empty local store folder, and delete it afterwards.
 
     With the store on, every series a test opens leaves a store (and its lock
@@ -129,10 +129,17 @@ def _local_store_folder(_local_store_base, _session_local_store_folder, monkeypa
     so a test that never opens a store has none. Only stores this test made
     are deleted. Child processes inherit the variable. A test that sets the
     variable itself still wins.
+
+    Its own MonkeyPatch, not the `monkeypatch` fixture: an autouse fixture
+    that requests `monkeypatch` sets it up before the test's other fixtures,
+    so a test's patches would still be in place while those fixtures tear
+    down (a patched `secrets.token_hex` broke a series fixture's close).
     """
     folder = _local_store_base / str(next(_store_folder_numbers))
-    monkeypatch.setenv(STORE_DIR_VARIABLE, str(folder))
+    patch = pytest.MonkeyPatch()
+    patch.setenv(STORE_DIR_VARIABLE, str(folder))
     yield folder
+    patch.undo()
     # Windows refuses to delete a store a leaked series still holds open; the
     # folder then goes with pytest's temp folder.
     shutil.rmtree(folder, ignore_errors=True)
