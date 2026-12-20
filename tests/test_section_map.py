@@ -1624,3 +1624,77 @@ def test_a_pipe_at_the_markers_number_refuses_the_open_without_waiting(tmp_path)
         check.join(10)
     assert not waiting and not errors
     assert found == [api("MAP_UNREADABLE").format(ser="s.ser")]
+
+
+def a_cycled_folder_with_a_series_file(tmp_path, edit):
+    """A working folder left after CYCLE, its series file's text changed by edit."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    ser = Path(series.filepath)
+    series.leave_open = True
+    series.close()
+    raw = ser.read_text()
+    ser.write_text(edit(raw))
+    return path, ser
+
+
+def with_member(raw, member, first):
+    """raw, a JSON object, with one more member, written first or last."""
+    if first:
+        return "{" + member + "," + raw[raw.index("{") + 1:]
+    end = raw.rindex("}")
+    return raw[:end] + "," + member + raw[end:]
+
+
+@pytest.mark.parametrize("short", ["first", "last"])
+def test_a_series_file_with_a_second_map_refuses_the_open(tmp_path, short):
+    """A series file whose top level names the map twice: a decoder keeps the
+    last, which may name only some of the sections. Refused in either order,
+    at the window's check, at the open and at the constructor, with every
+    file unchanged."""
+    second = '"section_files":{"0":1}'
+    path, ser = a_cycled_folder_with_a_series_file(
+        tmp_path, lambda raw: with_member(raw, second, short == "first")
+    )
+    folder = ser.parent
+    assert ser.read_text().count('"section_files"') == 2
+    files = files_of(folder)
+    unreadable = api("MAP_UNREADABLE").format(ser="s.ser")
+    assert api("problemIn")(str(ser)) == unreadable
+    with pytest.raises(series_module.SectionMapError) as refused:
+        reopen(path)
+    assert refused.value.problem == unreadable
+    sections = {n: names[0] for n, names in api("listing")(str(folder)).items()}
+    with pytest.raises(series_module.SectionMapError) as refused:
+        Series(str(ser), sections)
+    assert refused.value.problem == unreadable
+    assert files_of(folder) == files
+
+
+@pytest.mark.parametrize("where", ["top_level", "nested", "nested_map_name"])
+def test_a_series_file_naming_other_members_twice_opens_as_before(tmp_path, where):
+    """Only the map is checked for repeated names. Another member named twice
+    at the top level, a member named twice inside another object, or a
+    member called section_files inside another object opens as every build
+    has opened it: the last one named is kept."""
+    if where == "top_level":
+        def edit(raw):
+            return with_member(raw, '"current_section":4', first=True)
+    elif where == "nested":
+        def edit(raw):
+            start = raw.index("{", raw.index('"options"')) + 1
+            return raw[:start] + '"repeated":1,"repeated":2,' + raw[start:]
+    else:
+        def edit(raw):
+            start = raw.index("{", raw.index('"options"')) + 1
+            return raw[:start] + '"section_files":1,"section_files":2,' + raw[start:]
+    path, ser = a_cycled_folder_with_a_series_file(tmp_path, edit)
+    assert api("problemIn")(str(ser)) is None
+    kept = json.loads(ser.read_bytes())["current_section"]  # the last one named
+    series = reopen(path)
+    try:
+        assert sorted(series.sections) == [0, 1, 2, 3, 4]
+        assert [series.loadSection(n).src for n in sorted(series.sections)] == CYCLED
+        assert series.current_section == kept != 4
+    finally:
+        series.close()

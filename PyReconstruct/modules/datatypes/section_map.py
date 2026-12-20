@@ -124,22 +124,34 @@ def entries(sections : dict) -> dict:
 
 
 class _NamedTwice(dict):
-    """A JSON object that named a member twice; decoders keep the last."""
+    """A JSON object that named a member twice; decoders keep the last.
+    `twice` holds the names it repeated."""
+
+    twice : frozenset = frozenset()
 
 
 def _pairs(pairs):
     d = dict(pairs)
-    return d if len(d) == len(pairs) else _NamedTwice(d)
+    if len(d) == len(pairs):
+        return d
+    d = _NamedTwice(d)
+    seen = set()
+    d.twice = frozenset(k for k, _ in pairs if k in seen or seen.add(k))
+    return d
 
 
 def decode(raw : bytes):
-    """A working folder's series file, decoded. A map naming a member
-    twice is made unreadable (None), so resolve refuses it."""
+    """A working folder's series file, decoded. A series file naming the
+    map twice, or a map naming a member twice, has its map made
+    unreadable (None), so resolve refuses it: a decoder keeps only the
+    last, which may leave sections out. Any other member named twice is
+    read as before, the last one kept."""
     from PyReconstruct.modules.constants import fast_loads
     data = fast_loads(raw)
     if isinstance(data, dict) and KEY in data:
         import json
-        if type(json.loads(raw, object_pairs_hook=_pairs).get(KEY)) is _NamedTwice:
+        root = json.loads(raw, object_pairs_hook=_pairs)
+        if KEY in getattr(root, "twice", ()) or type(root.get(KEY)) is _NamedTwice:
             data[KEY] = None
     return data
 
