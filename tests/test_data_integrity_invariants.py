@@ -44,6 +44,10 @@ I1 ``sections/disk``      every section the series believes it has is a file in
                           hidden directory is a section the series knows about.
                           Both directions: a missing file is data loss, an
                           unreferenced file is data the app can no longer reach.
+                          Once the folder reads through its section map, a
+                          deleted section's file stays until Close and nothing
+                          names it (section_map.py), so the second direction
+                          is then checked against the series file's map.
 I2 ``sections/index``     every section number is present in the in-memory index
                           (``series.data["sections"]``). One direction only, see
                           "Not asserted" below.
@@ -230,6 +234,16 @@ def _section_files(series):
     return found
 
 
+def _committed_files(series):
+    """The file names the series file's map names, or every file if it has no map."""
+    with open(series.filepath, "rb") as f:
+        data = json.loads(f.read())
+    files = data.get(section_map.KEY)
+    return set(os.listdir(series.hidden_dir)) if files is None else set(
+        f"{series.name}.{number}" for number in files.values()
+    )
+
+
 def check_series(series, ignore=()):
     """Return every invariant violation, as a list of readable strings.
 
@@ -255,6 +269,8 @@ def check_series(series, ignore=()):
             f"({known[snum]!r}) but no such file exists"
         )
     for snum in sorted(set(on_disk) - set(known)):
+        if getattr(series, "_mapped", False) and on_disk[snum] not in _committed_files(series):
+            continue  # a deleted section's file, kept until Close
         problems.append(
             f"I1 sections/disk: file {on_disk[snum]!r} is not referenced by "
             f"any section in the series"
@@ -530,7 +546,8 @@ def test_delete_sections_keeps_the_series_coherent(rich_series):
 
     assert_coherent(rich_series, "deleteSections([2])")
     assert sorted(rich_series.sections) == [0, 1, 3, 4]
-    assert 2 not in _section_files(rich_series)
+    # the file stays until Close, and the series file no longer names it
+    assert _section_files(rich_series)[2] not in _committed_files(rich_series)
 
     # the surviving sections are untouched, byte for byte
     after = snapshot(rich_series)
