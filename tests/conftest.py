@@ -31,6 +31,9 @@ Four jobs, all deliberately small:
    a *live* menu rather than the dicts that built it; see the comment above
    `menu_leaf_paths` for why that is a different check.
 
+5. Give each test its own empty local store folder in pytest's temp folder,
+   and delete it after the test. See ``_local_store_folder``.
+
 Note on (2): the ``needs_data``/``needs_pr2`` markers are **scaffolding, and
 nothing carries them yet**. That is intentional. The suite currently has no test
 that depends on an external dataset or on a second interpreter, so there is
@@ -82,6 +85,63 @@ def pytest_terminal_summary(terminalreporter):
         return
     terminalreporter.write_sep("=", "real application settings", yellow=True)
     terminalreporter.write_line(note)
+
+
+# The variable `hybrid_store.storeRoot()` reads first. Spelled out rather than
+# imported, so this file still imports nothing from PyReconstruct (and so no
+# PySide6) before the settings redirect above is in place;
+# tests/test_local_store_folder_isolation.py checks the two names agree.
+STORE_DIR_VARIABLE = "PYRECON_HYBRID_STORE_DIR"
+
+
+@pytest.fixture(scope="session")
+def _local_store_base(tmp_path_factory):
+    """One folder per session (per worker under xdist) for the local stores."""
+    return tmp_path_factory.mktemp("local-stores")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _session_local_store_folder(_local_store_base):
+    """Keep the stores of module- and session-scoped fixtures out of the
+    per-user folder too. A test's own folder (below) replaces this one while
+    the test runs."""
+    patch = pytest.MonkeyPatch()
+    patch.setenv(STORE_DIR_VARIABLE, str(_local_store_base / "session"))
+    yield
+    patch.undo()
+
+
+_store_folder_numbers = iter(range(1, 1 << 62))
+
+
+@pytest.fixture(autouse=True)
+def _local_store_folder(_local_store_base, _session_local_store_folder):
+    """Give each test an empty local store folder, and delete it afterwards.
+
+    With the store on, every series a test opens leaves a store (and its lock
+    and working folder) in `hybrid_store.storeRoot()`. Without this, that is
+    the per-user folder: on a developer's machine the real one, shared with
+    PyReconstruct. Nothing removed those stores, and opening a series scans
+    that folder for leftover work, so a shared folder can slow repeated runs.
+
+    The folder sits in pytest's temp folder and is made only when a store is,
+    so a test that never opens a store has none. Only stores this test made
+    are deleted. Child processes inherit the variable. A test that sets the
+    variable itself still wins.
+
+    Its own MonkeyPatch, not the `monkeypatch` fixture: an autouse fixture
+    that requests `monkeypatch` sets it up before the test's other fixtures,
+    so a test's patches would still be in place while those fixtures tear
+    down (a patched `secrets.token_hex` broke a series fixture's close).
+    """
+    folder = _local_store_base / str(next(_store_folder_numbers))
+    patch = pytest.MonkeyPatch()
+    patch.setenv(STORE_DIR_VARIABLE, str(folder))
+    yield folder
+    patch.undo()
+    # Windows refuses to delete a store a leaked series still holds open; the
+    # folder then goes with pytest's temp folder.
+    shutil.rmtree(folder, ignore_errors=True)
 
 # A small, real, multi-section series that ships with the repo (198 sections,
 # used by the checker's own tests). Real enough to exercise loadSection/save

@@ -392,8 +392,13 @@ class FieldWidgetTrace(FieldWidgetBase):
             
         ]
 
-        # if the flag is an import conflict, hide everything except the conflict traces
-        if flag.name.startswith("import-conflict_"):
+        # if the flag is an import conflict, hide everything except the
+        # conflict traces. Not on a held copy: `hidden` is trace data, which a
+        # held copy keeps as it is (refuseHeldSection), so the visit only
+        # goes to the flag there
+        predates = getattr(self.section, "predatesPutBack", None)
+        held = predates is not None and predates() is True
+        if flag.name.startswith("import-conflict_") and not held:
             flag_cname = flag.name[flag.name.find("_")+1:]
             for cname, contour in self.section.contours.items():
                 if cname == flag_cname:
