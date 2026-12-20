@@ -1703,13 +1703,20 @@ class MainWindow(QMainWindow):
         if self._series_transition:
             yield
             return
-        # a section stepped to is drawn while its series is open
-        self.drawPending()
+        # a section stepped to is not drawn during the transition (a close
+        # must reach its save prompt even when that drawing would fail), but
+        # once it ends, if the series is still open
+        self._dropPendingDraw()
         self._series_transition = True
         try:
             yield
         finally:
             self._series_transition = False
+            field = getattr(self, "field", None)
+            series = getattr(self, "series", None)
+            if (field is not None and getattr(field, "view_stale", False) and series is not None
+                    and not getattr(series, "closed", False)):
+                self._scheduleDraw()
 
     def seriesTransitionRunning(self) -> bool:
         """True while an open, new series, import, Save As or quit runs."""
@@ -3339,16 +3346,22 @@ class MainWindow(QMainWindow):
 
     def _dropPendingDraw(self):
         """Stop waiting to draw."""
-        if self._draw_timer is not None and self._draw_timer.isActive():
-            self._draw_timer.stop()
-            QApplication.instance().removeEventFilter(self._draw_filter)
+        timer = getattr(self, "_draw_timer", None)
+        if timer is None:
+            return
+        # the timer is no longer active when it calls drawPending, so the
+        # filter goes whatever the timer's state
+        timer.stop()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self._draw_filter)
 
     def drawPending(self):
         """Draw the section a step moved to now, if its drawing waits."""
         self._dropPendingDraw()
         field = getattr(self, "field", None)
         series = getattr(self, "series", None)
-        if (field is None or not field.view_stale or series is None
+        if (field is None or not getattr(field, "view_stale", False) or series is None
                 or getattr(series, "closed", False)):
             return
         field.generateView()
@@ -6804,6 +6817,8 @@ class MainWindow(QMainWindow):
     
     def saveFieldView(self, save_to_file=False) -> None:
         """Export mainwindow to clipboard."""
+        # the view exported is the section moved to, drawn
+        self.drawPending()
 
         exported_image = QImage(
             self.rect().width(),

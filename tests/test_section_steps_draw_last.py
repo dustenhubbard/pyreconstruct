@@ -230,19 +230,80 @@ def test_another_key_behind_a_step_draws_first(window):
     assert window.drawn == [START + 2]
 
 
-def test_a_paint_before_the_draw_picks_nothing_from_the_undrawn_layer(window):
-    field = window.field
-    keys(window, Qt.Key_PageUp, 1)
-    assert field.view_stale
-    # the layer moved to was never drawn, so it has nothing to pick from
-    with pytest.raises(AttributeError):
-        field.section_layer.getTrace(field.mouse_x, field.mouse_y)
+def paint_text(field):
     pixmap = QPixmap(field.size())
     painter = QPainter(pixmap)
     try:
         field.paintText(painter)
     finally:
         painter.end()
+
+
+def test_a_paint_before_the_draw_picks_no_trace_off_the_old_picture(window, monkeypatch):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    picks = []
+    layer = field.section_layer
+    real_pick = layer.getTrace
+    monkeypatch.setattr(layer, "getTrace", lambda *a: picks.append(a) or real_pick(*a))
+    # the screen still shows the section left: nothing on it is named
+    paint_text(field)
+    assert picks == []
+    run_queue()
+    # drawn: a paint names what is under the mouse again
+    picks.clear()
+    paint_text(field)
+    assert len(picks) == 1
+
+
+def test_the_layer_converts_points_before_the_draw(window):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    layer = field.section_layer
+    # an edge pan while tracing and a knife cut read these before any draw
+    assert layer.scaling == field.scaling
+    assert tuple(layer.pixmap_dim) == tuple(field.pixmap_dim)
+    trace = field.section.tracesAsList()[0]
+    assert layer.traceToPix(trace)
+
+
+def test_a_label_overlay_reads_the_section_moved_to_before_the_draw(window, monkeypatch):
+    class Overlay:
+        section = None
+
+        def generateZarrLayer(self, section, *args):
+            self.section = section
+            return None
+
+        def getID(self, *args):
+            return None
+
+    overlay = Overlay()
+    monkeypatch.setattr(window.field, "zarr_layer", overlay)
+    keys(window, Qt.Key_PageUp, 1)
+    assert window.field.view_stale
+    # Shuffle colors reads the labels present on the overlay's section
+    assert overlay.section is window.field.section
+
+
+def test_save_view_after_a_step_exports_the_section_moved_to(window):
+    keys(window, Qt.Key_PageUp, 1)
+    window.saveFieldView()
+    assert window.drawn == [START + 1]
+    assert not window.field.view_stale
+
+
+def test_the_input_filter_goes_once_the_section_is_drawn(window, monkeypatch):
+    keys(window, Qt.Key_PageUp, 1)
+    run_queue()
+    assert window.drawn == [START + 1]
+    asked = []
+    monkeypatch.setattr(window, "drawPending", lambda: asked.append(1))
+    QTest.keyClick(window.field, Qt.Key_Escape)
+    QTest.mouseClick(window.field, Qt.LeftButton, pos=QPoint(5, 5))
+    assert asked == []
 
 
 def test_a_zoom_behind_a_step_starts_from_the_section_moved_to(window):
@@ -341,14 +402,33 @@ def test_an_edit_from_code_behind_a_step_acts_on_the_section_moved_to(window):
     assert negative.count(True) == 1
 
 
-def test_a_series_transition_draws_a_waiting_section_first(window):
+def test_a_series_transition_draws_a_waiting_section_after_it(window):
     keys(window, Qt.Key_PageUp, 1)
     with window.seriesTransition():
-        assert window.drawn == [START + 1]
         window.nextsection_act.trigger()
+        run_queue()
+        assert window.drawn == []
     run_queue()
     assert window.series.current_section == START + 1
     assert window.drawn == [START + 1]
+
+
+def test_close_reaches_its_save_prompt_before_a_waiting_draw(window, monkeypatch):
+    order = []
+    real_view = window.field.generateView
+    monkeypatch.setattr(window.field, "generateView",
+                        lambda *a, **k: order.append("draw") or real_view(*a, **k))
+    monkeypatch.setattr(window, "saveToJser",
+                        lambda *a, **k: order.append("prompt") or "cancel")
+    keys(window, Qt.Key_PageUp, 1)
+    assert window.field.view_stale
+    # a draw that raised here (a damaged image or label chunk) used to skip
+    # the prompt and close a modified series; Cancel keeps the window
+    assert window.close() is False
+    assert order == ["prompt"]
+    assert window.isVisible()
+    run_queue()
+    assert order == ["prompt", "draw"]
 
 
 def test_closing_with_a_waiting_draw_closes_cleanly(window, qtbot):

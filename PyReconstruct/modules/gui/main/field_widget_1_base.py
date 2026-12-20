@@ -482,6 +482,13 @@ class FieldWidgetBase:
         
         self.scaling = x_scaling
 
+        ## The layers convert points with their own geometry and read their
+        ## own section: both are this one's before the drawing, which a
+        ## section change may leave for later (defer_view)
+        self.section_layer.setGeometry(self.pixmap_dim, self.series.window)
+        if self.zarr_layer:
+            self.zarr_layer.section = self.section
+
     def syncViewState(self):
         """Bring the scale bar, the menus, the lists and the focus hint up to
         the section: the end of every redraw, and of a section change that
