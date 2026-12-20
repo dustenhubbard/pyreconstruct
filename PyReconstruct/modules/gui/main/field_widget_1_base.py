@@ -214,6 +214,9 @@ class FieldWidgetBase:
         ## to it, and must not outlive it
         dropReadAhead()
         READ_AHEAD.stop()
+        # nor is a drawing left waiting there, or its paging direction
+        self.view_stale = False
+        self.view_read_ahead = 0
         if hasattr(self, "section_read_timer"):
             self.section_read_timer.stop()
         else:
@@ -391,9 +394,10 @@ class FieldWidgetBase:
                 update (bool): True if view widget should be updated
         """
         ## A section change that left the drawing out (defer_view) has a
-        ## layer that was never drawn: draw all of it, whatever was asked
+        ## layer that was never drawn: draw all of it, whatever was asked.
+        ## view_stale stays set until the new picture is in place, so a draw
+        ## that fails leaves it set.
         if self.view_stale:
-            self.view_stale = False
             generate_image = generate_traces = True
             if self.view_read_ahead:
                 # as a change that draws at once does, before its draw
@@ -452,6 +456,7 @@ class FieldWidgetBase:
                 painter.end()
         
         self.field_pixmap = view
+        self.view_stale = False
 
         self.syncViewState()
 

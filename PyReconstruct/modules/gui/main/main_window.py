@@ -438,7 +438,14 @@ class _DrawBeforeInput(QObject):
     def eventFilter(self, obj, event):
         if (event.type() in self.DRAW_FIRST
                 and not self.mainwindow.isSectionStepKey(event)):
-            self.mainwindow.drawPending()
+            try:
+                self.mainwindow.drawPending()
+            except Exception:
+                # an error raised in a filter never reached the error
+                # window: a draw that failed here left the section left on
+                # the screen with no word of it. The input still goes on,
+                # as when the draw fails in the step itself.
+                sys.excepthook(*sys.exc_info())
         return False
 
 

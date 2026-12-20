@@ -487,3 +487,37 @@ def test_wheel_steps_while_recording_an_alignment_draw_each_section(window):
     window.saveAllData()
     for n in (START + 1, START + 2):
         assert window.series.loadSection(n).tform.equals(shift * before[n])
+
+
+# -- a draw that fails --------------------------------------------------------
+
+def test_a_draw_that_fails_before_a_key_is_reported_and_left_waiting(window, monkeypatch):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+
+    def broken(*args, **kwargs):
+        raise OSError("damaged image")
+
+    monkeypatch.setattr(field.section_layer, "generateView", broken)
+    reported = []
+    monkeypatch.setattr("sys.excepthook", lambda *exc: reported.append(exc[0]))
+    QTest.keyClick(field, Qt.Key_Escape)
+    # the error window shows, as when the draw fails inside the step
+    assert reported == [OSError]
+    # and the picture is not taken for the section moved to
+    assert field.view_stale
+    run_queue()
+    assert reported == [OSError]
+
+
+def test_a_new_series_keeps_no_paging_direction_from_the_last(window, monkeypatch):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    calls = []
+    monkeypatch.setattr(field, "readAheadImage", calls.append)
+    field.createField(window.series)
+    assert not field.view_stale
+    field.generateView()
+    assert calls == []
