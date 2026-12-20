@@ -37,6 +37,8 @@ FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes
 # "delete" removes two sections, one of them current.
 SHAPES = ("gap", "cycle", "insert0", "insert_end", "delete")
 CYCLE = {0: 2, 1: 0, 2: 1, 3: 4, 4: 3}
+#: the images in order after CYCLE
+CYCLED = ["shapes_1.tif", "shapes_2.tif", "shapes_0.tif", "shapes_4.tif", "shapes_3.tif"]
 
 
 def api(name):
@@ -299,27 +301,56 @@ def test_reorder_moves_no_file(tmp_path):
     series.close()
 
 
-# --- 727: a section save already started writes its own file ---------------
+# --- a section save already under way writes its own file ------------------
 
-def test_727_a_save_already_started_writes_its_own_file_not_a_neighbor(tmp_path):
-    """Handle A has section 2 loaded. Handle B, on the same working folder,
-    reorders and commits. A's section then saves: it writes the file it was
-    read from, and no other section's file changes."""
+def other_reorders(b):
+    b.reorderSections(dict(CYCLE), save=False)
+    return b.saveAfterRenumbering
+
+
+def other_deletes_it_and_inserts(b):
+    b.deleteSections([4])
+    b.insertSection(0, "new.tif", 0.001, 0.05)
+    return lambda: None
+
+
+@pytest.mark.parametrize("held, other, srcs", [
+    (2, other_reorders, CYCLED),
+    (4, other_deletes_it_and_inserts, ["new.tif", "shapes_0.tif", "shapes_1.tif", "shapes_2.tif", "shapes_3.tif"]),
+])
+def test_a_section_write_under_way_while_another_handle_renumbers(tmp_path, held, other, srcs):
+    """Handle A is in the middle of writing a section when handle B, on the
+    same working folder, renumbers. A's write finishes into the file it was
+    read from: no section of B's but that one changes, and a section B
+    deleted stays deleted."""
     path, a = prepare(tmp_path / "s", "cycle")
     folder = Path(a.hidden_dir)
-    section = a.loadSection(2)
+    section = a.loadSection(held)
+    src = section.src
     b = reopen(path)
+    write = section._writeFile
+    seen = {}
+
+    def during(data):
+        seen["finish"] = other(b)
+        seen["others"] = {name: (folder / name).read_bytes() for n, name in b.sections.items()
+                          if b.loadSection(n).src != src}
+        write(data)
+
     try:
-        b.reorderSections(dict(CYCLE))
-        others = {n: (folder / name).read_bytes() for n, name in b.sections.items() if n != CYCLE[2]}
-        section.thickness = 0.123  # an edit made before B's reorder
+        section.thickness = 0.123
+        section._writeFile = during
         section.save()
-        assert {n: (folder / name).read_bytes() for n, name in b.sections.items() if n != CYCLE[2]} == others
-        fresh = on_disk(path, b, tmp_path / "fresh")
-        assert (folder / b.sections[CYCLE[2]]).read_bytes() == fresh["sections"][CYCLE[2]]
-        assert json.loads(fresh["sections"][CYCLE[2]])["src"] == json.loads(
-            (folder / a.sections[2]).read_bytes()
-        )["src"]
+        seen["finish"]()
+        assert {name: (folder / name).read_bytes() for name in seen["others"]} == seen["others"]
+        fresh = reopen(path)
+        try:
+            loaded = [fresh.loadSection(n) for n in sorted(fresh.sections)]
+            assert [s.src for s in loaded] == srcs
+            assert [s.src for s in loaded if s.thickness == 0.123] == [src][:srcs.count(src)]
+        finally:
+            fresh.leave_open = True
+            fresh.close()
     finally:
         b.leave_open = True
         b.close()
@@ -1157,7 +1188,6 @@ def test_a_first_open_whose_folder_cannot_be_moved_shows_the_error_and_exits(
 
 # --- the marker's name -------------------------------------------------------
 
-CYCLED = ["shapes_1.tif", "shapes_2.tif", "shapes_0.tif", "shapes_4.tif", "shapes_3.tif"]
 
 
 @pytest.mark.parametrize("stem", ["x" * 246, "é" * 123], ids=["246_ascii_bytes", "246_bytes_two_per_letter"])
