@@ -1048,6 +1048,8 @@ def test_two_handles_leave_one_handles_view_whole(tmp_path, shape, other_mapped,
         else:
             getattr(a, write)()
             run(b, shape)
+        if b.current_section not in b.sections:
+            b.current_section = min(b.sections)  # as the caller moves off a deleted one
         views = (memory(a), memory(b))
         fresh = on_disk(path, a, tmp_path / "fresh")
         assert fresh in views
@@ -1601,3 +1603,4 @@ def test_a_map_that_names_a_section_twice_refuses_the_open(tmp_path, repeat):
     with pytest.raises(series_module.SectionMapError):
         reopen(path)
     assert files_of(folder) == files
+
