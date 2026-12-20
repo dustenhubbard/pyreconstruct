@@ -3354,13 +3354,14 @@ class MainWindow(QMainWindow):
         if not self._step_timer.isActive():
             QApplication.instance().installEventFilter(self._step_settler)
             self._step_timer.start(0)
+        if hasattr(self, "undo_act") and self._stepEnd() != self.series.current_section:
             # Undo and Redo show the section left until the steps are made,
             # and a disabled action never reaches undo(), which makes them
             # first: keep both on, and undo() checks the section moved to
-            if hasattr(self, "undo_act"):
-                self.undo_act.setEnabled(True)
-                self.redo_act.setEnabled(True)
-                self._step_held_actions = True
+            # (applySectionSteps sets them right again in any case)
+            self.undo_act.setEnabled(True)
+            self.redo_act.setEnabled(True)
+            self._step_held_actions = True
 
     def _makeSectionStep(self, down, count, wheel):
         """Make one step now, as a key or the wheel did before steps were kept."""
@@ -3441,6 +3442,9 @@ class MainWindow(QMainWindow):
             if field.view_stale:
                 # the last step stopped at an end: draw where the others ended
                 field.generateView()
+            if self._step_held_actions:
+                # the steps did not end on a drawn section change
+                self.checkActions()
 
     def wheelEvent(self, event):
         """Called when mouse scroll is used."""

@@ -450,3 +450,13 @@ def test_a_save_from_code_behind_a_step_saves_the_section_moved_to(window, qtbot
     shutil.copyfile(window.series.jser_fp, path)
     with Series.openJser(str(path)) as saved:
         assert saved.current_section == START + 1
+
+
+def test_a_step_past_the_first_section_leaves_undo_and_redo_off(window, qtbot):
+    window.changeSection(0)
+    QApplication.processEvents()
+    assert not window.undo_act.isEnabled() and not window.redo_act.isEnabled()
+    keys(window, Qt.Key_PageDown, 1)
+    run_queue()
+    assert window.series.current_section == 0
+    assert not window.undo_act.isEnabled() and not window.redo_act.isEnabled()
