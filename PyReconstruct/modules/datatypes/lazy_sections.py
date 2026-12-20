@@ -43,6 +43,7 @@ import secrets
 import sqlite3
 import stat
 import threading
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -66,6 +67,18 @@ META_FOLDERS = "lazy_folders"
 
 class SectionUnavailable(OSError):
     """No source holds the bytes a stub names."""
+
+
+class FolderHeld(SectionUnavailable):
+    """A stub in a working folder could not be filled, and a series open in
+    this process works in that folder (`held` is HELD) or may (MAYBE: a
+    folder could not be compared with it). The folder stays at its path.
+    Reads as the SectionUnavailable it was raised from.
+    """
+
+    def __init__(self, cause : SectionUnavailable, held : str):
+        super().__init__(str(cause))
+        self.held = held
 
 
 ## ---------------------------------------------------------------------------
@@ -176,10 +189,49 @@ def _mayHoldStubsOf(folder : str, store_name : str) -> bool:
         return True
 
 
+## the series of this process whose working folder may hold stubs (attach)
+_ATTACHED : "weakref.WeakSet" = weakref.WeakSet()
+
+
 def attach(series, snums):
     """The series' working folder holds stubs for `snums`."""
     series._lazy = set(snums)
     series._lazy_lock = threading.Lock()
+    _ATTACHED.add(series)
+
+
+def detach(series):
+    """The open that built `series` failed or was canceled: it works in no
+    folder, so it never keeps one in place (`heldOpen`)."""
+    _ATTACHED.discard(series)
+
+
+## what heldOpen finds
+HELD = "held"  # a series open in this process works in the folder
+MAYBE = "maybe"  # one may: its folder could not be compared with it
+
+
+def heldOpen(folder : str):
+    """HELD or MAYBE when a series open in this process may work in
+    `folder`, else None.
+
+    Another open of the same .jser resumes that folder (Series.openJser) and
+    fills its stubs as a resume after a crash does (`presentFolder`). It must
+    not move that series' folder aside when a stub cannot be filled. The
+    series counts while it is open, with stubs left or not (it may have
+    filled the last one meanwhile), and a folder that cannot be compared
+    with its own may be it (MAYBE, unless another series is proven HELD).
+    """
+    found = None
+    for series in list(_ATTACHED):
+        if series.closed:
+            continue
+        try:
+            if os.path.samefile(series.getwdir(), folder):
+                return HELD
+        except OSError:
+            found = MAYBE
+    return found
 
 
 ## ---------------------------------------------------------------------------
@@ -477,13 +529,19 @@ def presentFolder(folder : str, jser_fp : str, notifier=None) -> bool:
 
     True when the folder holds no stub now. False when a stub could not be
     filled: the folder is renamed aside whole and the user told where, so
-    the .jser opens instead; nothing is deleted.
+    the .jser opens instead; nothing is deleted. A folder a series open in
+    this process may work in (`heldOpen`) is never moved: FolderHeld is
+    raised from the stub's SectionUnavailable, and the folder stays at its
+    path, the stubs filled before it holding the bytes they named.
     """
     if not _mayExist(os.path.join(folder, MARKER)):
         return True
     try:
         _fillFolder(folder, jser_fp)
     except SectionUnavailable as e:
+        held = heldOpen(folder)
+        if held:
+            raise FolderHeld(e, held) from e
         aside = f"{folder}.lazy-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
         os.rename(folder, aside)
         _tell(notifier, (
