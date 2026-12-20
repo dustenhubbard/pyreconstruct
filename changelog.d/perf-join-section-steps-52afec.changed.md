@@ -1,2 +1,3 @@
-- **Fast scrolling or a held Page Up / Page Down no longer falls behind.**
-  When steps pile up while a section loads, the view jumps to the last one.
+- **Fast scrolling or a held `Page Up` or `Page Down` no longer falls behind.**
+  When steps pile up during a draw, PyReconstruct still goes through each
+  section but draws only the last one.

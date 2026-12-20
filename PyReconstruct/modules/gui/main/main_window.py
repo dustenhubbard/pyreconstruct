@@ -488,6 +488,7 @@ class MainWindow(QMainWindow):
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
         self._step_queue            =  []     # kept section steps, in order
+        self._step_held_actions     =  False  # Undo and Redo kept on meanwhile
         self._step_series           =  None   # the series they were made in
         self._step_timer            =  None   # moves there once the queue is read
         self._step_settler          =  None   # makes them before other input
@@ -935,6 +936,7 @@ class MainWindow(QMainWindow):
         # and takes it back, so Undo is on for it on a section with no history
         cut_open = self.field.is_scissoring and self.field.is_line_tracing
         self.undo_act.setEnabled(can_undo_3D or can_undo_2D or cut_open)
+        self._step_held_actions = False
         can_redo_3D, can_redo_2D, _ = self.field.series_states.canUndo(self.field.section.n, redo=True)
         self.redo_act.setEnabled(can_redo_3D or can_redo_2D)
 
@@ -3352,6 +3354,13 @@ class MainWindow(QMainWindow):
         if not self._step_timer.isActive():
             QApplication.instance().installEventFilter(self._step_settler)
             self._step_timer.start(0)
+            # Undo and Redo show the section left until the steps are made,
+            # and a disabled action never reaches undo(), which makes them
+            # first: keep both on, and undo() checks the section moved to
+            if hasattr(self, "undo_act"):
+                self.undo_act.setEnabled(True)
+                self.redo_act.setEnabled(True)
+                self._step_held_actions = True
 
     def _makeSectionStep(self, down, count, wheel):
         """Make one step now, as a key or the wheel did before steps were kept."""
@@ -3698,6 +3707,11 @@ class MainWindow(QMainWindow):
         if self.series.seriesStepRunning():
             self.series.refuseSaveDuringStep(self.series.jser_fp)
             return "cancel"
+
+        # a kept Page Up, Page Down or wheel step moves first, as it did when
+        # each step moved at once: the save holds the section moved to, and
+        # an open Scissors cut is finished by the change, not backed out
+        self.settleSectionSteps()
 
         ## Populate hidden files with unsaved data
         self.saveAllData()
@@ -5584,7 +5598,14 @@ class MainWindow(QMainWindow):
         """
         # a section step queued before it is made first: Undo acts on the
         # section moved to
+        held = getattr(self, "_step_held_actions", False)
         self.settleSectionSteps()
+        if held:
+            # Undo and Redo were kept on while steps waited (stepSection):
+            # do only what the section moved to allows
+            self.checkActions()
+            if not (self.redo_act if redo else self.undo_act).isEnabled():
+                return
         # an ROI box drag ends here with the box as it was: with the trace
         # layer hidden, and on a series-wide undo, nothing below reaches
         # endPendingEvents, and the release would resize the box

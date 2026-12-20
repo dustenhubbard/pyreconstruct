@@ -410,3 +410,43 @@ def test_a_nudge_queued_behind_a_step_moves_the_section_moved_to(window, qtbot):
     after = [window.series.loadSection(n).tform for n in (START, START + 1)]
     assert after[0].equals(before[0])
     assert not after[1].equals(before[1])
+
+
+def test_undo_from_code_behind_a_step_back_to_its_history_takes_it_back(window, qtbot):
+    count = select_a_trace(window)
+    QTest.keyClick(window.field, Qt.Key_Delete)
+    assert window.undo_act.isEnabled()
+    window.changeSection(START + 1)
+    QApplication.processEvents()
+    assert not window.undo_act.isEnabled()
+    window.prevsection_act.trigger()
+    window.undo_act.trigger()
+    run_queue()
+    assert window.series.current_section == START
+    window.saveAllData()
+    assert traces_saved(window, START) == count
+
+
+def test_undo_from_code_behind_a_step_to_no_history_does_nothing(window, qtbot):
+    count = traces_saved(window, START + 1)
+    window.nextsection_act.trigger()
+    window.undo_act.trigger()
+    window.redo_act.trigger()
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert not window.undo_act.isEnabled() and not window.redo_act.isEnabled()
+    window.saveAllData()
+    assert traces_saved(window, START + 1) == count
+
+
+def test_a_save_from_code_behind_a_step_saves_the_section_moved_to(window, qtbot, tmp_path):
+    from PyReconstruct.modules.datatypes import Series
+
+    wheel(window, [1])
+    QApplication.sendPostedEvents(window, QEvent.Wheel)
+    assert window.saveToJser() != "cancel"
+    assert window.series.current_section == START + 1
+    path = tmp_path / "check.jser"
+    shutil.copyfile(window.series.jser_fp, path)
+    with Series.openJser(str(path)) as saved:
+        assert saved.current_section == START + 1
