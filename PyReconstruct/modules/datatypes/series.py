@@ -1435,11 +1435,26 @@ class Series():
         sname = sname[:sname.rfind(".")]
         hidden_dir = os.path.join(sdir, f".{sname}")
         ser_filepath = os.path.join(hidden_dir, f"{sname}.ser")
-        if (
-            os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
-            # a stub left in it is filled first; one that cannot be sets it aside
-            and lazy_sections.presentFolder(hidden_dir, fp, notifier)
-        ):
+        try:
+            resumable = (
+                os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
+                # a stub left in it is filled first; one that cannot be sets
+                # it aside, unless a series open in this process works in it
+                and lazy_sections.presentFolder(hidden_dir, fp, notifier)
+            )
+        except lazy_sections.FolderHeld as e:
+            if e.held == lazy_sections.HELD:
+                raise SeriesOpenError(
+                    f"{os.path.basename(fp)} is already open, and this second copy "
+                    f"could not be opened: {e}. The open series is unchanged."
+                ) from e
+            # a series open here may work in that folder: it was not compared
+            raise SeriesOpenError(
+                f"{os.path.basename(fp)} could not be opened: {e}. PyReconstruct "
+                f"could not check whether a series it has open uses this file's "
+                f"working folder, so it left the folder in place."
+            ) from e
+        if resumable:
             # gather sections
             sections = {}
             for f in os.listdir(hidden_dir):
@@ -1533,6 +1548,7 @@ class Series():
         aside = None  # the folder that was at hidden_dir, kept until the open is done
         opened = False  # True once the series is built
         failure = None  # the exception that stopped the open, if one did
+        series = None  # the Series being built, once there is one
         # a large series' sections go to worker processes as they are
         # written, so the build's reads overlap the unpack (section_rows.py)
         feeder = None
@@ -1782,6 +1798,9 @@ class Series():
             if not opened:
                 # a cancel or a failure: remove what this open made, and put
                 # back what it set aside
+                if series is not None:
+                    # it never opened, so no folder is its (lazy_sections.heldOpen)
+                    lazy_sections.detach(series)
                 if placed:
                     try:
                         removeSeriesFiles(hidden_dir)
