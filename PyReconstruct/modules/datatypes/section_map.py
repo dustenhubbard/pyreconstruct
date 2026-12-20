@@ -25,6 +25,7 @@ Measured against v1.26.0: the open raises and the folder is left as it was.
 
 import errno
 import os
+import threading
 from datetime import datetime
 
 #: the series file's key for the map
@@ -32,6 +33,11 @@ KEY = "section_files"
 
 #: the file number of the marker; never a section's file, never listed
 MARKER_NUMBER = 999_999_999
+
+#: held from a handle's check for the marker through its write of a series
+#: file, and while the marker is written (Series.save, writeMarker): in this
+#: process no series file without a map lands after the marker
+PUBLISHING = threading.RLock()
 
 ## ---------------------------------------------------------------------------
 ## User-facing text. Everything that shows one of these reads it from here.
@@ -204,18 +210,19 @@ def writeMarker(folder : str, series_name : str):
     """Write the marker, once, under the series' name shortened to fit; an
     existing one is kept. Raises FileExistsError, with the system's words,
     when something that is not the marker has its number (foreignMarker)."""
-    taken = foreignMarker(folder)
-    if taken:
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), taken)
-    if hasMarker(folder):
-        return
-    path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
-    try:
-        with open(path, "x", encoding="utf-8") as f:
-            f.write(MARKER_TEXT)
-    except FileExistsError:
-        if not _isMarker(path):
-            raise
+    with PUBLISHING:
+        taken = foreignMarker(folder)
+        if taken:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), taken)
+        if hasMarker(folder):
+            return
+        path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
+        try:
+            with open(path, "x", encoding="utf-8") as f:
+                f.write(MARKER_TEXT)
+        except FileExistsError:
+            if not _isMarker(path):
+                raise
 
 
 def namedNumbers(folder : str):

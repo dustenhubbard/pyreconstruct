@@ -1057,6 +1057,98 @@ def test_a_folder_with_the_marker_and_no_map_gets_a_map_at_the_next_save(tmp_pat
         again.close()
 
 
+def pause_replace(monkeypatch, fp):
+    """Hold the first replace of fp by its flushed temporary file, on the
+    thread that starts it, until released. Returns (reached, release)."""
+    from PyReconstruct.modules.backend.func import atomic_io
+
+    reached, release = threading.Event(), threading.Event()
+    real = atomic_io.replace_with_retry
+
+    def replace(src, dst, *args, **kwargs):
+        if dst == fp and not reached.is_set():
+            reached.set()
+            assert release.wait(30)
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_io, "replace_with_retry", replace)
+    return reached, release
+
+
+def on_thread(fn, errors):
+    thread = threading.Thread(target=lambda: _record(fn, errors))
+    thread.start()
+    return thread
+
+
+def _record(fn, errors):
+    try:
+        fn()
+    except BaseException as e:  # noqa: BLE001 - reported by the test
+        errors.append(e)
+
+
+@pytest.mark.parametrize("first", ["unmapped_save", "insert"])
+def test_a_save_and_an_insert_on_two_threads_leave_one_view_whole(tmp_path, monkeypatch, first):
+    """Handle A, opened before the folder's first map, saves while handle B
+    inserts. The first of the two to reach the replace of the series file
+    is held there while the other runs. A fresh open is exactly one
+    handle's view, never A's mapless file over B's map."""
+    path, a = prepare(tmp_path / "s", "cycle")
+    b = reopen(path)
+    save = a.save
+    insert = lambda: b.insertSection(0, "new.tif", 0.001, 0.05)
+    errors = []
+    reached, release = pause_replace(monkeypatch, a.filepath)
+    try:
+        held = on_thread(save if first == "unmapped_save" else insert, errors)
+        assert reached.wait(30)
+        other = on_thread(insert if first == "unmapped_save" else save, errors)
+        # the other may wait for the held write; time enough to finish if not
+        other.join(5)
+        release.set()
+        held.join(30)
+        other.join(30)
+        assert not errors
+        fresh = on_disk(path, a, tmp_path / "fresh")
+        assert fresh in (memory(a), memory(b))
+    finally:
+        release.set()
+        a.leave_open = b.leave_open = True
+        a.close()
+        b.close()
+
+
+@pytest.mark.parametrize("stop", ["after_marker", "first_map", "new_file"])
+def test_a_stopped_insert_then_an_older_handles_save_leaves_its_view_whole(tmp_path, monkeypatch, stop):
+    """B's Insert stops after the marker, at its first map, or at its new
+    file; A, opened before any of it, then saves. A fresh open is A's view."""
+    smap = section_map_module()
+    path, a = prepare(tmp_path / "s", "cycle")
+    b = reopen(path)
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    if stop == "after_marker":
+        real = smap.writeMarker
+        monkeypatch.setattr(smap, "writeMarker", lambda *args: (real(*args), interrupt()))
+    elif stop == "first_map":
+        monkeypatch.setattr(series_module, "_atomicWrite", interrupt)
+    else:
+        monkeypatch.setattr(Section, "new", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            b.insertSection(0, "new.tif", 0.001, 0.05)
+        monkeypatch.undo()
+        a.save()
+        assert on_disk(path, a, tmp_path / "fresh") == memory(a)
+    finally:
+        a.leave_open = b.leave_open = True
+        a.close()
+        b.close()
+
+
 # --- the map never crosses into a working folder -----------------------------
 
 @pytest.mark.parametrize("store", ["off", "on"])

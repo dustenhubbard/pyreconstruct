@@ -3224,11 +3224,13 @@ class Series():
 
         try:
             # another handle renumbered this folder since it was opened here:
-            # this series file names each section's file too (section_map.py)
-            if not self._mapped and section_map.hasMarker(self.getwdir()):
-                self._mapped = True
-            # internal hidden working file -- write compact bytes atomically
-            _atomicWrite(self.filepath, fast_dumps(self.getDict()))
+            # this series file names each section's file too (section_map.py).
+            # Held through the replace, so no marker is written in between.
+            with section_map.PUBLISHING:
+                if not self._mapped and section_map.hasMarker(self.getwdir()):
+                    self._mapped = True
+                # internal hidden working file -- write compact bytes atomically
+                _atomicWrite(self.filepath, fast_dumps(self.getDict()))
         except OSError as e:
             self._saveFailed(self.filepath, e)
             raise
