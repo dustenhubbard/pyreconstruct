@@ -1208,3 +1208,31 @@ def test_a_marker_a_stop_cut_short_is_still_the_marker(tmp_path):
         assert [again.loadSection(n).src for n in range(5)] == CYCLED
     finally:
         again.close()
+
+
+# --- a section save finds its file -------------------------------------------
+
+@pytest.mark.parametrize("count", [5, 50])
+def test_finding_each_sections_file_reads_two_names_per_section(count, monkeypatch):
+    smap = section_map_module()
+    series = Series.__new__(Series)
+    series.sections = {n: f"s.{n}" for n in range(count)}
+    read = []
+    real = smap.fileNumber
+    monkeypatch.setattr(smap, "fileNumber", lambda name: read.append(name) or real(name))
+    assert [series.sectionOfFile(name, n) for n, name in series.sections.items()] == list(range(count))
+    assert len(read) == 2 * count
+
+
+def test_a_section_save_names_its_own_number_first(tmp_path, monkeypatch):
+    path, series = prepare(tmp_path / "s", "cycle")
+    section = series.loadSection(3)
+    asked = []
+    real = series.sectionOfFile
+    monkeypatch.setattr(series, "sectionOfFile", lambda *args: asked.append(args) or real(*args))
+    try:
+        section.thickness = 0.123
+        section.save()
+        assert asked == [("s.3", 3)]
+    finally:
+        series.close()

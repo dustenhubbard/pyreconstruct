@@ -7319,12 +7319,15 @@ class Series():
                 self.ztraces[name].points = pts
             raise
 
-    def sectionOfFile(self, name : str):
+    def sectionOfFile(self, name : str, n=None):
         """The number of the section whose working file has the file number
-        in `name`, or None if the series names no such file (Section.save)."""
+        in `name`, or None if the series names no such file (Section.save).
+        Section n, the number the caller last knew, is tried first."""
         number = section_map.fileNumber(name)
         if number is None:
             return None
+        if n in self.sections and section_map.fileNumber(self.sections[n]) == number:
+            return n
         for snum, file_name in self.sections.items():
             if section_map.fileNumber(file_name) == number:
                 return snum

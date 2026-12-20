@@ -1644,7 +1644,7 @@ class Section():
         # Delete sections renumber without moving a file (section_map.py), so
         # a section loaded before one writes its own file, under the number
         # that file has now, and never a file that now holds another section.
-        n = self.series.sectionOfFile(os.path.basename(self.filepath))
+        n = self.series.sectionOfFile(os.path.basename(self.filepath), self.n)
         if n is None:
             return
         self.n = n
