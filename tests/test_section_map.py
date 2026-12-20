@@ -92,10 +92,10 @@ def run(series, shape):
 
 def memory(series):
     """The series as a handle holds it: each section's file bytes, by the
-    handle's own index, and the z-traces."""
-    folder = Path(series.getwdir())
+    handle's own index, and the z-traces. A section the store left as a stub
+    is filled first (lazy_sections.py), so the bytes are the section's."""
     return {
-        "sections": {n: (folder / name).read_bytes() for n, name in sorted(series.sections.items())},
+        "sections": {n: Path(series.presentSection(n)).read_bytes() for n in sorted(series.sections)},
         "ztraces": {n: sorted(map(tuple, t.points)) for n, t in sorted(series.ztraces.items())},
     }
 

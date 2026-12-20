@@ -161,6 +161,9 @@ def test_insert_whose_steps_fail_twice_keeps_every_existing_section(
         series = reopen(series_jser)
         try:
             directory = Path(series.hidden_dir)
+            # a section the store left as a stub is filled first, so these
+            # are the sections' bytes (lazy_sections.py)
+            series.presentAllSections()
             existing = section_bytes(directory, series.name)
             with monkeypatch.context() as patch:
                 inject_steps(patch, series, set(failing))
