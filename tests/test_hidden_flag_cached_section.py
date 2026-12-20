@@ -159,13 +159,16 @@ def _setup(window, settings, control):
 
 def _save_and_read(window, n):
     """Save, then read the flag, trace and z-trace point from the saved file,
-    and from a reopen of it."""
+    and from a reopen of it.
+
+    The file is read after the reopen: with the local store on, Save keeps the
+    edits in the store and closing the series writes them to the .jser."""
     assert window.saveToJser(notify=False) != "cancel"
     jser_fp = window.series.jser_fp
-    with open(jser_fp, "rb") as f:
-        doc = json.loads(f.read())
     window.openSeries(jser_fp=jser_fp, query_prev=False)
     QApplication.processEvents()
+    with open(jser_fp, "rb") as f:
+        doc = json.loads(f.read())
     reopened = window.series
     section = reopened.loadSection(n)
     (flag,) = [f for f in section.flags if f.name == FLAG]
