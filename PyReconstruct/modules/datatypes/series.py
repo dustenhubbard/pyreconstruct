@@ -7288,12 +7288,15 @@ class Series():
 
     def _switchNumbers(self, sections : dict, ztrace_points : dict, ids, current : int):
         """Put a renumbering into memory: the index, the z-traces, the object
-        ids and the current section, all of them or none of them.
+        ids and the current section.
 
         The working folder is not touched; the next write of the series file
         commits the new numbering. An interrupt among these statements puts
-        back every reference they replaced. (One during the putting back can
-        leave memory wrong, as any second interrupt can; the folder is whole.)
+        back every reference they replaced and the object id tables. It does
+        not put back the host tree's kept ids: an id whose last placement was
+        dropped before the interrupt stays in that set though it is placed
+        again. (One during the putting back can leave memory wrong, as any
+        second interrupt can; the folder is whole.)
 
             Params:
                 sections (dict): the new {number: file name}
