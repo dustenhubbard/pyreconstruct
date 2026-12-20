@@ -46,6 +46,15 @@ def heldSectionNotice(n : int) -> str:
     )
 
 
+def flagShownBy(show_flags : str, flag : Flag) -> bool:
+    """Whether the flag display `show_flags` ("all", "unresolved" or "none")
+    shows `flag`. The one rule for findFlag and flagShown: a flag the display
+    hides must not be selected."""
+    return show_flags == "all" or (
+        show_flags == "unresolved" and not flag.resolved
+    )
+
+
 def refuseHeldSection(field) -> bool:
     """Refuse an edit to the section the field shows while it is a held copy.
 
@@ -421,9 +430,7 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.resyncColumnarStore()
 
         # set the selected flags
-        show_flags = self.series.getOption("show_flags")
-        if (show_flags == "all" or
-            (show_flags == "unresolved" and not flag.resolved)):
+        if flagShownBy(self.series.getOption("show_flags"), flag):
             self.section.selected_flags = [flag]
 
         self.generateView()
@@ -510,10 +517,7 @@ class FieldWidgetTrace(FieldWidgetBase):
 
     def flagShown(self, flag : Flag) -> bool:
         """Whether the series' flag display (`show_flags`) shows `flag`."""
-        show_flags = self.series.getOption("show_flags")
-        return show_flags == "all" or (
-            show_flags == "unresolved" and not flag.resolved
-        )
+        return flagShownBy(self.series.getOption("show_flags"), flag)
 
     def deselectFlags(self):
         """Deselect the flags on both sections the field holds.
