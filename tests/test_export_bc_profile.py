@@ -211,3 +211,102 @@ def test_the_export_dialog_offers_the_current_profile_off_by_default(
     cmd = launched[0]
     monkeypatch.setattr("sys.argv", ["create_ng_zarr.py", *cmd[cmd.index("create_ng_zarr") + 1:]])
     assert parser.get_args().bc_profile == ("default" if apply_bc else None)
+
+
+## Sections a profile rename refused part way may share no profile. The field
+## draws such a section with one it has (Section.shownBC); the export names one
+## profile in raw.attrs, so it draws only that one and refuses a section
+## without it before anything is written.
+SPLIT_PIXEL = 80
+
+
+@pytest.fixture
+def split_series(tmp_path, qapp):
+    """Two sections of one gray image: both have default, only 0 has bright."""
+    from PIL import Image
+
+    image = str(tmp_path / "gray.png")
+    Image.new("L", (32, 32), SPLIT_PIXEL).save(image)
+    series = Series.new([image, image], "split", MAG, 0.05)
+    for snum in (0, 1):
+        section = series.loadSection(snum)
+        section.bc_profiles = {"default": (50, 0)}
+        if snum == 0:
+            section.bc_profiles["bright"] = (-50, 0)
+        section.save()
+    series.bc_profile = "bright"
+    yield series
+    series.close()
+
+
+SPLIT_WINDOW = [0, 0, 0.32, 0.32]
+
+
+def _split_export(series, sections, fp, bc):
+    return conversions.seriesToZarr(series, sections, MAG, SPLIT_WINDOW, data_fp=str(fp), bc=bc)
+
+
+def test_export_refuses_a_profile_an_exported_section_lacks(split_series, tmp_path, monkeypatch):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    fp = tmp_path / "split.zarr"
+
+    with pytest.raises(ValueError, match=r"Section 1 has no brightness/contrast profile 'bright'"):
+        _split_export(split_series, [1], fp, bc=True)
+    assert not fp.exists()
+    with pytest.raises(ValueError, match=r"Section 1 has no"):
+        _split_export(split_series, [0, 1], fp, bc=True)
+    assert not fp.exists()
+
+    ## a zarr already there is kept as it was
+    zarr.open(str(fp), "a").attrs["kept"] = True
+    with pytest.raises(ValueError):
+        _split_export(split_series, [1], fp, bc=True)
+    assert zarr.open(str(fp), "r").attrs["kept"] is True
+    assert split_series.bc_profile == "bright"
+
+
+def test_export_of_sections_with_the_profile_draws_that_profile(
+    split_series, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    raw = zarr.open(_split_export(split_series, [0], tmp_path / "ok.zarr", bc=True), "r")["raw"]
+
+    assert raw.attrs["bc_profile"] == "bright"
+    plain = SPLIT_PIXEL
+    ## darker by bright's -50, not lighter by default's 50
+    assert int(raw[0, 16, 16]) < plain
+    layer = SectionLayer(split_series.loadSection(0), split_series)
+    np.testing.assert_array_equal(
+        raw[0], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
+    )
+
+
+def test_export_without_brightness_contrast_takes_any_sections(
+    split_series, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    raw = zarr.open(_split_export(split_series, [0, 1], tmp_path / "raw.zarr", bc=False), "r")["raw"]
+
+    assert "bc_profile" not in raw.attrs
+    assert int(raw[0, 16, 16]) == int(raw[1, 16, 16]) == SPLIT_PIXEL
+
+
+def test_an_export_worker_draws_only_the_named_profile(split_series, tmp_path, monkeypatch):
+    """Past the check (the section lost the profile after it), the worker
+    raises rather than draw another profile (a real pool then removes the
+    zarr: test_conversion_worker_failure)."""
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    blocks = []
+    real = conversions.exportSection
+
+    def checked_then_lost(*args):
+        section = split_series.loadSection(args[1])
+        section.bc_profiles.pop("bright", None)
+        section.save()
+        blocks.append(args)
+        real(*args)
+
+    monkeypatch.setattr(conversions, "exportSection", checked_then_lost)
+    with pytest.raises(KeyError, match="bright"):
+        _split_export(split_series, [0], tmp_path / "lost.zarr", bc=True)
+    assert blocks

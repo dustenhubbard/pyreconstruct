@@ -4219,18 +4219,24 @@ class MainWindow(QMainWindow):
                     # not leave the change unmarked, or replace this error.
                     # A failure before the first write leaves no new step.
                     if self.field.series_states is states:
-                        if len(states.undos) > undo_count:
+                        written = len(states.undos) > undo_count
+                        if written:
                             self.seriesModified()
-                        if self.series.bc_profile != shown:
-                            # the written sections lost the displayed
-                            # profile (Series.modifyBCProfiles)
-                            try:
+                        try:
+                            if self.series.bc_profile != shown:
+                                # the written sections lost the displayed
+                                # profile (Series.modifyBCProfiles)
                                 self.field.changeBCProfile(self.series.bc_profile)
-                            except Exception as redraw_error:
-                                error.add_note(
-                                    "Drawing the view again also failed: "
-                                    f"{redraw_error!r}"
-                                )
+                            elif written:
+                                # the displayed section kept the profile
+                                # and the written ones lost it: blank
+                                # their cells in the section list
+                                self.field.table_manager.updateSectionBC()
+                        except Exception as redraw_error:
+                            error.add_note(
+                                "Drawing the view again also failed: "
+                                f"{redraw_error!r}"
+                            )
                     raise
                 # Assigned rather than switched through field.changeBCProfile:
                 # that also reads the brightness, and field.section is still the

@@ -330,6 +330,78 @@ def test_a_refused_rename_with_the_section_list_open_can_be_undone_and_saved(
     assert cells[SHOWN] == ""
 
 
+def _list_with(main_window, headers):
+    """Open a section list showing only these optional columns."""
+    series = main_window.series
+    series.setOption(
+        "section_columns",
+        [(k, k in headers) for k, _ in series.getOption("section_columns")],
+    )
+    main_window.field.table_manager.newTable("section")
+    return main_window.field.table_manager.tables["section"][-1].table
+
+
+def test_a_refused_rename_blanks_the_list_where_the_displayed_profile_went(
+    tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch,
+):
+    """Refused with section 150 displayed: the series still displays tone,
+    which the sections the rename wrote no longer have, and the list leaves
+    their Brightness and Contrast blank, as a list opened afterward does."""
+    series = main_window.series
+    main_window.changeSection(BEYOND)
+    _list_with(main_window, ("Brightness", "Contrast"))
+    _rename_refused_at_far(main_window, monkeypatch)
+    assert recorded_excepthook == []
+    _shows(main_window, TONE)
+    assert series.modified and main_window.undo_act.isEnabled()
+
+    for header in ("Brightness", "Contrast"):
+        cells = _column(main_window, header)
+        assert cells[SHOWN] == cells[SHOWN - 1] == ""
+        assert cells[BEYOND] == _value(series, BEYOND, TONE, header) != ""
+        main_window.field.table_manager.newTable("section")
+        assert _column(main_window, header) == cells
+
+    main_window.undo_act.trigger()
+    assert recorded_excepthook == []
+    for header in ("Brightness", "Contrast"):
+        assert _column(main_window, header)[SHOWN] == _value(series, SHOWN, TONE, header) != ""
+
+
+@pytest.mark.parametrize("headers", [("Brightness", "Contrast"), ()])
+def test_paging_across_the_split_updates_the_list_in_one_pass(
+    tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch, headers,
+):
+    """A page that changes the displayed profile reads each row of the list
+    once and sizes its columns once; a list without the Brightness and
+    Contrast columns is left alone."""
+    table = _list_with(main_window, headers)
+    _rename_refused_at_far(main_window, monkeypatch)
+    main_window.changeSection(SHOWN - 1)
+    reads, resizes = [], []
+    item, resize = table.item, table.resizeColumnsToContents
+    monkeypatch.setattr(table, "item", lambda r, c: reads.append((r, c)) or item(r, c))
+    monkeypatch.setattr(table, "resizeColumnsToContents", lambda: resizes.append(1) or resize())
+
+    for snum, name in ((BEYOND, TONE), (BEYOND + 1, TONE), (SHOWN, "bright")):
+        reads.clear()
+        resizes.clear()
+        main_window.changeSection(snum)
+        assert recorded_excepthook == []
+        assert main_window.series.bc_profile == name
+        if headers and snum != BEYOND + 1:
+            assert len(reads) <= table.rowCount()
+            assert len(resizes) == 1
+        else:
+            assert reads == [] and resizes == []
+    if headers:
+        for header in headers:
+            assert _column(main_window, header)[SHOWN] == _value(
+                main_window.series, SHOWN, "bright", header
+            ) != ""
+            assert _column(main_window, header)[BEYOND] == ""
+
+
 def _images(main_window, tmp_path):
     """Give sections SHOWN and BEYOND real images, either side of the split."""
     from PIL import Image
@@ -340,6 +412,31 @@ def _images(main_window, tmp_path):
         Image.new("L", (64, 64), 80).save(series.loadSection(snum).src_fp, format="PNG")
 
 
+def _drawn_with_its_own_profile(series, layer):
+    """The layer's image, brightness and contrast included, is the one drawn
+    with the section's only profile displayed, and differs from the image
+    drawn without brightness and contrast."""
+    import numpy as np
+
+    section = layer.section
+    (name, pair), = section.bc_profiles.items()
+    assert tuple(pair) != (0, 0)
+    mag, tform = section.mag, section.tform
+    corners = [tform.map(x * mag, y * mag) for x, y in layer.base_corners]
+    xs, ys = [x for x, _ in corners], [y for _, y in corners]
+    window = [min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)]
+    saved = series.window, series.bc_profile
+    try:
+        got = layer.generateImageArray((64, 64), window, bc=True)
+        plain = layer.generateImageArray((64, 64), window, bc=False)
+        series.bc_profile = name
+        want = layer.generateImageArray((64, 64), window, bc=True)
+    finally:
+        series.window, series.bc_profile = saved
+    assert np.array_equal(got, want)
+    assert not np.array_equal(got, plain)
+
+
 def _blended(main_window, a, b):
     """Both sections are drawn, each with a profile it has."""
     field = main_window.field
@@ -347,6 +444,11 @@ def _blended(main_window, a, b):
     assert (field.section.n, field.b_section.n) == (a, b)
     assert field.section_layer.image_found and field.b_section_layer.image_found
     assert main_window.series.bc_profile in field.section.bc_profiles
+    before = (main_window.series.bc_profile, str(field.b_section.bc_profiles))
+    for layer in (field.section_layer, field.b_section_layer):
+        _drawn_with_its_own_profile(main_window.series, layer)
+    # drawing wrote no profile and left the displayed one
+    assert before == (main_window.series.bc_profile, str(field.b_section.bc_profiles))
 
 
 def test_a_refused_rename_while_blending_can_be_undone_and_saved(
@@ -420,8 +522,12 @@ def test_a_refused_rename_is_marked_even_if_drawing_the_view_again_fails(
     error is the one raised, with a note naming the drawing failure."""
     series, field = main_window.series, main_window.field
     main_window.saveToJser(notify=False)
+    assert not series.modified and not main_window.undo_act.isEnabled()
+    marked = []
 
     def fails(*args, **kwargs):
+        # already marked when the view is drawn again
+        marked.append((series.modified, main_window.undo_act.isEnabled()))
         raise RuntimeError("drawing failed")
 
     monkeypatch.setattr(field, "generateView", fails)
@@ -433,6 +539,7 @@ def test_a_refused_rename_is_marked_even_if_drawing_the_view_again_fails(
             main_window.changeBCProfiles()
     assert raised.value is fault.error
     assert any("drawing failed" in note for note in raised.value.__notes__)
+    assert marked == [(True, True)]
     assert series.modified and main_window.undo_act.isEnabled()
     main_window_dialogs.save_response = "cancel"
     main_window.saveToJser(notify=True, close=True)

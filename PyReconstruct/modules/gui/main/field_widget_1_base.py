@@ -960,7 +960,7 @@ class FieldWidgetBase:
         self.series.fitBCProfile(self.section.bc_profiles)
         if self.series.bc_profile != shown:
             # the section list shows the displayed profile's values
-            self.table_manager.updateSections(self.series.sections.keys())
+            self.table_manager.updateSectionBC()
 
         # in focus mode the focused object is the selection on every section,
         # the swapped-in B section too, which kept its selection from before

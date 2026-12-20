@@ -181,15 +181,23 @@ class ImageLayer():
         painter.drawPolygon(self.bc_poly)
         painter.end()
     
-    def _drawBC(self, image_layer):
-        """Draw this section's brightness and contrast on the image field,
-        from a profile the section has (Section.shownBC): the B section of a
-        blend may lack the displayed one.
+    def _drawBC(self, image_layer, bc_profile=None):
+        """Draw this section's brightness and contrast on the image field.
+
+        The view draws them from a profile the section has (Section.shownBC):
+        the B section of a blend may lack the displayed one. An export names
+        its profile, and a section without it raises KeyError rather than be
+        drawn with another one.
 
             Params:
                 image_layer (QImage): the image to draw on
+                bc_profile (str): the profile to draw; None for the one the
+                    view shows
         """
-        brightness, contrast = self.section.shownBC()
+        if bc_profile is None:
+            brightness, contrast = self.section.shownBC()
+        else:
+            brightness, contrast = self.section.bc_profiles[bc_profile]
         self._drawBrightness(image_layer, brightness)
         self._drawContrast(image_layer, contrast)
 
@@ -241,7 +249,7 @@ class ImageLayer():
             self._generateImage(pixmap_dim, window, get_crop_only, bc)
         )
 
-    def _generateImage(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc=True, rows=None) -> QImage:
+    def _generateImage(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc=True, rows=None, bc_profile=None) -> QImage:
         """Generate the image layer as a QImage.
 
         Unlike QPixmap, QImage is safe to create and paint on outside
@@ -254,6 +262,9 @@ class ImageLayer():
                 rows (tuple): draw only rows start to end (end exclusive) of
                     the pixmap_dim image, with the same pixels the whole
                     image has there, brightness and contrast included
+                bc_profile (str): draw this profile's brightness and contrast,
+                    which the section must have (_drawBC); None for the one
+                    the view shows
             Returns:
                 image_layer (QImage): the image layer
         """
@@ -309,7 +320,7 @@ class ImageLayer():
         # step 12: draw brightness and contrast
         # create the brightness/contrast polygon (draws as a polygon over the image)
         if bc and banded:
-            self._drawBandBC(image_layer)
+            self._drawBandBC(image_layer, bc_profile)
         elif bc:
             self.bc_poly = QPolygon()
             for x, y in self.base_corners:
@@ -317,11 +328,11 @@ class ImageLayer():
                 x, y = tform.map(x, y)
                 x, y = fieldPointToPixmap(x, y, self.series.window, self.pixmap_dim, self.section.mag)
                 self.bc_poly.append(QPoint(x, y))
-            self._drawBC(image_layer)
+            self._drawBC(image_layer, bc_profile)
 
         return image_layer
     
-    def _drawBandBC(self, image_layer : QImage):
+    def _drawBandBC(self, image_layer : QImage, bc_profile=None):
         """Draw brightness and contrast on a band of rows, over the image only.
 
         Qt fills the slanted edge of a polygon a pixel differently in a band
@@ -331,6 +342,7 @@ class ImageLayer():
 
             Params:
                 image_layer (QImage): the band _sampleWindow drew
+                bc_profile (str): the profile to draw (_drawBC)
         """
         if self.sampled is None:
             return
@@ -340,7 +352,7 @@ class ImageLayer():
         self.bc_poly = QPolygon(
             [QPoint(-1, -1), QPoint(w + 1, -1), QPoint(w + 1, h + 1), QPoint(-1, h + 1)]
         )
-        self._drawBC(image_layer)
+        self._drawBC(image_layer, bc_profile)
         drawn, kept = _words(image_layer), _words(plain)
         if isinstance(self.sampled, tuple):
             y0, y1, x0, x1 = self.sampled
@@ -529,7 +541,7 @@ class ImageLayer():
         cy1 = min(ih, math.ceil(fymax))
         return self.image.copy(QRect(cx0, ih - cy1, cx1 - cx0, cy1 - cy0))
 
-    def generateImageArray(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc : bool = True, rows : tuple = None):
+    def generateImageArray(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc : bool = True, rows : tuple = None, bc_profile : str = None):
         """Generate the image layer.
 
             Params:
@@ -537,6 +549,9 @@ class ImageLayer():
                 window (list): the x, y, w, and h of the field window
                 rows (tuple): only rows start to end (end exclusive) of the
                     array, the same pixels as those rows of the whole array
+                bc_profile (str): draw this profile's brightness and contrast,
+                    which the section must have; None for the one the view
+                    shows (_drawBC)
             Returns:
                 (numpy.ndarray) the image as a numpy array
         """
@@ -546,7 +561,8 @@ class ImageLayer():
             window,
             get_crop_only,
             bc,
-            rows
+            rows,
+            bc_profile,
         )
         qimage = qimage.convertToFormat(QImage.Format.Format_RGBA8888)
 
