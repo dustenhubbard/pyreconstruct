@@ -4212,17 +4212,25 @@ class MainWindow(QMainWindow):
                         profiles_dict,
                         series_states=states,
                     )
-                except BaseException:
+                except BaseException as error:
                     # A partial edit skips the reload below. Enable Undo
-                    # and prompt to save the sections that did change.
+                    # and prompt to save the sections that did change,
+                    # before the view is drawn again: a failure there must
+                    # not leave the change unmarked, or replace this error.
                     # A failure before the first write leaves no new step.
                     if self.field.series_states is states:
+                        if len(states.undos) > undo_count:
+                            self.seriesModified()
                         if self.series.bc_profile != shown:
                             # the written sections lost the displayed
                             # profile (Series.modifyBCProfiles)
-                            self.field.changeBCProfile(self.series.bc_profile)
-                        if len(states.undos) > undo_count:
-                            self.seriesModified()
+                            try:
+                                self.field.changeBCProfile(self.series.bc_profile)
+                            except Exception as redraw_error:
+                                error.add_note(
+                                    "Drawing the view again also failed: "
+                                    f"{redraw_error!r}"
+                                )
                     raise
                 # Assigned rather than switched through field.changeBCProfile:
                 # that also reads the brightness, and field.section is still the

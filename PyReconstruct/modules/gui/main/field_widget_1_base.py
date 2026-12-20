@@ -956,7 +956,11 @@ class FieldWidgetBase:
 
         # sections a refused profile rename split may share no profile: show
         # one this section has rather than raise KeyError (Series.fitBCProfile)
+        shown = self.series.bc_profile
         self.series.fitBCProfile(self.section.bc_profiles)
+        if self.series.bc_profile != shown:
+            # the section list shows the displayed profile's values
+            self.table_manager.updateSections(self.series.sections.keys())
 
         # in focus mode the focused object is the selection on every section,
         # the swapped-in B section too, which kept its selection from before

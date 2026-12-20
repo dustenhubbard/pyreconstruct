@@ -13,7 +13,10 @@ else the default profile, else the first one every section has. When the
 sections share none (the rename split the only profile they shared), the
 series displays one the displayed section has, from the refusal on, and
 paging to a section that lacks it moves to one that section has
-(Series.fitBCProfile).
+(Series.fitBCProfile). The B section of a blend is drawn with a profile it has
+(Section.shownBC), and the section list leaves blank a section without the
+displayed profile. The refusal itself still enables Undo and the prompt to
+save, with the section list open or sections blended.
 """
 import json
 import sys
@@ -105,6 +108,8 @@ def _rename_refused_at_far(main_window, monkeypatch):
         with pytest.raises(OSError) as raised:
             main_window.changeBCProfiles()
     assert raised.value is fault.error
+    # and the view was drawn again with no error of its own
+    assert not getattr(raised.value, "__notes__", None)
 
 
 def test_redo_on_a_section_without_the_picked_profile(
@@ -252,3 +257,183 @@ def test_redo_on_a_split_series_keeps_a_profile_the_section_has(
     main_window.changeSection(BEYOND)
     assert recorded_excepthook == []
     _shows(main_window, TONE)
+
+
+def _column(main_window, header):
+    """The open section list's cells under header, by section number."""
+    widget = main_window.field.table_manager.tables["section"][-1]
+    table = widget.table
+    headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    col = headers.index(header)
+    return {
+        int(table.item(row, 0).text().split()[0]): table.item(row, col).text()
+        for row in range(table.rowCount())
+    }
+
+
+def _value(series, snum, profile, header):
+    pair = dict(_files(series)[snum]).get(profile)
+    return "" if pair is None else str(pair[header == "Contrast"])
+
+
+@pytest.mark.parametrize("header", ["Brightness", "Contrast"])
+def test_a_refused_rename_with_the_section_list_open_can_be_undone_and_saved(
+    tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch, header,
+):
+    """With the section list open, the refusal still enables Undo and asks to
+    save on close, and the list shows each section's value for the displayed
+    profile, or nothing on a section without it."""
+    series, field = main_window.series, main_window.field
+    columns = series.getOption("section_columns")
+    series.setOption(
+        "section_columns", [(k, k in ("Section", header)) for k, _ in columns]
+    )
+    field.table_manager.newTable("section")
+    main_window.saveToJser(notify=False)
+    assert not series.modified and not main_window.undo_act.isEnabled()
+
+    # the write error is raised, not a KeyError from the list
+    _rename_refused_at_far(main_window, monkeypatch)
+    assert series.modified and main_window.undo_act.isEnabled()
+    _shows(main_window, "bright")
+    cells = _column(main_window, header)
+    for snum in (SHOWN, BEYOND):
+        assert cells[snum] == _value(series, snum, "bright", header)
+    assert cells[BEYOND] == ""
+
+    # closing asks to save, and Cancel keeps the series open
+    main_window_dialogs.save_response = "cancel"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1
+    assert not series.closed and series.modified
+
+    main_window.undo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, TONE)
+    cells = _column(main_window, header)
+    for snum in (SHOWN, BEYOND):
+        assert cells[snum] == _value(series, snum, TONE, header) != ""
+
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, "bright")
+    cells = _column(main_window, header)
+    assert cells[SHOWN] == _value(series, SHOWN, "bright", header) != ""
+    assert cells[BEYOND] == ""
+
+    # paged to a section without bright, the list follows the profile shown
+    main_window.changeSection(BEYOND)
+    assert recorded_excepthook == []
+    _shows(main_window, TONE)
+    cells = _column(main_window, header)
+    assert cells[BEYOND] == _value(series, BEYOND, TONE, header) != ""
+    assert cells[SHOWN] == ""
+
+
+def _images(main_window, tmp_path):
+    """Give sections SHOWN and BEYOND real images, either side of the split."""
+    from PIL import Image
+
+    series = main_window.series
+    series.src_dir = str(tmp_path)
+    for snum in (SHOWN, BEYOND):
+        Image.new("L", (64, 64), 80).save(series.loadSection(snum).src_fp, format="PNG")
+
+
+def _blended(main_window, a, b):
+    """Both sections are drawn, each with a profile it has."""
+    field = main_window.field
+    assert field.blend_sections
+    assert (field.section.n, field.b_section.n) == (a, b)
+    assert field.section_layer.image_found and field.b_section_layer.image_found
+    assert main_window.series.bc_profile in field.section.bc_profiles
+
+
+def test_a_refused_rename_while_blending_can_be_undone_and_saved(
+    tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch, tmp_path,
+):
+    """Blending 52 (written) over 150 (not reached) at the refusal: both are
+    drawn, Undo is enabled and closing asks to save."""
+    series, field = main_window.series, main_window.field
+    _images(main_window, tmp_path)
+    main_window.changeSection(BEYOND)
+    main_window.changeSection(SHOWN)
+    field.reloadImage()
+    main_window.blend_act.trigger()
+    _blended(main_window, SHOWN, BEYOND)
+    main_window.saveToJser(notify=False)
+    assert not series.modified
+
+    _rename_refused_at_far(main_window, monkeypatch)
+    assert recorded_excepthook == []
+    assert series.modified and main_window.undo_act.isEnabled()
+    _blended(main_window, SHOWN, BEYOND)
+    _shows(main_window, "bright")
+    assert list(field.b_section.bc_profiles) == [TONE]
+
+    main_window_dialogs.save_response = "cancel"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1
+    assert not series.closed
+
+
+def test_redo_while_blending_draws_both_sections(
+    tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch, tmp_path,
+):
+    """Redo on 150 blended with 52: each layer is drawn with a profile its
+    section has, and the A/B swap shows the other one, with no error."""
+    series, field = main_window.series, main_window.field
+    _images(main_window, tmp_path)
+    field.reloadImage()
+    _rename_refused_at_far(main_window, monkeypatch)
+    _pick(main_window, "bright")
+    main_window.undo_act.trigger()
+    main_window.changeSection(BEYOND)
+    main_window.blend_act.trigger()
+    _blended(main_window, BEYOND, SHOWN)
+    assert recorded_excepthook == []
+
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    _blended(main_window, BEYOND, SHOWN)
+    _shows(main_window, TONE)
+    assert list(field.b_section.bc_profiles) == ["bright"]
+
+    main_window.flickerSections()
+    assert recorded_excepthook == []
+    _blended(main_window, SHOWN, BEYOND)
+    _shows(main_window, "bright")
+    # neither the drawing nor the swap wrote a profile
+    assert [k for k, _ in _files(series)[SHOWN]] == ["bright"]
+    assert [k for k, _ in _files(series)[BEYOND]] == [TONE]
+
+    series = _reopen(main_window)
+    assert recorded_excepthook == []
+    _shows(main_window, "bright")
+
+
+
+def test_a_refused_rename_is_marked_even_if_drawing_the_view_again_fails(
+    tone_only, main_window, main_window_dialogs, monkeypatch,
+):
+    """The change is recorded before the view is drawn again, and the write
+    error is the one raised, with a note naming the drawing failure."""
+    series, field = main_window.series, main_window.field
+    main_window.saveToJser(notify=False)
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("drawing failed")
+
+    monkeypatch.setattr(field, "generateView", fails)
+    _dialog(monkeypatch, "renameProfile", ["bright"])
+    with monkeypatch.context() as patch, _fault(
+        patch, series.loadSection(FAR).filepath, when="before"
+    ) as fault:
+        with pytest.raises(OSError) as raised:
+            main_window.changeBCProfiles()
+    assert raised.value is fault.error
+    assert any("drawing failed" in note for note in raised.value.__notes__)
+    assert series.modified and main_window.undo_act.isEnabled()
+    main_window_dialogs.save_response = "cancel"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1

@@ -165,31 +165,45 @@ class ImageLayer():
 
         return bl, tl, tr, br
     
-    def _drawBrightness(self, image_layer):
+    def _drawBrightness(self, image_layer, brightness):
         """Draw the brightness on the image field.
 
             Params:
                 image_layer (QImage): the image to draw brightness on
+                brightness (int): the brightness, -100 to 100
         """
         # paint to image
         painter = QPainter(image_layer)
-        b = self.section.brightness / 100
+        b = brightness / 100
         # different modes for high and low brightness
         painter.setBrush(Qt.white if b >= 0 else Qt.black)
         painter.setOpacity(abs(b))
         painter.drawPolygon(self.bc_poly)
         painter.end()
     
-    def _drawContrast(self, image_layer):
+    def _drawBC(self, image_layer):
+        """Draw this section's brightness and contrast on the image field,
+        from a profile the section has (Section.shownBC): the B section of a
+        blend may lack the displayed one.
+
+            Params:
+                image_layer (QImage): the image to draw on
+        """
+        brightness, contrast = self.section.shownBC()
+        self._drawBrightness(image_layer, brightness)
+        self._drawContrast(image_layer, contrast)
+
+    def _drawContrast(self, image_layer, contrast):
         """Draw the contrast on the image field.
 
             Params:
                 image_layer (QImage): the image to draw contrast on
+                contrast (int): the contrast, -100 to 100
         """
         painter = QPainter(image_layer)
 
-        if self.section.contrast >= 0:
-            overlays = self.section.contrast / 20
+        if contrast >= 0:
+            overlays = contrast / 20
             # overlay image on itself for added contrast
             painter.setCompositionMode(QPainter.CompositionMode_Overlay)
             # draw the images n (int) times on itself
@@ -202,7 +216,7 @@ class ImageLayer():
                 painter.drawImage(0, 0, image_layer)
         else:
             # overlay gray on image for decreased contrast
-            opacity = abs(self.section.contrast) / 100
+            opacity = abs(contrast) / 100
             painter.setOpacity(opacity)
             gray = QColor(128, 128, 128)
             painter.setPen(QPen(gray, 0))
@@ -303,8 +317,7 @@ class ImageLayer():
                 x, y = tform.map(x, y)
                 x, y = fieldPointToPixmap(x, y, self.series.window, self.pixmap_dim, self.section.mag)
                 self.bc_poly.append(QPoint(x, y))
-            self._drawBrightness(image_layer)
-            self._drawContrast(image_layer)
+            self._drawBC(image_layer)
 
         return image_layer
     
@@ -327,8 +340,7 @@ class ImageLayer():
         self.bc_poly = QPolygon(
             [QPoint(-1, -1), QPoint(w + 1, -1), QPoint(w + 1, h + 1), QPoint(-1, h + 1)]
         )
-        self._drawBrightness(image_layer)
-        self._drawContrast(image_layer)
+        self._drawBC(image_layer)
         drawn, kept = _words(image_layer), _words(plain)
         if isinstance(self.sampled, tuple):
             y0, y1, x0, x1 = self.sampled

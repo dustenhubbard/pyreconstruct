@@ -31,11 +31,10 @@ def _paintStrip(brightness, contrast):
     strip = gray.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     # the polygon reaches past the strip so its outline never lands on it
     layer = SimpleNamespace(
-        section=SimpleNamespace(brightness=brightness, contrast=contrast),
         bc_poly=QPolygon([QPoint(-4, -4), QPoint(-4, 5), QPoint(260, 5), QPoint(260, -4)]),
     )
-    ImageLayer._drawBrightness(layer, strip)
-    ImageLayer._drawContrast(layer, strip)
+    ImageLayer._drawBrightness(layer, strip, brightness)
+    ImageLayer._drawContrast(layer, strip, contrast)
     rgba = strip.convertToFormat(QImage.Format.Format_RGBA8888)
     return np.frombuffer(rgba.constBits(), np.uint8, rgba.sizeInBytes())[:1024:4].copy()
 

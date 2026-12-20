@@ -877,6 +877,17 @@ class Section():
     def contrast(self, c):
         b = self.brightness
         self.bc_profiles[self.series.bc_profile] = (b, c)
+
+    def shownBC(self) -> tuple:
+        """The (brightness, contrast) this section's image is drawn with.
+
+        The displayed profile's values when the section has it. A section
+        without it (the B section of a blend, when a refused profile rename
+        left the sections sharing none) is drawn with the one
+        Series.shownBCProfile picks for it. Nothing is written.
+        """
+        b, c = self.bc_profiles[self.series.shownBCProfile(self.bc_profiles)]
+        return b, c
     
     @property
     def zarr_key(self):

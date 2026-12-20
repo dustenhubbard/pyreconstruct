@@ -183,15 +183,12 @@ class SectionTableWidget(DataTable):
             item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             item.setCheckState(Qt.CheckState.Checked if section_data["locked"] else Qt.CheckState.Unchecked)
             items.append(item)
-        elif item_type == "Brightness":
-            brightness, contrast = section_data["bc_profiles"][self.series.bc_profile]
+        elif item_type in ("Brightness", "Contrast"):
+            # blank on a section without the displayed profile: a profile
+            # rename refused part way leaves the new name on some sections
+            pair = section_data["bc_profiles"].get(self.series.bc_profile)
             items.append(QTableWidgetItem(
-                str(brightness)
-            ))
-        elif item_type == "Contrast":
-            brightness, contrast = section_data["bc_profiles"][self.series.bc_profile]
-            items.append(QTableWidgetItem(
-                str(contrast)
+                "" if pair is None else str(pair[0 if item_type == "Brightness" else 1])
             ))
         elif item_type == "Image Source":
             items.append(QTableWidgetItem(

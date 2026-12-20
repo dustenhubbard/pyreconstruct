@@ -9152,9 +9152,22 @@ class Series():
             if data is None:
                 return
             names = data["bc_profiles"]
+        self.bc_profile = self.shownBCProfile(names)
+
+    def shownBCProfile(self, names) -> str:
+        """The brightness/contrast profile a section with these profile names
+        is drawn with: the displayed one if it has it, else its default
+        profile, else its first by name. Changes nothing. The B section of a
+        blended view is drawn this way (Section.shownBC): when the sections
+        share no profile it may lack the displayed one.
+
+            Params:
+                names (dict or list): the section's profile names; the
+                    displayed name when empty, as there is none to fall back to
+        """
         if self.bc_profile in names or not names:
-            return
-        self.bc_profile = "default" if "default" in names else sorted(names)[0]
+            return self.bc_profile
+        return "default" if "default" in names else sorted(names)[0]
 
     
 class SeriesIterator():
