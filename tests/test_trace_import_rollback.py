@@ -1518,3 +1518,291 @@ def test_a_copy_read_before_its_file_went_back_is_not_saved(pair, fault):
     assert found[0] == {MINE: 1, IMPORTED: 1, "after": 1}
     assert {snum: found[snum] for snum in (1, 2)} == {1: {"early": 1}, 2: {MINE: 1}}
     assert not logged
+
+
+@pytest.mark.parametrize("fails", ["at the first row", "after a row"])
+@pytest.mark.parametrize("pair", ["store on"], indirect=True)
+def test_an_object_left_out_of_the_import_keeps_every_section(pair, fails, monkeypatch):
+    """Opened from the local store, MINE's traces on sections 0 and 2 are
+    still rows, read when something first asks for them. An import of
+    IMPORTED alone into section 0 keeps what section 0 had before it
+    changes it (TraceImportRollback.keep), and reading MINE's rows for that
+    stops part way: before the first row, or after one. The error stops the
+    import. MINE was left out of it, and keeps both sections: in the object
+    list, in its object ids, and in the trace CSV, as the files have it.
+    Section 0, which the import never changed, is not put back."""
+    from PyReconstruct.modules.datatypes.series_data import TraceColumns
+
+    here, other, path = pair
+    here.saveJser(path, close=True)
+
+    def kept(series):
+        """What MINE has: its sections, its ids, the trace CSV, the files."""
+        return (
+            sorted(series.getObjectSections([MINE])),
+            {key: oid for key, oid in series.data.object_ids.placed.items() if key[1] == MINE},
+            _measured(series)["csv"],
+            _filled(series),
+        )
+
+    # read from an open of its own: reading it reads MINE's rows
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        before = kept(series)
+    finally:
+        series.close()
+    assert before[0] == [0, 2]
+    here = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        here.setProgressReporter(NullProgressReporter)
+        rows = here.data["objects"][MINE].columnRows()
+        assert rows is not None
+        read = TraceColumns.traceData
+        armed = [True]
+
+        def stopped(self, start, stop):
+            found = read(self, start, stop)
+            if armed[0] and (self, start, stop) == rows:
+                armed[0] = False
+                if fails == "after a row":
+                    yield next(found)
+                raise MemoryError("injected: reading MINE's rows")
+            yield from found
+
+        monkeypatch.setattr(TraceColumns, "traceData", stopped)
+        with pytest.raises(MemoryError, match="injected"):
+            here.importTraces(
+                other, srange=(0, 1), regex_filters=[IMPORTED], check_history=False,
+            )
+        assert not armed[0]
+        assert kept(here) == before
+        # the import stopped before it changed section 0: nothing to put back
+        assert here.sectionPutBack(0) == (0, None)
+    finally:
+        here.close()
+
+
+def _mine(series):
+    """What series data has for MINE, as each reader sees it: its sections,
+    its ids, the trace CSV (each trace one row), its count and flat area,
+    and how many traces it lists on each section."""
+    traces = series.data["objects"][MINE].traces
+    return (
+        sorted(series.getObjectSections([MINE])),
+        {key: oid for key, oid in series.data.object_ids.placed.items() if key[1] == MINE},
+        _measured(series)["csv"],
+        series.data.getCount(MINE),
+        series.data.getFlatArea(MINE),
+        {snum: len(tds) for snum, tds in sorted(traces.items())},
+    )
+
+
+class _StopOnceRead:
+    """A trace function that stops the first read of an object's rows
+    (ObjectData.traces) at its k-th line after the last row was read,
+    with the KeyboardInterrupt a Ctrl+C there raises. Lines of later
+    reads, which find the traces already built, are not counted."""
+
+    def __init__(self, obj, k):
+        self.obj = obj
+        self.k = k
+        self.read = False
+        self.frame = None
+        self.seen = 0
+        self.fired = None
+
+    def __call__(self, frame, event, arg):
+        from PyReconstruct.modules.datatypes.series_data import ObjectData
+
+        if frame.f_code is ObjectData.traces.fget.__code__:
+            return self.line
+        return None
+
+    def line(self, frame, event, arg):
+        if event != "line" or not self.read or self.fired is not None:
+            return self.line
+        if self.frame is None and frame.f_locals.get("self") is self.obj:
+            self.frame = frame
+        if frame is self.frame:
+            if self.seen == self.k:
+                self.fired = frame.f_lineno
+                raise KeyboardInterrupt(f"injected after the read, line {frame.f_lineno}")
+            self.seen += 1
+        return self.line
+
+
+@pytest.mark.parametrize("reader", ["a read", "an import"])
+@pytest.mark.parametrize("pair", ["store on"], indirect=True)
+def test_a_read_stopped_after_its_rows_lists_each_trace_once(pair, reader, monkeypatch):
+    """Opened from the local store, MINE's traces on sections 0 and 2 are
+    rows until something first reads them. That read is stopped at each
+    line it runs once every row is read, in turn: alone, or in a filtered
+    import of IMPORTED into section 0 that reads MINE to keep section 0
+    (TraceImportRollback.keep). Read again, MINE has each trace once: two
+    traces, two rows of the trace CSV, the area of two, as the files have
+    it, and the import put nothing back."""
+    import sys
+    from PyReconstruct.modules.datatypes.series_data import TraceColumns
+
+    here, other, path = pair
+    here.saveJser(path, close=True)
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        before = _mine(series)
+    finally:
+        series.close()
+    assert before[0] == [0, 2] and before[3] == 2
+
+    stops = []
+    for k in range(100):
+        series = Series.openJser(path, progress=NullProgressReporter)
+        try:
+            series.setProgressReporter(NullProgressReporter)
+            obj = series.data["objects"][MINE]
+            rows = obj.columnRows()
+            assert rows is not None
+            stop = _StopOnceRead(obj, k)
+            real = TraceColumns.traceData
+
+            def traceData(columns, start, end, stop=stop):
+                yield from real(columns, start, end)
+                if (columns, start, end) == rows:
+                    stop.read = True
+
+            with monkeypatch.context() as m:
+                m.setattr(TraceColumns, "traceData", traceData)
+                previous = sys.gettrace()
+                sys.settrace(stop)
+                try:
+                    if reader == "a read":
+                        obj.traces
+                    else:
+                        series.importTraces(
+                            other, srange=(0, 1), regex_filters=[IMPORTED],
+                            check_history=False,
+                        )
+                except KeyboardInterrupt as e:
+                    assert "injected" in str(e)
+                finally:
+                    sys.settrace(previous)
+            if stop.fired is None:
+                # every line after the read was stopped at once
+                assert stop.read
+                break
+            stops.append(stop.fired)
+            assert _mine(series) == before, f"stopped at line {stop.fired}"
+            assert series.sectionPutBack(0) == (0, None)
+        finally:
+            series.close()
+    else:
+        pytest.fail("the read never ran to its end")
+    assert len(stops) >= 2, stops
+
+
+@pytest.mark.parametrize("hold", ["before its first row", "after its last row"])
+@pytest.mark.parametrize("pair", ["store on"], indirect=True)
+def test_two_first_reads_at_once_list_each_trace_once(pair, hold, monkeypatch):
+    """Two threads read MINE's traces for the first time at once (the crop
+    reads an object's sections on a worker thread while the window runs
+    its event loop). One is held in its read of the rows, before the first
+    row or after the last, while the other reads them all; then it goes on.
+    Both get the same traces, the ones the object keeps, and MINE has each
+    trace once."""
+    import threading
+    from PyReconstruct.modules.datatypes.series_data import TraceColumns
+
+    here, other, path = pair
+    here.saveJser(path, close=True)
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        before = _mine(series)
+    finally:
+        series.close()
+
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        series.setProgressReporter(NullProgressReporter)
+        obj = series.data["objects"][MINE]
+        rows = obj.columnRows()
+        assert rows is not None
+        real = TraceColumns.traceData
+        held, go = threading.Event(), threading.Event()
+        got, errors = {}, []
+
+        def traceData(columns, start, end):
+            mine = threading.current_thread() is reader and (columns, start, end) == rows
+            if mine and hold == "before its first row":
+                held.set()
+                assert go.wait(10)
+            yield from real(columns, start, end)
+            if mine and hold == "after its last row":
+                held.set()
+                assert go.wait(10)
+
+        def read():
+            try:
+                got["thread"] = obj.traces
+            except BaseException as e:
+                errors.append(e)
+                held.set()
+
+        monkeypatch.setattr(TraceColumns, "traceData", traceData)
+        reader = threading.Thread(target=read)
+        reader.start()
+        try:
+            assert held.wait(10)
+            got["here"] = obj.traces
+        finally:
+            go.set()
+            reader.join(10)
+        assert not reader.is_alive() and not errors
+        monkeypatch.undo()
+        assert got["thread"] is got["here"] is obj.traces
+        assert _mine(series) == before
+    finally:
+        series.close()
+
+
+class _FullRecord(dict):
+    """A record of TraceImportRollback that has no room for another entry."""
+
+    def __init__(self):
+        super().__init__()
+        self.tries = 0
+
+    def __setitem__(self, key, value):
+        self.tries += 1
+        raise MemoryError("injected: no room in the record")
+
+
+@pytest.mark.parametrize("record", ["paths", "ids", "measured", "oids", "sections"])
+def test_a_section_whose_keep_stops_is_not_put_back(pair, record):
+    """The import keeps section 0 before it changes it, and writing what it
+    kept into one of its records fails. The import stops there, before it
+    changed the section, so nothing is put back: no put back count, the
+    copy already open stays one Save writes, and the files are as before."""
+    from PyReconstruct.modules.datatypes.trace_import_rollback import TraceImportRollback
+
+    here, other, path = pair
+    files = _filled(here)
+    old = here.loadSection(0)
+    assert not old.predatesPutBack()
+    rollback = TraceImportRollback(here)
+    full = _FullRecord()
+    setattr(rollback, record, full)
+    with patch(
+        "PyReconstruct.modules.datatypes.series.TraceImportRollback",
+        return_value=rollback,
+    ):
+        with pytest.raises(MemoryError, match="no room"):
+            here.importTraces(other, check_history=False)
+    assert full.tries >= 1
+    assert not rollback.back
+    for snum in sorted(here.sections):
+        assert here.sectionPutBack(snum) == (0, None)
+    assert not old.predatesPutBack()
+    assert _filled(here) == files
+    # and an edit to it is saved
+    old.addTrace(_trace(MINE, offset=9))
+    old.save()
+    assert len(here.loadSection(0).contours[MINE].getTraces()) == BEFORE[0][MINE] + 1
