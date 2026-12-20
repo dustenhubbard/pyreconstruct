@@ -20,7 +20,9 @@ is the section of its number.
 With the first map, a marker is written beside it: a numbered file that is
 not JSON. A build that predates the map (v1.26.0 and older) reads it as a
 section and fails loudly, rather than numbering the sections by file name.
-Measured against v1.26.0: the open raises and the folder is left as it was.
+Measured against v1.26.0: the open raises, and the .jser and the section
+files are left as they were; in a folder with stubs from the store it fills
+stubs and changes lazy-sections.json before it raises.
 """
 
 import errno

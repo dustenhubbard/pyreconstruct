@@ -1999,8 +1999,9 @@ class Series():
         not part of the series, and the writer used to put it back.
 
         Deleting a section made exactly that disagreement, through ordinary GUI
-        use and with no error anywhere. `deleteSections` removes the file and the
-        index entry, but the field is still holding the deleted `Section` object
+        use and with no error anywhere. `deleteSections` then removed the file
+        and the index entry (it now leaves the file until Close, section_map.py),
+        but the field is still holding the deleted `Section` object
         (`changeSection` parks it in `field.b_section` via `swapABsections`), and
         `MainWindow.saveAllData` writes `b_section`'s file back into the hidden
         dir on every save, `recreateTables` included, inside the delete action
@@ -8916,14 +8917,14 @@ class Series():
         """
         # Normalize and validate the whole request before deleting anything.
         #
-        # Every pass of the loop below removes a file and an index entry, and the
-        # z-trace repointing only runs once the loop has finished, so a raise
-        # part-way through leaves a series that is half deleted: section files
-        # gone, z-traces still carrying points on sections that no longer exist,
-        # and no route back, because the caller has already accepted the
-        # no-undo warning and saved. A repeated section number produced exactly
-        # that, since the second copy reached self.sections[snum] after the first
-        # had removed it. Measured on a 5-section series, deleteSections([2, 2]):
+        # Delete used to remove a file and an index entry per pass of a loop,
+        # with the z-trace repointing only after it, so a raise part-way left a
+        # series half deleted: section files gone, z-traces still carrying
+        # points on sections that no longer exist, and no route back, because
+        # the caller has already accepted the no-undo warning and saved. A
+        # repeated section number produced exactly that, since the second copy
+        # reached self.sections[snum] after the first had removed it. Measured
+        # on a 5-section series then, deleteSections([2, 2]):
         # KeyError, s.2 deleted, and all four z-traces left with a point on
         # section 2.
         #

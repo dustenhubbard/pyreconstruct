@@ -5,8 +5,9 @@ working directory. The writer used to ignore it and build the .jser from
 ``os.listdir(self.hidden_dir)`` instead, sizing the sections array from the index
 but filling it from the listing, with no reconciliation in either direction.
 
-The two disagree after an ordinary section delete, with no error to say so.
-``deleteSections`` removes the file and the index entry, but the field is still
+The two disagreed after an ordinary section delete, with no error to say so.
+``deleteSections`` then removed the file and the index entry (it now leaves the
+file until Close, and the series file stops naming it), but the field is still
 holding the deleted ``Section`` object: ``changeSection`` parks it in
 ``field.b_section`` through ``swapABsections``, and ``MainWindow.saveAllData``
 writes ``b_section``'s file back into the hidden dir on every save, including the
