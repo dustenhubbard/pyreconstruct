@@ -210,19 +210,23 @@ def writeMarker(folder : str, series_name : str):
     """Write the marker, once, under the series' name shortened to fit; an
     existing one is kept. Raises FileExistsError, with the system's words,
     when something that is not the marker has its number (foreignMarker)."""
-    with PUBLISHING:
-        taken = foreignMarker(folder)
-        if taken:
-            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), taken)
-        if hasMarker(folder):
-            return
-        path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
-        try:
-            with open(path, "x", encoding="utf-8") as f:
-                f.write(MARKER_TEXT)
-        except FileExistsError:
-            if not _isMarker(path):
-                raise
+    from PyReconstruct.modules.backend.func.atomic_io import holding
+    holding(PUBLISHING, lambda: _writeMarker(folder, series_name))
+
+
+def _writeMarker(folder : str, series_name : str):
+    taken = foreignMarker(folder)
+    if taken:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), taken)
+    if hasMarker(folder):
+        return
+    path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
+    try:
+        with open(path, "x", encoding="utf-8") as f:
+            f.write(MARKER_TEXT)
+    except FileExistsError:
+        if not _isMarker(path):
+            raise
 
 
 def namedNumbers(folder : str):

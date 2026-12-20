@@ -20,6 +20,7 @@ import shutil
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1094,6 +1095,10 @@ def test_a_save_and_an_insert_on_two_threads_leave_one_view_whole(tmp_path, monk
     inserts. The first of the two to reach the replace of the series file
     is held there while the other runs. A fresh open is exactly one
     handle's view, never A's mapless file over B's map."""
+    smap = section_map_module()
+    free = []
+    on_thread(lambda: free.append(smap.PUBLISHING.acquire(timeout=5) and smap.PUBLISHING.release() is None), []).join()
+    assert free == [True], "the map lock is held already"
     path, a = prepare(tmp_path / "s", "cycle")
     b = reopen(path)
     save = a.save
@@ -1102,7 +1107,9 @@ def test_a_save_and_an_insert_on_two_threads_leave_one_view_whole(tmp_path, monk
     reached, release = pause_replace(monkeypatch, a.filepath)
     try:
         held = on_thread(save if first == "unmapped_save" else insert, errors)
-        assert reached.wait(30)
+        deadline = time.monotonic() + 30
+        while not reached.wait(0.1):
+            assert held.is_alive() and time.monotonic() < deadline, errors
         other = on_thread(insert if first == "unmapped_save" else save, errors)
         # the other may wait for the held write; time enough to finish if not
         other.join(5)
@@ -1442,3 +1449,4 @@ def test_a_file_number_a_map_cannot_hold_refuses_the_renumbering(tmp_path):
         assert sorted(last.sections) == [0, 1, 2, 3, 4]
     finally:
         last.close()
+
