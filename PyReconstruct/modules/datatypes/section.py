@@ -1618,6 +1618,10 @@ class Section():
         section_fp = os.path.join(wdir, series_name + "." + str(snum))
         with open(section_fp, "x" if exclusive else "w") as section_file:
             section_file.write(json.dumps(section_data, indent=2))
+            if exclusive:
+                # on disk before the series file names it (Series.insertSection)
+                section_file.flush()
+                os.fsync(section_file.fileno())
    
     def save(self, update_series_data=True):
         """Save file into json.

@@ -1236,3 +1236,26 @@ def test_a_section_save_names_its_own_number_first(tmp_path, monkeypatch):
         assert asked == [("s.3", 3)]
     finally:
         series.close()
+
+
+def test_insert_puts_its_file_on_disk_before_the_map_names_it(tmp_path, monkeypatch):
+    """The new section's file is synced before the series file that names
+    it is written, so a power cut cannot leave the map naming an empty file."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    events = []
+    real_fsync, real_write = os.fsync, series_module._atomicWrite
+    monkeypatch.setattr(os, "fsync", lambda fd: events.append(("sync", os.fstat(fd).st_ino)) or real_fsync(fd))
+    monkeypatch.setattr(
+        series_module, "_atomicWrite",
+        lambda fp, data: events.append(("ser", json.loads(data).get("section_files"))) or real_write(fp, data),
+    )
+    try:
+        series.insertSection(0, "new.tif", 0.001, 0.05)
+        new = folder / series.sections[0]
+        number = int(new.name.rpartition(".")[2])
+        synced = events.index(("sync", new.stat().st_ino))
+        named = next(i for i, (kind, value) in enumerate(events) if kind == "ser" and number in (value or {}).values())
+        assert synced < named
+    finally:
+        series.close()
