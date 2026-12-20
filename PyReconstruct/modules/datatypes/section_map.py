@@ -193,37 +193,40 @@ def nextFileNumber(folder : str, sections : dict) -> int:
     return number + 1 if number == MARKER_NUMBER else number
 
 
-def hasMarker(folder : str) -> bool:
-    """True when the folder holds a file with the marker's number, under any
-    prefix: a renumbering has run in it, so every series file written there
-    names each section's file. Raises OSError when it cannot be listed."""
-    return any(fileNumber(name) == MARKER_NUMBER for name in os.listdir(folder))
-
-
 def _isMarker(path : str) -> bool:
     """True for the marker: MARKER_TEXT, or the start of it (a write a stop
     cut short), which no build reads as a section either. Its line ending
-    may be CRLF too (a copy that changed line endings)."""
+    may be CRLF too (a copy that changed line endings). Read as a stub is,
+    never waiting on a pipe or a device (lazy_sections._readRegular)."""
+    from .lazy_sections import _readRegular
     lf = MARKER_TEXT.encode("utf-8")
     crlf = MARKER_TEXT.replace("\n", "\r\n").encode("utf-8")
     try:
-        with open(path, "rb") as f:
-            data = f.read(len(crlf) + 1)
+        data = _readRegular(path, len(crlf) + 1)
     except OSError:
         return False
     return lf.startswith(data) or crlf.startswith(data)
 
 
-def foreignMarker(folder : str):
-    """The path of a file with the marker's number that is not the marker,
-    or None. An older build would read it as a section, so the folder is
-    neither renumbered nor opened (a section numbered 999,999,999, say).
-    Raises OSError when the folder cannot be listed."""
+def findMarker(folder : str):
+    """The path of the marker in a working folder, or None. A renumbering
+    has run where it is, so every series file written there names each
+    section's file.
+
+        Raises:
+            FileExistsError: with the system's words, when a file with the
+                marker's number is not the marker; an older build would read
+                it as a section (a section numbered 999,999,999, say)
+            OSError: the folder cannot be listed
+    """
+    found = None
     for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if fileNumber(name) == MARKER_NUMBER and not _isMarker(path):
-            return path
-    return None
+        if fileNumber(name) == MARKER_NUMBER:
+            path = os.path.join(folder, name)
+            if not _isMarker(path):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+            found = path
+    return found
 
 
 def _fitted(folder : str, stem : str, ending : str) -> str:
@@ -240,16 +243,13 @@ def _fitted(folder : str, stem : str, ending : str) -> str:
 def writeMarker(folder : str, series_name : str):
     """Write the marker, once, under the series' name shortened to fit; an
     existing one is kept. Raises FileExistsError, with the system's words,
-    when something that is not the marker has its number (foreignMarker)."""
+    when something that is not the marker has its number (findMarker)."""
     from PyReconstruct.modules.backend.func.atomic_io import holding
     holding(PUBLISHING, lambda: _writeMarker(folder, series_name))
 
 
 def _writeMarker(folder : str, series_name : str):
-    taken = foreignMarker(folder)
-    if taken:
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), taken)
-    if hasMarker(folder):
+    if findMarker(folder):
         return
     path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
     try:
@@ -289,11 +289,11 @@ def problemIn(ser_fp : str):
     folder = os.path.dirname(ser_fp)
     name = os.path.basename(ser_fp)[:-len(".ser")]
     try:
-        taken = foreignMarker(folder)
-    except OSError:
-        taken = None  # a folder that cannot be listed fails the open as before
-    if taken:
+        findMarker(folder)
+    except FileExistsError:
         return MAP_UNREADABLE.format(ser=f"{name}.ser")
+    except OSError:
+        pass  # a folder that cannot be listed fails the open as before
     if not isinstance(data, dict) or KEY not in data:
         return None
     try:

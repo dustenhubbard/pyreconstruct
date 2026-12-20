@@ -1604,3 +1604,23 @@ def test_a_map_that_names_a_section_twice_refuses_the_open(tmp_path, repeat):
         reopen(path)
     assert files_of(folder) == files
 
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+def test_a_pipe_at_the_markers_number_refuses_the_open_without_waiting(tmp_path):
+    """Something that is not a regular file has the marker's number. The
+    check reads no further than the open (as a stub is read) and refuses."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    pipe = folder / f"s.{api('MARKER_NUMBER')}"
+    os.mkfifo(pipe)
+    found, errors = [], []
+    check = on_thread(lambda: found.append(api("problemIn")(str(folder / "s.ser"))), errors)
+    check.join(10)
+    waiting = check.is_alive()
+    if waiting:  # let the stuck read go: a writer opens the pipe
+        os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        check.join(10)
+    assert not waiting and not errors
+    assert found == [api("MAP_UNREADABLE").format(ser="s.ser")]

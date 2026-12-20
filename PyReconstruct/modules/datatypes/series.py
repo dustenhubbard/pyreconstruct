@@ -1197,10 +1197,12 @@ class Series():
         # A folder with the marker is renumbered, map or not: this handle
         # writes a map with every series file (save).
         self.hidden_dir = os.path.dirname(self.filepath)
-        if section_map.foreignMarker(self.hidden_dir):
+        try:
+            marked = section_map.findMarker(self.hidden_dir) is not None
+        except FileExistsError:
             raise SectionMapError(section_map.MAP_UNREADABLE.format(ser=f"{self.name}.ser"), self.hidden_dir)
         has_map = isinstance(series_data, dict) and section_map.KEY in series_data
-        self._mapped = has_map or section_map.hasMarker(self.hidden_dir)
+        self._mapped = has_map or marked
         if has_map:
             mapped, problem = section_map.resolve(
                 self.hidden_dir, self.name, series_data.pop(section_map.KEY)
@@ -3236,7 +3238,7 @@ class Series():
             raise
 
     def _writeSeriesFile(self):
-        if not self._mapped and section_map.hasMarker(self.getwdir()):
+        if not self._mapped and section_map.findMarker(self.getwdir()):
             self._mapped = True
         # internal hidden working file -- write compact bytes atomically
         _atomicWrite(self.filepath, fast_dumps(self.getDict()))
