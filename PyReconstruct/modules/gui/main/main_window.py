@@ -10,6 +10,7 @@ import shutil
 import struct
 import traceback
 from contextlib import contextmanager
+from time import monotonic
 
 from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QKeyCombination, QObject, QTimer
@@ -431,6 +432,12 @@ class _DrawBeforeInput(QObject):
         QEvent.Type.ContextMenu, QEvent.Type.DragEnter, QEvent.Type.Drop,
     }
 
+    # input that starts a press, a drag or a touch
+    PRESSES = {
+        QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+        QEvent.Type.TabletPress, QEvent.Type.TouchBegin,
+    }
+
     def __init__(self, mainwindow):
         super().__init__(mainwindow)
         self.mainwindow = mainwindow
@@ -443,9 +450,14 @@ class _DrawBeforeInput(QObject):
             except Exception:
                 # an error raised in a filter never reached the error
                 # window: a draw that failed here left the section left on
-                # the screen with no word of it. The input still goes on,
-                # as when the draw fails in the step itself.
+                # the screen with no word of it
                 sys.excepthook(*sys.exc_info())
+                # The error window ran its own event loop, where the release
+                # of this press may already have come: a press delivered
+                # after its release left the button held, and a held middle
+                # button stops wheel paging. The press is dropped; a key
+                # still goes on (Save, Quit), as when a step's draw fails.
+                return event.type() in self.PRESSES
         return False
 
 
@@ -494,6 +506,7 @@ class MainWindow(QMainWindow):
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
         self._draw_timer            =  None   # draws a section stepped to
+        self._draw_since            =  0.0    # when the waiting draw was first asked
         self._draw_filter           =  None   # draws it before other input
         self.restart_mainwindow     =  False
         self._updater_pool          =  None   # in-flight update guard
@@ -3312,15 +3325,16 @@ class MainWindow(QMainWindow):
 
     @contextmanager
     def drawLater(self):
-        """Section changes inside leave the drawing to one zero timer.
+        """Section changes inside leave the drawing to one short timer.
 
         Drawing a section takes about a tenth of a second, so keys and wheel
         notches queue up behind each draw, and drawing every section in turn
         left the view seconds behind a held key or a fast wheel. Each change
         is still made at once, all of it (the section, its lists, the menus,
         the selection and the undo history), as before; only the drawing
-        waits for the timer, which fires once the queued input is read, so a
-        burst of steps draws only the section it ends on. Any other key, a
+        waits until steps stop for DRAW_QUIET_MS, so a burst of steps draws
+        only the section it ends on. A burst that goes on draws every
+        DRAW_MAX_WAIT seconds, so the view keeps up as it moves. Any other key, a
         click or a drop draws first (_DrawBeforeInput). During a drag, an
         alignment record or a series transition the drawing is made at once,
         as before.
@@ -3340,16 +3354,25 @@ class MainWindow(QMainWindow):
             if field.view_stale:
                 self._scheduleDraw()
 
+    # a zero timer is not enough: on macOS it fires between two keys the OS
+    # holds, so the steps of a held key never join
+    DRAW_QUIET_MS = 40    # steps closer than this join into one draw
+    DRAW_MAX_WAIT = 0.15  # seconds a burst of steps waits for a draw at most
+
     def _scheduleDraw(self):
-        """Draw the section stepped to once the queued input is read."""
+        """Draw the section stepped to once steps stop for a moment."""
         if self._draw_timer is None:
             self._draw_timer = QTimer(self)
             self._draw_timer.setSingleShot(True)
             self._draw_timer.timeout.connect(self.drawPending)
             self._draw_filter = _DrawBeforeInput(self)
+        now = monotonic()
         if not self._draw_timer.isActive():
             QApplication.instance().installEventFilter(self._draw_filter)
-            self._draw_timer.start(0)
+            self._draw_since = now
+        left_ms = int((self.DRAW_MAX_WAIT - (now - self._draw_since)) * 1000)
+        # each step starts the wait again, up to the longest wait
+        self._draw_timer.start(max(0, min(self.DRAW_QUIET_MS, left_ms)))
 
     def _dropPendingDraw(self):
         """Stop waiting to draw."""

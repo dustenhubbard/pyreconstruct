@@ -3,15 +3,17 @@
 Drawing a section takes long enough that keys and wheel notches queue up
 behind it. Each one used to change the section and draw it in full, so a held
 key or a fast wheel left the view seconds behind the last input. Each step
-still changes the section at once, all of it but the drawing; one zero timer
-draws once the queued input is read. Any other key, a click, a drop, a pan or
-a zoom draws first. While a trace is dragged or an alignment recorded, each
+still changes the section at once, all of it but the drawing; one short timer
+draws once the steps stop for a moment, or after the longest wait in a burst
+that goes on. Any other key, a click, a drop, a pan or a zoom draws first. While a trace is dragged or an alignment recorded, each
 step draws at once, as before.
 
 Driven against a real `MainWindow` on the fixture series, with the real
 Page Up and Page Down shortcuts and wheel events sent over the field. Input
 sent with no event loop pass between stands for input that queued.
 """
+import time
+
 import pytest
 from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPixmap, QWheelEvent
@@ -65,7 +67,7 @@ def wheel(window, notches):
     """Queue mouse wheel notches over the field.
 
     `QTest.wheelEvent` runs the event loop after each event, so it cannot
-    queue them; posted events are all read before a zero timer fires.
+    queue them; posted events are all read before a timer fires.
     """
     pos = QPointF(window.field.geometry().center())
     for n in notches:
@@ -88,8 +90,20 @@ def post_call(obj, slot):
 
 
 def run_queue():
+    """Read the queued input, then wait for any draw it left waiting."""
     QApplication.processEvents()
     QApplication.processEvents()
+    wait_for_draw()
+
+
+def wait_for_draw():
+    """Wait for a draw a section step left waiting, as a user would."""
+    deadline = time.monotonic() + 5
+    for widget in QApplication.topLevelWidgets():
+        timer = getattr(widget, "_draw_timer", None)
+        while timer is not None and timer.isActive():
+            assert time.monotonic() < deadline
+            QTest.qWait(10)
 
 
 def select_a_trace(window):
@@ -149,6 +163,34 @@ def test_keypad_page_up_keys_join_like_page_up(window):
     run_queue()
     assert window.changes == [START + n for n in range(1, 5)]
     assert window.drawn == [START + 4]
+
+
+def test_steps_a_moment_apart_still_draw_only_the_last_section(window):
+    # on macOS the OS hands a held key's presses over one event loop pass
+    # apart, so a timer that fired on the first free pass drew each of them
+    for _ in range(3):
+        keys(window, Qt.Key_PageUp, 1)
+        QApplication.processEvents()
+    assert window.drawn == []
+    run_queue()
+    assert window.drawn == [START + 3]
+
+
+def test_a_burst_that_goes_on_still_draws_on_the_way(window, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(
+        "PyReconstruct.modules.gui.main.main_window.monotonic", lambda: clock[0])
+    keys(window, Qt.Key_PageUp, 1)
+    clock[0] += window.DRAW_MAX_WAIT
+    keys(window, Qt.Key_PageUp, 1)
+    # the longest wait is up: the draw comes before any more steps
+    QApplication.processEvents()
+    assert window.drawn == [START + 2]
+    keys(window, Qt.Key_PageUp, 1)
+    QApplication.processEvents()
+    assert window.drawn == [START + 2]
+    run_queue()
+    assert window.drawn == [START + 2, START + 3]
 
 
 def test_each_step_with_time_between_draws_its_section(window):
@@ -521,3 +563,35 @@ def test_a_new_series_keeps_no_paging_direction_from_the_last(window, monkeypatc
     assert not field.view_stale
     field.generateView()
     assert calls == []
+
+
+def test_a_press_whose_draw_fails_is_dropped_so_its_release_holds_nothing(window, monkeypatch):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    layer = field.section_layer
+    real_draw = layer.generateView
+    failures = []
+
+    def broken_once(*args, **kwargs):
+        if not failures:
+            failures.append(1)
+            raise OSError("damaged image")
+        return real_draw(*args, **kwargs)
+
+    monkeypatch.setattr(layer, "generateView", broken_once)
+    pos = QPointF(field.rect().center())
+
+    def error_window(*exc):
+        # the error window's own event loop reads the release first
+        QApplication.postEvent(field, mouse(field, QEvent.MouseButtonRelease, pos, Qt.MiddleButton, Qt.NoButton))
+        QApplication.processEvents()
+
+    monkeypatch.setattr("sys.excepthook", error_window)
+    QApplication.sendEvent(field, mouse(field, QEvent.MouseButtonPress, pos, Qt.MiddleButton, Qt.MiddleButton))
+    assert failures == [1]
+    assert not field.mclick
+    # the very next wheel notch pages
+    wheel(window, [1])
+    run_queue()
+    assert window.series.current_section == START + 2
