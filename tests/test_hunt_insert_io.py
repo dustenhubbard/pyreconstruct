@@ -152,12 +152,13 @@ def test_insert_leaves_a_file_at_an_unused_number_alone(small_series):
     }
 
 
-def test_insert_whose_steps_fail_twice_keeps_every_existing_section(
+def test_two_inserts_whose_steps_fail_keep_every_existing_section(
     series_jser, monkeypatch
 ):
-    # Any two failed steps: no existing section's bytes are lost, and the
-    # index never names a file that is not there.
-    for failing in itertools.combinations(range(1, 4), 2):
+    # One Insert fails at one of its steps, then a second Insert fails at
+    # one of its own: no existing section's bytes are lost, and the index
+    # never names a file that is not there.
+    for first, second in itertools.product(range(1, 4), repeat=2):
         series = reopen(series_jser)
         try:
             directory = Path(series.hidden_dir)
@@ -165,15 +166,17 @@ def test_insert_whose_steps_fail_twice_keeps_every_existing_section(
             # are the sections' bytes (lazy_sections.py)
             series.presentAllSections()
             existing = section_bytes(directory, series.name)
-            with monkeypatch.context() as patch:
-                inject_steps(patch, series, set(failing))
-                try:
-                    series.insertSection(2, "new-image", 0.00254, 0.05)
-                except OSError:
-                    pass
+            for failing in (first, second):
+                with monkeypatch.context() as patch:
+                    steps = inject_steps(patch, series, {failing})
+                    try:
+                        series.insertSection(2, "new-image", 0.00254, 0.05)
+                    except OSError:
+                        pass
+                assert len(steps) >= failing, (first, second, steps)  # it reached the failure
             left = section_bytes(directory, series.name)
-            assert all(b in left for b in existing), failing
-            assert all((directory / n).is_file() for n in series.sections.values()), failing
+            assert all(b in left for b in existing), (first, second)
+            assert all((directory / n).is_file() for n in series.sections.values()), (first, second)
         finally:
             series.close()
             shutil.rmtree(directory, ignore_errors=True)
