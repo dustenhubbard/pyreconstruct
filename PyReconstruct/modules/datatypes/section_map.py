@@ -23,6 +23,7 @@ section and fails loudly, rather than numbering the sections by file name.
 Measured against v1.26.0: the open raises and the folder is left as it was.
 """
 
+import errno
 import os
 from datetime import datetime
 
@@ -209,7 +210,7 @@ def asideName(folder : str) -> str:
     fit the file system's longest name.
 
         Raises:
-            FileExistsError: no free name was found
+            FileExistsError: no free name was found, for the last name tried
     """
     parent, base = os.path.split(folder)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -225,4 +226,4 @@ def asideName(folder : str) -> str:
         aside = os.path.join(parent, name + ending)
         if not os.path.lexists(aside):
             return aside
-    raise FileExistsError(f"no free name beside {folder}")
+    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), aside)

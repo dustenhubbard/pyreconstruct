@@ -1070,3 +1070,52 @@ def test_reorder_refuses_a_target_that_is_not_a_section_number(tmp_path, target)
         assert sorted(series.sections) == [0, 1, 2, 3, 4]
     finally:
         series.close()
+
+
+# --- moving a folder aside: the system's own words ---------------------------
+
+def test_no_free_name_beside_a_folder_raises_the_systems_error(tmp_path, monkeypatch):
+    smap = section_map_module()
+    folder = tmp_path / ".s"
+    folder.mkdir()
+    monkeypatch.setattr(smap.os.path, "lexists", lambda p: True)
+    with pytest.raises(FileExistsError) as refused:
+        smap.asideName(str(folder))
+    error = refused.value
+    assert error.errno == __import__("errno").EEXIST
+    assert error.strerror == os.strerror(error.errno)
+    assert Path(error.filename).parent == tmp_path
+    assert Path(error.filename).name.startswith(".s.unopened-")
+    assert str(error) == str(FileExistsError(error.errno, error.strerror, error.filename))
+
+
+@pytest.mark.gui
+def test_a_first_open_whose_folder_cannot_be_moved_shows_the_error_and_exits(
+    tmp_path, monkeypatch, qapp
+):
+    """The very first open, before the window is registered: the notice
+    shows the system's error, and the open ends as a refused first open
+    does, not with an error from the notice."""
+    from PyReconstruct.modules.gui.main import main_window as mw_module
+    from PyReconstruct.modules.gui.utils import utils as gui_utils
+
+    path, folder = mapped_folder(tmp_path)
+    edit_map(folder, lambda d: d["section_files"].__setitem__("4", 77))
+    files = files_of(folder)
+    shown = []
+    monkeypatch.setattr(gui_utils, "mainwindow", None)
+    monkeypatch.setattr(gui_utils, "user_is_present", lambda: True)
+    monkeypatch.setattr(gui_utils.QMessageBox, "information", lambda parent, title, text, *a: shown.append(text))
+    monkeypatch.setattr(mw_module, "sectionMapNotify", lambda parent, text: True)
+    error = PermissionError(13, "injected: cannot move", str(folder))
+
+    def refuse(src, dst):
+        raise error
+
+    monkeypatch.setattr(mw_module.os, "rename", refuse)
+    window = mw_module.MainWindow.__new__(mw_module.MainWindow)
+    window.series = None  # the first open
+    with pytest.raises(SystemExit):
+        window._recoverUnsavedSeries(str(path))
+    assert shown == [str(error)]
+    assert files_of(folder) == files
