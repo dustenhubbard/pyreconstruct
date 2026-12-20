@@ -1351,6 +1351,12 @@ class FieldWidgetObject(FieldWidgetTrace):
     @object_function(update_objects=False, reload_field=False)  # set update objects as False to avoid the lock check
     def lockObjects(self, names : list, lock=True):
         """Locked the selected objects."""
+        # A list row can outlive its object (one only a failed import had):
+        # an attribute for a name no section has would be saved with nothing
+        # to show it
+        names = [n for n in names if n in self.series.data["objects"]]
+        if not names:
+            return False
         self.series_states.addState()
 
         for name in names:

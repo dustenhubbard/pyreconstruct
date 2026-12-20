@@ -392,8 +392,13 @@ class FieldWidgetTrace(FieldWidgetBase):
             
         ]
 
-        # if the flag is an import conflict, hide everything except the conflict traces
-        if flag.name.startswith("import-conflict_"):
+        # if the flag is an import conflict, hide everything except the
+        # conflict traces. Not on a held copy: `hidden` is trace data, which a
+        # held copy keeps as it is (refuseHeldSection), so the visit only
+        # goes to the flag there
+        predates = getattr(self.section, "predatesPutBack", None)
+        held = predates is not None and predates() is True
+        if flag.name.startswith("import-conflict_") and not held:
             flag_cname = flag.name[flag.name.find("_")+1:]
             for cname, contour in self.section.contours.items():
                 if cname == flag_cname:
@@ -502,6 +507,18 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.selected_flags.append(flag)
         
         self.generateView(generate_image=False)
+
+    def deselectFlags(self):
+        """Deselect the flags on both sections the field holds.
+
+        Called when the flag display changes. A flag the new setting hides
+        cannot be seen or clicked, so it must not stay selected: an arrow key
+        would move it with the visible selection. The held (B) section counts
+        too, since paging back swaps it in with its selection.
+        """
+        for section in (self.section, self.b_section):
+            if section is not None:
+                section.selected_flags = []
     
     # FIELD FUNCTIONS
     
