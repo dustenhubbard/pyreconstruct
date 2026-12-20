@@ -12,7 +12,8 @@ import traceback
 from contextlib import contextmanager
 
 from shiboken6 import isValid
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, QKeyCombination, QObject, QTimer
+from PySide6.QtGui import QKeySequence
 
 from .main_imports import *
 
@@ -413,6 +414,34 @@ def _seriesTransition(method):
     return transition
 
 
+class _DrawBeforeInput(QObject):
+    """Draws the section a Page Up, Page Down or wheel step moved to before
+    any other input is handled.
+
+    Installed on the application only while that drawing waits (see
+    MainWindow.drawLater). A click picks from what is drawn, so it must find
+    the section moved to on the screen. More Page Up, Page Down and wheel
+    input joins the wait.
+    """
+
+    DRAW_FIRST = {
+        QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress,
+        QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+        QEvent.Type.TabletPress, QEvent.Type.TouchBegin,
+        QEvent.Type.ContextMenu, QEvent.Type.DragEnter, QEvent.Type.Drop,
+    }
+
+    def __init__(self, mainwindow):
+        super().__init__(mainwindow)
+        self.mainwindow = mainwindow
+
+    def eventFilter(self, obj, event):
+        if (event.type() in self.DRAW_FIRST
+                and not self.mainwindow.isSectionStepKey(event)):
+            self.mainwindow.drawPending()
+        return False
+
+
 class MainWindow(QMainWindow):
 
     def __init__(self, filename, staged_update=None):
@@ -457,6 +486,8 @@ class MainWindow(QMainWindow):
         self.shortcuts_widget       =  None
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
+        self._draw_timer            =  None   # draws a section stepped to
+        self._draw_filter           =  None   # draws it before other input
         self.restart_mainwindow     =  False
         self._updater_pool          =  None   # in-flight update guard
         self._pending_installer     =  None   # launched on the accepted close
@@ -1672,6 +1703,8 @@ class MainWindow(QMainWindow):
         if self._series_transition:
             yield
             return
+        # a section stepped to is drawn while its series is open
+        self.drawPending()
         self._series_transition = True
         try:
             yield
@@ -3253,6 +3286,90 @@ class MainWindow(QMainWindow):
         if target_i != section_number_i:
             self.changeSection(section_numbers[target_i])
     
+    def stepSection(self, down=False, count=1):
+        """Move count sections for Page Up or Page Down, drawing later.
+
+            Params:
+                down (bool): the direction to move
+                count (int): the number of sections to move, stopping at the ends
+        """
+        with self.drawLater():
+            self.incrementSection(down=down, count=count)
+
+    @contextmanager
+    def drawLater(self):
+        """Section changes inside leave the drawing to one zero timer.
+
+        Drawing a section takes about a tenth of a second, so keys and wheel
+        notches queue up behind each draw, and drawing every section in turn
+        left the view seconds behind a held key or a fast wheel. Each change
+        is still made at once, all of it (the section, its lists, the menus,
+        the selection and the undo history), as before; only the drawing
+        waits for the timer, which fires once the queued input is read, so a
+        burst of steps draws only the section it ends on. Any other key, a
+        click or a drop draws first (_DrawBeforeInput). During a drag, an
+        alignment record or a series transition the drawing is made at once,
+        as before.
+        """
+        field = getattr(self, "field", None)
+        if (field is None or field.defer_view or self._series_transition
+                or field.propagate_tform  # recording can stop to ask
+                or field.is_moving_trace
+                or field.lclick or field.rclick or field.mclick):  # a drag
+            yield
+            return
+        field.defer_view = True
+        try:
+            yield
+        finally:
+            field.defer_view = False
+            if field.view_stale:
+                self._scheduleDraw()
+
+    def _scheduleDraw(self):
+        """Draw the section stepped to once the queued input is read."""
+        if self._draw_timer is None:
+            self._draw_timer = QTimer(self)
+            self._draw_timer.setSingleShot(True)
+            self._draw_timer.timeout.connect(self.drawPending)
+            self._draw_filter = _DrawBeforeInput(self)
+        if not self._draw_timer.isActive():
+            QApplication.instance().installEventFilter(self._draw_filter)
+            self._draw_timer.start(0)
+
+    def _dropPendingDraw(self):
+        """Stop waiting to draw."""
+        if self._draw_timer is not None and self._draw_timer.isActive():
+            self._draw_timer.stop()
+            QApplication.instance().removeEventFilter(self._draw_filter)
+
+    def drawPending(self):
+        """Draw the section a step moved to now, if its drawing waits."""
+        self._dropPendingDraw()
+        field = getattr(self, "field", None)
+        series = getattr(self, "series", None)
+        if (field is None or not field.view_stale or series is None
+                or getattr(series, "closed", False)):
+            return
+        field.generateView()
+
+    def isSectionStepKey(self, event) -> bool:
+        """True for a key event that is a Next or Previous section shortcut."""
+        if not hasattr(event, "keyCombination"):
+            return False
+        combo = event.keyCombination()
+        # keypad Page Up and Page Down match the plain shortcuts too
+        mods = combo.keyboardModifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        pressed = (QKeySequence(combo),
+                   QKeySequence(QKeyCombination(mods, combo.key())))
+        return any(
+            shortcut in pressed
+            for act in (getattr(self, "nextsection_act", None),
+                        getattr(self, "prevsection_act", None))
+            if act is not None
+            for shortcut in act.shortcuts()
+        )
+
     def wheelEvent(self, event):
         """Called when mouse scroll is used."""
         # every event is read first, so the swipe is followed wherever it goes;
@@ -3300,7 +3417,7 @@ class MainWindow(QMainWindow):
                         and self.series.getOption("reverse_trackpad_scroll")):
                     steps = -steps
                 # change the section, keeping the scroll left over
-                with self.wheel_steps.moving():
+                with self.wheel_steps.moving(), self.drawLater():
                     self.incrementSection(down=steps < 0, count=abs(steps))
 
     def changeEvent(self, event):
@@ -6861,8 +6978,10 @@ class MainWindow(QMainWindow):
             self.restart_mainwindow = False
             return
         # the close is committed: an image read ahead for the series is of no
-        # use now, and a read under way finishes into nothing
+        # use now, and a read under way finishes into nothing, and neither
+        # is a drawing that waits
         dropReadAhead()
+        self._dropPendingDraw()
         # and a label scan under way stops at its next chunk
         manager = getattr(getattr(self, "field", None), "table_manager", None)
         if manager is not None:

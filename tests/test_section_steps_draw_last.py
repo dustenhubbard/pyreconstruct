@@ -1,0 +1,409 @@
+"""Page Up, Page Down and wheel steps that queue up draw only the last section.
+
+Drawing a section takes long enough that keys and wheel notches queue up
+behind it. Each one used to change the section and draw it in full, so a held
+key or a fast wheel left the view seconds behind the last input. Each step
+still changes the section at once, all of it but the drawing; one zero timer
+draws once the queued input is read. Any other key, a click, a drop, a pan or
+a zoom draws first. While a trace is dragged or an alignment recorded, each
+step draws at once, as before.
+
+Driven against a real `MainWindow` on the fixture series, with the real
+Page Up and Page Down shortcuts and wheel events sent over the field. Input
+sent with no event loop pass between stands for input that queued.
+"""
+import pytest
+from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QPainter, QPixmap, QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+from PyReconstruct.modules.datatypes import Transform
+from test_drag_across_sections import _visible_trace, field_notices  # noqa: F401
+
+pytestmark = pytest.mark.gui
+
+START = 52  # the fixture series opens here, with sections 0 to 197
+
+
+@pytest.fixture
+def window(main_window, qtbot, local_series_settings):
+    local_series_settings(main_window)
+    main_window.show()
+    qtbot.waitExposed(main_window)
+    main_window.field.setFocus()
+    QApplication.processEvents()
+    assert main_window.series.current_section == START
+    changes, drawn = [], []
+    real = main_window.changeSection
+    real_view = main_window.field.generateView
+
+    def counted(section_num=None, save=True):
+        changes.append(section_num)
+        return real(section_num, save)
+
+    def drawing(*args, **kwargs):
+        drawn.append(main_window.field.section.n)
+        return real_view(*args, **kwargs)
+
+    main_window.changeSection = counted
+    main_window.field.generateView = drawing
+    main_window.changes = changes
+    main_window.drawn = drawn
+    return main_window
+
+
+def keys(window, key, count):
+    """Press key count times with no event loop pass between, as queued keys."""
+    target = QApplication.focusWidget()
+    assert target is window.field
+    for _ in range(count):
+        QTest.keyClick(target, key)
+
+
+def wheel(window, notches):
+    """Queue mouse wheel notches over the field.
+
+    `QTest.wheelEvent` runs the event loop after each event, so it cannot
+    queue them; posted events are all read before a zero timer fires.
+    """
+    pos = QPointF(window.field.geometry().center())
+    for n in notches:
+        QApplication.postEvent(window, QWheelEvent(
+            pos, QPointF(window.mapToGlobal(pos)), QPoint(0, 0), QPoint(0, 120 * n),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        ))
+
+
+def post_keys(window, *keys_, modifiers=Qt.NoModifier):
+    """Queue key presses on the field, as the OS queue holds them."""
+    for key in keys_:
+        for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+            QApplication.postEvent(window.field, QKeyEvent(kind, key, modifiers))
+
+
+def post_call(obj, slot):
+    """Queue a click or a menu command behind the input already queued."""
+    assert QMetaObject.invokeMethod(obj, slot, Qt.QueuedConnection)
+
+
+def run_queue():
+    QApplication.processEvents()
+    QApplication.processEvents()
+
+
+def select_a_trace(window):
+    section = window.field.section
+    count = len(section.tracesAsList())
+    section.selected_traces = [section.tracesAsList()[0]]
+    return count
+
+
+def traces_saved(window, section_num):
+    return len(window.series.loadSection(section_num).tracesAsList())
+
+
+def mouse(field, kind, pos, button, held):
+    return QMouseEvent(kind, pos, QPointF(field.mapToGlobal(pos)),
+                       button, held, Qt.NoModifier)
+
+
+# -- one draw for the steps that queued ------------------------------------
+
+def test_queued_page_up_keys_draw_only_the_last_section(window):
+    keys(window, Qt.Key_PageUp, 5)
+    # each step changed the section at once
+    assert window.series.current_section == START + 5
+    assert window.changes == [START + n for n in range(1, 6)]
+    assert window.drawn == []
+    run_queue()
+    assert window.drawn == [START + 5]
+    assert not window.field.view_stale
+
+
+def test_queued_page_down_keys_draw_only_the_last_section(window):
+    keys(window, Qt.Key_PageDown, 4)
+    run_queue()
+    assert window.changes == [START - n for n in range(1, 5)]
+    assert window.drawn == [START - 4]
+
+
+def test_queued_wheel_notches_draw_only_the_last_section(window):
+    wheel(window, [1, 1, 1, 1, 1, 1])
+    run_queue()
+    assert window.series.current_section == START + 6
+    assert window.changes == [START + n for n in range(1, 7)]
+    assert window.drawn == [START + 6]
+
+
+def test_queued_wheel_and_keys_add_up(window):
+    wheel(window, [1, 1, -1])
+    post_keys(window, Qt.Key_PageUp, Qt.Key_PageUp)
+    run_queue()
+    assert window.changes == [START + 1, START + 2, START + 1, START + 2, START + 3]
+    assert window.drawn == [START + 3]
+
+
+def test_keypad_page_up_keys_join_like_page_up(window):
+    post_keys(window, *[Qt.Key_PageUp] * 4, modifiers=Qt.KeypadModifier)
+    run_queue()
+    assert window.changes == [START + n for n in range(1, 5)]
+    assert window.drawn == [START + 4]
+
+
+def test_each_step_with_time_between_draws_its_section(window):
+    for n in (1, 2, 3):
+        keys(window, Qt.Key_PageUp, 1)
+        run_queue()
+    assert window.changes == [START + 1, START + 2, START + 3]
+    assert window.drawn == [START + 1, START + 2, START + 3]
+
+
+def test_steps_past_the_last_section_stop_there_before_coming_back(window):
+    last = max(window.series.sections)
+    window.changeSection(last)
+    window.changes.clear()
+    window.drawn.clear()
+    keys(window, Qt.Key_PageUp, 3)
+    keys(window, Qt.Key_PageDown, 2)
+    run_queue()
+    assert window.changes == [last - 1, last - 2]
+    assert window.drawn == [last - 2]
+
+
+def test_steps_back_to_the_start_draw_the_start(window):
+    keys(window, Qt.Key_PageUp, 2)
+    keys(window, Qt.Key_PageDown, 2)
+    run_queue()
+    assert window.series.current_section == START
+    assert window.changes == [START + 1, START + 2, START + 1, START]
+    assert window.drawn == [START]
+
+
+def test_a_change_from_elsewhere_draws_at_once(window):
+    keys(window, Qt.Key_PageUp, 3)
+    window.changeSection(10)
+    assert window.drawn == [10]
+    run_queue()
+    assert window.drawn == [10]
+
+
+def test_the_next_image_is_read_ahead_once_after_the_draw(window, monkeypatch):
+    calls = []
+    monkeypatch.setattr(window.field, "readAheadImage", calls.append)
+    keys(window, Qt.Key_PageUp, 3)
+    assert calls == []
+    run_queue()
+    assert calls == [1]
+
+
+# -- the gap between the change and the draw -------------------------------
+
+def test_a_click_behind_a_step_finds_the_section_moved_to_drawn(window):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    seen = []
+    real_press = field.mousePressEvent
+
+    def press(event):
+        seen.append((field.view_stale, list(window.drawn)))
+        return real_press(event)
+
+    field.mousePressEvent = press
+    pos = QPointF(5, 5)
+    QApplication.sendEvent(field, mouse(field, QEvent.MouseButtonPress, pos, Qt.LeftButton, Qt.LeftButton))
+    assert window.drawn == [START + 1]
+    assert not field.view_stale
+    if seen:  # PySide calls an override set on the instance
+        assert seen == [(False, [START + 1])]
+    QApplication.sendEvent(field, mouse(field, QEvent.MouseButtonRelease, pos, Qt.LeftButton, Qt.NoButton))
+    run_queue()
+    assert window.drawn == [START + 1]
+
+
+def test_another_key_behind_a_step_draws_first(window):
+    keys(window, Qt.Key_PageUp, 2)
+    QTest.keyClick(window.field, Qt.Key_Escape)
+    assert window.drawn == [START + 2]
+    run_queue()
+    assert window.drawn == [START + 2]
+
+
+def test_a_paint_before_the_draw_picks_nothing_from_the_undrawn_layer(window):
+    field = window.field
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    # the layer moved to was never drawn, so it has nothing to pick from
+    with pytest.raises(AttributeError):
+        field.section_layer.getTrace(field.mouse_x, field.mouse_y)
+    pixmap = QPixmap(field.size())
+    painter = QPainter(pixmap)
+    try:
+        field.paintText(painter)
+    finally:
+        painter.end()
+
+
+def test_a_zoom_behind_a_step_starts_from_the_section_moved_to(window):
+    keys(window, Qt.Key_PageUp, 1)
+    window.field.panzoomPress(10, 10)
+    assert window.drawn == [START + 1]
+    assert not window.field.view_stale
+
+
+def test_a_draw_asked_without_the_image_after_a_step_draws_it_all(window, monkeypatch):
+    asked = []
+    layer_draw = type(window.field.section_layer).generateView
+
+    def spy(self, *args, **kwargs):
+        asked.append((kwargs["generate_image"], kwargs["generate_traces"]))
+        return layer_draw(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(window.field.section_layer), "generateView", spy)
+    keys(window, Qt.Key_PageUp, 1)
+    window.field.generateView(generate_image=False, generate_traces=False)
+    assert asked == [(True, True)]
+    assert not window.field.view_stale
+
+
+def test_undo_and_redo_follow_each_step_at_once(window):
+    select_a_trace(window)
+    QTest.keyClick(window.field, Qt.Key_Delete)
+    assert window.undo_act.isEnabled()
+    keys(window, Qt.Key_PageUp, 1)
+    # the section moved to has no history: Undo is off before the draw
+    assert not window.undo_act.isEnabled()
+    keys(window, Qt.Key_PageDown, 1)
+    assert window.undo_act.isEnabled()
+
+
+def test_a_step_past_the_first_section_leaves_undo_and_redo_off(window):
+    first = min(window.series.sections)
+    window.changeSection(first)
+    assert not window.undo_act.isEnabled()
+    keys(window, Qt.Key_PageDown, 1)
+    assert not window.undo_act.isEnabled()
+    assert not window.redo_act.isEnabled()
+
+
+def test_delete_queued_behind_a_wheel_notch_keeps_the_section_left(window):
+    count = select_a_trace(window)
+    wheel(window, [1])
+    post_keys(window, Qt.Key_Delete)
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count
+
+
+def test_a_delete_command_queued_behind_a_step_keeps_the_section_left(window):
+    count = select_a_trace(window)
+    wheel(window, [1])
+    post_call(window.delete_act, "trigger")
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count
+
+
+def test_undo_after_a_step_acts_on_the_section_moved_to(window):
+    count = select_a_trace(window)
+    QTest.keyClick(window.field, Qt.Key_Delete)
+    keys(window, Qt.Key_PageUp, 1)
+    window.undo()
+    assert window.series.current_section == START + 1
+    assert traces_saved(window, START) == count - 1
+
+
+def test_palette_arrow_counts_from_a_step(window):
+    wheel(window, [1])
+    post_call(window.mouse_palette.up_bttn, "click")
+    run_queue()
+    assert window.series.current_section == START + 2
+
+
+def test_flicker_after_two_steps_returns_to_the_section_passed(window):
+    keys(window, Qt.Key_PageUp, 2)
+    window.flicker_act.trigger()
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert window.drawn[-1] == START + 1
+    assert not window.field.view_stale
+
+
+def test_an_edit_from_code_behind_a_step_acts_on_the_section_moved_to(window):
+    keys(window, Qt.Key_PageUp, 1)
+    select_a_trace(window)
+    window.field.makeNegative()
+    window.saveAllData()
+    negative = [t.negative for t in window.series.loadSection(START).tracesAsList()]
+    assert not any(negative)
+    negative = [t.negative for t in window.series.loadSection(START + 1).tracesAsList()]
+    assert negative.count(True) == 1
+
+
+def test_a_series_transition_draws_a_waiting_section_first(window):
+    keys(window, Qt.Key_PageUp, 1)
+    with window.seriesTransition():
+        assert window.drawn == [START + 1]
+        window.nextsection_act.trigger()
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert window.drawn == [START + 1]
+
+
+def test_closing_with_a_waiting_draw_closes_cleanly(window, qtbot):
+    window.series.modified = window.series.unsaved_series_data = False
+    with qtbot.captureExceptions() as errors:
+        wheel(window, [1])
+        post_call(window, "close")
+        run_queue()
+        run_queue()
+    assert errors == []
+    assert window.series.closed
+
+
+# -- steps that draw at once, as before ------------------------------------
+
+def test_a_wheel_notch_during_a_trace_drag_cancels_the_drag_as_before(
+        window, field_notices):  # noqa: F811
+    field = window.field
+    trace = _visible_trace(field)
+    field.section.addSelectedTrace(trace)
+    before = list(trace.points)
+    start = QPointF(*field.section_layer.traceToPix(trace)[0])
+    end = start + QPointF(40, 30)
+    QApplication.sendEvent(field, mouse(field, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton))
+    QApplication.sendEvent(field, mouse(field, QEvent.MouseMove, end, Qt.NoButton, Qt.LeftButton))
+    assert field.is_moving_trace
+    wheel(window, [1])
+    QApplication.postEvent(field, mouse(field, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton))
+    run_queue()
+    assert window.series.current_section == START + 1
+    assert len(field_notices) == 1
+    saved = window.series.loadSection(START).contours[trace.name].getTraces()
+    assert any(t.points == before for t in saved)
+
+
+def test_wheel_steps_while_recording_an_alignment_draw_each_section(window):
+    field = window.field
+    field.profile_adjustments["alignment", window.series.alignment] = window.series.alignment
+    field.section.align_locked = False
+    before = {}
+    for n in (START + 1, START + 2):
+        section = window.series.loadSection(n)
+        section.align_locked = False
+        section.save()
+        before[n] = section.tform.copy()
+    window.startpt_act.trigger()
+    assert field.propagate_tform
+    shift = Transform([1, 0, 2, 0, 1, 0])
+    field.changeTform(shift * field.section.tform)
+    window.drawn.clear()
+    wheel(window, [1, 1])
+    run_queue()
+    assert window.series.current_section == START + 2
+    assert START + 1 in window.drawn
+    window.endpt_act.trigger()
+    window.saveAllData()
+    for n in (START + 1, START + 2):
+        assert window.series.loadSection(n).tform.equals(shift * before[n])

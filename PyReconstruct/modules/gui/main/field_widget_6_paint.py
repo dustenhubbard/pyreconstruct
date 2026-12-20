@@ -313,9 +313,12 @@ class FieldWidgetPaint(FieldWidgetMouse):
         closest = None
         closest_type = None
         close_hover_display = True  # assume the hover display will be closed
+        # a section change whose drawing waits (defer_view) has a layer
+        # that was never drawn, so nothing on it can be picked yet
         if (
             not (self.lclick or self.rclick or self.mclick) and
-            not self.is_gesturing
+            not self.is_gesturing and
+            not self.view_stale
         ):
             # hoist settings-backed options out of this block: each getOption
             # for a non-series option constructs a QSettings and re-reads the

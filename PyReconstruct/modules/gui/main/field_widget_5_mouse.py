@@ -634,6 +634,10 @@ class FieldWidgetMouse(FieldWidgetData):
         self.clicked_x = x
         self.clicked_y = y
         self.endPendingEvents()
+        # a pan or zoom moves what is drawn: a section a step moved to whose
+        # drawing waits (defer_view) is drawn first
+        if self.view_stale:
+            self.generateView()
         self.field_pixmap_copy = self.field_pixmap.copy()
         
     def mousePanzoomPress(self, event):
