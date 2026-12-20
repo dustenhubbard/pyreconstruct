@@ -7,10 +7,11 @@ one.
 
 One oracle judges every case (``assert_whole``): a copy of the working folder,
 opened fresh, is exactly the series before the operation or exactly the
-series after it (every section's bytes once, the z-traces, the current
-section); the series in memory is one of the same two; and the next write of
-the series file commits what memory holds. The grid runs it with an interrupt
-at every line of the operation and of the writes it makes.
+series after it (every section's bytes once, the z-trace points in order,
+which traces share an object id, the current section); the series in memory
+is one of the same two; and the next write of the series file commits what
+memory holds. The grid runs it with an interrupt at every line of the
+operation and of the writes it makes, and checks that the interrupt came.
 """
 
 import json
@@ -90,13 +91,34 @@ def run(series, shape):
     return series.deleteSections([2, 3])
 
 
+def id_groups(series):
+    """Which (section, object) pairs share an object id. Ids are issued
+    fresh at each open (object_ids.py), so the grouping is compared, not
+    the numbers."""
+    groups = {}
+    for key, oid in series.data.object_ids.placed.items():
+        groups.setdefault(oid, []).append(key)
+    return sorted(sorted(keys) for keys in groups.values())
+
+
 def memory(series):
     """The series as a handle holds it: each section's file bytes, by the
-    handle's own index, and the z-traces. A section the store left as a stub
-    is filled first (lazy_sections.py), so the bytes are the section's."""
+    handle's own index, the z-trace points in order, the object ids and the
+    current section. A section the store left as a stub is filled first
+    (lazy_sections.py), so the bytes are the section's.
+
+    A delete can take the current section with it. The series file then
+    names the first section left, and the handle keeps the old number
+    until the caller moves the field off it (saveAfterRenumbering), so
+    that is the current section here too."""
+    current = series.current_section
+    if current not in series.sections:
+        current = min(series.sections)
     return {
         "sections": {n: Path(series.presentSection(n)).read_bytes() for n in sorted(series.sections)},
-        "ztraces": {n: sorted(map(tuple, t.points)) for n, t in sorted(series.ztraces.items())},
+        "ztraces": {n: list(map(tuple, t.points)) for n, t in sorted(series.ztraces.items())},
+        "ids": id_groups(series),
+        "current": current,
     }
 
 
@@ -107,9 +129,7 @@ def on_disk(path, series, where):
     shutil.copytree(series.getwdir(), where / Path(series.getwdir()).name)
     copy = reopen(where / path.name)
     try:
-        seen = memory(copy)
-        seen["current"] = copy.current_section
-        return seen
+        return memory(copy)
     finally:
         copy.close()
 
@@ -127,14 +147,12 @@ def assert_whole(path, series, before, after, scratch):
     disk = on_disk(path, series, scratch / "disk")
     assert disk in (before, after), "the folder holds neither numbering, whole"
     held = memory(series)
-    assert held in (without_current(before), without_current(after)), (
-        "memory holds neither numbering"
-    )
-    which = "before" if held == without_current(before) else "after"
+    assert held in (before, after), "memory holds neither numbering"
+    which = "before" if held == before else "after"
     # the next write of the series file commits what memory holds
     series.save()
     committed = on_disk(path, series, scratch / "committed")
-    assert without_current(committed) == held
+    assert committed == held
     return which
 
 
@@ -143,7 +161,7 @@ class Interrupt:
     the operation's own code (series.py, section.py, section_map.py,
     object_ids.py), as a SIGINT there would."""
 
-    FILES = ("series.py", "section.py", "section_map.py", "object_ids.py")
+    FILES = ("series.py", "section.py", "section_map.py", "object_ids.py", "lazy_sections.py")
 
     def __init__(self, at=None):
         self.at = at
@@ -175,6 +193,11 @@ class Interrupt:
             sys.settrace(previous)
 
 
+#: the current section after each clean run, from section 2 (prepare): its
+#: new number, or for a delete that took it, the first section left
+CURRENT_AFTER = {"gap": 1, "cycle": CYCLE[2], "insert0": 3, "insert_end": 2, "delete": 0}
+
+
 @pytest.fixture(scope="module")
 def outcomes(tmp_path_factory):
     """For each shape: the series before and after a clean run, and how many
@@ -186,15 +209,26 @@ def outcomes(tmp_path_factory):
         before = on_disk(path, series, base / "before")
         counter = Interrupt()
         counter.run(lambda: run(series, shape))
+        live = series.current_section
         after = on_disk(path, series, base / "after")
         series.close()
         assert before != after
-        results[shape] = (before, after, counter.count)
+        results[shape] = (before, after, counter.count, live)
     return results
 
 
+@pytest.mark.parametrize("shape", SHAPES)
+def test_each_operation_carries_the_current_section(shape, outcomes):
+    """The section shown before the run is still the one shown after it, under
+    its new number, in memory and in the series file."""
+    before, after, _, live = outcomes[shape]
+    # Delete leaves moving off a deleted current section to its caller
+    held = 2 if shape == "delete" else CURRENT_AFTER[shape]
+    assert (before["current"], live, after["current"]) == (2, held, CURRENT_AFTER[shape])
+
+
 #: more lines than any operation runs (test_grid_bound_covers_every_line)
-GRID_BOUND = 800
+GRID_BOUND = 1200
 #: the fast suite stops at every STRIDE-th line; the full grid is slow
 STRIDE = 23
 
@@ -209,23 +243,23 @@ def grid_points():
 
 
 def test_grid_bound_covers_every_line(outcomes):
-    assert all(count < GRID_BOUND for _, _, count in outcomes.values())
+    assert all(count < GRID_BOUND for _, _, count, _ in outcomes.values())
 
 
 @pytest.mark.parametrize("shape,at", grid_points())
 def test_grid_interrupt_at_every_line_leaves_one_numbering_whole(
     shape, at, outcomes, tmp_path, sigint
 ):
-    before, after, count = outcomes[shape]
+    before, after, count, _ = outcomes[shape]
     if at > count:
         pytest.skip(f"{shape} runs {count} lines")
     path, series = prepare(tmp_path / "s", shape)
     try:
         assert on_disk(path, series, tmp_path / "start") == before
-        try:
-            Interrupt(at).run(lambda: run(series, shape))
-        except KeyboardInterrupt:
-            pass
+        interrupt = Interrupt(at)
+        with pytest.raises(KeyboardInterrupt):
+            interrupt.run(lambda: run(series, shape))
+        assert interrupt.fired
         assert_whole(path, series, before, after, tmp_path)
     finally:
         series.close()
@@ -235,7 +269,7 @@ def test_grid_interrupt_at_every_line_leaves_one_numbering_whole(
 def test_clean_run_and_reopen(shape, outcomes, tmp_path):
     """Each operation finishes as on main: the .jser it saves opens to the new
     numbering, and the working folder's map stays out of it."""
-    before, after, _ = outcomes[shape]
+    before, after, _, _ = outcomes[shape]
     path, series = prepare(tmp_path / "s", shape)
     run(series, shape)
     series.saveJser()
@@ -245,7 +279,7 @@ def test_clean_run_and_reopen(shape, outcomes, tmp_path):
     reopened = reopen(path)
     try:
         # through the .jser, so each section's contents, not its bytes
-        assert parsed(memory(reopened)) == parsed(without_current(after))
+        assert parsed(without_current(memory(reopened))) == parsed(without_current(after))
     finally:
         reopened.close()
 
@@ -432,7 +466,7 @@ def test_729_a_closed_handle_changes_nothing_in_a_reopened_folder(tmp_path, shap
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_730_after_an_interrupt_the_same_handle_and_a_new_one_both_work(tmp_path, shape, outcomes, sigint):
-    before, after, count = outcomes[shape]
+    before, after, count, _ = outcomes[shape]
     path, series = prepare(tmp_path / "s", shape)
     try:
         Interrupt(count // 2).run(lambda: run(series, shape))
@@ -532,7 +566,7 @@ def test_a_crash_after_the_commit_reopens_the_new_numbering(tmp_path, outcomes):
     path, folder = mapped_folder(tmp_path)
     series = reopen(path)
     try:
-        assert memory(series) == without_current(outcomes["cycle"][1])
+        assert memory(series) == outcomes["cycle"][1]
     finally:
         series.close()
 
@@ -579,7 +613,7 @@ def test_a_file_the_map_does_not_name_is_no_section(tmp_path, outcomes):
     series = reopen(path)
     try:
         assert 50 not in series.sections
-        assert memory(series) == without_current(outcomes["cycle"][1])
+        assert memory(series) == outcomes["cycle"][1]
     finally:
         series.close()
 
@@ -677,7 +711,7 @@ def test_save_as_after_a_reorder_renames_the_prefix_and_keeps_the_map(tmp_path, 
     series.close()
     reopened = reopen(other)
     try:
-        assert memory(reopened) == without_current(outcomes["cycle"][1])
+        assert without_current(memory(reopened)) == without_current(outcomes["cycle"][1])
     finally:
         reopened.close()
     saved = json.loads(other.read_bytes())
@@ -733,7 +767,7 @@ def test_an_open_during_a_renumbering_changes_nothing(tmp_path, outcomes):
     files = files_of(folder)
     b = reopen(path)
     try:
-        assert memory(b) == without_current(outcomes["cycle"][0])
+        assert memory(b) == outcomes["cycle"][0]
         assert files_of(folder) == files
     finally:
         b.leave_open = True
@@ -966,9 +1000,9 @@ def test_two_handles_leave_one_handles_view_whole(tmp_path, shape, other_mapped,
             run(b, shape)
         views = (memory(a), memory(b))
         fresh = on_disk(path, a, tmp_path / "fresh")
-        assert without_current(fresh) in views
+        assert fresh in views
         if order == "save_first":
-            assert without_current(fresh) == views[1]
+            assert fresh == views[1]
     finally:
         a.leave_open = b.leave_open = True
         a.close()
