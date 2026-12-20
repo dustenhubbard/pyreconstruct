@@ -1119,3 +1119,92 @@ def test_a_first_open_whose_folder_cannot_be_moved_shows_the_error_and_exits(
         window._recoverUnsavedSeries(str(path))
     assert shown == [str(error)]
     assert files_of(folder) == files
+
+
+# --- the marker's name -------------------------------------------------------
+
+CYCLED = ["shapes_1.tif", "shapes_2.tif", "shapes_0.tif", "shapes_4.tif", "shapes_3.tif"]
+
+
+@pytest.mark.parametrize("stem", ["x" * 246, "é" * 123], ids=["246_ascii_bytes", "246_bytes_two_per_letter"])
+def test_a_series_name_that_fills_the_file_name_still_renumbers(tmp_path, stem):
+    folder = tmp_path / "s"
+    folder.mkdir()
+    path = folder / f"{stem}.jser"
+    shutil.copyfile(FIXTURE, path)
+    series = reopen(path)
+    try:
+        series.reorderSections(dict(CYCLE))
+        markers = [n for n in os.listdir(series.hidden_dir) if n.endswith(f".{api('MARKER_NUMBER')}")]
+        assert len(markers) == 1
+        series.leave_open = True
+    finally:
+        series.close()
+    again = reopen(path)
+    try:
+        assert [again.loadSection(n).src for n in range(5)] == CYCLED
+    finally:
+        again.close()
+
+
+def test_save_as_to_a_name_that_fills_the_file_name_after_a_reorder(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    other = tmp_path / "s" / ("y" * 246 + ".jser")
+    series.saveAs(str(other))
+    series.leave_open = True
+    series.close()
+    again = reopen(other)
+    try:
+        assert [again.loadSection(n).src for n in range(5)] == CYCLED
+    finally:
+        again.close()
+
+
+def test_reorder_refuses_when_another_file_has_the_markers_number(tmp_path):
+    """A section's file at the marker's name: an older build would read it
+    as a section, so nothing is renumbered, and the system's error names it."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    taken = folder / f"s.{api('MARKER_NUMBER')}"
+    shutil.copyfile(folder / "s.4", taken)
+    files = files_of(folder)
+    try:
+        with pytest.raises(FileExistsError) as refused:
+            series.reorderSections(dict(CYCLE))
+        assert refused.value.filename == str(taken)
+        assert str(refused.value) == str(FileExistsError(refused.value.errno, os.strerror(refused.value.errno), str(taken)))
+        assert files_of(folder) == files
+        assert [series.loadSection(n).src for n in range(5)] == [f"shapes_{n}.tif" for n in range(5)]
+    finally:
+        series.close()
+
+
+def test_an_open_refuses_a_folder_where_a_section_has_the_markers_number(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    shutil.copyfile(folder / "s.4", folder / f"s.{api('MARKER_NUMBER')}")
+    series.leave_open = True
+    series.close()
+    files = files_of(folder)
+    assert section_map_module().problemIn(str(folder / "s.ser")) == api("MAP_UNREADABLE").format(ser="s.ser")
+    with pytest.raises(series_module.SectionMapError) as refused:
+        reopen(path)
+    assert refused.value.problem == api("MAP_UNREADABLE").format(ser="s.ser")
+    assert files_of(folder) == files
+
+
+def test_a_marker_a_stop_cut_short_is_still_the_marker(tmp_path):
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    (folder / f"s.{api('MARKER_NUMBER')}").write_text(api("MARKER_TEXT")[:7])
+    try:
+        series.reorderSections(dict(CYCLE))
+        series.leave_open = True
+    finally:
+        series.close()
+    again = reopen(path)
+    try:
+        assert [again.loadSection(n).src for n in range(5)] == CYCLED
+    finally:
+        again.close()

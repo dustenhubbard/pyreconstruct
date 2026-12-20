@@ -916,7 +916,10 @@ def renamedSeriesFile(filename : str, old_name : str, new_name : str) -> str:
     swapped, and only for section-number or .ser suffixes.
     """
     stem, sep, suffix = filename.rpartition(".")
-    if sep and stem == old_name and (suffix.isdigit() or suffix == "ser"):
+    # the marker keeps its name, which may not fit the new one; any prefix
+    # marks the folder (section_map.py)
+    marker = suffix == str(section_map.MARKER_NUMBER)
+    if sep and stem == old_name and (suffix.isdigit() or suffix == "ser") and not marker:
         return f"{new_name}.{suffix}"
     return filename
 
@@ -1191,6 +1194,8 @@ class Series():
         # A folder with the marker is renumbered, map or not: this handle
         # writes a map with every series file (save).
         self.hidden_dir = os.path.dirname(self.filepath)
+        if section_map.foreignMarker(self.hidden_dir):
+            raise SectionMapError(section_map.MAP_UNREADABLE.format(ser=f"{self.name}.ser"), self.hidden_dir)
         has_map = isinstance(series_data, dict) and section_map.KEY in series_data
         self._mapped = has_map or section_map.hasMarker(self.hidden_dir)
         if has_map:

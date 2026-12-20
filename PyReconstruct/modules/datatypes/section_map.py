@@ -158,13 +158,56 @@ def hasMarker(folder : str) -> bool:
     return any(fileNumber(name) == MARKER_NUMBER for name in os.listdir(folder))
 
 
-def writeMarker(folder : str, series_name : str):
-    """Write the marker, once; an existing one is kept."""
+def _isMarker(path : str) -> bool:
+    """True for the marker: MARKER_TEXT, or the start of it (a write a stop
+    cut short), which no build reads as a section either."""
+    expected = MARKER_TEXT.encode("utf-8")
     try:
-        with open(os.path.join(folder, f"{series_name}.{MARKER_NUMBER}"), "x", encoding="utf-8") as f:
+        with open(path, "rb") as f:
+            return expected.startswith(f.read(len(expected) + 1))
+    except OSError:
+        return False
+
+
+def foreignMarker(folder : str):
+    """The path of a file with the marker's number that is not the marker,
+    or None. An older build would read it as a section, so the folder is
+    neither renumbered nor opened (a section numbered 999,999,999, say).
+    Raises OSError when the folder cannot be listed."""
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if fileNumber(name) == MARKER_NUMBER and not _isMarker(path):
+            return path
+    return None
+
+
+def _fitted(folder : str, stem : str, ending : str) -> str:
+    """stem + ending, the stem shortened to fit the file system's longest name."""
+    try:
+        limit = os.pathconf(folder or os.curdir, "PC_NAME_MAX")
+    except (OSError, ValueError, AttributeError):
+        limit = 255
+    while stem and len(os.fsencode(stem + ending)) > limit:
+        stem = stem[:-1]
+    return stem + ending
+
+
+def writeMarker(folder : str, series_name : str):
+    """Write the marker, once, under the series' name shortened to fit; an
+    existing one is kept. Raises FileExistsError, with the system's words,
+    when something that is not the marker has its number (foreignMarker)."""
+    taken = foreignMarker(folder)
+    if taken:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), taken)
+    if hasMarker(folder):
+        return
+    path = os.path.join(folder, _fitted(folder, series_name, f".{MARKER_NUMBER}"))
+    try:
+        with open(path, "x", encoding="utf-8") as f:
             f.write(MARKER_TEXT)
     except FileExistsError:
-        pass
+        if not _isMarker(path):
+            raise
 
 
 def namedNumbers(folder : str):
@@ -194,13 +237,19 @@ def problemIn(ser_fp : str):
             data = fast_loads(f.read())
     except (OSError, ValueError, RecursionError):
         return None
-    if not isinstance(data, dict) or KEY not in data:
-        return None
     folder = os.path.dirname(ser_fp)
     name = os.path.basename(ser_fp)[:-len(".ser")]
     try:
+        taken = foreignMarker(folder)
+    except OSError:
+        taken = None  # a folder that cannot be listed fails the open as before
+    if taken:
+        return MAP_UNREADABLE.format(ser=f"{name}.ser")
+    if not isinstance(data, dict) or KEY not in data:
+        return None
+    try:
         return resolve(folder, name, data[KEY])[1]
-    except OSError as e:
+    except OSError:
         return MAP_UNREADABLE.format(ser=f"{name}.ser")
 
 
@@ -214,16 +263,9 @@ def asideName(folder : str) -> str:
     """
     parent, base = os.path.split(folder)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    try:
-        limit = os.pathconf(parent or os.curdir, "PC_NAME_MAX")
-    except (OSError, ValueError, AttributeError):
-        limit = 255
     for n in range(1, 100):
         ending = f".unopened-{stamp}" + (f"-{n}" if n > 1 else "")
-        name = base
-        while name and len(os.fsencode(name + ending)) > limit:
-            name = name[:-1]
-        aside = os.path.join(parent, name + ending)
+        aside = os.path.join(parent, _fitted(parent, base, ending))
         if not os.path.lexists(aside):
             return aside
     raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), aside)
