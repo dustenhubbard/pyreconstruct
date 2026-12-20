@@ -1189,7 +1189,7 @@ class Series():
         self.trace_id_issuer = TraceIDIssuer()
 
         with open(filepath, "rb") as f:
-            series_data = fast_loads(f.read())
+            series_data = section_map.decode(f.read())
 
         # A folder renumbered in place names each section's file in its
         # series file (section_map.py); read through that, or refuse before

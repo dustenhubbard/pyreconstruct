@@ -115,6 +115,27 @@ def entries(sections : dict) -> dict:
     return found
 
 
+class _NamedTwice(dict):
+    """A JSON object that named a member twice; decoders keep the last."""
+
+
+def _pairs(pairs):
+    d = dict(pairs)
+    return d if len(d) == len(pairs) else _NamedTwice(d)
+
+
+def decode(raw : bytes):
+    """A working folder's series file, decoded. A map naming a member
+    twice is made unreadable (None), so resolve refuses it."""
+    from PyReconstruct.modules.constants import fast_loads
+    data = fast_loads(raw)
+    if isinstance(data, dict) and KEY in data:
+        import json
+        if type(json.loads(raw, object_pairs_hook=_pairs).get(KEY)) is _NamedTwice:
+            data[KEY] = None
+    return data
+
+
 def resolve(folder : str, series_name : str, raw) -> tuple:
     """The sections of a working folder, read through its map.
 
@@ -136,7 +157,7 @@ def resolve(folder : str, series_name : str, raw) -> tuple:
         # a key is one section number, written one way: "1", never "01"
         if not (
             isinstance(key, str) and key.isascii() and key.isdigit()
-            and len(key) <= 10 and key == str(int(key)) and int(key) not in sections
+            and len(key) <= 10 and key == str(int(key))
             and type(number) is int and 0 <= number != MARKER_NUMBER
             and number not in used
         ):
@@ -253,10 +274,9 @@ def problemIn(ser_fp : str):
     """Why the map in a working folder's series file cannot be used, or None
     (no map, a usable one, or a series file that cannot be read, which the
     open reports as it always has). For the window's open, before it asks."""
-    from PyReconstruct.modules.constants import fast_loads
     try:
         with open(ser_fp, "rb") as f:
-            data = fast_loads(f.read())
+            data = decode(f.read())
     except (OSError, ValueError, RecursionError):
         return None
     folder = os.path.dirname(ser_fp)

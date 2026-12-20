@@ -1526,3 +1526,29 @@ def test_the_marker_is_written_as_the_same_bytes_whatever_the_line_ending(tmp_pa
         assert marker.read_bytes() == api("MARKER_TEXT").encode("utf-8")
     finally:
         series.close()
+
+
+@pytest.mark.parametrize("repeat", ["first_wins_bad", "last_wins_bad"])
+def test_a_map_that_names_a_section_twice_refuses_the_open(tmp_path, repeat):
+    """A JSON object can name a member twice, and a decoder keeps only the
+    last. A map naming a section number twice refuses the open, at the
+    window's check and at the open itself, with every file unchanged."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    ser = Path(series.filepath)
+    folder = ser.parent
+    raw = ser.read_text()
+    start = raw.index("{", raw.index('"section_files"')) + 1
+    if repeat == "first_wins_bad":
+        raw = raw[:start] + '"0":2,' + raw[start:]  # the last "0" is the good one
+    else:
+        raw = raw.replace('"1":2', '"0":2', 1)  # the last "0" drops section 1
+    assert raw.count('"0":') == 2
+    ser.write_text(raw)
+    series.leave_open = True
+    series.close()
+    files = files_of(folder)
+    assert api("problemIn")(str(ser)) == api("MAP_UNREADABLE").format(ser="s.ser")
+    with pytest.raises(series_module.SectionMapError):
+        reopen(path)
+    assert files_of(folder) == files
