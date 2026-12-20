@@ -246,23 +246,30 @@ class ObjectData():
     @property
     def traces(self) -> dict:
         """Section number -> list of TraceData."""
-        if self._rows is not None:
-            columns, start, stop = self._rows
-            # built aside, and kept with the rows dropped only once all are
-            # read: a read stopped part way leaves the rows to read again,
-            # not an object without the sections after the stop
+        rows = self._rows
+        if rows is not None:
+            columns, start, stop = rows
+            # built aside, then kept whole, never added to what is kept: a
+            # read stopped part way, or before it dropped the rows, leaves
+            # the rows to read again and no trace kept twice. The first read
+            # to finish keeps its traces in one step (dict.setdefault, which
+            # no other thread or Ctrl+C can split): of two reads at once (the
+            # crop reads on a worker thread) both return those, and a read
+            # again after a stop returns those it kept
             built : dict = {}
             for snum, td in columns.traceData(start, stop):
                 built.setdefault(snum, []).append(td)
-            for snum, tds in built.items():
-                self._traces.setdefault(snum, []).extend(tds)
-            self._rows = None
+            if self._rows is rows:
+                built = vars(self).setdefault("_built", built)
+                self._traces = built
+                self._rows = None
         return self._traces
 
     @traces.setter
     def traces(self, value : dict):
         self._rows = None
         self._traces = value
+        vars(self).pop("_built", None)
 
     def columnRows(self):
         """(TraceColumns, start, stop) while the TraceData are not built, else None."""

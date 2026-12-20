@@ -148,19 +148,22 @@ class TraceImportRollback():
                     name: oid for name in section.contours
                     if (oid := registry.peek(section.n, name)) is not None
                 }
+            self.paths[section.n] = section.filepath
+            if issuer is not None:
+                self.ids[section.n] = ids
+            if data is not None:
+                self.measured[section.n] = measured
+            if registry is not None:
+                self.oids[section.n] = oids
+            # listed last: restore() puts back the sections listed here
+            self.sections[section.n] = set()
         except BaseException:
             # a part copy is no copy: never listed as one, or left behind
+            for record in (self.sections, self.paths, self.ids, self.measured, self.oids):
+                record.pop(section.n, None)
             with contextlib.suppress(OSError):
                 os.remove(self._copy(section.n))
             raise
-        self.paths[section.n] = section.filepath
-        self.sections[section.n] = set()
-        if issuer is not None:
-            self.ids[section.n] = ids
-        if data is not None:
-            self.measured[section.n] = measured
-        if registry is not None:
-            self.oids[section.n] = oids
 
     def changed(self, section):
         """Note the names the import changed on a section it was given."""
