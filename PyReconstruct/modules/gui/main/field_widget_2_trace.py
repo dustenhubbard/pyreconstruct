@@ -421,7 +421,9 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.resyncColumnarStore()
 
         # set the selected flags
-        if self.flagShown(flag):
+        show_flags = self.series.getOption("show_flags")
+        if (show_flags == "all" or
+            (show_flags == "unresolved" and not flag.resolved)):
             self.section.selected_flags = [flag]
 
         self.generateView()
