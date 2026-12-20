@@ -7355,16 +7355,22 @@ class Series():
             raise
 
     def sectionOfFile(self, name : str, n=None):
-        """The number of the section whose working file has the file number
-        in `name`, or None if the series names no such file (Section.save).
-        Section n, the number the caller last knew, is tried first."""
+        """The number of the section whose working file is `name`, or has
+        its file number, or None if the series names no such file
+        (Section.save). Section n, the number the caller last knew, is tried
+        first. The name itself counts: a folder with no map, read by the
+        older listing, can hold a file whose number is not ASCII digits."""
         number = section_map.fileNumber(name)
-        if number is None:
-            return None
-        if n in self.sections and section_map.fileNumber(self.sections[n]) == number:
+
+        def holds(file_name):
+            return file_name == name or (
+                number is not None and section_map.fileNumber(file_name) == number
+            )
+
+        if n in self.sections and holds(self.sections[n]):
             return n
         for snum, file_name in self.sections.items():
-            if section_map.fileNumber(file_name) == number:
+            if holds(file_name):
                 return snum
         return None
 
