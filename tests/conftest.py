@@ -120,10 +120,8 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
     With the store on, every series a test opens leaves a store (and its lock
     and working folder) in `hybrid_store.storeRoot()`. Without this, that is
     the per-user folder: on a developer's machine the real one, shared with
-    the app. Nothing removed those stores, and every open checks the folder
-    for leftover work, so each run of the suite took longer than the last
-    (594 more entries per run of the series and lazy-section tests; the fifth
-    run took 2.5 times as long as the first).
+    PyReconstruct. Nothing removed those stores, and opening a series scans
+    that folder for leftover work, so a shared folder can slow repeated runs.
 
     The folder sits in pytest's temp folder and is made only when a store is,
     so a test that never opens a store has none. Only stores this test made
