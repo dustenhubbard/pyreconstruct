@@ -443,15 +443,14 @@ def present(series, snum : int, fp : str):
 
 
 def forget(series, snum : int):
-    """Section snum's stub was removed with its section (Series.deleteSections)."""
+    """Section snum was deleted while its file was a stub (Series.deleteSections).
+
+    The stub stays in the folder until Close, and so does MARKER: a series
+    file written before the delete may still name the stub, and a resume
+    from it fills the stub first.
+    """
     with series._lazy_lock:
         series._lazy.discard(snum)
-        if not series._lazy:
-            # that was the last stub: cleanup need not keep the store for it
-            try:
-                os.remove(os.path.join(series.getwdir(), MARKER))
-            except FileNotFoundError:
-                pass
 
 
 def workingSection(series, snum : int):

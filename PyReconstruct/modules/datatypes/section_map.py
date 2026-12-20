@@ -1,7 +1,8 @@
 """Which working file holds which section: the section map.
 
 A section file in a working folder keeps the name it was created with for as
-long as the folder lives. Once Insert, Reorder or Delete sections has run in a
+long as the folder lives, and until Close the folder only gains files: Delete
+takes a section out of the map and leaves its file. Once Insert, Reorder or Delete sections has run in a
 folder, the series file (`<name>.ser`) says which file holds each section
 number, under KEY: `{"0": 3, "1": 0, ...}`, section number to file number. A
 renumbering is then one write of the series file, with the atomic replace
@@ -137,12 +138,14 @@ def resolve(folder : str, series_name : str, raw) -> tuple:
 
 def nextFileNumber(folder : str, sections : dict) -> int:
     """A file number no file in the folder has and no section names:
-    the highest in use, plus one. A number is never reused while the
-    folder lives, so a file left by a stopped Insert is never taken."""
+    the highest in use, plus one, and never the marker's. No file leaves
+    the folder before Close (a deleted section's stays too), so a number
+    is never given out twice while the folder lives."""
     used = set(listing(folder))
     used.update(fileNumber(name) for name in sections.values())
     used.discard(None)
-    return max(used, default=-1) + 1
+    number = max(used, default=-1) + 1
+    return number + 1 if number == MARKER_NUMBER else number
 
 
 def writeMarker(folder : str, series_name : str):

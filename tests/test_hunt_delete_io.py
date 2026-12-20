@@ -52,9 +52,9 @@ def ztrace_points(series):
 def test_failed_multi_delete_does_not_save_dangling_ztrace_points(
     small_series, series_jser, monkeypatch
 ):
-    # Delete takes the sections out of the series file first, then removes
-    # their files. A failed removal leaves a file no section names, and the
-    # series saved after has no point on a deleted section.
+    # Delete takes the sections out of the series file and removes no file
+    # (Close removes the folder), so no removal can fail, and the series saved
+    # after has no point on a deleted section.
     series = small_series
     original = snapshot(series)
     original_points = ztrace_points(series)
@@ -63,7 +63,7 @@ def test_failed_multi_delete_does_not_save_dangling_ztrace_points(
     with monkeypatch.context() as patch:
         calls = inject_io_failure(patch, series, "remove", 2)
         series.deleteSections([2, 3])
-    assert calls == ["s.2", "s.3"]
+    assert calls == []
     assert sorted(series.sections) == [0, 1, 4]
 
     series.saveJser()
@@ -128,29 +128,19 @@ def test_delete_finishes_when_the_series_file_cannot_be_written(
     )
     monkeypatch.setattr(series, "save", real_save)
     series.save()
-    assert not (Path(series.hidden_dir) / "s.2").exists()
+    # out of the series file now, and kept until Close
+    assert (Path(series.hidden_dir) / "s.2").exists()
 
 
-def test_interrupt_right_after_a_removal_leaves_the_new_numbering_whole(
-    small_series, series_jser, monkeypatch, tmp_path
+def test_a_crash_after_delete_reopens_the_new_numbering_with_every_file_kept(
+    small_series, series_jser, tmp_path
 ):
     series = small_series
     hidden = Path(series.hidden_dir)
-    original = os.remove
-    calls = []
-
-    def remove_then_interrupt(path, *args, **kwargs):
-        original(path, *args, **kwargs)
-        calls.append(Path(path).name)
-        if len(calls) == 1:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(os, "remove", remove_then_interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        series.deleteSections([3, 2])
-    monkeypatch.undo()
-    assert calls == ["s.3"]
+    before = {name: (hidden / name).read_bytes() for name in ("s.2", "s.3")}
+    series.deleteSections([3, 2])
     assert sorted(series.sections) == [0, 1, 4]
+    assert {name: (hidden / name).read_bytes() for name in before} == before
     copy = tmp_path / "copy"
     copy.mkdir()
     shutil.copyfile(series_jser, copy / series_jser.name)
@@ -160,6 +150,3 @@ def test_interrupt_right_after_a_removal_leaves_the_new_numbering_whole(
         assert sorted(recovered.sections) == [0, 1, 4]
     finally:
         recovered.close()
-    # the file left is no section, and the next save removes it
-    series.save()
-    assert not (hidden / "s.2").exists()

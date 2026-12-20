@@ -1153,9 +1153,6 @@ class Series():
     _missing_mag : Optional[float] = None
     ## True once the series file names each section's file (section_map.py)
     _mapped = False
-    ## The files Delete sections took out of the map, removed once a series
-    ## file that no longer names them is written (save)
-    _dropped : tuple = ()
 
     def __init__(self, filepath : str, sections : dict, get_series_data=True):
         """Load the series file.
@@ -3195,15 +3192,6 @@ class Series():
         except OSError as e:
             self._saveFailed(self.filepath, e)
             raise
-        # the series file no longer names them: Delete sections' files go now
-        while self._dropped:
-            try:
-                os.remove(os.path.join(self.getwdir(), self._dropped[0]))
-            except FileNotFoundError:
-                pass
-            except OSError:
-                break  # left unnamed; Close removes the folder
-            self._dropped = self._dropped[1:]
 
     def getwdir(self) -> str:
         """Get the working directory of the series.
@@ -8890,15 +8878,15 @@ class Series():
                 self.saveAfterRenumbering()
             return
 
-        # The sections leave the map first: memory now, the series file at the
-        # next write of it, and only then are their files removed (save), so
-        # a stop at any point leaves the folder whole, with or without them.
+        # The sections leave the map: memory now, the series file at the next
+        # write of it. Their files stay until Close removes the folder, so a
+        # stop at any point leaves the folder whole, with or without them, and
+        # no file number is ever given out again (section_map.nextFileNumber).
         deleted = set(snums)
         ztrace_points = {
             name: [pt for pt in ztrace.points if pt[2] not in deleted]
             for name, ztrace in self.ztraces.items()
         }
-        names = tuple(self.sections[snum] for snum in snums)
 
         def drop(ids):
             for snum in snums:
@@ -8911,7 +8899,6 @@ class Series():
             drop,
             self.current_section,
         )
-        self._dropped = tuple(self._dropped) + names
 
         for snum in snums:
             if snum in self._lazy:

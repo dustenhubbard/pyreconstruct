@@ -807,14 +807,17 @@ def test_a_crashed_folder_by_another_path_no_source_matches_keeps_the_store_unus
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
 
 
-def test_deleting_the_last_stub_lets_cleanup_remove_the_store(tmp_path, switch_on):  # noqa: F811
+def test_deleting_the_last_stub_keeps_the_store_until_close(tmp_path, switch_on):  # noqa: F811
+    """The deleted section's stub stays in the folder until Close, and so
+    does the marker that keeps its store; Close lets cleanup remove it."""
     fp = _kept(_copy(PARITY, tmp_path / "s"))
     series = _open(fp)
     for snum in sorted(series.sections)[:-1]:
         series.loadSection(snum)
     series.deleteSections([max(series.sections)])
     assert not series._lazy
-    _crash(series)
+    assert os.path.exists(os.path.join(series.getwdir(), lazy_sections.MARKER))
+    series.close()
     state, db_fp = _remove_if_clean(fp)
     assert state.clean and not os.path.exists(db_fp)
 
@@ -1184,3 +1187,43 @@ def test_cleanup_keeps_the_store_of_a_folder_it_cannot_search(path_kind, tmp_pat
         assert resumed.loadSection(0).thickness == 0.321
     finally:
         resumed.close()
+
+
+# --- Delete of a stub, stopped anywhere: one numbering, whole ----------------
+
+@pytest.mark.parametrize("stubs_left", [1, 2])
+@pytest.mark.parametrize("stop", ["before_the_write", "in_the_write", "after_the_commit"])
+def test_delete_of_a_stub_reopens_one_numbering_whole(tmp_path, switch_on, monkeypatch, stubs_left, stop):  # noqa: F811
+    """Delete the last section while it is still a stub, with one or two
+    stubs left, and stop before the series file is written, during that
+    write, or after it. The reopen is the old numbering or the new one, and
+    every section in it reads."""
+    from PyReconstruct.modules.datatypes import series as series_module
+
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    series = _open(fp)
+    snums = sorted(series.sections)
+    for snum in snums[:-stubs_left]:
+        series.loadSection(snum)
+    assert len(series._lazy) == stubs_left
+    last = max(series.sections)
+    if stop == "before_the_write":
+        series.deleteSections([last], save=False)
+    elif stop == "in_the_write":
+        def interrupted(fp_, data):
+            raise KeyboardInterrupt
+        with monkeypatch.context() as m:
+            m.setattr(series_module, "_atomicWrite", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                series.deleteSections([last])
+    else:
+        series.deleteSections([last])
+    _crash(series)
+    reopened = _open(fp, notifier=_Quiet())
+    try:
+        expected = snums[:-1] if stop == "after_the_commit" else snums
+        assert sorted(reopened.sections) == expected
+        for snum in expected:
+            reopened.loadSection(snum)
+    finally:
+        reopened.close()

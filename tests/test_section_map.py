@@ -620,28 +620,27 @@ def test_a_session_that_never_renumbers_writes_no_marker_and_no_map(tmp_path):
     series.close()
 
 
-# --- Delete: the map first, then the files ---------------------------------
+# --- Delete: out of the map, its file kept until Close ---------------------
 
-def test_delete_names_no_missing_file_at_any_point(tmp_path, sigint, outcomes):
-    """Every removal Delete makes happens after a series file that no longer
-    names the file is in place."""
+def test_delete_removes_no_file(tmp_path):
     path, series = prepare(tmp_path / "s", "delete")
     folder = Path(series.hidden_dir)
-    seen = []
-    original_remove = os.remove
+    removed = []
+    original_remove, original_unlink = os.remove, os.unlink
 
-    def check(p, *args, **kwargs):
-        if Path(p).parent == folder:
-            named = json.loads((folder / "s.ser").read_bytes()).get("section_files", {})
-            seen.append((Path(p).name, sorted(named.values())))
-        return original_remove(p, *args, **kwargs)
+    def watch(original):
+        def call(p, *args, **kwargs):
+            if Path(p).parent == folder:
+                removed.append(Path(p).name)
+            return original(p, *args, **kwargs)
+        return call
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(os, "remove", check)
+        patch.setattr(os, "remove", watch(original_remove))
+        patch.setattr(os, "unlink", watch(original_unlink))
         series.deleteSections([2, 3])
-    assert sorted(name for name, _ in seen) == ["s.2", "s.3"]
-    for name, named in seen:
-        assert int(name.rpartition(".")[2]) not in named
+        series.saveJser()
+    assert [name for name in removed if name.rpartition(".")[2].isdigit()] == []
     series.close()
 
 
@@ -660,7 +659,7 @@ def test_delete_whose_series_write_fails_keeps_every_file(tmp_path, monkeypatch)
     assert {k: v for k, v in files_of(folder).items() if k in files} == files
     assert sorted(series.sections) == [0, 1, 4]
     series.save()
-    assert not (folder / "s.2").exists() and not (folder / "s.3").exists()
+    assert (folder / "s.2").read_bytes() == files["s.2"] and (folder / "s.3").read_bytes() == files["s.3"]
     series.close()
 
 
@@ -840,8 +839,8 @@ def test_a_folder_that_cannot_be_moved_aside_opens_nothing_and_stays(
 # --- a stub left unnamed is not filled --------------------------------------
 
 def test_a_resumed_folder_fills_only_the_files_its_map_names(tmp_path):
-    """A file the map no longer names (a deleted section's, not removed yet)
-    that starts as a stub no source holds does not set the folder aside."""
+    """A file the map no longer names (a deleted section's, kept until
+    Close) that starts as a stub no source holds does not set the folder aside."""
     from PyReconstruct.modules.datatypes import lazy_sections
 
     path, folder = mapped_folder(tmp_path)
@@ -876,3 +875,69 @@ def test_the_section_list_says_insert_changed_nothing_when_its_file_cannot_be_wr
     assert gui_dialogs.notices == [smap.INSERT_WRITE_FAILED.format(error=OSError(28, "injected disk full"))]
     assert series.sections == before
     assert widget.table.rowCount() == len(before)
+
+
+# --- until Close, the folder only gains files --------------------------------
+
+def test_a_section_held_across_delete_and_insert_writes_only_its_own_file(tmp_path):
+    """A section loaded before Delete took it out saves after an Insert: it
+    writes nothing, and the inserted section keeps its own file."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    held = series.loadSection(4)
+    series.deleteSections([4])
+    series.insertSection(0, "new.tif", 0.001, 0.05)
+    held.thickness = 0.123
+    held.save()
+    series.saveJser()
+    try:
+        assert series.loadSection(0).src == "new.tif"
+        saved = json.loads(path.read_bytes())["sections"]
+        assert [s["src"] for s in saved] == [
+            "new.tif", "shapes_0.tif", "shapes_1.tif", "shapes_2.tif", "shapes_3.tif",
+        ]
+    finally:
+        series.close()
+
+
+@pytest.mark.parametrize("deleted", range(5))
+def test_insert_after_delete_takes_a_file_number_the_folder_never_had(tmp_path, deleted):
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    ever = set(numbered(folder))
+    series.deleteSections([deleted])
+    ever |= set(numbered(folder))
+    series.current_section = min(series.sections)  # the caller moves off a deleted section
+    series.insertSection(0, "new.tif", 0.001, 0.05)
+    try:
+        assert series.sections[0] not in ever
+    finally:
+        series.close()
+
+
+def test_delete_leaves_its_file_until_close(tmp_path):
+    path, series = prepare(tmp_path / "s", "delete")
+    folder = Path(series.hidden_dir)
+    files = files_of(folder)
+    series.deleteSections([2, 3])
+    series.saveJser()
+    now = files_of(folder)
+    assert all(now.get(name) == data for name, data in files.items() if name in numbered(folder))
+    assert set(numbered(folder)) >= {f"s.{n}" for n in range(5)}
+    assert sorted(series.sections) == [0, 1, 4]
+    series.close()
+    assert not folder.exists()
+
+
+def test_insert_never_takes_the_markers_number(tmp_path):
+    """A stray file numbered just below the marker: Insert takes the number
+    after the marker's, and the marker is untouched."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    marker = api("MARKER_NUMBER")
+    (folder / f"alt.{marker - 1}").write_text("other")
+    series.insertSection(0, "new.tif", 0.001, 0.05)
+    try:
+        assert series.sections[0] == f"s.{marker + 1}"
+        assert (folder / f"s.{marker}").read_text() == api("MARKER_TEXT")
+    finally:
+        series.close()

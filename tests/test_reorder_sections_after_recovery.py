@@ -40,6 +40,7 @@ def recovered_series(real_series, series_jser, monkeypatch):
     """
     keys = sorted(real_series.sections)
     assert len(keys) >= 5
+    deleted = real_series.sections[keys[2]]
     real_series.deleteSections([keys[2]])
     keys = sorted(real_series.sections)
     for n in keys:
@@ -47,15 +48,21 @@ def recovered_series(real_series, series_jser, monkeypatch):
         s.src = f"ORIG_{n}.png"
         s.align_locked = False
         s.save()
-    # The delete wrote a section map, which lists the sections in order
+    # The delete wrote a section map, which lists the sections in order, and
+    # the marker beside it, and kept the deleted section's file
     # (section_map.py). A folder from a session that never renumbered has
-    # none, and is read by its listing: take the map out to test that path.
+    # none of the three, and is read by its listing: take them out to test
+    # that path.
+    from PyReconstruct.modules.datatypes.section_map import MARKER_NUMBER
+
     ser = os.path.join(real_series.hidden_dir, f"{real_series.name}.ser")
     with open(ser) as f:
         data = json.load(f)
     del data["section_files"]
     with open(ser, "w") as f:
         json.dump(data, f)
+    os.remove(os.path.join(real_series.hidden_dir, deleted))
+    os.remove(os.path.join(real_series.hidden_dir, f"{real_series.name}.{MARKER_NUMBER}"))
 
     series = reopen_from_working_folder(series_jser, monkeypatch)
     assert list(series.sections) != keys  # the dict really is out of order
