@@ -107,16 +107,9 @@ def id_groups(series):
 def memory(series):
     """The series as a handle holds it: each section's file bytes, by the
     handle's own index, the z-trace points in order, the object ids and the
-    current section. A section the store left as a stub is filled first
-    (lazy_sections.py), so the bytes are the section's.
-
-    A delete can take the current section with it. The series file then
-    names the first section left, and the handle keeps the old number
-    until the caller moves the field off it (saveAfterRenumbering), so
-    that is the current section here too."""
+    current section, as the handle has it. A section the store left as a
+    stub is filled first (lazy_sections.py), so the bytes are the section's."""
     current = series.current_section
-    if current not in series.sections:
-        current = min(series.sections)
     return {
         "sections": {n: Path(series.presentSection(n)).read_bytes() for n in sorted(series.sections)},
         "ztraces": {n: list(map(tuple, t.points)) for n, t in sorted(series.ztraces.items())},
@@ -150,6 +143,13 @@ def assert_whole(path, series, before, after, scratch):
     disk = on_disk(path, series, scratch / "disk")
     assert disk in (before, after), "the folder holds neither numbering, whole"
     held = memory(series)
+    if held["current"] not in series.sections:
+        # A delete that took the current section: the series file names the
+        # first section left, and the handle keeps the old number until the
+        # caller moves the field off it (saveAfterRenumbering), as it does here.
+        assert held["current"] == before["current"], "memory's current section is no section"
+        series.current_section = min(series.sections)
+        held = memory(series)
     assert held in (before, after), "memory holds neither numbering"
     which = "before" if held == before else "after"
     # the next write of the series file commits what memory holds
@@ -264,6 +264,24 @@ def test_grid_interrupt_at_every_line_leaves_one_numbering_whole(
             interrupt.run(lambda: run(series, shape))
         assert interrupt.fired
         assert_whole(path, series, before, after, tmp_path)
+    finally:
+        series.close()
+
+
+@pytest.mark.parametrize("current,whole", [(2, True), (3, False), (-1, False)], ids=["deleted_current", "other_deleted", "no_section"])
+def test_the_oracle_allows_only_the_deleted_current_section(tmp_path, outcomes, current, whole):
+    """After Delete takes the current section (2), the handle may still hold
+    2 until its caller moves on; any other number the series lacks fails."""
+    before, after, _, _ = outcomes["delete"]
+    path, series = prepare(tmp_path / "s", "delete")
+    try:
+        run(series, "delete")
+        series.current_section = current
+        if whole:
+            assert assert_whole(path, series, before, after, tmp_path) == "after"
+        else:
+            with pytest.raises(AssertionError):
+                assert_whole(path, series, before, after, tmp_path)
     finally:
         series.close()
 
