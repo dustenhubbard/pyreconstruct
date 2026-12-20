@@ -1253,3 +1253,34 @@ def test_a_map_that_cannot_be_used_refuses_the_open_before_any_stub_is_filled(tm
     with pytest.raises(SectionMapError):
         _open(fp, notifier=_Quiet())
     assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before
+
+
+@pytest.mark.parametrize("publish", ["not_written", "write_failed"])
+def test_a_delete_whose_series_file_is_not_written_keeps_the_marker_for_its_stub(tmp_path, switch_on, monkeypatch, publish):  # noqa: F811
+    """Delete a stub, and the series file is not written (save=False) or its
+    write fails. Filling every other stub then leaves the marker, since the
+    series file still names the deleted stub: a crash and a fresh open give
+    the old numbering, and every section reads."""
+    from PyReconstruct.modules.datatypes import series as series_module
+
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    series = _open(fp)
+    snums = sorted(series.sections)
+    series.loadSection(snums[0])
+    if publish == "not_written":
+        series.deleteSections([snums[-1]], save=False)
+    else:
+        with monkeypatch.context() as m:
+            m.setattr(series_module, "_atomicWrite", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+            m.setattr(series, "_saveFailed", lambda *a: None)
+            series.deleteSections([snums[-1]])
+    series.presentAllSections()
+    _crash(series)
+    reopened = _open(fp, notifier=_Quiet())
+    try:
+        assert sorted(reopened.sections) == snums
+        for snum in snums:
+            reopened.loadSection(snum)
+    finally:
+        reopened.close()
+
