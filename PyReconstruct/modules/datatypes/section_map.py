@@ -38,7 +38,10 @@ MARKER_NUMBER = 999_999_999
 
 #: held from a handle's check for the marker through its write of a series
 #: file, and while the marker is written (Series.save, writeMarker): in this
-#: process no series file without a map lands after the marker
+#: process no series file without a map lands after the marker. It assumes
+#: no publication starts inside another on the same thread: an RLock lets a
+#: nested Insert or Save through, and nothing in a write runs one (no event
+#: loop, no callback). Code that could must not hold it across that call.
 PUBLISHING = threading.RLock()
 
 ## ---------------------------------------------------------------------------
