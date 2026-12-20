@@ -42,7 +42,7 @@ CYCLED = ["shapes_1.tif", "shapes_2.tif", "shapes_0.tif", "shapes_4.tif", "shape
 
 
 def api(name):
-    """A name the model B change adds, or None on a build without it."""
+    """A name in section_map, looked up when the test runs."""
     from PyReconstruct.modules.datatypes import section_map  # noqa: F401
     return getattr(sys.modules["PyReconstruct.modules.datatypes.section_map"], name)
 
@@ -368,7 +368,7 @@ def test_section_save_after_reorder_on_the_same_handle_takes_the_new_number(tmp_
     series.close()
 
 
-# --- 728: the lists are emptied before the numbers change -----------------
+# --- the lists are emptied before the numbers change ----------------------
 
 def table_rows(table, column):
     rows = {}
@@ -380,7 +380,7 @@ def table_rows(table, column):
 @pytest.mark.gui
 @pytest.mark.parametrize("operation", ["insert", "reorder", "delete"])
 @pytest.mark.parametrize("stop", ["recreateTables", "createTable"])
-def test_728_an_interrupt_in_the_rebuild_leaves_no_stale_row(
+def test_an_interrupt_in_the_rebuild_leaves_no_stale_row(
     main_window, gui_dialogs, operation, stop, sigint
 ):
     """A SIGINT as the rebuild starts, or as it builds the list: every row
@@ -434,7 +434,7 @@ def test_728_an_interrupt_in_the_rebuild_leaves_no_stale_row(
 
 @pytest.mark.gui
 @pytest.mark.parametrize("operation", ["insert", "reorder", "delete"])
-def test_728_an_interrupt_in_the_renumbering_still_rebuilds_the_list(
+def test_an_interrupt_in_the_renumbering_still_rebuilds_the_list(
     main_window, gui_dialogs, operation, sigint
 ):
     """A SIGINT before the numbers switch: the operation stops, and the
@@ -476,10 +476,10 @@ def test_728_an_interrupt_in_the_renumbering_still_rebuilds_the_list(
     assert widget.table.rowCount() == len(series.sections)
 
 
-# --- 729: a closed handle starts no operation ------------------------------
+# --- a closed handle starts no operation -----------------------------------
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_729_a_closed_handle_changes_nothing_in_a_reopened_folder(tmp_path, shape):
+def test_a_closed_handle_changes_nothing_in_a_reopened_folder(tmp_path, shape):
     path, old = prepare(tmp_path / "s", shape)
     old.close()
     new = reopen(path)
@@ -493,10 +493,10 @@ def test_729_a_closed_handle_changes_nothing_in_a_reopened_folder(tmp_path, shap
         new.close()
 
 
-# --- 730: no lock; an interrupted operation leaves nothing to release ------
+# --- no lock; an interrupted operation leaves nothing to release -----------
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_730_after_an_interrupt_the_same_handle_and_a_new_one_both_work(tmp_path, shape, outcomes, sigint):
+def test_after_an_interrupt_the_same_handle_and_a_new_one_both_work(tmp_path, shape, outcomes, sigint):
     before, after, count, _ = outcomes[shape]
     path, series = prepare(tmp_path / "s", shape)
     try:
@@ -511,9 +511,9 @@ def test_730_after_an_interrupt_the_same_handle_and_a_new_one_both_work(tmp_path
     series.close()
 
 
-# --- 731 and 732: a failed Insert deletes nothing ----------------------------
+# --- a failed Insert deletes nothing ---------------------------------------
 
-def test_731_a_stopped_insert_leaves_its_file_edited_or_not(tmp_path, sigint):
+def test_a_stopped_insert_leaves_its_file_edited_or_not(tmp_path, sigint):
     """Insert stops after its file exists. Another program edits that file.
     Nothing removes it, and the series does not name it."""
     path, series = prepare(tmp_path / "s", "insert0")
@@ -542,7 +542,7 @@ def test_731_a_stopped_insert_leaves_its_file_edited_or_not(tmp_path, sigint):
     series.close()
 
 
-def test_732_a_failed_insert_never_removes_a_file(tmp_path):
+def test_a_failed_insert_never_removes_a_file(tmp_path):
     """Insert fails after its file exists, and another program puts a file
     in its place: no removal reaches the working folder."""
     path, series = prepare(tmp_path / "s", "insert0")
@@ -791,7 +791,7 @@ def test_an_old_handle_saving_after_another_reorders_leaves_its_own_view_whole(t
 
 def test_an_open_during_a_renumbering_changes_nothing(tmp_path, outcomes):
     """A second open, between the switch in memory and the commit, sees the
-    old numbering and moves no file (round 3, T)."""
+    old numbering and moves no file."""
     path, a = prepare(tmp_path / "s", "cycle")
     folder = Path(a.hidden_dir)
     a.reorderSections(dict(CYCLE), save=False)
@@ -810,7 +810,7 @@ def test_an_open_during_a_renumbering_changes_nothing(tmp_path, outcomes):
 
 def test_insert_refuses_a_file_that_appears_at_its_number(tmp_path):
     """Another program creates a file at the number Insert picked, after it
-    looked (rounds 1 and 2, R5, C, E): Insert creates nothing over it and
+    looked: Insert creates nothing over it and
     says so; the file is untouched and no section."""
     path, series = prepare(tmp_path / "s", "insert0")
     folder = Path(series.hidden_dir)
