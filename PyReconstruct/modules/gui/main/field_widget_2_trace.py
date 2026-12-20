@@ -421,9 +421,7 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.resyncColumnarStore()
 
         # set the selected flags
-        show_flags = self.series.getOption("show_flags")
-        if (show_flags == "all" or
-            (show_flags == "unresolved" and not flag.resolved)):
+        if self.flagShown(flag):
             self.section.selected_flags = [flag]
 
         self.generateView()
@@ -507,6 +505,13 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.selected_flags.append(flag)
         
         self.generateView(generate_image=False)
+
+    def flagShown(self, flag : Flag) -> bool:
+        """Whether the series' flag display (`show_flags`) shows `flag`."""
+        show_flags = self.series.getOption("show_flags")
+        return show_flags == "all" or (
+            show_flags == "unresolved" and not flag.resolved
+        )
 
     def deselectFlags(self):
         """Deselect the flags on both sections the field holds.
@@ -1258,6 +1263,10 @@ class FieldWidgetTrace(FieldWidgetBase):
             flag.name, flag.color, flag.comments, new_comment, resolved = response
             if new_comment: flag.addComment(self.series.user, new_comment)
             flag.resolve(self.series.user, resolved)
+            # resolving can hide the flag: a hidden flag must not stay
+            # selected, or an arrow key would move it with the selection
+            if flag in self.section.selected_flags and not self.flagShown(flag):
+                self.section.selected_flags.remove(flag)
         return confirmed
     
     # no decorator: not an event that can be undone
