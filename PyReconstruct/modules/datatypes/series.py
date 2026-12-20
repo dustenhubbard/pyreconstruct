@@ -2866,7 +2866,7 @@ class Series():
             Returns:
                 (dict): all of the compiled section data
         """
-        d = {}
+        d : dict = {}
 
         d["schema_version"] = JSER_SCHEMA_VERSION
 

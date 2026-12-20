@@ -83,7 +83,7 @@ def listing(folder : str) -> dict:
 
     The marker is left out. Raises OSError when the folder cannot be listed.
     """
-    found = {}
+    found : dict[int, list[str]] = {}
     for name in os.listdir(folder):
         number = fileNumber(name)
         if number is None or number == MARKER_NUMBER:
