@@ -28,7 +28,7 @@ from PyReconstruct.modules.gui.table import (
 )
 
 
-from .field_widget_2_trace import FieldWidgetTrace
+from .field_widget_2_trace import FieldWidgetTrace, refuseHeldSection
 from PyReconstruct.modules.calc.grid import (
     MERGE_DIFFERS,
     MERGE_LOSES_AREA,
@@ -163,6 +163,33 @@ def _opacityDiffers(stored, new) -> bool:
     return round(stored, 8) != round(new, 8)
 
 
+def refuseImportOnlyNames(field, names : list) -> bool:
+    """Refuse a field command on an object only a failed import had.
+
+    A held copy (refuseHeldSection) can still show a trace of an object the
+    series does not have: the failed import put the section's file back, and
+    its objects are gone from the series data and the Object List. A command
+    on the field's selection that names one is refused whole, with the
+    held-copy notice, before it records an attribute, an undo step or a
+    history line for it.
+
+    A function of the field, like refuseHeldSection: a field whose section
+    is not a held copy is never refused.
+
+        Params:
+            field: the field widget the command is made in
+            names (list): the object names the command acts on
+        Returns:
+            (bool): True if the command was refused
+    """
+    predates = getattr(getattr(field, "section", None), "predatesPutBack", None)
+    if predates is None or predates() is not True:
+        return False
+    if all(n in field.series.data["objects"] for n in names):
+        return False
+    return refuseHeldSection(field)
+
+
 class FieldWidgetObject(FieldWidgetTrace):
     """
     OBJECT FUNCTIONS
@@ -200,6 +227,9 @@ class FieldWidgetObject(FieldWidgetTrace):
         selected objects, the ones outside the ROI box too, so it is refused
         while the box is on unless roi_box_ok (the 3D scene, which the box
         leaves alone). The object list's selection is not limited by the box.
+
+        From the field, a command that names an object only a failed import
+        had is refused (refuseImportOnlyNames).
         """
         def decorator(fn):
             def wrapper(self, *args, **kwargs):
@@ -224,6 +254,9 @@ class FieldWidgetObject(FieldWidgetTrace):
                     return
 
                 if not from_list and not roi_box_ok and self.refuseWhileRoiBox():
+                    return
+
+                if not from_list and refuseImportOnlyNames(self, selected_names):
                     return
                 
                 ## Check for locked objects
