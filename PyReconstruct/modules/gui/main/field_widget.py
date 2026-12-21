@@ -386,7 +386,7 @@ class FieldWidget(QWidget, FieldWidgetView):
         #
         # A right press with a Host link pending only cancels the link at its
         # release (hostRelease), which reads and changes nothing, so a held
-        # copy takes it.
+        # copy takes it, and so does a locked object on the palette.
         cancels_link = self.mouse_mode == HOST and self.rclick and self.hosted_trace
         if self.mouse_mode in SECTION_TOOLS and not cancels_link:
             predates = getattr(self.section, "predatesPutBack", None)
@@ -415,6 +415,9 @@ class FieldWidget(QWidget, FieldWidgetView):
 
         elif self.mouse_mode == ROI_BOX:
             self.roiBoxPress(event)
+
+        elif cancels_link:
+            self.hostPress(event)
         
         elif self.usingLocked():
             notify(
@@ -574,10 +577,11 @@ class FieldWidget(QWidget, FieldWidgetView):
         # at the press, and another section may be shown by now, so a held
         # copy is refused here too (refuseHeldSection), before either picks a
         # trace or adds a step. A pending link or z-trace stays, to finish on
-        # a section that reads. A right-click cancelling a link is let
-        # through, as at the press.
+        # a section that reads. A right-click canceling a link is let
+        # through, as at the press, also past a locked object on the palette.
+        cancels_link = self.mouse_mode == HOST and self.rclick and self.hosted_trace
         if (
-            ((self.mouse_mode == HOST and not (self.rclick and self.hosted_trace))
+            ((self.mouse_mode == HOST and not cancels_link)
              or (self.mouse_mode == ZTOOL and self.rclick and self.is_z_tracing))
             and field_widget_2_trace.refuseHeldSection(self)
         ):
@@ -597,6 +601,9 @@ class FieldWidget(QWidget, FieldWidgetView):
             self.flagRelease(event)
         elif self.mouse_mode == ROI_BOX:
             self.roiBoxRelease(event)
+
+        elif cancels_link:
+            self.hostRelease(event)
 
         elif self.usingLocked():
             pass

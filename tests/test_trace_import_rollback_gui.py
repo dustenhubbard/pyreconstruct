@@ -1746,35 +1746,87 @@ def test_a_refused_right_press_names_its_section_at_the_release(
 
 
 # A right-click with a Host link pending only cancels the link: it reads
-# nothing on the section and changes nothing, so a held copy takes it.
+# nothing on the section and changes nothing, so a held copy takes it, also
+# while the palette draws with a locked object.
+
+LOCKS = ["unlocked", "locked palette"]
 
 
+def _lock_on_button_1(window, trace):
+    """trace's object locked and set on palette button 1, and button 0
+    chosen again: a click on button 1 then draws with a locked object
+    (usingLocked) without changing the tool."""
+    palette = window.mouse_palette
+    palette.modifyPaletteButton(1, trace.copy())
+    window.series.setAttr(trace.name, "locked", True)
+    palette.activatePaletteButton(0)
+    assert not window.field.usingLocked()
+
+
+def _later_and_mine_locked(window):
+    """LATER on the second section, MINE locked on palette button 1."""
+    _later_on_second(window)
+    _lock_on_button_1(window, window.field.section.contours[MINE][0])
+    window.save_act.trigger()
+
+
+def _every_notice(monkeypatch, held_notices):
+    """The locked-object notice is recorded with the held-copy ones."""
+    from PyReconstruct.modules.gui.main import field_widget
+
+    monkeypatch.setattr(
+        field_widget, "notify",
+        lambda message, *a, **k: held_notices.append(message))
+
+
+def _pending(field):
+    """What a cancel may not touch: an unfinished z-trace."""
+    return field.is_z_tracing, list(field.current_ztrace)
+
+
+@pytest.mark.parametrize("lock", LOCKS)
 @pytest.mark.parametrize("where", ["on the held copy", "to the held copy", "from the held copy"])
 def test_a_right_click_cancels_a_host_link_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
-        where):
-    """A Host link begun on a section that reads is cancelled by a
+        where, lock):
+    """A Host link begun on a section that reads is canceled by a
     right-click on the held copy, with no notice, also one pressed on the
     section that reads and released after "/" showed the held copy, and the
     reverse. It used to be refused with the notice, and the link stayed
-    pending until the tool changed. Nothing changes: no step, the series
-    not modified, and saved and opened on its own the series is as before.
-    A left click on the held copy is still refused."""
+    pending until the tool changed. A locked object chosen on the palette
+    after the link began does not stop the cancel either: it used to open
+    the locked-object notice during the press. Nothing changes: no step, the
+    series not modified, no unfinished z-trace touched, and saved and opened
+    on its own the series is as before. The next pick on the held copy is
+    still refused, and still changes nothing."""
     from PySide6.QtCore import QEvent
     from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST as HOST_TOOL
 
     series = window.series
     field = window.field
     first, second = sorted(series.sections)[:2]
-    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, _later_on_second)
+    locked = lock == "locked palette"
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path,
+        _later_and_mine_locked if locked else _later_on_second)
+    _every_notice(monkeypatch, held_notices)
     assert held["hosts"] == {}
-    _flick(window, second)
+
+    # the stationary case goes the usual way, the switches by "/"
+    stationary = where == "on the held copy"
+    go = window.changeSection if stationary else (lambda snum: _flick(window, snum))
+    go(second)
     field.setMouseMode(HOST_TOOL)
     _click(field, _pixel(window, LATER))
     assert field.hosted_trace.name == LATER
-    _flick(window, first)
+    go(first)
+    if locked:
+        window.mouse_palette.palette_buttons[1].click()
+        assert field.usingLocked() and field.mouse_mode == HOST_TOOL
     assert field.section.predatesPutBack()
+    assert field.hosted_trace.name == LATER
     before = _state(window)
+    pending = _pending(field)
     states = len(field.series_states.undos)
     assert not series.modified
 
@@ -1782,7 +1834,8 @@ def test_a_right_click_cancels_a_host_link_on_a_held_copy(
     if where == "to the held copy":
         _flick(window, second)
     _button(field, QEvent.MouseButtonPress, point, right=True)
-    if where != "on the held copy":
+    assert held_notices == []
+    if not stationary:
         _flick(window, first if where == "to the held copy" else second)
     _button(field, QEvent.MouseButtonRelease, point, right=True)
     if field.section.n != first:
@@ -1790,23 +1843,31 @@ def test_a_right_click_cancels_a_host_link_on_a_held_copy(
 
     assert held_notices == []
     assert field.hosted_trace is None and field.current_trace == []
+    assert _pending(field) == pending
     assert _state(window) == before
     assert len(field.series_states.undos) == states
     assert not series.modified
-    assert _saved(window, tmp_path, "cancelled") == held
 
-    # the held copy still refuses a pick
+    # the next pick, with no Save between, is still refused on the held copy
     _click(field, _on_trace(window, IMPORTED))
     assert held_notices == [_notice(first)]
     assert field.hosted_trace is None
+    assert _pending(field) == pending
+    assert _state(window) == before
+    assert len(field.series_states.undos) == states
+    assert not series.modified
     assert series.host_tree.getDict() == {}
+    assert _saved(window, tmp_path, "canceled") == held
     assert raised[1:] == []
 
 
+@pytest.mark.parametrize("lock", LOCKS)
 def test_a_right_click_cancels_a_host_link_on_a_section_that_reads(
-        store, window, main_window_dialogs, held_notices, tmp_path):
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        lock):
     """The control: on a section that reads, a right-click cancels a
-    pending Host link as before, with no notice and no change."""
+    pending Host link with no notice and no change, also with a locked
+    object chosen on the palette after the link began."""
     from PySide6.QtCore import QEvent
     from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST as HOST_TOOL
 
@@ -1814,21 +1875,31 @@ def test_a_right_click_cancels_a_host_link_on_a_section_that_reads(
     field = window.field
     _later_on_second(window)
     first, second = sorted(series.sections)[:2]
-    saved = _saved(window, tmp_path, "before")
     window.changeSection(second)
+    locked = lock == "locked palette"
+    if locked:
+        _lock_on_button_1(window, field.section.contours[LATER][0])
+    _every_notice(monkeypatch, held_notices)
+    saved = _saved(window, tmp_path, "before")
     field.setMouseMode(HOST_TOOL)
     _click(field, _pixel(window, LATER))
     assert field.hosted_trace.name == LATER
+    if locked:
+        window.mouse_palette.palette_buttons[1].click()
+        assert field.usingLocked() and field.mouse_mode == HOST_TOOL
     before = _state(window)
+    pending = _pending(field)
     states = len(field.series_states.undos)
 
     _button(field, QEvent.MouseButtonPress, (100, 100), right=True)
+    assert held_notices == []
     _button(field, QEvent.MouseButtonRelease, (100, 100), right=True)
     assert held_notices == []
     assert field.hosted_trace is None and field.current_trace == []
+    assert _pending(field) == pending
     assert _state(window) == before
     assert len(field.series_states.undos) == states
-    assert _saved(window, tmp_path, "cancelled") == saved
+    assert _saved(window, tmp_path, "canceled") == saved
 
 
 def test_a_fresh_press_owes_no_notice_for_a_right_press_never_released(
