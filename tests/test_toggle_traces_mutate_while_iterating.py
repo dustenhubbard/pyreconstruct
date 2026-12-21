@@ -27,6 +27,8 @@ def _stub(selected, **flags):
     stub = types.SimpleNamespace(
         section=types.SimpleNamespace(selected_traces=list(selected)),
         b_section=None,
+        # no drag under way to put back
+        abandonTraceMove=lambda reason: False,
         generateView=lambda *a, **k: None,
     )
     for k, v in flags.items():
