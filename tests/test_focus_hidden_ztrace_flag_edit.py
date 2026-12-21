@@ -143,3 +143,55 @@ def test_a_drawn_flag_right_click_still_opens_its_dialog(
 
     _save_and_read(window, n)
     assert not _reopened_flag(window, n).resolved
+
+
+# A press saves the item it hit and the release selects it. Hiding z-traces
+# or paging between the two left the release selecting the saved point,
+# though the field no longer draws it: the arrow key then moved it unseen
+# (for a page, through the new section's transform). "undone" repeats the
+# key so the point is drawn again at the release: it still selects and moves.
+DURING_PRESS = {
+    # case: (keys pressed while the button is held, point drawn at release)
+    "hide z-traces": ([Qt.Key_F8], False),
+    "page up": ([Qt.Key_PageUp], False),
+    "hide and show z-traces": ([Qt.Key_F8, Qt.Key_F8], True),
+    "page up and back": ([Qt.Key_PageUp, Qt.Key_PageDown], True),
+}
+
+
+@pytest.mark.parametrize("case", list(DURING_PRESS))
+def test_a_release_selects_a_ztrace_point_only_if_still_drawn(
+    main_window, local_series_settings, case
+):
+    window = main_window
+    field = window.field
+    keys, drawn_at_release = DURING_PRESS[case]
+    n, trace, flag = _setup(window, local_series_settings(window), "trace")
+    # Show z-traces has no default key; F8 is a test binding to the action
+    window.toggleztraces_act.setShortcut("F8")
+    field.section.deselectAllTraces()
+    field.generateView(generate_image=False)
+
+    p = field.section_layer.pointToPix((4, 6), qpoint=True)  # the point
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, p)
+    for key in keys:
+        _key(key)
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, p)
+    QApplication.processEvents()
+    selected = [(z.name, z.points[i][2]) for z, i in field.section.selected_ztraces]
+    on, shown = field.section.n, window.series.getOption("show_ztraces")
+    if selected:
+        _key(Qt.Key_Right)  # moves what is selected
+    if on != n:
+        _key(Qt.Key_PageDown)
+
+    doc, (flag_x, trace_x, z_x) = _save_and_read(window, n)
+    print("release", case, (on, shown), selected, "saved x:", z_x)
+    file_x = doc["series"]["ztraces"][ZTRACE]["points"][0][0]
+    if drawn_at_release:
+        assert (on, shown) == (n, True)
+        assert selected == [(ZTRACE, n)]
+        assert (file_x, z_x) == (4.1, 4.1)
+    else:
+        assert selected == []
+        assert (file_x, z_x) == (4.0, 4.0)
