@@ -371,9 +371,10 @@ def test_the_window_imports_when_the_temp_folder_cannot_hold_copies(
         window.series.setProgressReporter(None)
 
 
+@pytest.mark.gui
 @pytest.mark.parametrize("persistent", [False, True], ids=["room again", "still full"])
 def test_a_copy_that_fails_part_way_says_what_is_still_changed(
-        pair, made, monkeypatch, tmp_path, persistent):
+        qapp, pair, made, monkeypatch, tmp_path, persistent):
     """The series' volume fills as the import copies section 1, after it
     imported into section 0. Putting section 0 back writes a new file beside
     it, which needs room too.
@@ -382,12 +383,19 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
     the volume still full, section 0 cannot go back: the error says, before
     any Save, that PyReconstruct could not confirm section 0 is back, that
     saving may keep the import's changes, and where its file from before the
-    import is, and the report has the same. Then room comes back, and a Save
-    keeps what the error said it may. (What the window shows, a second time
-    too: test_each_import_left_unconfirmed_opens_its_own_error_window.)"""
+    import is, and the report has the same. The error window, opened by the
+    real error hook, shows that summary, and the report. Then room comes
+    back, and a Save keeps what the error said it may. (A second import in
+    the same session: test_each_import_left_unconfirmed_opens_its_own_error_window.
+    The window's starting size:
+    test_the_window_shows_what_saving_may_keep_and_where_the_files_are_at_its_size.)"""
     import builtins
 
+    from PySide6.QtWidgets import QLabel, QPlainTextEdit
+
+    from PyReconstruct.modules.backend.func import logging_setup
     from PyReconstruct.modules.backend.func.error_report import build_error_report_from_exception
+    from PyReconstruct.modules.gui.utils import errors
 
     here, other, path = pair
     before, files, content = _state(here), _files(here), _content(here)
@@ -423,7 +431,27 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
     assert error.errno == errno.ENOSPC
     assert error.__cause__.errno == errno.ENOSPC
 
-    report = build_error_report_from_exception(error)
+    # what the window shows, through the real hook and error window (only
+    # its modal loop skipped): the summary, then the report
+    shown = []
+
+    def shown_not_waited_for(dialog):
+        shown.append((
+            dialog.findChild(QLabel).text(),
+            dialog.findChild(QPlainTextEdit).toPlainText(),
+        ))
+        return 0
+
+    with monkeypatch.context() as hook:
+        hook.delenv("PYRECON_UNATTENDED", raising=False)
+        hook.setattr(errors, "_reported_signatures", set())
+        hook.setattr(errors.ErrorReportDialog, "exec", shown_not_waited_for)
+        hook.setattr(logging_setup, "log_file_path", lambda: tmp_path / "error.log")
+        hook.setattr(sys, "__excepthook__", lambda *exc: None)
+        errors.customExcepthook(OSError, error, error.__traceback__)
+    (summary, report), = shown
+    assert report == build_error_report_from_exception(error)
+    assert html.escape(str(error)) in summary
 
     if persistent:
         assert len(denied) >= 2, "the copy and the write putting section 0 back"
@@ -442,6 +470,8 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
         assert str(error) == (
             f"{stopped} The sections it had imported into are back as they were."
         )
+        assert "The sections it had imported into are back as they were." in summary
+        assert "could not confirm" not in summary
         assert "could not put back" not in report
         with open(first, "rb") as f:
             assert f.read() == original
