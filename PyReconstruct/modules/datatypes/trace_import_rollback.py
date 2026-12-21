@@ -181,8 +181,9 @@ class TraceImportRollback():
                 )
             # each failed import says this in its own window: the error hook
             # takes a second error from the same line for a repeat, and logs
-            # it without one (gui/utils/errors.customExcepthook)
-            exc.report_each_time = True
+            # it without one (gui/utils/errors.customExcepthook). A marker
+            # set on the instance: OSError declares no such attribute
+            setattr(exc, "report_each_time", True)
         exc.args = (f"{exc.args[0]} {ended}",)
 
     def keep(self, section):
