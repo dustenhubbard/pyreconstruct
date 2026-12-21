@@ -24,6 +24,15 @@ from .focus_mode import focus_edit_p, focus_comparison
 
 POINTER, PANZOOM, KNIFE, SCISSORS, CLOSEDTRACE, OPENTRACE, STAMP, GRID, FLAG, HOST, ZTOOL, ROI_BOX = range(12)
 
+def hitsSelection(hit, section) -> bool:
+    """Whether a pointer hit (a trace, a z-trace point or a flag) is selected
+    on the section."""
+    return (
+        hit in section.selected_traces or
+        hit in section.selected_ztraces or
+        hit in section.selected_flags
+    )
+
 class FieldWidgetMouse(FieldWidgetData):
     """
     MOUSE FUNCTIONS
@@ -240,6 +249,12 @@ class FieldWidgetMouse(FieldWidgetData):
                 self.clicked_x,
                 self.clicked_y
             )
+            # only a press on the selection can drag it: one that a change
+            # mid-press brings into the selection (focus mode) stays a click
+            # or a lasso
+            self.press_hit_selection = hitsSelection(
+                self.selected_trace, self.section
+            )
             self.pointer_press_recorded = True
 
     def pointerMove(self, event):
@@ -258,12 +273,10 @@ class FieldWidgetMouse(FieldWidgetData):
             return
         
         # left button is down and user clicked on a trace
-        if (
-            self.is_moving_trace or 
-            self.selected_trace in self.section.selected_traces or
-            self.selected_trace in self.section.selected_ztraces or
-            self.selected_trace in self.section.selected_flags
-        ): 
+        if self.is_moving_trace or (
+            self.press_hit_selection and
+            hitsSelection(self.selected_trace, self.section)
+        ):
             if not self.is_moving_trace:  # user has just decided to move the trace
                 self.is_moving_trace = True
                 # remember which section the drag is carrying traces off of:
@@ -332,7 +345,11 @@ class FieldWidgetMouse(FieldWidgetData):
             # draw to screen
             self.update()
     
-    def cancelTraceMove(self) -> bool:
+    def cancelTraceMove(
+        self,
+        reason : str = "A drag has to end on the section it started on.",
+        put_back : str = "The traces you were dragging were put back.",
+    ) -> bool:
         """Abandon a pointer drag in progress, putting back what it hid.
 
         A drag hides the traces it is carrying in its own section's
@@ -355,6 +372,9 @@ class FieldWidgetMouse(FieldWidgetData):
         deliberately NOT gated on the object lock: a locked object's traces have
         to come back too (see the lock rule in ``refuseLockedTraces``).
 
+            Params:
+                reason (str): the notice's second line, why the drag ended
+                put_back (str): the notice's first line, what went back
             Returns:
                 (bool): True if a drag was in progress and was cancelled
         """
@@ -379,12 +399,43 @@ class FieldWidgetMouse(FieldWidgetData):
         # on screen behind it
         self.generateView()
 
-        notify(
-            "The traces you were dragging were put back.\n"
-            "A drag has to end on the section it started on."
-        )
+        notify(put_back + "\n" + reason)
 
         return True
+
+    def pressHitSelection(self) -> bool:
+        """Whether the pointer press was made on a selected item, so that its
+        moves drag the selection."""
+        return hitsSelection(self.selected_trace, self.section)
+
+    def abandonTraceMove(self, reason : str) -> bool:
+        """Put back a drag of the selection and ignore the rest of its press.
+
+        For a change that deselects part of what a drag carries (Toggle hide
+        all, focus mode). The release used to commit what was still selected,
+        so the trace moved and its flag stayed behind. The whole drag goes
+        back instead, and the press is dropped so the moves still to come
+        cannot start a second drag of what is left.
+
+        A press on the selection that has not started its drag yet (no move,
+        or one inside the click tolerance) is dropped too: its next move would
+        start a drag of what is left. Nothing has moved, so there is no notice.
+        A lasso, a zoom and a press elsewhere are left alone.
+
+            Params:
+                reason (str): the notice's second line, why the drag ended
+            Returns:
+                (bool): True if a drag was in progress and was put back
+        """
+        # the drag may carry only a flag or a z-trace point
+        if self.cancelTraceMove(
+            reason, "The selection you were dragging was put back."
+        ):
+            self.dropPress()
+            return True
+        if self.pointer_press_recorded and self.pressHitSelection():
+            self.dropPointerPress()
+        return False
 
     def cancelLasso(self) -> bool:
         """Drop a lasso in progress without selecting anything.

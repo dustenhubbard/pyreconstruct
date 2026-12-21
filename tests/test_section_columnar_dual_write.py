@@ -2311,7 +2311,7 @@ class _StubFieldForFindFlag():
     `findFlag` is a method on a `QWidget` subclass whose `__init__` builds a
     scene, a pixmap and a table. None of that is what is under test and all of
     it would drag a `QApplication` into a datatypes test, so the real, unbound
-    function is called against a stand-in carrying only the four attributes it
+    function is called against a stand-in carrying only the attributes it
     actually touches. That keeps this a test of the production function --
     `FieldWidgetTrace.findFlag(field, flag)` is literally the shipped code --
     rather than of a re-implementation of it, which is the distinction that
@@ -2327,10 +2327,20 @@ class _StubFieldForFindFlag():
         self.section = section
         self.section_layer = self._Layer()
         self.hide_trace_layer = False
+        self.focus_mode = False
         self.generated = 0
 
     def generateView(self):
         self.generated += 1
+
+    # whether the field draws the flag, as the shipped field decides it
+    def flagDrawn(self, flag):
+        from PyReconstruct.modules.gui.main.field_widget_2_trace import FieldWidgetTrace
+        return FieldWidgetTrace.flagDrawn(self, flag)
+
+    def flagShown(self, flag):
+        from PyReconstruct.modules.gui.main.field_widget_2_trace import FieldWidgetTrace
+        return FieldWidgetTrace.flagShown(self, flag)
 
 
 def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
