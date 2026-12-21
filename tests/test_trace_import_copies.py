@@ -435,6 +435,51 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
         assert _saved(path) == content
 
 
+def test_a_section_the_import_left_as_it_was_is_not_named(pair, made, monkeypatch):
+    """An import whose filter matches no object keeps a copy of each section
+    and changes none. The volume fills as it copies section 2, and stays
+    full. Sections 0 and 1 hold what they held, so nothing needs writing to
+    put them back: the error says they are back, and none is named as still
+    holding imported traces."""
+    import builtins
+
+    here, other, path = pair
+    before, files, content = _state(here), _files(here), _content(here)
+    volume = os.path.dirname(here.getwdir())
+    real_open = builtins.open
+    denied = []
+
+    def no_room(file, mode="r", *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and any(c in mode for c in "wxa+"):
+            where = os.path.abspath(file)
+            copy_of_2 = bool(made) and where == os.path.join(made[0], "2")
+            if copy_of_2 or (denied and os.path.commonpath([where, volume]) == volume):
+                denied.append(where)
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), file)
+        return real_open(file, mode, *args, **kwargs)
+
+    with monkeypatch.context() as full, pytest.raises(OSError) as raised:
+        full.setattr(builtins, "open", no_room)
+        here.importTraces(other, regex_filters=["^matches nothing$"], check_history=False)
+
+    folder = made[0]
+    assert denied == [os.path.join(folder, "2")]
+    assert str(raised.value) == (
+        f"The import stopped before section 2: PyReconstruct could not copy "
+        f"section 2 into {folder} ({os.strerror(errno.ENOSPC)}). It copies each "
+        f"section there before importing into it, so that a failed import can "
+        f"be undone. The sections it had imported into are back as they were."
+    )
+    assert "could not put back" not in "\n".join(getattr(raised.value, "__notes__", []))
+    _assert_as_before(here, before, files)
+    assert _content(here) == content
+    assert not os.path.exists(folder)
+    here.saveJser(path, close=True)
+    found, logged = _reopened(path)
+    assert found == BEFORE
+    assert not logged
+
+
 def _link(link, target):
     """Make link a folder link to target, or skip where that is not allowed."""
     try:
