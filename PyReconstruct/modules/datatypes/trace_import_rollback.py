@@ -28,10 +28,12 @@ made there (the volume full, the folder read-only), the import stops before
 it changes that section and puts back the sections before it, and the error
 names the folder; there is no second place to try. Putting a section back
 writes a new file beside it, which can fail on the same full volume: the
-error says how putting back ended only once it has, naming any section that
-still holds the imported traces and where its copy is, so the window shows
-that before a Save can keep it. A section the import left as it was needs
-no write to be back. The folder is beside the working folder as
+error says how putting back ended only once it has, naming any section
+PyReconstruct could not confirm is back, which may still hold changes the
+import made (traces it added or removed), and where its copy is, so the
+window shows that before a Save can keep them. Each such error opens its own
+window, a second import's too. A section the import left as it was needs no
+write to be back. The folder is beside the working folder as
 it is on the disk: a path to it through a folder link and up (`link/..`)
 is followed, not shortened. Unlike the system temporary folder, nothing
 empties this one at a restart: copies an undo stopped part way keeps stay
@@ -148,9 +150,15 @@ class TraceImportRollback():
 
     def _sayHowItEnded(self, exc : OSError):
         """Add to keep()'s error how putting the sections back ended: back
-        as they were, or which still hold the imported traces and where
-        their copies are. The window shows the error's own text, before the
-        user can Save."""
+        as they were, or which PyReconstruct could not confirm are back and
+        where their copies are. The window shows the error's own text,
+        before the user can Save.
+
+        A section not confirmed back may hold anything from the import's
+        change, an added trace or a removed one (an import that checks the
+        history takes deletions too), to nothing at all (the error came
+        after its file was back, or its copy would not read to compare). An
+        error does not say which, so the text claims none of them."""
         left = sorted(self.sections.keys() - self.back)
         if not left:
             ended = "The sections it had imported into are back as they were."
@@ -159,15 +167,22 @@ class TraceImportRollback():
             words = [str(snum) for snum in left]
             numbers = words[0] if one else ", ".join(words[:-1]) + " and " + words[-1]
             ended = (
-                f"{'Section' if one else 'Sections'} {numbers} could not be put "
-                f"back and still {'holds' if one else 'hold'} the imported "
-                f"traces: a Save now keeps them."
+                f"PyReconstruct could not confirm that "
+                f"{'section' if one else 'sections'} {numbers} "
+                f"{'is back as it was' if one else 'are back as they were'}. "
+                f"{'It' if one else 'They'} may still hold changes the import "
+                f"made, including traces it removed, and saving now may keep "
+                f"them."
             )
             if self.kept is not None:
                 ended += (
                     f" {'Its file' if one else 'Their files'} from before the "
                     f"import {'is' if one else 'are'} in {self.kept}."
                 )
+            # each failed import says this in its own window: the error hook
+            # takes a second error from the same line for a repeat, and logs
+            # it without one (gui/utils/errors.customExcepthook)
+            exc.report_each_time = True
         exc.args = (f"{exc.args[0]} {ended}",)
 
     def keep(self, section):
