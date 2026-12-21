@@ -160,8 +160,10 @@ def _pairs(pairs):
     if len(d) == len(pairs):
         return d
     d = _NamedTwice(d)
-    seen = set()
-    d.twice = frozenset(k for k, _ in pairs if k in seen or seen.add(k))
+    seen, twice = set(), set()
+    for k, _ in pairs:
+        (twice if k in seen else seen).add(k)
+    d.twice = frozenset(twice)
     return d
 
 
