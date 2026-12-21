@@ -3341,8 +3341,10 @@ class MainWindow(QMainWindow):
         the selection and the undo history), as before; only the drawing
         waits until steps stop for DRAW_QUIET_MS, so a burst of steps draws
         only the section it ends on. A burst that goes on still shows sections
-        on the way: a draw starts at most DRAW_MAX_WAIT seconds after the first
-        step that waits for it, though drawing itself takes longer. Any other key, a
+        on the way: the timer is set to fire no later than DRAW_MAX_WAIT
+        seconds after the first step that waits for it. Qt can still handle
+        input already queued before the timer's draw runs, so the draw may
+        start later than that, and drawing itself takes longer. Any other key, a
         click or a drop draws first (_DrawBeforeInput). During a drag, an
         alignment record or a series transition the drawing is made at once,
         as before.
@@ -3365,7 +3367,7 @@ class MainWindow(QMainWindow):
     # a zero timer is not enough: on macOS it fires between two keys the OS
     # holds, so the steps of a held key never join
     DRAW_QUIET_MS = 40    # steps closer than this join into one draw
-    DRAW_MAX_WAIT = 0.15  # seconds a burst of steps waits for a draw at most
+    DRAW_MAX_WAIT = 0.15  # seconds at most before a burst's draw timer fires
 
     def _scheduleDraw(self):
         """Draw the section stepped to once steps stop for a moment."""
