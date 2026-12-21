@@ -425,10 +425,12 @@ class TraceTableWidget(DataTable):
                 and self.table.item(r, 0).text() == name
             ):
                 traces = self.getTraces([(name, index)])
-                if not traces:
-                    return
+                # no trace in the section shown (a row from series data the
+                # section does not have yet): nothing was edited, so show
+                # what the row was built from
+                source = traces[0] if traces else trace_data
                 self.table.item(r, c).setCheckState(
-                    Qt.CheckState.Checked if getattr(traces[0], attr)
+                    Qt.CheckState.Checked if getattr(source, attr)
                     else Qt.CheckState.Unchecked
                 )
                 return

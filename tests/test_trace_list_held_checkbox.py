@@ -293,3 +293,26 @@ def test_an_accepted_hide_of_a_row_the_filter_then_drops(
     assert table.temp_selected is None
     assert slot_errors == []
 
+
+def test_a_row_the_section_shown_lacks_keeps_its_mark(
+        window, main_window_dialogs, monkeypatch, slot_errors):
+    """In the gap where a row comes from series data the section shown does
+    not have yet, a click edits nothing, so the box goes back to what the
+    row says."""
+    from tests.test_trace_table_row_desync import _trace as _row_trace
+
+    table = _trace_list(window, monkeypatch)
+    section = window.series.loadSection(table.section.n)
+    section.addTrace(_row_trace(MINE), log_event=False)
+    window.series.data.updateSection(
+        section, update_traces=True, log_events=False)
+    table.updateData([MINE])
+    assert not table.getTraces([(MINE, 0)])
+
+    for column in ATTRS:
+        start = _shown(table, column)
+        _click(table, column)
+        assert _shown(table, column) is start
+        assert table.process_check_event
+        assert table.temp_selected is None
+    assert slot_errors == []
