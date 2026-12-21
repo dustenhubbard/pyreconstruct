@@ -202,11 +202,14 @@ def refuseWhileHeld(field) -> bool:
     (Delete, Hide, Show all objects, Edit attributes and the rest) load
     those sections from their files and then read the field's two copies
     again (reload); Change object alignment rebuilds the lists from every
-    section file after its edit. A held copy is one PyReconstruct could not
-    read again after a failed import (Section.predatesPutBack), so the
-    command would stop at that read part-way, with an undo step recorded
-    and the read error shown as a crash. It is refused whole, with the
-    held-copy notice, before it saves the field or changes any section.
+    section file after its edit, and Add to scene builds its meshes from
+    every section file after a Save and a step in the 3D scene's history. A
+    held copy is one PyReconstruct could not read again after a failed
+    import (Section.predatesPutBack), so the command would stop at that
+    read part-way, with an undo step recorded and the read error shown as a
+    crash (Add to scene: a Task Error, and the scene's Redo gone). It is
+    refused whole, with the held-copy notice, before it saves the field or
+    changes any section.
 
     Both copies count, the one shown and the one kept for the section shown
     before it: reading the field again reads both.
@@ -271,7 +274,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         holds a held copy (refuseWhileHeld), before anything changes. That is
         every command that reloads the field (reload_field), and any other
         that reads the section files itself (reads_sections), such as
-        rebuilding the lists from them.
+        rebuilding the lists from them or building 3D meshes from them.
         """
         def decorator(fn):
             def wrapper(self, *args, **kwargs):
@@ -1095,7 +1098,10 @@ class FieldWidgetObject(FieldWidgetTrace):
         self.mainwindow.seriesModified(True)
         self.reload()
 
-    @object_function(update_objects=False, reload_field=False, roi_box_ok=True)
+    # builds the meshes from every section file, after a Save and a step in
+    # the scene's own undo history
+    @object_function(update_objects=False, reload_field=False, roi_box_ok=True,
+                     reads_sections=True)
     def addTo3D(self, obj_names : list):
         """Generate a 3D view of an object"""
         self.mainwindow.addTo3D(obj_names)
