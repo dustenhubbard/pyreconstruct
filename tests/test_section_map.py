@@ -636,7 +636,7 @@ def test_a_map_that_cannot_be_used_refuses_the_open_and_changes_nothing(tmp_path
     elif damage == "two_prefixes":
         number = json.loads((folder / "s.ser").read_bytes())["section_files"]["4"]
         shutil.copyfile(folder / f"s.{number}", folder / f"t.{number}")
-        expected = api("MAP_UNREADABLE").format(ser="s.ser")
+        expected = api("MAP_FILE_AMBIGUOUS").format(number=number, section=4)
     elif damage == "not_a_dict":
         edit_map(folder, lambda d: d.__setitem__("section_files", [0, 1, 2]))
         expected = api("MAP_UNREADABLE").format(ser="s.ser")
@@ -651,6 +651,35 @@ def test_a_map_that_cannot_be_used_refuses_the_open_and_changes_nothing(tmp_path
         expected = api("MAP_UNREADABLE").format(ser="s.ser")
     files = files_of(folder)
     with pytest.raises(series_module.SeriesOpenError) as refused:
+        reopen(path)
+    assert refused.value.problem == expected
+    assert str(refused.value) == f"{api('MAP_UNUSABLE')}\n\n{expected}\n\n{folder}"
+    assert files_of(folder) == files
+
+
+@pytest.mark.parametrize("case", ["two_files", "three_files", "unreadable_list"])
+def test_more_than_one_file_with_a_mapped_number_is_named_in_the_refusal(tmp_path, case):
+    """Two or three files in the folder with the file number the map gives
+    section 4 (another prefix, or the same one zero-padded): the window's
+    check and the open name that number and that section. A map that
+    cannot be read still gives the list-of-files line."""
+    path, folder = mapped_folder(tmp_path)
+    number = json.loads((folder / "s.ser").read_bytes())["section_files"]["4"]
+    if case == "unreadable_list":
+        edit_map(folder, lambda d: d.__setitem__("section_files", [0, 1, 2]))
+        expected = "The list of section files in s.ser could not be read."
+    else:
+        others = [f"t.{number}", f"s.0{number}"][:1 if case == "two_files" else 2]
+        for name in others:
+            shutil.copyfile(folder / f"s.{number}", folder / name)
+        assert len(api("listing")(str(folder))[number]) == 1 + len(others)
+        expected = (
+            f"More than one file in the working folder has file number {number}."
+            " PyReconstruct cannot tell which file belongs to section 4."
+        )
+    files = files_of(folder)
+    assert api("problemIn")(str(folder / "s.ser")) == expected
+    with pytest.raises(series_module.SectionMapError) as refused:
         reopen(path)
     assert refused.value.problem == expected
     assert str(refused.value) == f"{api('MAP_UNUSABLE')}\n\n{expected}\n\n{folder}"

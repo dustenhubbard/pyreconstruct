@@ -56,8 +56,13 @@ MAP_UNUSABLE = (
 )
 #: the dialog's middle line, when a file the map names is gone
 MAP_FILE_MISSING = "Section {section} is listed as {name}, and that file is not in the folder."
-#: the dialog's middle line, when the map itself cannot be used: unreadable,
-#: or naming a file number the folder holds under two names
+#: the dialog's middle line, when more than one file in the folder has the
+#: file number the map gives a section
+MAP_FILE_AMBIGUOUS = (
+    "More than one file in the working folder has file number {number}."
+    " PyReconstruct cannot tell which file belongs to section {section}."
+)
+#: the dialog's middle line, when the map itself cannot be used
 MAP_UNREADABLE = "The list of section files in {ser} could not be read."
 #: the dialog's last paragraph, with the path the folder is moved to
 MAP_OPEN_LAST_SAVED = "Open the series as it was last saved? The working folder will be kept at:\n{aside}"
@@ -219,7 +224,7 @@ def resolve(folder : str, series_name : str, raw) -> tuple:
                 section=int(key), name=f"{series_name}.{number}"
             )
         if len(names) > 1:
-            return unreadable
+            return None, MAP_FILE_AMBIGUOUS.format(number=number, section=int(key))
         sections[int(key)] = names[0]
     return sections, None
 
