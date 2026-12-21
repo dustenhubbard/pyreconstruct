@@ -429,8 +429,8 @@ class FieldWidgetTrace(FieldWidgetBase):
             # See `series.py`'s `hideObjects` for the same shape.
             self.section.resyncColumnarStore()
 
-        # set the selected flags
-        if flagShownBy(self.series.getOption("show_flags"), flag):
+        # set the selected flags: only a flag the field draws
+        if self.flagDrawn(flag):
             self.section.selected_flags = [flag]
 
         self.generateView()
@@ -503,21 +503,30 @@ class FieldWidgetTrace(FieldWidgetBase):
             Params:
                 flag (Flag): the flag to select
         """
-        # disable if trace layer is hidden
-        if self.hide_trace_layer:
-            return
-        
         # check if flag has been selected
         if flag in self.section.selected_flags:
             self.section.selected_flags.remove(flag)
-        else:
+        elif self.flagDrawn(flag):
+            # a flag the field does not draw (focus mode, the hidden layer,
+            # the Show flags choice) is not selected: an arrow key would
+            # move it unseen
             self.section.selected_flags.append(flag)
+        else:
+            return
         
         self.generateView(generate_image=False)
 
     def flagShown(self, flag : Flag) -> bool:
         """Whether the series' flag display (`show_flags`) shows `flag`."""
         return flagShownBy(self.series.getOption("show_flags"), flag)
+
+    def flagDrawn(self, flag : Flag) -> bool:
+        """Whether the field draws `flag`: the trace layer is shown, focus
+        mode is off (it draws no flags) and `show_flags` shows it."""
+        return (
+            not self.hide_trace_layer and not self.focus_mode
+            and self.flagShown(flag)
+        )
 
     def deselectFlags(self):
         """Deselect the flags on both sections the field holds.
@@ -543,6 +552,12 @@ class FieldWidgetTrace(FieldWidgetBase):
             for trace in self.section.selected_traces.copy():
                 if trace.hidden:
                     self.section.selected_traces.remove(trace)
+            # the hidden layer draws no flags or z-traces, on either section
+            # the field holds: a selected one would move with an arrow key
+            for section in (self.section, self.b_section):
+                if section is not None:
+                    section.selected_flags = []
+                    section.selected_ztraces = []
         self.generateView()
 
     def toggleFocusMode(self):
@@ -560,6 +575,10 @@ class FieldWidgetTrace(FieldWidgetBase):
                 
                 obj_traces = [t for t in self.section.tracesAsList() if t.name == self.focus_mode]
                 self.section.selected_traces = obj_traces
+                # focus mode draws no flags or z-traces: a selected one
+                # would move unseen with the focused traces
+                self.section.selected_flags = []
+                self.section.selected_ztraces = []
 
                 self.generateView()
                 self.copy()  # copy traces to paste attributes

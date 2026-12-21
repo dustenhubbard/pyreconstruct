@@ -1,0 +1,243 @@
+"""A flag the field does not draw is never selected and never moved.
+
+The field draws flags only while the trace layer is shown, focus mode is off
+and the Show flags choice allows the flag. Four routes used to select, or keep
+selected, a flag the field was not drawing: entering focus mode kept selected
+flags, Find and the Flag list selected a flag focus mode hides, a click in
+focus mode picked a flag at its undrawn spot, and Toggle hide all kept selected
+flags. The next arrow key then moved the hidden flag with the visible
+selection, and Save kept the move.
+
+Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
+the fixture series: pointer clicks select, the real X, Page Up, Page Down and
+arrow keys act, and the Flag list is double-clicked. Whether the flag is drawn
+is read from what the trace layer draws, and the saved .jser is read back from
+disk and reopened. Each case runs with a resolved flag under All flags and an
+unresolved one under Only unresolved flags.
+"""
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+import test_hidden_flag_cached_section as cached
+from test_hidden_flag_cached_section import (
+    FLAG, TRACE, ZTRACE, _click, _file_flag_x, _key, _save_and_read, _setup,
+)
+
+# the flags each trace layer drew in its last render
+drawn = cached.drawn
+
+pytestmark = pytest.mark.gui
+
+SHOWN = ["all", "unresolved"]
+
+
+def _prepare(window, settings, shown):
+    """A trace and a flag, both selected by clicks. With "unresolved" the
+    flag is unresolved and the display shows only unresolved flags."""
+    field = window.field
+    n, trace, flag = _setup(window, settings, "trace")
+    if shown == "unresolved":
+        flag.resolved = False
+        settings.setOption("show_flags", "unresolved")
+        field.generateView()
+    assert [f.name for f in field.section.selected_flags] == [FLAG]
+    return n, trace, flag
+
+
+def _deselect_flag(field):
+    """Click the flag again, which deselects it and keeps the trace."""
+    _click(field, (3, 7))
+    assert field.section.selected_flags == []
+    assert [t.name for t in field.section.selected_traces] == [TRACE]
+
+
+def _focus(window, drawn):
+    field = window.field
+    drawn.clear()
+    _key(Qt.Key_X)
+    assert field.focus_mode == TRACE
+    assert FLAG not in drawn.get(field.section_layer, [])
+
+
+def _double_click_flag_row(window):
+    """Open the Flag list and double-click the flag's row, as a user does."""
+    field = window.field
+    field.openList("flag")
+    widget = field.table_manager.tables["flag"][-1]
+    if not widget.show_resolved:
+        # the list's own "Display resolved flags", as a user turns it on
+        widget.toggleDisplayResolved()
+    row = next(i for i, f in enumerate(widget.displayed_flags) if f.name == FLAG)
+    rect = widget.table.visualItemRect(widget.table.item(row, 0))
+    assert rect.isValid()
+    viewport = widget.table.viewport()
+    pos = rect.center()
+    QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, pos)
+    QTest.mouseDClick(viewport, Qt.LeftButton, Qt.NoModifier, pos)
+    QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, pos)
+    QApplication.processEvents()
+    window.activateWindow()
+    field.setFocus()
+    QApplication.processEvents()
+
+
+def _arrow_save_reopen(window, n, flag_x=3, trace_x=2.1, flags_selected=()):
+    """Right Arrow, Save, reopen; the flag and trace are where expected on
+    disk and after the reopen. Then the flags that were selected before the
+    arrow are `flags_selected`: checked last, so a failure shows the move."""
+    selected = [f.name for f in window.field.section.selected_flags]
+    _key(Qt.Key_Right)
+    doc, (saved_flag_x, saved_trace_x, _) = _save_and_read(window, n)
+    assert _file_flag_x(doc, n) == pytest.approx(flag_x)
+    assert saved_flag_x == pytest.approx(flag_x)
+    if trace_x is not None:
+        assert saved_trace_x == pytest.approx(trace_x)
+    assert selected == list(flags_selected)
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+def test_entering_focus_mode_deselects_flags(
+    main_window, local_series_settings, drawn, shown
+):
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+
+    _focus(window, drawn)
+    assert [t.name for t in field.section.selected_traces] == [TRACE]
+
+    _arrow_save_reopen(window, n)
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+@pytest.mark.parametrize("route", ["find", "list"])
+def test_finding_a_flag_in_focus_mode_selects_nothing(
+    main_window, local_series_settings, drawn, shown, route
+):
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+    _deselect_flag(field)
+    _focus(window, drawn)
+
+    if route == "find":
+        window.setToFlag(flag)
+    else:
+        _double_click_flag_row(window)
+    assert field.section.n == n
+    assert field.focus_mode == TRACE
+    assert [t.name for t in field.section.selected_traces] == [TRACE]
+
+    _arrow_save_reopen(window, n)
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+def test_a_click_in_focus_mode_selects_no_flag(
+    main_window, local_series_settings, drawn, shown
+):
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+    _deselect_flag(field)
+    _focus(window, drawn)
+
+    _click(field, (3, 7))
+
+    _arrow_save_reopen(window, n)
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+@pytest.mark.parametrize("where", ["displayed", "held"])
+def test_hide_all_keeps_hidden_flags_still(
+    main_window, local_series_settings, drawn, shown, where
+):
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+
+    if where == "held":
+        _key(Qt.Key_PageUp)
+        assert field.section.n != n and field.b_section.n == n
+    window.hideall_act.trigger()
+    QApplication.processEvents()
+    assert field.hide_trace_layer
+    if where == "held":
+        _key(Qt.Key_PageDown)
+    assert field.section.n == n
+
+    # the visible-before-toggle trace keeps its existing behavior
+    _arrow_save_reopen(window, n, trace_x=None)
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+def test_find_with_the_layer_hidden_selects_nothing(
+    main_window, local_series_settings, drawn, shown
+):
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+    _deselect_flag(field)
+    window.hideall_act.trigger()
+    QApplication.processEvents()
+    assert field.hide_trace_layer
+
+    window.setToFlag(flag)
+
+    _arrow_save_reopen(window, n, trace_x=None)
+
+
+@pytest.mark.parametrize("route", ["focus", "hide"])
+def test_a_hidden_ztrace_point_does_not_move(
+    main_window, local_series_settings, drawn, route
+):
+    """Focus mode and the hidden layer draw no z-traces either: a selected
+    z-trace point does not move with the visible selection."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), "all")
+    _click(field, (4, 6))
+    assert [z.name for z, _ in field.section.selected_ztraces] == [ZTRACE]
+
+    if route == "focus":
+        _focus(window, drawn)
+    else:
+        window.hideall_act.trigger()
+        QApplication.processEvents()
+        assert field.hide_trace_layer
+    selected = list(field.section.selected_ztraces)
+
+    _key(Qt.Key_Right)
+    _, (_, _, z_x) = _save_and_read(window, n)
+    assert z_x == pytest.approx(4.0)
+    assert selected == []
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+@pytest.mark.parametrize("before", ["nothing", "focus", "hide"])
+def test_a_drawn_flag_still_selects_and_moves(
+    main_window, local_series_settings, drawn, shown, before
+):
+    """Control: a flag the field draws is selected by a click and moves,
+    also after leaving focus mode or showing the layer again."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+    if before == "focus":
+        _key(Qt.Key_X)
+        _key(Qt.Key_X)
+        assert not field.focus_mode
+    elif before == "hide":
+        window.hideall_act.trigger()
+        window.hideall_act.trigger()
+        QApplication.processEvents()
+        assert not field.hide_trace_layer
+
+    field.section.deselectAllTraces()
+    drawn.clear()
+    field.generateView()
+    assert FLAG in drawn[field.section_layer]
+    _click(field, (3, 7))
+    _click(field, (2, 3))
+    _arrow_save_reopen(window, n, flag_x=3.1, flags_selected=[FLAG])
