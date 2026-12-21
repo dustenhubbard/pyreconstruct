@@ -28,13 +28,15 @@ made there (the volume full, the folder read-only), the import stops before
 it changes that section and puts back the sections before it, and the error
 names the folder; there is no second place to try. Putting a section back
 writes a new file beside it, which can fail on the same full volume: the
-error says how putting back ended only once it has, naming any section
-PyReconstruct could not confirm is back, which may still hold changes the
-import made (traces it added or removed), and where its copy is, so the
-window shows that before a Save can keep them. Each such error opens its own
-window, a second import's too. A section the import left as it was needs no
-write to be back. The folder is beside the working folder as
-it is on the disk: a path to it through a folder link and up (`link/..`)
+error says how putting back ended only once it has. Any section
+PyReconstruct could not confirm is back comes first, ahead of the copy's own
+error: that it may still hold changes the import made (traces it added or
+removed), that saving may keep them, and where its copy is, with five
+sections named at most and the rest counted, so the window shows it at its
+starting size before a Save can keep them; the report lists every section.
+Each such error opens its own window, a second import's too. A section the
+import left as it was needs no write to be back. The folder is beside the
+working folder as it is on the disk: a path to it through a folder link and up (`link/..`)
 is followed, not shortened. Unlike the system temporary folder, nothing
 empties this one at a restart: copies an undo stopped part way keeps stay
 until the user deletes them, and so does a folder left by a crash during an
@@ -65,6 +67,10 @@ from copy import deepcopy
 
 ## The start of the name of the folder of copies, beside the working folder
 COPIES_PREFIX = ".import-copies-"
+
+## How many sections a failed import's error names when PyReconstruct could
+## not confirm they are back; it counts the rest (_sayHowItEnded)
+NAMED_SECTIONS = 5
 
 
 ## The series attributes a trace import changes besides its sections, each
@@ -152,7 +158,10 @@ class TraceImportRollback():
         """Add to keep()'s error how putting the sections back ended: back
         as they were, or which PyReconstruct could not confirm are back and
         where their copies are. The window shows the error's own text,
-        before the user can Save.
+        before the user can Save, in a summary with no scroll bar above the
+        report: a section not confirmed back leads, with what saving may
+        keep and where the files are, and names at most NAMED_SECTIONS
+        sections and a count of the rest, which the report lists.
 
         A section not confirmed back may hold anything from the import's
         change, an added trace or a removed one (an import that checks the
@@ -162,29 +171,39 @@ class TraceImportRollback():
         left = sorted(self.sections.keys() - self.back)
         if not left:
             ended = "The sections it had imported into are back as they were."
+            exc.args = (f"{exc.args[0]} {ended}",)
+            return
+        one = len(left) == 1
+        words = [str(snum) for snum in left]
+        if one:
+            what = f"section {words[0]} is back as it was"
+        elif len(words) <= NAMED_SECTIONS:
+            what = f"sections {', '.join(words[:-1])} and {words[-1]} are back as they were"
         else:
-            one = len(left) == 1
-            words = [str(snum) for snum in left]
-            numbers = words[0] if one else ", ".join(words[:-1]) + " and " + words[-1]
-            ended = (
-                f"PyReconstruct could not confirm that "
-                f"{'section' if one else 'sections'} {numbers} "
-                f"{'is back as it was' if one else 'are back as they were'}. "
-                f"{'It' if one else 'They'} may still hold changes the import "
-                f"made, including traces it removed, and saving now may keep "
-                f"them."
+            # the report lists them all: _keepCopies' note
+            listed = ", all listed in the report" if self.kept is not None else ""
+            what = (
+                f"{len(words)} sections are back as they were "
+                f"({', '.join(words[:NAMED_SECTIONS])} and "
+                f"{len(words) - NAMED_SECTIONS} more{listed})"
             )
-            if self.kept is not None:
-                ended += (
-                    f" {'Its file' if one else 'Their files'} from before the "
-                    f"import {'is' if one else 'are'} in {self.kept}."
-                )
-            # each failed import says this in its own window: the error hook
-            # takes a second error from the same line for a repeat, and logs
-            # it without one (gui/utils/errors.customExcepthook). A marker
-            # set on the instance: OSError declares no such attribute
-            setattr(exc, "report_each_time", True)
-        exc.args = (f"{exc.args[0]} {ended}",)
+        ended = (
+            f"PyReconstruct could not confirm that {what}. "
+            f"{'It' if one else 'They'} may still hold changes the import "
+            f"made, including traces it removed, and saving now may keep them."
+        )
+        if self.kept is not None:
+            ended += (
+                f" {'Its file' if one else 'Their files'} from before the "
+                f"import {'is' if one else 'are'} in {self.kept}."
+            )
+        # each failed import says this in its own window: the error hook
+        # takes a second error from the same line for a repeat, and logs
+        # it without one (gui/utils/errors.customExcepthook). A marker
+        # set on the instance: OSError declares no such attribute
+        setattr(exc, "report_each_time", True)
+        # first, ahead of the copy's error, which names a path of any length
+        exc.args = (f"{ended} {exc.args[0]}",)
 
     def keep(self, section):
         """Copy a section's file before the import changes the section.

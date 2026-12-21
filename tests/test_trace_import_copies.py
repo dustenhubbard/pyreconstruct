@@ -134,6 +134,20 @@ def _unconfirmed(numbers, folder):
     )
 
 
+def _unconfirmed_of_many(numbers, folder):
+    """How the error starts when PyReconstruct could not confirm that more
+    sections are back than it names: the first five, and how many more,
+    which the report lists."""
+    shown = ", ".join(str(snum) for snum in numbers[:5])
+    return (
+        f"PyReconstruct could not confirm that {len(numbers)} sections are back "
+        f"as they were ({shown} and {len(numbers) - 5} more, all listed in the "
+        f"report). They may still hold changes the import made, including "
+        f"traces it removed, and saving now may keep them. Their files from "
+        f"before the import are in {folder}."
+    )
+
+
 def test_an_import_works_when_the_temp_folder_cannot_hold_copies(pair, temp_unusable, made):
     """The issue's case: the import has room beside the series and none in
     the system temporary folder. It completes, and removes its copies."""
@@ -413,7 +427,7 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
 
     if persistent:
         assert len(denied) >= 2, "the copy and the write putting section 0 back"
-        assert str(error) == f"{stopped} {_unconfirmed(0, folder)}"
+        assert str(error) == f"{_unconfirmed(0, folder)} {stopped}"
         assert (
             "The import could not put back these sections; their files from "
             f"before the import are in {folder}: 0"
@@ -544,7 +558,7 @@ def test_an_import_that_removed_traces_it_could_not_put_back_says_they_may_be_go
         other.close()
 
     folder, = _copies(made)
-    assert str(raised.value) == f"{_stopped_at(1, folder, reason)} {_unconfirmed(0, folder)}"
+    assert str(raised.value) == f"{_unconfirmed(0, folder)} {_stopped_at(1, folder, reason)}"
     assert (
         "The import could not put back these sections; their files from "
         f"before the import are in {folder}: 0"
@@ -593,7 +607,7 @@ def test_a_section_left_as_it_was_whose_copy_cannot_be_read_is_not_said_to_be_ch
     folder = made[0]
     reason = os.strerror(errno.EACCES)
     assert str(raised.value) == (
-        f"{_stopped_at(2, folder, reason)} {_unconfirmed('0 and 1', folder)}"
+        f"{_unconfirmed('0 and 1', folder)} {_stopped_at(2, folder, reason)}"
     )
     assert "holds the imported" not in str(raised.value)
     _assert_as_before(here, before, files)
@@ -639,7 +653,7 @@ def test_a_section_put_back_before_an_error_is_not_said_to_hold_the_import(
         here.importTraces(other, check_history=False)
 
     folder = made[0]
-    assert str(raised.value) == f"{_stopped_at(1, folder, reason)} {_unconfirmed(0, folder)}"
+    assert str(raised.value) == f"{_unconfirmed(0, folder)} {_stopped_at(1, folder, reason)}"
     with open(first, "rb") as f:
         assert f.read() == original, "the file went back before the error"
     with open(os.path.join(folder, "0"), "rb") as f:
@@ -785,6 +799,169 @@ def test_each_import_left_unconfirmed_opens_its_own_error_window(
     assert GUI_BEGIN not in history
     for folder in folders:
         shutil.rmtree(folder)
+
+
+@pytest.fixture(params=["store off", "store on"])
+def store_setting(request, monkeypatch):
+    """Each case under both store settings."""
+    from PyReconstruct.modules.datatypes import store_open
+    monkeypatch.setenv(store_open.ENV_SWITCH, "1" if request.param == "store on" else "0")
+
+
+def _long_folder(root):
+    """A folder deep enough that its path, and a path in it, passes 300
+    characters, as a series several folders down on a lab volume can be."""
+    folder = root
+    while len(str(folder)) < 300:
+        folder = folder / f"a folder {len(folder.parts):02d} on a shared lab volume"
+    folder.mkdir(parents=True)
+    return folder
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("count, every, deep", [
+    (2, 1, False), (600, 1, False), (150, 4, True), (1, 1, True),
+], ids=["two sections", "600 sections", "sparse sections, long path", "one section, long path"])
+def test_the_window_shows_what_saving_may_keep_and_where_the_files_are_at_its_size(
+        qapp, store_setting, made, tmp_path, monkeypatch, count, every, deep):
+    """The other series has a trace on `count` sections, every `every`th,
+    and the volume fills as the import copies the section after them, and
+    stays full: none of those sections can go back. The error window opens
+    at its starting size, 720 by 480, and shows its summary in a label with
+    no scroll bar. That summary must show, at that size, that saving may
+    keep the import's changes and where the files from before the import
+    are, ahead of anything that grows with the sections or the path: the
+    whole summary fits. The report below it lists every section and the
+    folder. The folder holds each section's file from before the import,
+    and a Save, once there is room, keeps the import's traces, as the
+    window said it may."""
+    import builtins
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLabel, QPlainTextEdit
+
+    from PyReconstruct.modules.backend.func import logging_setup
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+    from PyReconstruct.modules.datatypes import Series
+    from PyReconstruct.modules.gui.utils import errors
+    from tests.test_trace_import_rollback import _draw
+
+    home = _long_folder(tmp_path / "volume") if deep else tmp_path
+    changed = [snum for snum in range(count * every) if snum % every == 0]
+    last = count * every
+    images = [str(tmp_path / f"{n}.png") for n in range(last + 1)]
+    for name in ("here", "other"):
+        series = Series.new(images, name, 1, 1)
+        series.setProgressReporter(NullProgressReporter)
+        if name == "other":
+            for snum in changed:
+                _draw(series, snum, IMPORTED)
+        series.saveJser(str(home / f"{name}.jser"), close=True)
+    path = str(home / "here.jser")
+    here = Series.openJser(path, progress=NullProgressReporter)
+    other = Series.openJser(str(home / "other.jser"), progress=NullProgressReporter)
+    here.setProgressReporter(NullProgressReporter)
+    originals = {}
+    for snum in changed:
+        with open(here.presentSection(snum), "rb") as f:
+            originals[snum] = f.read()
+
+    real_open = builtins.open
+    full = []
+
+    def no_room(file, mode="r", *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and any(c in mode for c in "wxa+"):
+            where = os.path.abspath(file)
+            copies = os.path.basename(os.path.dirname(where))
+            last_copy = copies.startswith(trace_import_rollback.COPIES_PREFIX) and (
+                os.path.basename(where) == str(last))
+            if last_copy or (full and os.path.commonpath([where, str(tmp_path)]) == str(tmp_path)):
+                full.append(where)
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), file)
+        return real_open(file, mode, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as m, pytest.raises(OSError) as raised:
+            m.setattr(builtins, "open", no_room)
+            here.importTraces(other, check_history=False)
+    finally:
+        other.close()
+    error = raised.value
+    folder = _copies(made)[-1]
+    if deep:
+        assert len(folder) > 300
+    if count == 1:
+        assert str(error).startswith(_unconfirmed(changed[0], folder) + " The import stopped")
+    elif count == 2:
+        assert str(error).startswith(_unconfirmed("0 and 1", folder) + " The import stopped")
+    else:
+        assert str(error).startswith(_unconfirmed_of_many(changed, folder) + " The import stopped")
+    assert sorted(int(name) for name in os.listdir(folder)) == changed
+    for snum in changed:
+        with open(os.path.join(folder, str(snum)), "rb") as f:
+            assert f.read() == originals[snum]
+
+    seen = {}
+    execute = errors.ErrorReportDialog.exec
+
+    def look_at_its_size(dialog):
+        def look():
+            try:
+                label = dialog.findChild(QLabel)
+                text = label.text()
+                base = label.grab().toImage()
+
+                def painted(part):
+                    """Whether any of `part` is drawn: recolor it alone and
+                    compare what the label draws."""
+                    if part not in text:
+                        return None
+                    label.setText(text.replace(part, f'<span style="color:#ff00ff">{part}</span>'))
+                    try:
+                        return label.grab().toImage() != base
+                    finally:
+                        label.setText(text)
+
+                seen.update(
+                    size=(dialog.width(), dialog.height()),
+                    summary=text,
+                    report=dialog.findChild(QPlainTextEdit).toPlainText(),
+                    fits=label.heightForWidth(label.width()) <= label.height(),
+                    save=painted("saving now may keep them"),
+                    files=painted("from before the import"),
+                    folder_end=painted(html.escape(folder[-12:]) + "."),
+                )
+            finally:
+                dialog.accept()
+
+        QTimer.singleShot(0, look)
+        return execute(dialog)
+
+    monkeypatch.delenv("PYRECON_UNATTENDED", raising=False)
+    monkeypatch.setattr(errors, "_reported_signatures", set())
+    monkeypatch.setattr(errors.ErrorReportDialog, "exec", look_at_its_size)
+    monkeypatch.setattr(logging_setup, "log_file_path", lambda: tmp_path / "error.log")
+    monkeypatch.setattr(sys, "__excepthook__", lambda *exc: None)
+    errors.customExcepthook(type(error), error, error.__traceback__)
+
+    assert seen["size"] == (720, 480)
+    assert seen["save"] and seen["files"] and seen["folder_end"], (
+        "what saving may keep, and where the files are, are drawn at 720 by 480")
+    assert seen["fits"], "the whole summary is drawn at 720 by 480"
+    summary = seen["summary"]
+    assert summary.index("saving now may keep them") < summary.index("The import stopped")
+    assert summary.index(html.escape(folder)) < summary.index("The import stopped")
+    assert (
+        "The import could not put back these sections; their files from before "
+        f"the import are in {folder}: " + ", ".join(str(snum) for snum in changed)
+    ) in seen["report"]
+
+    # room again: a Save keeps what the window said it may
+    here.saveJser(path, close=True)
+    found, logged = _reopened(path)
+    assert found == {snum: {IMPORTED: 1} if snum in changed else {} for snum in range(last + 1)}
+    assert not logged
+    shutil.rmtree(folder)
 
 
 def _link(link, target):

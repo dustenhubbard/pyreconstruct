@@ -1263,13 +1263,13 @@ def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
 
     assert raised.value.__cause__ is primary
     assert str(raised.value) == (
-        f"The import stopped before section 1: PyReconstruct could not copy "
-        f"section 1 into {made[0]} (injected: disk full while copying). It "
-        f"copies each section there before importing into it, so that a failed "
-        f"import can be undone. PyReconstruct could not confirm that section 0 "
-        f"is back as it was. It may still hold changes the import made, "
-        f"including traces it removed, and saving now may keep them. Its file "
-        f"from before the import is in {made[0]}."
+        f"PyReconstruct could not confirm that section 0 is back as it was. It "
+        f"may still hold changes the import made, including traces it removed, "
+        f"and saving now may keep them. Its file from before the import is in "
+        f"{made[0]}. The import stopped before section 1: PyReconstruct could "
+        f"not copy section 1 into {made[0]} (injected: disk full while "
+        f"copying). It copies each section there before importing into it, so "
+        f"that a failed import can be undone."
     )
     notes = "\n".join(getattr(raised.value, "__notes__", []))
     assert (
