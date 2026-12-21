@@ -28,7 +28,11 @@ from PyReconstruct.modules.gui.table import (
 )
 
 
-from .field_widget_2_trace import FieldWidgetTrace, refuseHeldSection
+from .field_widget_2_trace import (
+    FieldWidgetTrace,
+    heldSectionNotice,
+    refuseHeldSection,
+)
 from PyReconstruct.modules.calc.grid import (
     MERGE_DIFFERS,
     MERGE_LOSES_AREA,
@@ -190,6 +194,37 @@ def refuseImportOnlyNames(field, names : list) -> bool:
     return refuseHeldSection(field)
 
 
+def refuseWhileHeld(field) -> bool:
+    """Refuse an object command that reads the sections again while the
+    field holds a held copy.
+
+    The object commands that change traces on every section they appear on
+    (Delete, Hide, Show all objects, Edit attributes and the rest) load
+    those sections from their files and then read the field's two copies
+    again (reload). A held copy is one PyReconstruct could not
+    read again after a failed import (Section.predatesPutBack), so the
+    command would stop at that read part-way, with an undo step recorded
+    and the read error shown as a crash. It is refused whole, with the
+    held-copy notice, before it saves the field or changes any section.
+
+    Both copies count, the one shown and the one kept for the section shown
+    before it: reading the field again reads both.
+
+        Params:
+            field: the field widget the command is made in
+        Returns:
+            (bool): True if the command was refused
+    """
+    if refuseHeldSection(field):
+        return True
+    other = getattr(field, "b_section", None)
+    predates = getattr(other, "predatesPutBack", None)
+    if predates is None or predates() is not True:
+        return False
+    notify(heldSectionNotice(other.n))
+    return True
+
+
 class FieldWidgetObject(FieldWidgetTrace):
     """
     OBJECT FUNCTIONS
@@ -229,7 +264,9 @@ class FieldWidgetObject(FieldWidgetTrace):
         leaves alone). The object list's selection is not limited by the box.
 
         From the field, a command that names an object only a failed import
-        had is refused (refuseImportOnlyNames).
+        had is refused (refuseImportOnlyNames). From the field or the list, a
+        command that reads the sections again (reload_field) is refused while
+        the field holds a held copy (refuseWhileHeld).
         """
         def decorator(fn):
             def wrapper(self, *args, **kwargs):
@@ -258,7 +295,10 @@ class FieldWidgetObject(FieldWidgetTrace):
 
                 if not from_list and refuseImportOnlyNames(self, selected_names):
                     return
-                
+
+                if reload_field and refuseWhileHeld(self):
+                    return
+
                 ## Check for locked objects
                 if update_objects:
                     for n in selected_names:
@@ -512,7 +552,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         field data, let the series (whose enumerateSections records the undo
         state) do the work, then refresh the tables and field.
         """
-        if not records:
+        if not records or refuseWhileHeld(self):
             return []
 
         names = {r["name"] for r in records}
@@ -554,7 +594,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         undo state), then refresh the tables and field. Returns the records
         actually deleted so the dialog can prune exactly those rows.
         """
-        if not records:
+        if not records or refuseWhileHeld(self):
             return []
 
         # like the object_function delete path, never modify locked objects
@@ -632,7 +672,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         have the name already is combined, and pruned, with nothing to
         refresh.
         """
-        if not choices:
+        if not choices or refuseWhileHeld(self):
             return []
         if mode is None:
             mode = self.series.COMBINE_ONE_TRACE
@@ -983,7 +1023,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         guards edits and quantification, not visibility.
         """
         all_names = list(self.series.data["objects"].keys())
-        if not all_names:
+        if not all_names or refuseWhileHeld(self):
             return
         self.mainwindow.saveAllData()
         self.series.hideObjects(all_names, True, self.series_states)
@@ -1004,7 +1044,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         visibility" is the command that puts those back.
         """
         all_names = list(self.series.data["objects"].keys())
-        if not all_names:
+        if not all_names or refuseWhileHeld(self):
             return
         self.mainwindow.saveAllData()
         self.series.hideObjects(all_names, False, self.series_states)
@@ -1040,7 +1080,7 @@ class FieldWidgetObject(FieldWidgetTrace):
         quantification, not visibility.
         """
         snapshot = self.visibility_snapshot
-        if not snapshot:
+        if not snapshot or refuseWhileHeld(self):
             return
         self.mainwindow.saveAllData()
         self.series.restoreObjectVisibility(snapshot, self.series_states)

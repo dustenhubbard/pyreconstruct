@@ -1,0 +1,284 @@
+"""Object commands that read the sections again, while a section is held.
+
+A trace import that fails part-way puts the section files back; a section the
+window could not read again stays as a held copy that refuses every change
+(test_trace_import_rollback_gui.py). The object commands that change traces on
+every section an object is on (Delete, Hide, Show all objects and the rest)
+load those sections and then read the field's two copies again. With a held
+copy that cannot be read, each one stopped at the read part-way: the error
+reached the exception hook, and an undo step was left behind. Each is now
+refused whole with the held-copy notice, from the field and from the Object
+List, before it changes anything; saved and opened on its own, the series is
+as a Save just before it left it. Once the section reads again, each works as
+before.
+
+Driven through the real window, under both store settings.
+"""
+import pytest
+
+from PyReconstruct.modules.datatypes.trace import Trace
+from tests import test_trace_import_rollback_gui as rollback
+from tests.test_held_copy_followups import _list, _menu_action, _select_in_field
+from tests.test_trace_import_rollback_gui import (
+    IMPORTED,
+    MINE,
+    _draw,
+    _held,
+    _held_copy,
+    _notice,
+    _read_again,
+    _saved,
+    _state,
+)
+
+# the rollback tests' fixtures: the window, both store settings, and the
+# notices a held copy gives
+window, store, held_notices = rollback.window, rollback.store, rollback.held_notices
+
+pytestmark = pytest.mark.gui
+
+OTHER = "held_other"
+
+
+@pytest.fixture
+def answers(monkeypatch, held_notices):
+    """Every dialog these commands open, answered yes, and the notices of
+    the object commands' own module kept with the held copy's."""
+    from PySide6.QtWidgets import QInputDialog
+
+    from PyReconstruct.modules.gui.dialog import ShapesDialog, TraceDialog
+    from PyReconstruct.modules.gui.main import field_widget_3_object
+
+    monkeypatch.setattr(field_widget_3_object, "notifyConfirm",
+                        lambda *a, **k: True)
+    monkeypatch.setattr(field_widget_3_object, "notify",
+                        lambda message, *a, **k: held_notices.append(message))
+    monkeypatch.setattr(QInputDialog, "getText",
+                        staticmethod(lambda *a, **k: ("2.0", True)))
+    monkeypatch.setattr(ShapesDialog, "exec",
+                        lambda self: ([[0, 0], [1, 0], [1, 1]], True))
+    monkeypatch.setattr(TraceDialog, "exec", lambda self: (
+        (Trace("held_renamed", None, None), None), True))
+
+
+def _with_other(window):
+    """A second object, on the second section, for the commands that act on
+    every object but the selected ones."""
+    first, second = sorted(window.series.sections)[:2]
+    window.changeSection(second)
+    _draw(window, OTHER, offset=0.5)
+    window.changeSection(first)
+
+
+def _restore(window):
+    window.field.visibility_snapshot = window.series.snapshotObjectVisibility(
+        list(window.series.data["objects"]))
+    window.field.restorePreviousVisibility()
+
+
+# The field's object menu, with a trace of an object the series has
+# selected. Each of these reads the sections again.
+COMMANDS = {
+    "Delete": "deleteobj_act",
+    "Hide": "hideobj_act",
+    "Unhide": "unhideobj_act",
+    "Hide unselected objects": "hideotherobj_act",
+    "Hide all objects": "hideallobj_act",
+    "Show all objects": "showallobj_act",
+    "Restore previous visibility": _restore,
+    "Edit attributes": "editobjattribtues_act",
+    "Reapply color palette": "reapplyautosegcolors_act",
+    "Create copy": "copyobj_act",
+    "Edit radius": "editobjradius_act",
+    "Edit shape": "editobjshape_act",
+    "Smooth": "smoothobj_act",
+    "Split": "splitobj_act",
+    "Remove all tags": "removealltags_act",
+    "Z-trace on contour midpoints": "csztrace_act",
+    "Z-trace from trace sequence": "atztrace_act",
+    "Copy attributes to palette": "setpaletteobj_act",
+}
+
+
+def _run(window, command):
+    act = COMMANDS[command]
+    if callable(act):
+        act(window)
+    else:
+        _menu_action(window, act).trigger()
+
+
+def _refused(window, tmp_path, raised, held, held_notices, before, undos, snum):
+    """Nothing changed, nothing to save, the notice said why once, and the
+    series saved and opened on its own is the one saved before."""
+    assert raised[1:] == []
+    assert held_notices == [_notice(snum)]
+    assert _state(window) == before
+    assert list(window.field.series_states.undos) == undos
+    assert not window.series.modified
+    assert _saved(window, tmp_path, "refused") == held
+
+
+@pytest.mark.parametrize("command", list(COMMANDS))
+def test_an_object_command_that_reads_the_sections_is_refused_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, command):
+    """A trace of an object the series has, selected in the field on the
+    held copy: the command says why, changes no section, records no undo
+    step and leaves nothing to save."""
+    first = sorted(window.series.sections)[0]
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path, prepare=_with_other)
+    assert MINE in window.series.data["objects"]
+    _select_in_field(window, [MINE])
+    before = _state(window)
+    undos = list(window.field.series_states.undos)
+
+    _run(window, command)
+
+    _refused(window, tmp_path, raised, held, held_notices, before, undos, first)
+    assert MINE in held["traces"][first][0]
+    assert any(OTHER == t[0] for t in held["traces"][sorted(held["traces"])[1]])
+
+
+@pytest.mark.parametrize("command", ["Delete", "Hide"])
+def test_the_object_list_is_refused_the_same_way(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, command):
+    """The same commands from the Object List, on the held copy."""
+    first = sorted(window.series.sections)[0]
+    window.field.openList("object")
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    _list(window, monkeypatch, [MINE])
+    before = _state(window)
+    undos = list(window.field.series_states.undos)
+
+    {"Delete": window.field.deleteObjects, "Hide": window.field.hideObj}[command]()
+
+    _refused(window, tmp_path, raised, held, held_notices, before, undos, first)
+
+
+def test_the_copy_kept_from_the_section_shown_before_is_held_too(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path):
+    """One section on from the held copy, the field still keeps it, and
+    reading the field again reads it: Delete from the Object List is refused
+    with the notice for the held section."""
+    first, second = sorted(window.series.sections)[:2]
+    window.field.openList("object")
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    window.changeSection(second)
+    assert window.field.b_section.n == first
+    assert window.field.b_section.predatesPutBack()
+    _list(window, monkeypatch, [MINE])
+    undos = list(window.field.series_states.undos)
+
+    window.field.deleteObjects()
+
+    assert raised[1:] == []
+    assert held_notices == [_notice(first)]
+    assert list(window.field.series_states.undos) == undos
+    assert not window.series.modified
+    assert _saved(window, tmp_path, "refused") == held
+
+
+# what each cleanup list finds: pixel dust, a self-crossing trace, and two
+# identical traces (the shapes the cleanup lists' own tests use)
+DUST = [(0.0, 0.0), (0.001, 0.0), (0.001, 0.001), (0.0, 0.001)]
+SPIKED_SQUARE = [
+    (0.0, 0.0), (10.0, 0.0), (10.0, 10.0),
+    (5.0, 10.0), (5.0, 10.5), (5.0, 10.0),
+    (0.0, 10.0),
+]
+SQUARE = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+
+
+def _plant(window, name, points, copies=1):
+    section = window.field.section
+    for _ in range(copies):
+        trace = Trace(name, (255, 0, 0), closed=True)
+        trace.points = list(points)
+        section.addTrace(trace, log_event=False)
+
+
+@pytest.mark.parametrize("callback", ["delete listed traces", "repair listed traces",
+                                      "combine duplicates"])
+def test_the_cleanup_lists_are_refused_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, callback):
+    """The cleanup lists' buttons act on the sections their rows name: on a
+    held copy they say why and do nothing, so the list keeps its rows."""
+    first = sorted(window.series.sections)[0]
+    found = {}
+
+    def scan(window):
+        _plant(window, "held_dust", DUST)
+        _plant(window, "held_cross", SPIKED_SQUARE)
+        _plant(window, "held_twice", SQUARE, copies=2)
+        window.saveAllData()
+        series = window.series
+        found["dust"] = [r for r in series.findPixelDustTraces(10.0)
+                         if r["name"] == "held_dust"]
+        found["cross"] = [r for r in series.findSelfCrossingTraces()
+                          if r["name"] == "held_cross"]
+        found["groups"] = [g for g in series.findDuplicateTraces(0.95)
+                           if "held_twice" in g["names"]]
+
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path, prepare=scan)
+    assert found["dust"] and found["cross"] and found["groups"]
+    assert {r["section"] for r in found["dust"] + found["cross"]} == {first}
+    before = _state(window)
+    undos = list(window.field.series_states.undos)
+    field = window.field
+
+    if callback == "delete listed traces":
+        done = field.deleteMalformedContours(found["dust"])
+    elif callback == "repair listed traces":
+        done = field.repairSelfCrossingContours(found["cross"])
+    else:
+        done = field.combineDuplicateTraces([(found["groups"][0], "held_twice")])
+
+    assert done == []
+    _refused(window, tmp_path, raised, held, held_notices, before, undos, first)
+
+
+@pytest.mark.parametrize("command", ["Delete", "Hide", "Hide all objects",
+                                     "Show all objects"])
+def test_once_the_section_reads_again_the_command_works_and_undoes(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, command):
+    """The control: after the section reads again, the same command from
+    the field changes the object on every section, saves and opens on its
+    own that way, and Undo puts it back."""
+    first = sorted(window.series.sections)[0]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    _read_again(window, unreadable)
+    if command == "Show all objects":
+        window.series.hideObjects([MINE], True, window.field.series_states)
+        window.field.reload()
+    _select_in_field(window, [MINE])
+    undos = len(window.field.series_states.undos)
+
+    _run(window, command)
+
+    assert raised[1:] == []
+    assert held_notices == []
+    assert len(window.field.series_states.undos) == undos + 1
+    names = {t[0]: t[1] for t in _saved(window, tmp_path, "done")["traces"][first]}
+    expected = {
+        "Delete": {},
+        "Hide": {MINE: True},
+        "Hide all objects": {MINE: True},
+        "Show all objects": {MINE: False},
+    }[command]
+    assert names == expected
+    assert IMPORTED not in _held(window)[first]
+
+    # the step changed every section the object is on: undo it there
+    main_window_dialogs.linked_undo_responses = ["all"]
+    window.undo()
+
+    assert raised[1:] == []
+    names = {t[0]: t[1] for t in _saved(window, tmp_path, "undone")["traces"][first]}
+    assert names == {MINE: command == "Show all objects"}
