@@ -30,7 +30,8 @@ names the folder; there is no second place to try. Putting a section back
 writes a new file beside it, which can fail on the same full volume: the
 error says how putting back ended only once it has, naming any section that
 still holds the imported traces and where its copy is, so the window shows
-that before a Save can keep it. The folder is beside the working folder as
+that before a Save can keep it. A section the import left as it was needs
+no write to be back. The folder is beside the working folder as
 it is on the disk: a path to it through a folder link and up (`link/..`)
 is followed, not shortened. Unlike the system temporary folder, nothing
 empties this one at a restart: copies an undo stopped part way keeps stay
@@ -380,17 +381,29 @@ class TraceImportRollback():
             # what the import wrote, which a copy read since it holds: a save
             # of that copy, unchanged, then writes nothing and loses nothing
             # (Section._readBeforePutBack). Unknown if the file will not read
+            held : bytes | None = None
+            written : bytes | None = None
             try:
                 with open(self.paths[snum], "rb") as f:
-                    written = sectionFileDigest(f.read())
+                    held = f.read()
+                written = sectionFileDigest(held)
             except BaseException:
-                written = None
+                held = written = None
             try:
                 with open(self._copy(snum), "rb") as src:
-                    _atomicWrite(
-                        self.paths[snum],
-                        lambda dst: shutil.copyfileobj(src, dst),
-                    )
+                    # a file the import left as it was is back already, and
+                    # needs no write, which a full volume would refuse (the
+                    # import copies every section it reads, changed or not)
+                    if (
+                        held is None
+                        or os.fstat(src.fileno()).st_size != len(held)
+                        or src.read() != held
+                    ):
+                        src.seek(0)
+                        _atomicWrite(
+                            self.paths[snum],
+                            lambda dst: shutil.copyfileobj(src, dst),
+                        )
             except BaseException as error:
                 failed = failed or (snum, error)
                 continue
