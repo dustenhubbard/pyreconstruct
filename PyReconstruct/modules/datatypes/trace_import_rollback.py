@@ -196,7 +196,7 @@ class TraceImportRollback():
                 os.remove(self._copy(section.n))
             raise
 
-    def _notKept(self, error : OSError, what : str, snum : int = None) -> OSError:
+    def _notKept(self, error : OSError, what : str, snum : int | None = None) -> OSError:
         """The error for a copy keep() could not make: a plain sentence that
         says what the import changed, with the error's own errno.
 
