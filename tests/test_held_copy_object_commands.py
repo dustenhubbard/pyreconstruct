@@ -9,9 +9,12 @@ copy that cannot be read, each one stopped at the read part-way and the error
 reached the exception hook; most also left an undo step behind. Change object
 alignment reads every section too, after its edit (it rebuilds the lists from
 the section files), so it stopped with the new alignment already set and the
-object gone from the lists. Each is now refused whole with the held-copy
-notice, from the field and from the Object List, before it changes anything;
-saved and opened on its own, the series is as a Save just before it left it.
+object gone from the lists. Add to scene builds its meshes from every
+section file after a Save and a step in the 3D scene's own history, so it
+ended in a Task Error with the scene's Redo gone. Each is now refused whole
+with the held-copy notice, from the field and from the Object List, before
+it changes anything; saved and opened on its own, the series is as a Save
+just before it left it.
 Once the section reads again, each works as before.
 
 Driven through the real window, under both store settings.
@@ -308,6 +311,12 @@ def _alignment_dialog(monkeypatch, choice):
 def _alignment_from(window, where, name=MINE):
     """Change object alignment on name, chosen in the field or in the
     Object List's own menu, with name selected there."""
+    _choose(window, where, name, "setobjalignment_act")
+
+
+def _choose(window, where, name, act):
+    """The object menu action act on name, chosen in the field or in the
+    Object List's own menu, with name selected there."""
     from PySide6.QtWidgets import QApplication
 
     if where == "field":
@@ -326,8 +335,9 @@ def _alignment_from(window, where, name=MINE):
         QApplication.processEvents()
         assert target.getSelected() == [name]
         assert window.field.table_manager.hasFocus() is target
-    assert target.setobjalignment_act.isEnabled()
-    target.setobjalignment_act.trigger()
+    action = getattr(target, act)
+    assert action.isEnabled()
+    action.trigger()
 
 
 def _undo_stacks(window):
@@ -413,3 +423,134 @@ def test_once_the_section_reads_again_change_object_alignment_applies(
     assert raised[1:] == []
     assert window.series.getAttr(MINE, "alignment") is None
     assert _saved(window, tmp_path, "redone")["attrs"][MINE].get("alignment") is None
+
+
+# Object > 3D > Add to scene: a Save, a step in the scene's own undo history
+# (which drops the scene's Redo), then a mesh built from every section file.
+
+def _scene(window, monkeypatch):
+    """The 3D viewer open on the window, built offscreen the way the 3D
+    scene tests build it, with the real mesh worker, scene history and
+    camera put back. Returns the viewer, the sections the open series reads
+    from then on, and the error dialogs shown."""
+    from PySide6.QtWidgets import QMessageBox
+    from vtkmodules.vtkRenderingCore import vtkRenderer
+
+    from PyReconstruct.modules.datatypes import Series
+    from PyReconstruct.modules.gui.popup import custom_plotter
+    from tests.test_3d_scene_follows_open_series import _viewer
+
+    pool = custom_plotter.ThreadPoolProgBar
+    viewer, _ = _viewer(window, monkeypatch)
+    monkeypatch.setattr(custom_plotter, "ThreadPoolProgBar", pool)
+    viewer.plt.renderer = vtkRenderer()
+    viewer.plt.saveState = viewer.saveState
+
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text, *a, **k:
+                        errors.append((title, text.splitlines()[-1])))
+    reads = []
+    load = Series.loadSection
+
+    def read(series, snum, *a, **k):
+        if series is window.series:
+            reads.append(snum)
+        return load(series, snum, *a, **k)
+
+    monkeypatch.setattr(Series, "loadSection", read)
+    return viewer, reads, errors
+
+
+def _moved_and_undone(window, viewer, name):
+    """name in the scene, moved 3 along x and the move undone in the
+    scene: Redo is waiting. Returns the scene object."""
+    from tests.test_3d_scene_follows_open_series import _mesh
+
+    obj = viewer.plt.objs.add(_mesh(), window.series, name, "object", (1, 1, 1), 1)
+    viewer.plt.selected = [obj]
+    viewer.plt.translateSelected(3, 0, 0)
+    assert obj.tform[0][3] == 3
+    viewer.undo()
+    assert obj.tform[0][3] == 0 and len(viewer.redo_states) == 1
+    return obj
+
+
+@pytest.mark.parametrize("held_as", ["shown", "kept"])
+@pytest.mark.parametrize("where", ["field", "list"])
+def test_add_to_scene_is_refused_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, where, held_as):
+    """With the 3D viewer open and a move undone in the scene, Add to scene
+    on a held copy, shown or kept: the command says why, saves nothing,
+    reads no section, adds no step to the scene's history and keeps its
+    Redo, which still brings the move back. The series has no new undo
+    step, nothing to save, and saved and opened on its own is the one saved
+    just before the command."""
+    first, second = sorted(window.series.sections)[:2]
+    if where == "list":
+        window.field.openList("object")
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path, prepare=_with_other)
+    name = MINE
+    if held_as == "kept":
+        window.changeSection(second)
+        assert window.field.b_section.n == first
+        assert window.field.b_section.predatesPutBack()
+        if where == "field":
+            name = OTHER
+    viewer, reads, errors = _scene(window, monkeypatch)
+    obj = _moved_and_undone(window, viewer, name)
+    # a scene undo or redo writes the scene object's opacity to the series
+    # attributes: the series as saved with the scene set up
+    before = _saved(window, tmp_path, "scene set up")
+    assert {k: v for k, v in before.items() if k != "attrs"} == {
+        k: v for k, v in held.items() if k != "attrs"}
+    reads.clear()
+    scene = list(viewer.undo_states), list(viewer.redo_states)
+    stacks = _undo_stacks(window)
+    saves = []
+    save = window.saveAllData
+    monkeypatch.setattr(window, "saveAllData",
+                        lambda *a, **k: saves.append(1) or save(*a, **k))
+
+    _choose(window, where, name, "addobjto3D_act")
+
+    assert raised[1:] == []
+    assert held_notices == [_notice(first)]
+    assert errors == []
+    assert saves == [] and reads == []
+    assert (list(viewer.undo_states), list(viewer.redo_states)) == scene
+    assert _undo_stacks(window) == stacks
+    assert not window.series.modified
+    assert _saved(window, tmp_path, "refused") == before
+
+    viewer.undo(redo=True)
+    assert obj.tform[0][3] == 3
+    assert list(viewer.plt.objs.values()) == [obj]
+
+
+@pytest.mark.parametrize("where", ["field", "list"])
+def test_once_the_section_reads_again_add_to_scene_adds_the_object(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, where):
+    """The control: after the section reads again, Add to scene builds the
+    object's mesh from the section files and puts it in the scene as one
+    scene step, and Undo in the scene takes it out again."""
+    first = sorted(window.series.sections)[0]
+    if where == "list":
+        window.field.openList("object")
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    _read_again(window, unreadable)
+    viewer, reads, errors = _scene(window, monkeypatch)
+    steps = len(viewer.undo_states)
+
+    _choose(window, where, MINE, "addobjto3D_act")
+
+    assert raised[1:] == []
+    assert held_notices == [] and errors == []
+    assert first in reads
+    assert [o.name for o in viewer.plt.objs.values()] == [MINE]
+    assert len(viewer.undo_states) == steps + 1
+
+    viewer.undo()
+    assert list(viewer.plt.objs.values()) == []
