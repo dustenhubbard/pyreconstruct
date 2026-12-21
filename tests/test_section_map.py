@@ -923,6 +923,11 @@ def test_the_window_offers_the_last_save_for_a_map_it_cannot_use(
 
 
 NOT_MOVED = "PyReconstruct could not move the working folder aside, so the last saved version was not opened."
+NOT_MOVED_KEEP = (
+    "Do not delete the working folder. It may contain unsaved changes. Check that you"
+    " have permission to rename folders where the series is saved, then try opening"
+    " the series again."
+)
 
 
 @pytest.mark.parametrize("fails", ["move", "free_name"])
@@ -960,8 +965,11 @@ def test_a_folder_that_cannot_be_moved_aside_opens_nothing_and_stays(
     window.series = object()  # not the first open: no exit
     result = window._acquireSeries(str(path))
     assert result is mw_module._OPEN_ABORTED
-    assert notices == [f"{NOT_MOVED}\n\n{error}\n\n{folder}"]
-    assert notices[0].startswith(NOT_MOVED) and str(error) in notices[0] and str(folder) in notices[0]
+    assert notices == [f"{NOT_MOVED}\n\n{NOT_MOVED_KEEP}\n\n{error}\n\n{folder}"]
+    # in that order: the sentence, the advice, the system's error, the folder
+    text = notices[0]
+    assert text.startswith(NOT_MOVED)
+    assert text.index(NOT_MOVED_KEEP) < text.index(str(error)) < text.rindex(str(folder))
     assert files_of(folder) == files
 
 
@@ -1421,7 +1429,7 @@ def test_a_first_open_whose_folder_cannot_be_moved_shows_the_error_and_exits(
     window.series = None  # the first open
     with pytest.raises(SystemExit):
         window._recoverUnsavedSeries(str(path))
-    assert shown == [f"{NOT_MOVED}\n\n{error}\n\n{folder}"]
+    assert shown == [f"{NOT_MOVED}\n\n{NOT_MOVED_KEEP}\n\n{error}\n\n{folder}"]
     assert files_of(folder) == files
 
 

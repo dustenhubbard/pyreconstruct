@@ -66,11 +66,17 @@ MAP_FILE_AMBIGUOUS = (
 MAP_UNREADABLE = "The list of section files in {ser} could not be read."
 #: the dialog's last paragraph, with the path the folder is moved to
 MAP_OPEN_LAST_SAVED = "Open the series as it was last saved? The working folder will be kept at:\n{aside}"
-#: the notice when Open last saved cannot move the folder aside; the
-#: system's error and the folder's path follow it, each in a paragraph
+#: the notice when Open last saved cannot move the folder aside; then
+#: MAP_NOT_MOVED_KEEP, the system's error and the folder's path, each in a
+#: paragraph
 MAP_NOT_MOVED = (
     "PyReconstruct could not move the working folder aside, so the last"
     " saved version was not opened."
+)
+MAP_NOT_MOVED_KEEP = (
+    "Do not delete the working folder. It may contain unsaved changes."
+    " Check that you have permission to rename folders where the series is"
+    " saved, then try opening the series again."
 )
 #: the dialog's title, the one every notice uses (gui/utils notify)
 MAP_DIALOG_TITLE = "PyReconstruct"

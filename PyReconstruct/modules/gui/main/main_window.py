@@ -2128,7 +2128,10 @@ class MainWindow(QMainWindow):
                 return None
         except OSError as e:
             # the system's own words say why it could not move; the folder stays
-            notify(f"{section_map.MAP_NOT_MOVED}\n\n{e}\n\n{hidden_series_dir}")
+            notify(
+                f"{section_map.MAP_NOT_MOVED}\n\n{section_map.MAP_NOT_MOVED_KEEP}"
+                f"\n\n{e}\n\n{hidden_series_dir}"
+            )
         if not self.series:
             sys.exit()  # aborting the very first open (see sys.exit note above)
         return _OPEN_ABORTED
