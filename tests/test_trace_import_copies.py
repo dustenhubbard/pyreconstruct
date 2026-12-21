@@ -42,6 +42,7 @@ from tests.test_trace_import_rollback import (
 # store setting, each under both store settings
 pair = rollback.pair
 store = rollback_gui.store
+window = rollback_gui.window
 
 CAN_LOCK_FOLDERS = os.name != "nt" and getattr(os, "geteuid", lambda: 1)() != 0
 needs_folder_permissions = pytest.mark.skipif(
@@ -103,6 +104,34 @@ def _assert_copies_beside(series, folder):
     assert os.stat(os.path.dirname(folder)).st_dev == os.stat(wdir).st_dev
     assert os.path.commonpath([os.path.realpath(folder), wdir]) != wdir
     assert os.path.basename(folder) not in os.listdir(wdir)
+
+
+def _copies(made):
+    """The folders of copies among those made: an open of a series makes
+    folders with the same call."""
+    return [
+        folder for folder in made
+        if os.path.basename(folder).startswith(trace_import_rollback.COPIES_PREFIX)
+    ]
+
+
+def _unconfirmed(numbers, folder):
+    """How the error ends when PyReconstruct could not confirm that the
+    sections are back: it says what they may hold, and where their files
+    from before the import are, and claims nothing about what they do hold."""
+    if isinstance(numbers, int):
+        return (
+            f"PyReconstruct could not confirm that section {numbers} is back as "
+            f"it was. It may still hold changes the import made, including "
+            f"traces it removed, and saving now may keep them. Its file from "
+            f"before the import is in {folder}."
+        )
+    return (
+        f"PyReconstruct could not confirm that sections {numbers} are back as "
+        f"they were. They may still hold changes the import made, including "
+        f"traces it removed, and saving now may keep them. Their files from "
+        f"before the import are in {folder}."
+    )
 
 
 def test_an_import_works_when_the_temp_folder_cannot_hold_copies(pair, temp_unusable, made):
@@ -336,15 +365,15 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
     it, which needs room too.
 
     With room again by then, section 0 goes back, and the error says so. With
-    the volume still full, section 0 cannot go back: the error the window
-    shows says, before any Save, that section 0 still holds the imported
-    traces and where its file from before the import is, and the report has
-    the same. Then room comes back, and a Save keeps what the error said."""
+    the volume still full, section 0 cannot go back: the error says, before
+    any Save, that PyReconstruct could not confirm section 0 is back, that
+    saving may keep the import's changes, and where its file from before the
+    import is, and the report has the same. Then room comes back, and a Save
+    keeps what the error said it may. (What the window shows, a second time
+    too: test_each_import_left_unconfirmed_opens_its_own_error_window.)"""
     import builtins
 
-    from PyReconstruct.modules.backend.func import logging_setup
     from PyReconstruct.modules.backend.func.error_report import build_error_report_from_exception
-    from PyReconstruct.modules.gui.utils import errors
 
     here, other, path = pair
     before, files, content = _state(here), _files(here), _content(here)
@@ -380,24 +409,11 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
     assert error.errno == errno.ENOSPC
     assert error.__cause__.errno == errno.ENOSPC
 
-    # what the window shows: the summary, then the report
-    shown = []
-    monkeypatch.setattr(sys, "__excepthook__", lambda *exc: None)
-    monkeypatch.setattr(logging_setup, "log_file_path", lambda: tmp_path / "log.txt")
-    monkeypatch.setattr(errors, "show_error_report", lambda *args, **kwargs: shown.append(args))
-    errors.customExcepthook(OSError, error, error.__traceback__)
-    summary, report = shown[0]
-    assert report == build_error_report_from_exception(error)
+    report = build_error_report_from_exception(error)
 
     if persistent:
         assert len(denied) >= 2, "the copy and the write putting section 0 back"
-        assert str(error) == (
-            f"{stopped} Section 0 could not be put back and still holds the "
-            f"imported traces: a Save now keeps them. Its file from before "
-            f"the import is in {folder}."
-        )
-        assert "could not be put back" in summary
-        assert html.escape(folder) in summary
+        assert str(error) == f"{stopped} {_unconfirmed(0, folder)}"
         assert (
             "The import could not put back these sections; their files from "
             f"before the import are in {folder}: 0"
@@ -412,9 +428,6 @@ def test_a_copy_that_fails_part_way_says_what_is_still_changed(
         assert str(error) == (
             f"{stopped} The sections it had imported into are back as they were."
         )
-        assert "back as they were" in summary
-        assert "could not" not in summary.replace(
-            f"could not copy section 1 into {html.escape(folder)}", "")
         assert "could not put back" not in report
         with open(first, "rb") as f:
             assert f.read() == original
@@ -478,6 +491,300 @@ def test_a_section_the_import_left_as_it_was_is_not_named(pair, made, monkeypatc
     found, logged = _reopened(path)
     assert found == BEFORE
     assert not logged
+
+
+def _stopped_at(snum, folder, reason):
+    """How keep()'s error starts when the copy of a later section fails."""
+    return (
+        f"The import stopped before section {snum}: PyReconstruct could not "
+        f"copy section {snum} into {folder} ({reason}). It copies each section "
+        f"there before importing into it, so that a failed import can be undone."
+    )
+
+
+def test_an_import_that_removed_traces_it_could_not_put_back_says_they_may_be_gone(
+        pair, made, monkeypatch, tmp_path):
+    """The other series deleted MINE, and the import, checking the shared
+    history, takes that deletion to section 0 here. The copy of section 1
+    then has no room, and neither has the write putting section 0 back.
+    Section 0 has lost a trace, not gained one: the error says it may hold
+    changes the import made, including traces it removed, and that saving
+    may keep them, and names the file from before the import. The report
+    names it too, the copy is that file, and a Save keeps section 0 without
+    MINE, with no import in the history."""
+    import PyReconstruct.modules.datatypes.series as series_module
+    from PyReconstruct.modules.backend.func.error_report import build_error_report_from_exception
+    from tests.test_trace_import_rollback import MINE, _shared_history
+
+    here, _, path = pair
+    other, _ = _shared_history(here, tmp_path, (MINE, "delete"), None)
+    first = here.presentSection(0)
+    with open(first, "rb") as f:
+        original = f.read()
+    reason = os.strerror(errno.ENOSPC)
+    copyfile = shutil.copyfile
+    write = series_module._atomicWrite
+
+    def no_room_for_1(src, dst, *args, **kwargs):
+        if _copies(made) and os.path.abspath(dst) == os.path.join(_copies(made)[0], "1"):
+            raise OSError(errno.ENOSPC, reason, dst)
+        return copyfile(src, dst, *args, **kwargs)
+
+    def no_room_to_put_back(fp, data):
+        if callable(data):
+            raise OSError(errno.ENOSPC, reason, fp)
+        return write(fp, data)
+
+    try:
+        with monkeypatch.context() as full, pytest.raises(OSError) as raised:
+            full.setattr(trace_import_rollback.shutil, "copyfile", no_room_for_1)
+            full.setattr(series_module, "_atomicWrite", no_room_to_put_back)
+            here.importTraces(other, check_history=True)
+    finally:
+        other.close()
+
+    folder, = _copies(made)
+    assert str(raised.value) == f"{_stopped_at(1, folder, reason)} {_unconfirmed(0, folder)}"
+    assert (
+        "The import could not put back these sections; their files from "
+        f"before the import are in {folder}: 0"
+    ) in build_error_report_from_exception(raised.value)
+    with open(first, "rb") as f:
+        assert f.read() != original, "section 0 holds the import's change"
+    with open(os.path.join(folder, "0"), "rb") as f:
+        assert f.read() == original
+    assert sorted(os.listdir(folder)) == ["0"]
+
+    here.saveJser(path, close=True)
+    found, logged = _reopened(path)
+    assert MINE not in found[0], "the import removed MINE, and a Save kept that"
+    assert found[0] == {IMPORTED: 1}
+    assert found[1] == BEFORE[1] and found[2] == BEFORE[2]
+    assert not logged
+    shutil.rmtree(folder)
+
+
+@needs_folder_permissions
+def test_a_section_left_as_it_was_whose_copy_cannot_be_read_is_not_said_to_be_changed(
+        pair, made, monkeypatch):
+    """An import whose filter matches no object keeps a copy of sections 0
+    and 1 and changes neither. As it copies section 2 its folder of copies
+    turns unreadable: the copy of section 2 fails, and so does reading the
+    copies of 0 and 1 to compare. PyReconstruct cannot confirm they are back,
+    and says only that: not that they hold the import. Their files are
+    unchanged, and a Save keeps them as they were."""
+    here, other, path = pair
+    before, files, content = _state(here), _files(here), _content(here)
+    copyfile = shutil.copyfile
+
+    def unreadable(src, dst, *args, **kwargs):
+        if made and os.path.abspath(dst) == os.path.join(made[0], "2"):
+            os.chmod(made[0], 0)
+        return copyfile(src, dst, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as m, pytest.raises(OSError) as raised:
+            m.setattr(trace_import_rollback.shutil, "copyfile", unreadable)
+            here.importTraces(other, regex_filters=["^matches nothing$"], check_history=False)
+    finally:
+        if made:
+            os.chmod(made[0], stat.S_IRWXU)
+
+    folder = made[0]
+    reason = os.strerror(errno.EACCES)
+    assert str(raised.value) == (
+        f"{_stopped_at(2, folder, reason)} {_unconfirmed('0 and 1', folder)}"
+    )
+    assert "holds the imported" not in str(raised.value)
+    _assert_as_before(here, before, files)
+    for snum in (0, 1):
+        with open(os.path.join(folder, str(snum)), "rb") as kept, \
+                open(here.presentSection(snum), "rb") as section:
+            assert kept.read() == section.read()
+    here.saveJser(path, close=True)
+    assert _reopened(path) == (BEFORE, False)
+    assert _saved(path) == content
+    shutil.rmtree(folder)
+
+
+def test_a_section_put_back_before_an_error_is_not_said_to_hold_the_import(
+        pair, made, monkeypatch):
+    """The copy of section 1 has no room. Putting section 0 back replaces
+    its file with the original, and then the replace reports an error. The
+    file is back, but PyReconstruct cannot know that from an error: it says
+    it could not confirm section 0, and does not say what it holds. A Save
+    keeps the original."""
+    here, other, path = pair
+    first = here.presentSection(0)
+    with open(first, "rb") as f:
+        original = f.read()
+    reason = os.strerror(errno.ENOSPC)
+    copyfile, replace = shutil.copyfile, os.replace
+    full = []
+
+    def no_room_for_1(src, dst, *args, **kwargs):
+        if made and os.path.abspath(dst) == os.path.join(made[0], "1"):
+            full.append(dst)
+            raise OSError(errno.ENOSPC, reason, dst)
+        return copyfile(src, dst, *args, **kwargs)
+
+    def replaced_then_error(src, dst, *args, **kwargs):
+        replace(src, dst, *args, **kwargs)
+        if full and os.path.abspath(dst) == os.path.abspath(first):
+            raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
+
+    with monkeypatch.context() as late, pytest.raises(OSError) as raised:
+        late.setattr(trace_import_rollback.shutil, "copyfile", no_room_for_1)
+        late.setattr(os, "replace", replaced_then_error)
+        here.importTraces(other, check_history=False)
+
+    folder = made[0]
+    assert str(raised.value) == f"{_stopped_at(1, folder, reason)} {_unconfirmed(0, folder)}"
+    with open(first, "rb") as f:
+        assert f.read() == original, "the file went back before the error"
+    with open(os.path.join(folder, "0"), "rb") as f:
+        assert f.read() == original
+    here.saveJser(path, close=True)
+    assert _reopened(path) == (BEFORE, False)
+    shutil.rmtree(folder)
+
+
+## a trace only the second file in the window test has
+SECOND = "second_file_square"
+
+
+@pytest.mark.gui
+def test_each_import_left_unconfirmed_opens_its_own_error_window(
+        store, window, made, tmp_path, monkeypatch):
+    """Series > Import series data > From another series, four times in one
+    session, through the real menu action and the real error hook, with each
+    error window built and only its modal loop skipped:
+
+    1. the first copy is refused: the import changed nothing, and its window
+       says a repeat goes to the log;
+    2. the copy of the second section has no room, nor has the write putting
+       the first back: a window says PyReconstruct could not confirm the
+       first section is back, and names this import's folder;
+    3. the same again from a second file, with a trace of its own and a new
+       folder: its own window, naming that folder, though the error comes
+       from the same line as 1 and 2;
+    4. the first copy refused again: a repeat of 1, which goes to the log
+       only, as any repeated fault does.
+
+    Then Save and open the .jser again: the first section holds both
+    imports, as the windows said it may, and the history neither. The folder
+    from 2 holds the section's file from before it."""
+    import builtins
+
+    from PySide6.QtWidgets import QLabel, QPlainTextEdit
+
+    from PyReconstruct.modules.backend.func import logging_setup
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+    from PyReconstruct.modules.datatypes import Series
+    from PyReconstruct.modules.datatypes.trace import Trace
+    from PyReconstruct.modules.gui.utils import errors
+    from tests.test_undo_object_followups import _square
+    from tests.test_trace_import_rollback_gui import (
+        BEGIN as GUI_BEGIN,
+        IMPORTED as GUI_IMPORTED,
+        _choose,
+        _opened,
+        _other_series,
+    )
+
+    first_file = _other_series(window, tmp_path)
+    # a second file with a trace of its own, so that an import from it after
+    # one from the first still changes the section
+    second_file = shutil.copyfile(first_file, tmp_path / "again.jser")
+    with Series.openJser(str(second_file), progress=NullProgressReporter) as second:
+        for snum in second.sections:
+            section = second.loadSection(snum)
+            trace = Trace(SECOND, (0, 255, 0), True)
+            trace.points = _square(second, 0.3)
+            section.addTrace(trace)
+            section.save()
+        second.saveJser(str(second_file))
+    a, b = sorted(window.series.sections)[:2]
+    shown = []
+
+    def shown_not_waited_for(dialog):
+        shown.append((
+            dialog.findChild(QLabel).text(),
+            dialog.findChild(QPlainTextEdit).toPlainText(),
+        ))
+        return 0
+
+    log = tmp_path / "error.log"
+    monkeypatch.delenv("PYRECON_UNATTENDED", raising=False)
+    monkeypatch.setattr(errors, "_reported_signatures", set())
+    monkeypatch.setattr(errors.ErrorReportDialog, "exec", shown_not_waited_for)
+    monkeypatch.setattr(logging_setup, "log_file_path", lambda: log)
+    monkeypatch.setattr(sys, "__excepthook__", lambda *exc: None)
+    monkeypatch.setattr(sys, "excepthook", errors.customExcepthook)
+    real_open = builtins.open
+    repeat = "instead of opening another window"
+
+    def attempt(source, fault):
+        full = []
+        earlier = len(_copies(made))
+
+        def failing(file, mode="r", *args, **kwargs):
+            if isinstance(file, (str, os.PathLike)):
+                where = os.path.abspath(file)
+                ours = _copies(made)[earlier:]
+                if ours and os.path.dirname(where) == ours[0] and "w" in mode:
+                    if fault == "refused":
+                        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), file)
+                    if os.path.basename(where) == str(b):
+                        full.append(where)
+                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), file)
+                if full and "x" in mode:
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), file)
+            return real_open(file, mode, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            _choose(m, source)
+            m.setattr(builtins, "open", failing)
+            window.importfromseries_act.trigger()
+        assert len(_copies(made)) == earlier + 1
+        return _copies(made)[-1]
+
+    attempt(first_file, "refused")
+    assert len(shown) == 1
+    assert "The import changed nothing" in shown[0][0]
+    assert repeat in shown[0][0]
+
+    window.saveAllData()
+    with open(window.series.presentSection(a), "rb") as f:
+        original = f.read()
+
+    folders = []
+    for source in (first_file, second_file):
+        folders.append(attempt(source, "full"))
+        summary, report = shown[-1]
+        assert len(shown) == len(folders) + 1, "each unconfirmed import opens its window"
+        assert html.escape(_unconfirmed(a, folders[-1])) in summary
+        assert repeat not in summary
+        assert (
+            "The import could not put back these sections; their files from "
+            f"before the import are in {folders[-1]}: {a}"
+        ) in report
+    assert folders[0] != folders[1]
+
+    attempt(second_file, "refused")
+    assert len(shown) == 3, "a repeat of an error that changed nothing goes to the log"
+    assert log.read_text().count("The import changed nothing") == 2
+
+    with open(os.path.join(folders[0], str(a)), "rb") as f:
+        assert f.read() == original
+    window.save_act.trigger()
+    assert window._writeStoreSave(closing=True)
+    names, history, _ = _opened(window.series, tmp_path, "saved")
+    assert GUI_IMPORTED in names[a] and SECOND in names[a]
+    assert GUI_IMPORTED not in names[b] and SECOND not in names[b]
+    assert GUI_BEGIN not in history
+    for folder in folders:
+        shutil.rmtree(folder)
 
 
 def _link(link, target):

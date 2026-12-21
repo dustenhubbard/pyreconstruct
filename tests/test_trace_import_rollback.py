@@ -1226,8 +1226,8 @@ def test_measuring_again_leaves_the_object_attributes_as_they_were(pair):
 def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
     """Copying section 1 fails part-way (a full disk), which stops the
     import, and section 0 then will not go back. The error says so, from the
-    copy's error, and says section 0 still holds the import and where its
-    copy is; the note names section 0 alone, and the folder holds its copy
+    copy's error, and says PyReconstruct could not confirm section 0 is back
+    and where its copy is; the note names section 0 alone, and the folder holds its copy
     and nothing else."""
     import PyReconstruct.modules.datatypes.series as series_module
     from PyReconstruct.modules.datatypes import trace_import_rollback
@@ -1266,9 +1266,10 @@ def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
         f"The import stopped before section 1: PyReconstruct could not copy "
         f"section 1 into {made[0]} (injected: disk full while copying). It "
         f"copies each section there before importing into it, so that a failed "
-        f"import can be undone. Section 0 could not be put back and still holds "
-        f"the imported traces: a Save now keeps them. Its file from before the "
-        f"import is in {made[0]}."
+        f"import can be undone. PyReconstruct could not confirm that section 0 "
+        f"is back as it was. It may still hold changes the import made, "
+        f"including traces it removed, and saving now may keep them. Its file "
+        f"from before the import is in {made[0]}."
     )
     notes = "\n".join(getattr(raised.value, "__notes__", []))
     assert (
