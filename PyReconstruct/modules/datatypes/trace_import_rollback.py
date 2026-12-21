@@ -25,8 +25,14 @@ folder: an open, a Save As and the heartbeat list that folder and take a
 file named by a number for a section or a heartbeat, and an open or a save
 that replaces the folder stops at a subfolder in it. When a copy cannot be
 made there (the volume full, the folder read-only), the import stops before
-it changes that section, the sections before it go back, and the error names
-the folder; there is no second place to try. Unlike the system temporary folder, nothing
+it changes that section and puts back the sections before it, and the error
+names the folder; there is no second place to try. Putting a section back
+writes a new file beside it, which can fail on the same full volume: the
+error says how putting back ended only once it has, naming any section that
+still holds the imported traces and where its copy is, so the window shows
+that before a Save can keep it. The folder is beside the working folder as
+it is on the disk: a path to it through a folder link and up (`link/..`)
+is followed, not shortened. Unlike the system temporary folder, nothing
 empties this one at a restart: copies an undo stopped part way keeps stay
 until the user deletes them, and so does a folder left by a crash during an
 import.
@@ -114,6 +120,11 @@ class TraceImportRollback():
         }
         self.series_states = series_states
         self.undo = None if series_states is None else series_states.checkpoint()
+        # the error keep() raised when a copy could not be made after the
+        # import changed a section: __exit__ adds how putting back ended
+        self.stopped = None
+        # the folder of copies _keepCopies kept, to name in that error
+        self.kept = None
 
     def __enter__(self):
         return self
@@ -128,9 +139,35 @@ class TraceImportRollback():
                 except BaseException as stopped:
                     exc.add_note(f"Undoing the import stopped: {stopped!r}")
                     self._keepCopies(exc)
+                if exc is self.stopped:
+                    self._sayHowItEnded(exc)
         finally:
             self.close()
         return False
+
+    def _sayHowItEnded(self, exc : OSError):
+        """Add to keep()'s error how putting the sections back ended: back
+        as they were, or which still hold the imported traces and where
+        their copies are. The window shows the error's own text, before the
+        user can Save."""
+        left = sorted(self.sections.keys() - self.back)
+        if not left:
+            ended = "The sections it had imported into are back as they were."
+        else:
+            one = len(left) == 1
+            words = [str(snum) for snum in left]
+            numbers = words[0] if one else ", ".join(words[:-1]) + " and " + words[-1]
+            ended = (
+                f"{'Section' if one else 'Sections'} {numbers} could not be put "
+                f"back and still {'holds' if one else 'hold'} the imported "
+                f"traces: a Save now keeps them."
+            )
+            if self.kept is not None:
+                ended += (
+                    f" {'Its file' if one else 'Their files'} from before the "
+                    f"import {'is' if one else 'are'} in {self.kept}."
+                )
+        exc.args = (f"{exc.args[0]} {ended}",)
 
     def keep(self, section):
         """Copy a section's file before the import changes the section.
@@ -142,8 +179,10 @@ class TraceImportRollback():
         if section.n in self.sections or not hasattr(section, "filepath"):
             return
         if self.folder is None:
-            # beside the working folder, which holds the section files
-            parent = os.path.dirname(os.path.dirname(os.path.abspath(section.filepath)))
+            # beside the working folder, which holds the section files: the
+            # folder as it is on the disk, as a path through a link and up
+            # (`link/..`) shortened as written can lead elsewhere
+            parent = os.path.dirname(os.path.realpath(os.path.dirname(section.filepath)))
             try:
                 self.folder = tempfile.mkdtemp(prefix=COPIES_PREFIX, dir=parent)
             except OSError as error:
@@ -205,11 +244,9 @@ class TraceImportRollback():
                 what (str): what PyReconstruct could not do, after its name
                 snum (int): the section the import stopped before, if any
         """
+        # how putting back ends is not known yet: __exit__ adds it
         if self.sections:
-            done = (
-                f"The import stopped before section {snum}, and the sections "
-                f"it had imported into are put back"
-            )
+            done = f"The import stopped before section {snum}"
         else:
             done = "The import changed nothing"
         reason = error.strerror or str(error)
@@ -219,6 +256,8 @@ class TraceImportRollback():
             f"undone."
         )
         stopped.errno = error.errno
+        if self.sections:
+            self.stopped = stopped
         return stopped
 
     def changed(self, section):
@@ -509,6 +548,7 @@ class TraceImportRollback():
         # keep() recorded only complete copies. A failed lookup can make
         # one look absent. Protect the folder before building the note.
         folder, self.folder = self.folder, None
+        self.kept = folder
         left = sorted(self.sections.keys() - self.back)
         exc.add_note(
             "The import could not put back these sections; their files "
