@@ -24,6 +24,15 @@ from .focus_mode import focus_edit_p, focus_comparison
 
 POINTER, PANZOOM, KNIFE, SCISSORS, CLOSEDTRACE, OPENTRACE, STAMP, GRID, FLAG, HOST, ZTOOL, ROI_BOX = range(12)
 
+def hitsSelection(hit, section) -> bool:
+    """Whether a pointer hit (a trace, a z-trace point or a flag) is selected
+    on the section."""
+    return (
+        hit in section.selected_traces or
+        hit in section.selected_ztraces or
+        hit in section.selected_flags
+    )
+
 class FieldWidgetMouse(FieldWidgetData):
     """
     MOUSE FUNCTIONS
@@ -240,6 +249,12 @@ class FieldWidgetMouse(FieldWidgetData):
                 self.clicked_x,
                 self.clicked_y
             )
+            # only a press on the selection can drag it: one that a change
+            # mid-press brings into the selection (focus mode) stays a click
+            # or a lasso
+            self.press_hit_selection = hitsSelection(
+                self.selected_trace, self.section
+            )
             self.pointer_press_recorded = True
 
     def pointerMove(self, event):
@@ -258,12 +273,10 @@ class FieldWidgetMouse(FieldWidgetData):
             return
         
         # left button is down and user clicked on a trace
-        if (
-            self.is_moving_trace or 
-            self.selected_trace in self.section.selected_traces or
-            self.selected_trace in self.section.selected_ztraces or
-            self.selected_trace in self.section.selected_flags
-        ): 
+        if self.is_moving_trace or (
+            self.press_hit_selection and
+            hitsSelection(self.selected_trace, self.section)
+        ):
             if not self.is_moving_trace:  # user has just decided to move the trace
                 self.is_moving_trace = True
                 # remember which section the drag is carrying traces off of:
@@ -393,11 +406,7 @@ class FieldWidgetMouse(FieldWidgetData):
     def pressHitSelection(self) -> bool:
         """Whether the pointer press was made on a selected item, so that its
         moves drag the selection."""
-        return (
-            self.selected_trace in self.section.selected_traces or
-            self.selected_trace in self.section.selected_ztraces or
-            self.selected_trace in self.section.selected_flags
-        )
+        return hitsSelection(self.selected_trace, self.section)
 
     def abandonTraceMove(self, reason : str) -> bool:
         """Put back a drag of the selection and ignore the rest of its press.

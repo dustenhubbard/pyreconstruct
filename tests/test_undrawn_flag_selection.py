@@ -11,7 +11,9 @@ key then moved the hidden flag with the visible selection, and Save kept the
 move. A drag carrying a flag, then H or X before the release, deselected the
 flag mid-drag and moved only the trace; the drag now goes back whole. A
 press on the selection before its drag started did the same on its next
-move; the press is now ignored.
+move; the press is now ignored. A press on another trace of the same object,
+then X, dragged both traces away from the flag the X deselected; that press
+now stays a click or a lasso.
 
 Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
 the fixture series: pointer clicks select, the real X, Page Up, Page Down and
@@ -20,6 +22,8 @@ is read from what the trace layer draws, and the saved .jser is read back from
 disk and reopened. Flag selection and paging cover both display choices. The
 z-trace and drag cases use All flags.
 """
+import json
+
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
@@ -471,3 +475,145 @@ def test_a_lasso_or_zoom_under_way_is_left_to_finish(
     doc, xyz = _save_and_read(window, n)
     assert _file_flag_x(doc, n) == pytest.approx(3)
     assert xyz == (3, 2, 4.0)
+
+
+def _second_trace(field, name=TRACE):
+    """A second, unselected trace at (5, 3) to (6, 4): of the same object by
+    default, so focus mode adds it to the selection."""
+    other = Trace(name, (255, 0, 0), True)
+    other.points = [(5, 3), (6, 3), (6, 4), (5, 4)]
+    field.section.addTrace(other, log_event=False)
+    field.saveState()
+    field.generateView()
+    return other
+
+
+def _save_reopen_positions(window, n, names=(TRACE,)):
+    """Save and reopen. The flag's x in the saved file and after the reopen,
+    the first x of each trace named in `names`, sorted, and the z-trace
+    point's x."""
+    assert window.saveToJser(notify=False) != "cancel"
+    jser_fp = window.series.jser_fp
+    window.openSeries(jser_fp=jser_fp, query_prev=False)
+    QApplication.processEvents()
+    with open(jser_fp, "rb") as f:
+        doc = json.loads(f.read())
+    section = window.series.loadSection(n)
+    (flag,) = [f for f in section.flags if f.name == FLAG]
+    traces = sorted(
+        round(t.points[0][0], 4) for t in section.tracesAsList()
+        if t.name in names
+    )
+    (zpoint,) = window.series.ztraces[ZTRACE].points
+    return (
+        round(_file_flag_x(doc, n), 4), round(flag.x, 4), traces,
+        round(zpoint[0], 4),
+    )
+
+
+@pytest.mark.parametrize("before_x", ["no move", "2 px", "lasso"])
+def test_focusing_on_a_press_outside_the_selection_moves_nothing(
+    main_window, local_series_settings, drawn, field_notices, before_x
+):
+    """A trace, its flag and a z-trace point selected, then a press on a
+    second, unselected trace of the same object. X before the press moves,
+    after a 2 px move, or during the lasso the press started. Focus mode
+    adds the second trace to the selection and deselects the flag and the
+    point, and the rest of the press used to drag both traces away from
+    them. The press was not on the selection, so it stays a click or a
+    lasso: nothing moves, and a lasso finishes at the release."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), "all")
+    _click(field, (4, 6))
+    other = _second_trace(field)
+    assert other not in field.section.selected_traces
+    steps = _undo_steps(field)
+
+    p = field.section_layer.pointToPix((5, 3), qpoint=True)
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, p)
+    assert field.selected_trace is other
+    if before_x == "2 px":
+        QTest.mouseMove(field, p + QPoint(2, 0))
+    elif before_x == "lasso":
+        QTest.mouseMove(field, p + QPoint(20, 0))
+        assert field.is_selecting_traces
+    _key(Qt.Key_X)
+    assert field.focus_mode == TRACE
+    assert other in field.section.selected_traces
+
+    q = p + QPoint(50, 0)
+    QTest.mouseMove(field, q)
+    moving = field.is_moving_trace
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, q)
+    after = (
+        moving, field.is_moving_trace, field.is_selecting_traces,
+        field.mouse_boundary_timer, field.current_trace,
+        _undo_steps(field) - steps,
+    )
+
+    # the saved positions first, so a failure shows what moved
+    assert _save_reopen_positions(window, n) == (3, 3, [2, 5], 4.0)
+    assert after == (False, False, False, None, [], 0)
+    assert field_notices == []
+
+
+@pytest.mark.parametrize(
+    "control", ["click", "selected drag", "lasso", "other object"]
+)
+def test_presses_focus_does_not_touch_still_work(
+    main_window, local_series_settings, drawn, field_notices, control
+):
+    """Controls for the test above. A click on the second trace selects it.
+    A drag started on the selection moves the trace, its flag and the
+    z-trace point together. A lasso started on the second trace finishes
+    without moving anything. X over a trace of another object leaves the
+    press a lasso, as before."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), "all")
+    _click(field, (4, 6))
+    name = "elsewhere" if control == "other object" else TRACE
+    other = _second_trace(field, name)
+    steps = _undo_steps(field)
+
+    start = (2, 3) if control == "selected drag" else (5, 3)
+    p = field.section_layer.pointToPix(start, qpoint=True)
+    if control == "click":
+        QTest.mouseClick(field, Qt.LeftButton, Qt.NoModifier, p)
+        QApplication.processEvents()
+        assert other in field.section.selected_traces
+        assert trace in field.section.selected_traces
+        q = p
+    else:
+        QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, p)
+        QTest.mouseMove(field, p + QPoint(20, 0))
+        if control == "selected drag":
+            assert field.is_moving_trace
+        else:
+            assert field.is_selecting_traces
+        if control == "other object":
+            _key(Qt.Key_X)
+            assert field.focus_mode == TRACE
+            assert other not in field.section.selected_traces
+        q = p + QPoint(50, 0)
+        QTest.mouseMove(field, q)
+        QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, q)
+    after = (
+        field.is_moving_trace, field.is_selecting_traces,
+        field.current_trace, _undo_steps(field) - steps,
+    )
+
+    positions = _save_reopen_positions(window, n, (TRACE, "elsewhere"))
+    if control == "selected drag":
+        dx = positions[2][0] - 2
+        assert dx > 0.5
+        assert positions == (
+            pytest.approx(3 + dx), pytest.approx(3 + dx),
+            [pytest.approx(2 + dx), 5], pytest.approx(4 + dx),
+        )
+        assert after == (False, False, [], 1)
+    else:
+        assert positions == (3, 3, [2, 5], 4.0)
+        assert after == (False, False, [], 0)
+    assert field_notices == []
