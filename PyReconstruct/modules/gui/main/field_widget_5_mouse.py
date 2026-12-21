@@ -387,8 +387,17 @@ class FieldWidgetMouse(FieldWidgetData):
 
         return True
 
+    def pressHitSelection(self) -> bool:
+        """Whether the pointer press was made on a selected item, so that its
+        moves drag the selection."""
+        return (
+            self.selected_trace in self.section.selected_traces or
+            self.selected_trace in self.section.selected_ztraces or
+            self.selected_trace in self.section.selected_flags
+        )
+
     def abandonTraceMove(self, reason : str) -> bool:
-        """Put back a drag in progress and ignore the rest of its press.
+        """Put back a drag of the selection and ignore the rest of its press.
 
         For a change that deselects part of what a drag carries (Toggle hide
         all, focus mode). The release used to commit what was still selected,
@@ -396,15 +405,22 @@ class FieldWidgetMouse(FieldWidgetData):
         back instead, and the press is dropped so the moves still to come
         cannot start a second drag of what is left.
 
+        A press on the selection that has not started its drag yet (no move,
+        or one inside the click tolerance) is dropped too: its next move would
+        start a drag of what is left. Nothing has moved, so there is no notice.
+        A lasso, a zoom and a press elsewhere are left alone.
+
             Params:
                 reason (str): the notice's second line, why the drag ended
             Returns:
                 (bool): True if a drag was in progress and was put back
         """
-        if not self.cancelTraceMove(reason):
-            return False
-        self.dropPress()
-        return True
+        if self.cancelTraceMove(reason):
+            self.dropPress()
+            return True
+        if self.pointer_press_recorded and self.pressHitSelection():
+            self.dropPointerPress()
+        return False
 
     def cancelLasso(self) -> bool:
         """Drop a lasso in progress without selecting anything.

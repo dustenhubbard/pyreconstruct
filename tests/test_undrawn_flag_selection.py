@@ -361,3 +361,111 @@ def test_hiding_or_focusing_during_a_drag_puts_it_back(
     doc, xyz = _save_and_read(window, n)
     assert _file_flag_x(doc, n) == pytest.approx(3)
     assert xyz == (3, 2, 4.0)
+
+
+@pytest.mark.parametrize("first_move", [0, 2])
+@pytest.mark.parametrize("keys", ["H", "H twice", "X"])
+def test_hiding_or_focusing_before_a_drag_starts_ignores_the_press(
+    main_window, local_series_settings, drawn, field_notices, keys, first_move
+):
+    """A press on a trace selected with a flag and a z-trace point, no move or
+    one inside the click tolerance, then H, H twice or X before the drag
+    starts. The key deselects the flag and the z-trace point, and the next
+    move used to start a drag from the old press that carried only the trace.
+    The press is ignored instead: nothing moves and there is no notice, since
+    no drag was under way."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), "all")
+    _click(field, (4, 6))
+    assert [z.name for z, _ in field.section.selected_ztraces] == [ZTRACE]
+    steps = _undo_steps(field)
+
+    p = field.section_layer.pointToPix((2, 3), qpoint=True)
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, p)
+    if first_move:
+        QTest.mouseMove(field, p + QPoint(first_move, 0))
+    assert field.selected_trace is trace
+    assert field.pointer_press_recorded and not field.is_moving_trace
+
+    if keys == "X":
+        _key(Qt.Key_X)
+        assert field.focus_mode == TRACE
+    else:
+        _key(Qt.Key_H)
+        if keys == "H twice":
+            _key(Qt.Key_H)
+        assert field.hide_trace_layer == (keys == "H")
+    assert field.section.selected_flags == []
+    assert field.section.selected_ztraces == []
+    pending = field.pointer_press_recorded
+
+    QTest.mouseMove(field, p + QPoint(40, 0))
+    moving = field.is_moving_trace
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, p + QPoint(40, 0))
+    added_steps = _undo_steps(field) - steps
+
+    # the saved positions first, so a failure shows what moved
+    doc, xyz = _save_and_read(window, n)
+    assert _file_flag_x(doc, n) == pytest.approx(3)
+    assert xyz == (3, 2, 4.0)
+    assert (pending, moving, added_steps) == (False, False, 0)
+    assert field_notices == []
+
+
+@pytest.mark.parametrize("gesture", ["lasso", "zoom"])
+@pytest.mark.parametrize("keys", ["H", "H twice", "X"])
+def test_a_lasso_or_zoom_under_way_is_left_to_finish(
+    main_window, local_series_settings, drawn, field_notices, keys, gesture
+):
+    """H, H twice or X during a lasso, or during a right-button zoom in
+    Pan/Zoom, with a trace, a flag and a z-trace point selected. Neither
+    gesture carries the selection, so the key leaves the lasso to finish at
+    its release. The zoom finishes too, except that X switches to the
+    pointer, which ended a zoom before this change as well. Nothing moves."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), "all")
+    _click(field, (4, 6))
+    steps = _undo_steps(field)
+    if gesture == "zoom":
+        window.mouse_palette.activateModeButton("Pan/Zoom")
+    view = list(window.series.window)
+
+    button = Qt.RightButton if gesture == "zoom" else Qt.LeftButton
+    p = field.section_layer.pointToPix((6, 5), qpoint=True)
+    QTest.mousePress(field, button, Qt.NoModifier, p)
+    QTest.mouseMove(field, p + QPoint(20, 15))
+    QTest.mouseMove(field, p + QPoint(35, 25))
+    if gesture == "lasso":
+        assert field.is_selecting_traces and field.pointer_press_recorded
+    else:
+        assert field.is_panzooming
+
+    if keys == "X":
+        _key(Qt.Key_X)
+        assert field.focus_mode == TRACE
+    else:
+        _key(Qt.Key_H)
+        if keys == "H twice":
+            _key(Qt.Key_H)
+    if gesture == "lasso":
+        assert field.is_selecting_traces and field.pointer_press_recorded
+        assert not field.press_dropped
+    else:
+        assert field.is_panzooming == (keys != "X")
+        assert field.press_dropped == (keys == "X")
+
+    q = p + QPoint(50, 35)
+    QTest.mouseMove(field, q)
+    QTest.mouseRelease(field, button, Qt.NoModifier, q)
+    assert not field.is_selecting_traces and not field.is_panzooming
+    assert not field.is_moving_trace and field.current_trace == []
+    if gesture == "zoom" and keys != "X":
+        assert list(window.series.window) != view
+    assert _undo_steps(field) == steps
+    assert field_notices == []
+
+    doc, xyz = _save_and_read(window, n)
+    assert _file_flag_x(doc, n) == pytest.approx(3)
+    assert xyz == (3, 2, 4.0)
