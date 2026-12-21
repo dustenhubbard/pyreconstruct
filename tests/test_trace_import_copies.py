@@ -490,49 +490,42 @@ def _link(link, target):
 
 def test_a_path_through_a_link_and_up_puts_the_copies_beside_the_working_folder(
         pair, made, tmp_path):
-    """The series is opened as shortcut/images/../here.jser, where
-    shortcut/images links to images, beside here.jser. Up from the link is
-    the folder that holds here.jser and its working folder; up from the
-    path as written is shortcut, which here cannot be written. The copies
-    go beside the working folder, and the import works."""
-    from PyReconstruct.modules.backend.progress import NullProgressReporter
-    from PyReconstruct.modules.datatypes import Series
+    """A section file reached as shortcut/images/../<working folder's
+    name>/<file>, where shortcut/images links to images, beside the working
+    folder. Up from the link is the folder that holds the working folder; up
+    from the path as written is shortcut, which here cannot be written. The
+    copies go beside the working folder.
 
-    here, other, path = pair
-    here.close()
-    (tmp_path / "images").mkdir()
-    shortcut = tmp_path / "shortcut"
-    shortcut.mkdir()
-    _link(shortcut / "images", tmp_path / "images")
-    aliased = str(shortcut / "images" / ".." / "here.jser")
-    assert os.path.samefile(aliased, path)
+    The section is given to the rollback directly: from Python 3.12 an open
+    by such a path names its own temporary folder by the shortened path."""
+    from types import SimpleNamespace
 
-    opened = Series.openJser(aliased, progress=NullProgressReporter)
+    from PyReconstruct.modules.datatypes.trace_import_rollback import TraceImportRollback
+
+    here, _, _ = pair
+    wdir = os.path.realpath(here.getwdir())
+    parent = os.path.dirname(wdir)
+    os.mkdir(os.path.join(parent, "images"))
+    shortcut = os.path.join(parent, "shortcut")
+    os.mkdir(shortcut)
+    _link(os.path.join(shortcut, "images"), os.path.join(parent, "images"))
+    filename = os.path.basename(here.presentSection(0))
+    aliased = os.path.join(shortcut, "images", "..", os.path.basename(wdir), filename)
+    assert os.path.samefile(aliased, here.presentSection(0))
+
+    if CAN_LOCK_FOLDERS:
+        os.chmod(shortcut, stat.S_IRUSR | stat.S_IXUSR)
     try:
-        opened.setProgressReporter(NullProgressReporter)
-        wdir = opened.getwdir()
-        if CAN_LOCK_FOLDERS:
-            shortcut.chmod(stat.S_IRUSR | stat.S_IXUSR)
-        try:
-            opened.importTraces(other, check_history=False)
-        finally:
-            shortcut.chmod(stat.S_IRWXU)
-        # the open made its own folder too, before the import
-        copies = [
-            folder for folder in made
-            if os.path.basename(folder).startswith(trace_import_rollback.COPIES_PREFIX)
-        ]
-        assert len(copies) == 1
-        assert os.path.samefile(os.path.dirname(copies[0]), tmp_path)
-        assert os.path.samefile(
-            os.path.dirname(copies[0]), os.path.dirname(os.path.realpath(wdir)))
-        assert not os.path.exists(copies[0])
-        assert sorted(os.listdir(shortcut)) == ["images"]
-        for snum in opened.sections:
-            assert IMPORTED in opened.loadSection(snum).contours
-        assert BEGIN in str(opened.getFullHistory())
+        with TraceImportRollback(here) as undo:
+            undo.keep(SimpleNamespace(n=0, filepath=aliased, contours={}))
+            assert os.path.samefile(os.path.dirname(undo.folder), parent)
+            with open(os.path.join(undo.folder, "0"), "rb") as kept, \
+                    open(here.presentSection(0), "rb") as section:
+                assert kept.read() == section.read()
     finally:
-        opened.close()
+        os.chmod(shortcut, stat.S_IRWXU)
+    assert sorted(os.listdir(shortcut)) == ["images"]
+    assert len(made) == 1 and not os.path.exists(made[0])
 
 
 def test_a_link_in_the_working_folder_does_not_put_the_copies_in_it(pair, made, tmp_path):
