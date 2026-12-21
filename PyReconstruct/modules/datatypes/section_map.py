@@ -138,6 +138,8 @@ def checkRenumbering(folder : str, series_name : str, sections : dict):
         return
     found = listing(folder)
     for snum, name in sorted(sections.items()):
+        if not isSectionNumber(snum):
+            raise ValueError(f"section {snum} has more digits than a section map can hold")
         held = sorted(found.get(fileNumber(name), []))
         if held != [name]:
             raise ValueError(

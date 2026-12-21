@@ -1578,6 +1578,36 @@ def test_a_section_under_another_prefix_with_its_own_number_renumbers(tmp_path, 
         last.close()
 
 
+@pytest.mark.parametrize("number", [10**10 - 1, 10**10], ids=["ten_digits", "eleven_digits"])
+def test_delete_keeps_only_section_numbers_a_map_can_hold(tmp_path, number):
+    """An unmapped folder can hold a section numbered past ten digits, which
+    a map cannot name. Delete of another section refuses before anything
+    changes, rather than write a map its own open refuses; at ten digits
+    it deletes and reopens."""
+    path, folder, again = an_unmapped_folder_with(
+        tmp_path, lambda f: os.rename(f / "s.4", f / f"s.{number}")
+    )
+    files = files_of(folder)
+    try:
+        assert number in again.sections
+        if number < 10**10:
+            again.deleteSections([3])
+        else:
+            with pytest.raises(ValueError):
+                again.deleteSections([3])
+            assert files_of(folder) == files
+        expected = dict(again.sections)
+    finally:
+        again.leave_open = True
+        again.close()
+    last = reopen(path)
+    try:
+        assert last.sections == expected
+        assert sorted(expected) == ([0, 1, 2, number] if number < 10**10 else [0, 1, 2, 3, number])
+    finally:
+        last.close()
+
+
 @pytest.mark.parametrize("digit", ["3", "\u0663"], ids=["ascii", "arabic_indic"])
 def test_an_edit_to_a_section_whose_file_number_is_not_ascii_is_saved(tmp_path, digit):
     """An unmapped folder read by the older listing can hold a section file
