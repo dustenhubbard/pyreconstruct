@@ -126,6 +126,26 @@ def entries(sections : dict) -> dict:
     return found
 
 
+def checkRenumbering(folder : str, series_name : str, sections : dict):
+    """Raise ValueError unless a map naming sections ({section number: file
+    name}) reads back as exactly those files in folder (resolve). A
+    renumbering checks the map it will write before anything changes,
+    rather than write one its own open refuses: a section number past ten
+    digits, or a file number the folder holds under two names (`s.4` and
+    `extra.4`, or `s.04`), which an unmapped folder's listing allowed."""
+    mapped, problem = resolve(folder, series_name, entries(sections))
+    if mapped == sections:
+        return
+    found = listing(folder)
+    for snum, name in sorted(sections.items()):
+        held = sorted(found.get(fileNumber(name), []))
+        if held != [name]:
+            raise ValueError(
+                f"section {snum} is {name!r}, but its file number is held as {held}"
+            )
+    raise ValueError(f"the section map would not read back: {problem or sections}")
+
+
 class _NamedTwice(dict):
     """A JSON object that named a member twice; decoders keep the last.
     `twice` holds the names it repeated."""

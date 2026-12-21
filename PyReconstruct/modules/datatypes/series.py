@@ -7280,10 +7280,11 @@ class Series():
             for name, ztrace in self.ztraces.items()
         }
         current = d[self.current_section]
+        sections = {d[snum]: name for snum, name in self.sections.items()}
 
-        self._startRenumbering(d)
+        self._startRenumbering(d, sections)
         self._switchNumbers(
-            {d[snum]: name for snum, name in self.sections.items()},
+            sections,
             ztrace_points,
             lambda ids: ids.renumber(d),
             current,
@@ -7296,16 +7297,21 @@ class Series():
             self.saveAfterRenumbering()
         return d
 
-    def _startRenumbering(self, d : dict):
-        """What a renumbering does before the numbers change: fill each stub
-        whose number changes (a stub names its section's number), stop the
-        read-ahead, and on the first renumbering in this folder write the
-        marker for older builds (section_map.py).
+    def _startRenumbering(self, d : dict, sections : dict):
+        """What a renumbering does before the numbers change: check that the
+        map it will write reads back (section_map.checkRenumbering), fill
+        each stub whose number changes (a stub names its section's number),
+        stop the read-ahead, and on the first renumbering in this folder
+        write the marker for older builds (section_map.py).
 
             Params:
                 d (dict): old_snum : new_snum
+                sections (dict): the new {number: file name} of the sections
+                    already in the folder
+            Raises:
+                ValueError: that map would not read back; nothing has changed
         """
-        section_map.entries(self.sections)  # a map can name every file, or raise
+        section_map.checkRenumbering(self.getwdir(), self.name, sections)
         for old_snum, new_snum in d.items():
             if old_snum != new_snum:
                 self.presentSection(old_snum)
@@ -7441,8 +7447,9 @@ class Series():
             for name, ztrace in self.ztraces.items()
         }
         current = reorder[self.current_section]
+        sections = {reorder[snum]: name for snum, name in self.sections.items()}
 
-        self._startRenumbering(reorder)
+        self._startRenumbering(reorder, sections)
         self._mapped = True
         self.save()
 
@@ -7455,7 +7462,6 @@ class Series():
             e.add_note(section_map.INSERT_WRITE_FAILED.format(error=e))
             raise
 
-        sections = {reorder[snum]: name for snum, name in self.sections.items()}
         sections[index] = new_name
         self._switchNumbers(
             sections, ztrace_points, lambda ids: ids.renumber(reorder), current
@@ -8966,9 +8972,10 @@ class Series():
             for snum in snums:
                 ids.dropSection(snum)
 
-        self._startRenumbering({})
+        sections = {n: name for n, name in self.sections.items() if n not in deleted}
+        self._startRenumbering({}, sections)
         self._switchNumbers(
-            {n: name for n, name in self.sections.items() if n not in deleted},
+            sections,
             ztrace_points,
             drop,
             self.current_section,

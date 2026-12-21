@@ -1502,6 +1502,82 @@ def test_a_file_number_a_map_cannot_hold_refuses_the_renumbering(tmp_path):
         last.close()
 
 
+def renumber(series, op):
+    """Insert section at 0, Reorder by CYCLE, or Delete section 3."""
+    if op == "insert":
+        series.insertSection(0, "new.tif", 0.001, 0.05)
+    elif op == "reorder":
+        series.reorderSections(dict(CYCLE))
+    else:
+        series.deleteSections([3])
+
+
+def an_unmapped_folder_with(tmp_path, change):
+    """A saved copy of the fixture whose working folder, never renumbered,
+    was changed by change(folder) while closed; and a handle on it."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    change(folder)
+    return path, folder, reopen(path)
+
+
+@pytest.mark.parametrize("op", ["insert", "reorder", "delete"])
+@pytest.mark.parametrize("second", ["extra.4", "s.04"], ids=["other_prefix", "padded"])
+def test_a_file_number_the_folder_holds_under_two_names_refuses_the_renumbering(tmp_path, second, op):
+    """An unmapped folder holds file number 4 under two names: another
+    prefix, or the same number written with a leading zero. The listing
+    picks one, but a map naming 4 cannot say which, and the open refuses
+    it. Insert, Reorder and Delete refuse before anything changes, and the
+    folder reopens as it was."""
+    path, folder, again = an_unmapped_folder_with(
+        tmp_path, lambda f: shutil.copyfile(f / "s.4", f / second)
+    )
+    files = files_of(folder)
+    sections = dict(again.sections)
+    try:
+        assert sorted(sections) == [0, 1, 2, 3, 4]
+        with pytest.raises(ValueError):
+            renumber(again, op)
+        assert files_of(folder) == files
+        assert again.sections == sections
+    finally:
+        again.leave_open = True
+        again.close()
+    last = reopen(path)
+    try:
+        assert last.sections == sections
+    finally:
+        last.close()
+
+
+@pytest.mark.parametrize("op", ["insert", "reorder", "delete"])
+def test_a_section_under_another_prefix_with_its_own_number_renumbers(tmp_path, op):
+    """A file under another prefix whose number no other file has is a
+    section of its own, and every renumbering maps it and reopens."""
+    path, folder, again = an_unmapped_folder_with(
+        tmp_path, lambda f: shutil.copyfile(f / "s.4", f / "extra.6")
+    )
+    try:
+        assert again.sections[6] == "extra.6"
+        if op == "reorder":
+            again.reorderSections()
+        else:
+            renumber(again, op)
+        expected = dict(again.sections)
+        assert "extra.6" in expected.values()
+    finally:
+        again.leave_open = True
+        again.close()
+    assert api("problemIn")(str(folder / "s.ser")) is None
+    last = reopen(path)
+    try:
+        assert last.sections == expected
+    finally:
+        last.close()
+
+
 @pytest.mark.parametrize("digit", ["3", "\u0663"], ids=["ascii", "arabic_indic"])
 def test_an_edit_to_a_section_whose_file_number_is_not_ascii_is_saved(tmp_path, digit):
     """An unmapped folder read by the older listing can hold a section file
