@@ -1096,6 +1096,33 @@ def pause_replace(monkeypatch, fp):
     return reached, release
 
 
+class WatchedLock:
+    """A lock that sets `waiting` when a thread finds it held by another
+    and starts to wait for it, so a test knows the waiter got that far."""
+
+    def __init__(self, lock):
+        self.lock = lock
+        self.waiting = threading.Event()
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self.lock.acquire(blocking=False):
+            return True
+        if not blocking:
+            return False
+        self.waiting.set()
+        return self.lock.acquire(timeout=timeout)
+
+    def release(self):
+        self.lock.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
 def on_thread(fn, errors):
     thread = threading.Thread(target=lambda: _record(fn, errors))
     thread.start()
@@ -1125,14 +1152,17 @@ def test_a_save_and_an_insert_on_two_threads_leave_one_view_whole(tmp_path, monk
     insert = lambda: b.insertSection(0, "new.tif", 0.001, 0.05)
     errors = []
     reached, release = pause_replace(monkeypatch, a.filepath)
+    lock = WatchedLock(smap.PUBLISHING)
+    monkeypatch.setattr(smap, "PUBLISHING", lock)
     try:
         held = on_thread(save if first == "unmapped_save" else insert, errors)
         deadline = time.monotonic() + 30
         while not reached.wait(0.1):
             assert held.is_alive() and time.monotonic() < deadline, errors
         other = on_thread(insert if first == "unmapped_save" else save, errors)
-        # the other may wait for the held write; time enough to finish if not
-        other.join(5)
+        # the other waits for the held write to finish before it writes
+        while not lock.waiting.wait(0.1):
+            assert other.is_alive() and time.monotonic() < deadline, errors
         release.set()
         held.join(30)
         other.join(30)
@@ -1796,7 +1826,12 @@ def test_a_series_file_naming_other_members_twice_opens_as_before(tmp_path, wher
             return raw[:start] + '"section_files":1,"section_files":2,' + raw[start:]
     path, ser = a_cycled_folder_with_a_series_file(tmp_path, edit)
     assert api("problemIn")(str(ser)) is None
+    decoded = api("decode")(ser.read_bytes())
+    if where != "top_level":
+        member = "repeated" if where == "nested" else "section_files"
+        assert decoded["options"][member] == 2  # the last one named
     kept = json.loads(ser.read_bytes())["current_section"]  # the last one named
+    assert decoded["current_section"] == kept
     series = reopen(path)
     try:
         assert sorted(series.sections) == [0, 1, 2, 3, 4]
