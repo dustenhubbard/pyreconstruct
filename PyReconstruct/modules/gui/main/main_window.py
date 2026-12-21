@@ -3341,12 +3341,13 @@ class MainWindow(QMainWindow):
         the selection and the undo history), as before; only the drawing
         waits until steps stop for DRAW_QUIET_MS, so a burst of steps draws
         only the section it ends on. A burst that goes on still shows sections
-        on the way: each step asks the timer for a wait that ends no later
-        than DRAW_MAX_WAIT seconds after the first step that waits for it.
-        That bounds only the wait asked for; Qt can deliver the timeout late
-        while input is queued, so the draw may start later than that, and
-        drawing itself takes longer. Any other key, a
-        click or a drop draws first (_DrawBeforeInput). During a drag, an
+        on the way: each step restarts the timer with DRAW_QUIET_MS or with
+        what is left of DRAW_MAX_WAIT since the first step that waits for it,
+        whichever is less, and with no wait once that has run out. Qt can
+        deliver the timeout late while input is queued, so the draw may start
+        more than DRAW_MAX_WAIT after that first step, and drawing itself
+        takes longer. Any other key, a click or a drop draws first
+        (_DrawBeforeInput). During a drag, an
         alignment record or a series transition the drawing is made at once,
         as before.
         """
@@ -3368,7 +3369,7 @@ class MainWindow(QMainWindow):
     # a zero timer is not enough: on macOS it fires between two keys the OS
     # holds, so the steps of a held key never join
     DRAW_QUIET_MS = 40    # steps closer than this join into one draw
-    DRAW_MAX_WAIT = 0.15  # seconds: the longest wait a burst asks of its draw timer
+    DRAW_MAX_WAIT = 0.15  # seconds from a burst's first step; later steps ask no wait
 
     def _scheduleDraw(self):
         """Draw the section stepped to once steps stop for a moment."""
@@ -3382,7 +3383,7 @@ class MainWindow(QMainWindow):
             QApplication.instance().installEventFilter(self._draw_filter)
             self._draw_since = now
         left_ms = int((self.DRAW_MAX_WAIT - (now - self._draw_since)) * 1000)
-        # each step starts the wait again, up to the longest wait
+        # each step restarts the wait, capped by what is left of DRAW_MAX_WAIT
         self._draw_timer.start(max(0, min(self.DRAW_QUIET_MS, left_ms)))
 
     def _dropPendingDraw(self):
