@@ -1,10 +1,8 @@
 """Behavior of the missing-docs-change check.
 
 The check lives in ``scripts/check_docs_entry.py`` and runs from
-``.github/workflows/notes-checks.yml``. It is report-only for now, and a
-report-only check that is quietly wrong produces noise, which is how a check
-gets ignored. Loaded by file path, the same way ``test_check_changelog_entry.py``
-loads its script.
+``.github/workflows/notes-checks.yml``. The default mode fails a pull request
+that changes a user-facing file without a docs change or a reason.
 
 What is pinned: it fires on a user-facing change with no docs, it stays quiet
 when ``docs/`` or ``README.md`` changes or the body opts out, it ignores files
@@ -214,26 +212,24 @@ def _run(tmp_path, changed, body, shots=None):
 
 def test_report_only_passes_on_a_finding_and_warns(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(check, "BLOCKING", False)
     assert _run(tmp_path, UI_CHANGE, "") == 0
     out = capsys.readouterr().out
     assert "::warning title=Missing docs change (report-only, not blocking)::" in out
 
 
-def test_blocking_fails_on_a_finding(tmp_path, capsys, monkeypatch):
+def test_missing_docs_fail_by_default(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    monkeypatch.setattr(check, "BLOCKING", True)
     assert _run(tmp_path, UI_CHANGE, "") == 1
     assert "::error title=Missing docs change::" in capsys.readouterr().out
 
 
-def test_blocking_still_passes_an_opt_out(tmp_path, monkeypatch):
-    monkeypatch.setattr(check, "BLOCKING", True)
+def test_blocking_still_passes_an_opt_out(tmp_path):
     assert _run(tmp_path, UI_CHANGE, "No docs change: copy fix") == 0
 
 
 def test_the_stale_shot_list_never_fails(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    monkeypatch.setattr(check, "BLOCKING", True)
     shots = tmp_path / "sources.json"
     shots.write_text(json.dumps(SHOTS), encoding="utf-8")
     changed = ["PyReconstruct/modules/gui/dialog/knife.py", "docs/USER_GUIDE.md"]
@@ -243,8 +239,10 @@ def test_the_stale_shot_list_never_fails(tmp_path, capsys, monkeypatch):
     assert "06-knife-options.png" in out
 
 
-def test_a_missing_map_says_so(tmp_path, capsys):
-    assert _run(tmp_path, UI_CHANGE, "", tmp_path / "absent.json") == 0
+@pytest.mark.parametrize("extra_files, expected", [([], 1), (["README.md"], 0)])
+def test_a_missing_map_does_not_change_the_result(tmp_path, capsys, extra_files, expected):
+    changed = UI_CHANGE + extra_files
+    assert _run(tmp_path, changed, "", tmp_path / "absent.json") == expected
     assert "stale-shot list: skipped" in capsys.readouterr().out
 
 
@@ -265,9 +263,8 @@ def test_an_annotation_stays_one_command():
     assert escaped == "a%250Ab%0Ac%0Dd"
 
 
-def test_the_check_is_report_only():
-    """Pinned so that flipping it to blocking is a deliberate, visible edit."""
-    assert check.BLOCKING is False
+def test_the_check_is_blocking():
+    assert check.BLOCKING is True
 
 
 def test_the_workflow_passes_the_body_through_env_and_a_file():

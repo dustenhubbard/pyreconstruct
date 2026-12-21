@@ -1,6 +1,6 @@
 name: notes
 
-# Two report-only checks on what a pull request records about itself.
+# Check the changelog and documentation on pull requests.
 #
 # `changelog-entry` reports a pull request that changes the application without
 # recording it, either as a fragment under changelog.d/ or as a change to
@@ -13,17 +13,13 @@ name: notes
 # claim and at most one sentence after it, no "Before," sentence, no "the
 # app", one menu-path form). See scripts/check_fragment_voice.py.
 #
-# `docs-entry` reports a pull request that changes a menu, dialog, tool,
+# `docs-entry` fails a pull request that changes a menu, dialog, tool,
 # shortcut, the updater or an installer without changing docs/ or README.md,
 # and with no `No docs change: <reason>` line in the body. It also lists guide
 # images that show a changed file, once docs/assets/images/user-guide/sources.json
 # exists. See scripts/check_docs_entry.py for the path list and the rule.
 #
-# REPORT-ONLY. Both jobs always exit 0, the voice step included. A finding
-# arrives as a warning annotation and a job summary, not as a failed check. To make either a gate,
-# set BLOCKING = True in its script; nothing in this file needs to change. A
-# gate also needs its job name added to the required checks in branch
-# protection.
+# Guide image notices are advisory. The changelog and voice checks still warn.
 #
 # No `branches:` filter, deliberately: a pull request changes the application
 # exactly as much whatever branch it targets, so a base-branch filter here would
@@ -33,7 +29,7 @@ name: notes
 #
 # `edited` and the label types are in the trigger list because the opt-out lives
 # in the pull request body. Without `edited`, adding the opt-out line would not
-# re-run the check and the warning would stay on the pull request after it had
+# re-run the check and the finding would stay on the pull request after it had
 # been answered. The label types cost nothing and keep the same true if the
 # opt-out ever moves to a label.
 on:
