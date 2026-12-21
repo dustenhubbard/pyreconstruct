@@ -448,16 +448,23 @@ class _DrawBeforeInput(QObject):
             try:
                 self.mainwindow.drawPending()
             except Exception:
+                # The error window runs its own event loop, where the release
+                # of this press may come, or the release comes after it. A
+                # press delivered after its release left the button held (a
+                # held middle button stops wheel paging), and a release alone
+                # still acts: Host linked the objects a right-click was to
+                # cancel. So the press is dropped, and marked dropped before
+                # the window opens, so its release finishes nothing. A key
+                # still goes on (Save, Quit), as when a step's draw fails.
+                pressed = event.type() in self.PRESSES
+                field = getattr(self.mainwindow, "field", None)
+                if pressed and field is not None:
+                    field.dropPress()
                 # an error raised in a filter never reached the error
                 # window: a draw that failed here left the section left on
                 # the screen with no word of it
                 sys.excepthook(*sys.exc_info())
-                # The error window ran its own event loop, where the release
-                # of this press may already have come: a press delivered
-                # after its release left the button held, and a held middle
-                # button stops wheel paging. The press is dropped; a key
-                # still goes on (Save, Quit), as when a step's draw fails.
-                return event.type() in self.PRESSES
+                return pressed
         return False
 
 
@@ -3333,8 +3340,9 @@ class MainWindow(QMainWindow):
         is still made at once, all of it (the section, its lists, the menus,
         the selection and the undo history), as before; only the drawing
         waits until steps stop for DRAW_QUIET_MS, so a burst of steps draws
-        only the section it ends on. A burst that goes on draws every
-        DRAW_MAX_WAIT seconds, so the view keeps up as it moves. Any other key, a
+        only the section it ends on. A burst that goes on still shows sections
+        on the way: a draw starts at most DRAW_MAX_WAIT seconds after the first
+        step that waits for it, though drawing itself takes longer. Any other key, a
         click or a drop draws first (_DrawBeforeInput). During a drag, an
         alignment record or a series transition the drawing is made at once,
         as before.

@@ -12,6 +12,7 @@ Driven against a real `MainWindow` on the fixture series, with the real
 Page Up and Page Down shortcuts and wheel events sent over the field. Input
 sent with no event loop pass between stands for input that queued.
 """
+import json
 import time
 
 import pytest
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.datatypes import Transform
 from test_drag_across_sections import _visible_trace, field_notices  # noqa: F401
+from test_lasso_ends_on_tool_change_and_pinch import _add_square
 
 pytestmark = pytest.mark.gui
 
@@ -595,3 +597,74 @@ def test_a_press_whose_draw_fails_is_dropped_so_its_release_holds_nothing(window
     wheel(window, [1])
     run_queue()
     assert window.series.current_section == START + 2
+
+
+def free_spot(window, sections):
+    """A point of the field where no trace is picked on any of these sections."""
+    field = window.field
+    free = None
+    for n in sections:
+        window.changeSection(n)
+        layer = field.section_layer
+        here = {(x, y) for x in range(60, field.width() - 60, 30)
+                for y in range(60, field.height() - 100, 30)
+                if layer.getTrace(x, y)[0] is None}
+        free = here if free is None else free & here
+    assert free
+    return min(free)
+
+
+@pytest.mark.parametrize("release", ["in the error window", "after it"])
+def test_a_right_click_cancel_whose_draw_fails_links_no_host(window, monkeypatch, release):
+    field = window.field
+    x, y = free_spot(window, (START + 1, START))
+    window.changeSection(START + 1)
+    _add_square(field, "parent", x - 20, y, x + 20, y + 40)
+    window.changeSection(START)
+    _add_square(field, "child", x - 20, y, x + 20, y + 40)
+    window.mouse_palette.activateModeButton("Host")
+    field.setFocus()
+    pos = QPoint(x, y)  # on both squares' top edge
+    QTest.mouseClick(field, Qt.LeftButton, Qt.NoModifier, pos)
+    assert field.hosted_trace.name == "child"
+    keys(window, Qt.Key_PageUp, 1)
+    assert field.view_stale
+    layer = field.section_layer
+    real_draw = layer.generateView
+    failures = []
+
+    def broken_once(*args, **kwargs):
+        if not failures:
+            failures.append(1)
+            raise OSError("damaged image")
+        return real_draw(*args, **kwargs)
+
+    monkeypatch.setattr(layer, "generateView", broken_once)
+    right = QPointF(pos)
+
+    def let_go():
+        QApplication.sendEvent(field, mouse(field, QEvent.MouseButtonRelease, right, Qt.RightButton, Qt.NoButton))
+
+    shown = []
+
+    def error_window(*exc):
+        shown.append(1)
+        if release == "in the error window":
+            let_go()
+
+    monkeypatch.setattr("sys.excepthook", error_window)
+    # a right-click on the parent, to cancel the link
+    QApplication.sendEvent(field, mouse(field, QEvent.MouseButtonPress, right, Qt.RightButton, Qt.RightButton))
+    if release == "after it":
+        let_go()
+    run_queue()
+    assert shown == [1]
+    assert window.series.getObjHosts("child") == []
+    # and none in the saved file
+    assert window.saveToJser(notify=False) != "cancel"
+    jser_fp = window.series.jser_fp
+    window.openSeries(jser_fp=jser_fp, query_prev=False)
+    QApplication.processEvents()
+    with open(jser_fp, "rb") as f:
+        doc = json.loads(f.read())
+    assert "child" not in doc["series"]["host_tree"]
