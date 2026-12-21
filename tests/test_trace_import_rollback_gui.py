@@ -1424,16 +1424,17 @@ def _right(field, kind, point):
     ))
 
 
-@pytest.mark.parametrize("tool", ["ztool", "host"])
+@pytest.mark.parametrize("tool", ["ztool"])
 def test_a_right_press_refused_on_a_held_copy_says_why_at_its_release(
         window, main_window_dialogs, held_notices, monkeypatch, tmp_path, tool):
-    """The right-click that finishes a z-trace, or cancels a host link,
-    begun on another section is refused on the held copy, and the notice
-    opens at its release, not during the press. The notice is modal: opened
-    during a right press, it took the release with it on macOS, Qt kept the
-    right button down, and the field and the palette took no click until
-    the next right-click. The pending z-trace or link stays, nothing
-    changes, and the next press is refused as usual."""
+    """The right-click that finishes a z-trace begun on another section is
+    refused on the held copy, and the notice opens at its release, not
+    during the press. The notice is modal: opened during a right press, it
+    took the release with it on macOS, Qt kept the right button down, and
+    the field and the palette took no click until the next right-click. The
+    pending z-trace stays, nothing changes, and the next press is refused as
+    usual. A host link's cancel is not refused: see
+    test_a_right_click_cancels_a_host_link_on_a_held_copy."""
     from PySide6.QtCore import QEvent
 
     field = window.field
@@ -1703,12 +1704,11 @@ def test_a_ztool_finish_on_a_held_copy_is_refused(
 
 
 @pytest.mark.parametrize("switch", ["to a section that reads", "to the held copy"])
-@pytest.mark.parametrize("tool", ["ztool", "host"])
+@pytest.mark.parametrize("tool", ["ztool"])
 def test_a_refused_right_press_names_its_section_at_the_release(
         store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
         tool, switch):
-    """A right press (the z-trace finish, a host link's cancel) refused on
-    the held copy and released after "/" showed a section that reads still
+    """A right press (the z-trace finish) refused on the held copy and released after "/" showed a section that reads still
     says why at its release, and names the held section. It used to say
     nothing. Pressed on a section that reads and released on the held copy,
     it is refused at the release and names the held section. Either way the
@@ -1743,6 +1743,92 @@ def test_a_refused_right_press_names_its_section_at_the_release(
     assert (field.is_z_tracing, list(field.current_ztrace), field.hosted_trace) == pending
     assert len(field.series_states.undos) == states
     assert _saved(window, tmp_path, "refused") == held
+
+
+# A right-click with a Host link pending only cancels the link: it reads
+# nothing on the section and changes nothing, so a held copy takes it.
+
+
+@pytest.mark.parametrize("where", ["on the held copy", "to the held copy", "from the held copy"])
+def test_a_right_click_cancels_a_host_link_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        where):
+    """A Host link begun on a section that reads is cancelled by a
+    right-click on the held copy, with no notice, also one pressed on the
+    section that reads and released after "/" showed the held copy, and the
+    reverse. It used to be refused with the notice, and the link stayed
+    pending until the tool changed. Nothing changes: no step, the series
+    not modified, and saved and opened on its own the series is as before.
+    A left click on the held copy is still refused."""
+    from PySide6.QtCore import QEvent
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST as HOST_TOOL
+
+    series = window.series
+    field = window.field
+    first, second = sorted(series.sections)[:2]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path, _later_on_second)
+    assert held["hosts"] == {}
+    _flick(window, second)
+    field.setMouseMode(HOST_TOOL)
+    _click(field, _pixel(window, LATER))
+    assert field.hosted_trace.name == LATER
+    _flick(window, first)
+    assert field.section.predatesPutBack()
+    before = _state(window)
+    states = len(field.series_states.undos)
+    assert not series.modified
+
+    point = (100, 100)
+    if where == "to the held copy":
+        _flick(window, second)
+    _button(field, QEvent.MouseButtonPress, point, right=True)
+    if where != "on the held copy":
+        _flick(window, first if where == "to the held copy" else second)
+    _button(field, QEvent.MouseButtonRelease, point, right=True)
+    if field.section.n != first:
+        _flick(window, first)
+
+    assert held_notices == []
+    assert field.hosted_trace is None and field.current_trace == []
+    assert _state(window) == before
+    assert len(field.series_states.undos) == states
+    assert not series.modified
+    assert _saved(window, tmp_path, "cancelled") == held
+
+    # the held copy still refuses a pick
+    _click(field, _on_trace(window, IMPORTED))
+    assert held_notices == [_notice(first)]
+    assert field.hosted_trace is None
+    assert series.host_tree.getDict() == {}
+    assert raised[1:] == []
+
+
+def test_a_right_click_cancels_a_host_link_on_a_section_that_reads(
+        store, window, main_window_dialogs, held_notices, tmp_path):
+    """The control: on a section that reads, a right-click cancels a
+    pending Host link as before, with no notice and no change."""
+    from PySide6.QtCore import QEvent
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import HOST as HOST_TOOL
+
+    series = window.series
+    field = window.field
+    _later_on_second(window)
+    first, second = sorted(series.sections)[:2]
+    saved = _saved(window, tmp_path, "before")
+    window.changeSection(second)
+    field.setMouseMode(HOST_TOOL)
+    _click(field, _pixel(window, LATER))
+    assert field.hosted_trace.name == LATER
+    before = _state(window)
+    states = len(field.series_states.undos)
+
+    _button(field, QEvent.MouseButtonPress, (100, 100), right=True)
+    _button(field, QEvent.MouseButtonRelease, (100, 100), right=True)
+    assert held_notices == []
+    assert field.hosted_trace is None and field.current_trace == []
+    assert _state(window) == before
+    assert len(field.series_states.undos) == states
+    assert _saved(window, tmp_path, "cancelled") == saved
 
 
 def test_a_fresh_press_owes_no_notice_for_a_right_press_never_released(
