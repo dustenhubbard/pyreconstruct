@@ -1,4 +1,4 @@
-"""A flag the field does not draw is never selected and never moved.
+"""Entering focus mode or hiding all traces deselects flags.
 
 The field draws flags only while the trace layer is shown, focus mode is off
 and the Show flags choice allows the flag, and only the flags of the section
@@ -9,14 +9,16 @@ undrawn spot, a click pressed on one section and released after a page picked
 the flag left behind, and Toggle hide all kept selected flags. The next arrow
 key then moved the hidden flag with the visible selection, and Save kept the
 move. A drag carrying a flag, then H or X before the release, deselected the
-flag mid-drag and moved only the trace; the drag now goes back whole.
+flag mid-drag and moved only the trace; the drag now goes back whole. A
+press on the selection before its drag started did the same on its next
+move; the press is now ignored.
 
 Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
 the fixture series: pointer clicks select, the real X, Page Up, Page Down and
 arrow keys act, and the Flag list is double-clicked. Whether the flag is drawn
 is read from what the trace layer draws, and the saved .jser is read back from
-disk and reopened. Each case runs with a resolved flag under All flags and an
-unresolved one under Only unresolved flags.
+disk and reopened. Flag selection and paging cover both display choices. The
+z-trace and drag cases use All flags.
 """
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -346,7 +348,7 @@ def test_hiding_or_focusing_during_a_drag_puts_it_back(
     assert field.moving_flags == [] and field.moving_points == []
     assert field.section.temp_hide == []
     assert field_notices == [
-        "The traces you were dragging were put back.\n"
+        "The selection you were dragging was put back.\n"
         + ("Entering focus mode" if keys == "X" else "Hiding all traces")
         + " ends a drag."
     ]

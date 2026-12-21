@@ -1,3 +1,3 @@
-- **Arrow keys no longer move hidden flags.** Changing which flags show,
-  resolving a flag out of view, entering focus mode or hiding all traces
-  deselects the affected flags.
+- **Arrow keys no longer move flags hidden by focus mode or Toggle hide all.**
+  Changing which flags show in the same window or resolving a flag out of
+  view also deselects the affected flags.

@@ -333,7 +333,9 @@ class FieldWidgetMouse(FieldWidgetData):
             self.update()
     
     def cancelTraceMove(
-        self, reason : str = "A drag has to end on the section it started on."
+        self,
+        reason : str = "A drag has to end on the section it started on.",
+        put_back : str = "The traces you were dragging were put back.",
     ) -> bool:
         """Abandon a pointer drag in progress, putting back what it hid.
 
@@ -359,6 +361,7 @@ class FieldWidgetMouse(FieldWidgetData):
 
             Params:
                 reason (str): the notice's second line, why the drag ended
+                put_back (str): the notice's first line, what went back
             Returns:
                 (bool): True if a drag was in progress and was cancelled
         """
@@ -383,7 +386,7 @@ class FieldWidgetMouse(FieldWidgetData):
         # on screen behind it
         self.generateView()
 
-        notify("The traces you were dragging were put back.\n" + reason)
+        notify(put_back + "\n" + reason)
 
         return True
 
@@ -415,7 +418,10 @@ class FieldWidgetMouse(FieldWidgetData):
             Returns:
                 (bool): True if a drag was in progress and was put back
         """
-        if self.cancelTraceMove(reason):
+        # the drag may carry only a flag or a z-trace point
+        if self.cancelTraceMove(
+            reason, "The selection you were dragging was put back."
+        ):
             self.dropPress()
             return True
         if self.pointer_press_recorded and self.pressHitSelection():
