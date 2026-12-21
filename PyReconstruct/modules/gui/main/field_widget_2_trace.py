@@ -506,10 +506,12 @@ class FieldWidgetTrace(FieldWidgetBase):
         # check if flag has been selected
         if flag in self.section.selected_flags:
             self.section.selected_flags.remove(flag)
-        elif self.flagDrawn(flag):
+        elif any(f is flag for f in self.section.flags) and self.flagDrawn(flag):
             # a flag the field does not draw (focus mode, the hidden layer,
             # the Show flags choice) is not selected: an arrow key would
-            # move it unseen
+            # move it unseen. Nor is one from another section: a click
+            # pressed before a page and released after it carries the flag
+            # it pressed, which the field left behind (as editFlag checks)
             self.section.selected_flags.append(flag)
         else:
             return

@@ -1,12 +1,14 @@
 """A flag the field does not draw is never selected and never moved.
 
 The field draws flags only while the trace layer is shown, focus mode is off
-and the Show flags choice allows the flag. Four routes used to select, or keep
-selected, a flag the field was not drawing: entering focus mode kept selected
-flags, Find and the Flag list selected a flag focus mode hides, a click in
-focus mode picked a flag at its undrawn spot, and Toggle hide all kept selected
-flags. The next arrow key then moved the hidden flag with the visible
-selection, and Save kept the move.
+and the Show flags choice allows the flag, and only the flags of the section
+it shows. Five routes used to select, or keep selected, a flag the field was
+not drawing: entering focus mode kept selected flags, Find and the Flag list
+selected a flag focus mode hides, a click in focus mode picked a flag at its
+undrawn spot, a click pressed on one section and released after a page picked
+the flag left behind, and Toggle hide all kept selected flags. The next arrow
+key then moved the hidden flag with the visible selection, and Save kept the
+move.
 
 Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
 the fixture series: pointer clicks select, the real X, Page Up, Page Down and
@@ -19,6 +21,8 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+
+from PyReconstruct.modules.datatypes import Trace
 
 import test_hidden_flag_cached_section as cached
 from test_hidden_flag_cached_section import (
@@ -241,3 +245,62 @@ def test_a_drawn_flag_still_selects_and_moves(
     _click(field, (3, 7))
     _click(field, (2, 3))
     _arrow_save_reopen(window, n, flag_x=3.1, flags_selected=[FLAG])
+
+
+def _undo_steps(field):
+    return len(field.series_states[field.section].undo_states)
+
+
+@pytest.mark.parametrize("shown", SHOWN)
+@pytest.mark.parametrize("undo", [False, True])
+def test_a_click_released_on_another_section_selects_no_flag(
+    main_window, local_series_settings, drawn, shown, undo
+):
+    """A left press on a flag, Page Up, then the release: the flag belongs to
+    the section left behind, which the field no longer draws. Selecting it on
+    the new section let the next arrow key move it, with the new section's
+    transform, and Undo there could not take the move back."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), shown)
+    _deselect_flag(field)
+
+    # a selected trace on the next section, so the arrow key moves something
+    _key(Qt.Key_PageUp)
+    other_n = field.section.n
+    assert other_n != n
+    assert field.section.flags == []
+    other = Trace("otherTrace", (255, 0, 0), True)
+    other.points = list(trace.points)
+    field.section.addTrace(other, log_event=False)
+    field.saveState()
+    field.generateView()
+    _click(field, (2, 3))
+    assert [t.name for t in field.section.selected_traces] == ["otherTrace"]
+    _key(Qt.Key_PageDown)
+    assert field.section.n == n
+
+    p = field.section_layer.pointToPix((3, 7), qpoint=True)
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, p)
+    _key(Qt.Key_PageUp)
+    assert field.section.n == other_n
+    assert FLAG not in drawn[field.section_layer]
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, p)
+    selected = [f.name for f in field.section.selected_flags]
+
+    _key(Qt.Key_Right)
+    if undo:
+        field.undoState()
+    _key(Qt.Key_PageDown)
+    assert field.section.n == n
+
+    doc, (saved_flag_x, _, _) = _save_and_read(window, n)
+    assert _file_flag_x(doc, n) == pytest.approx(3)
+    assert saved_flag_x == pytest.approx(3)
+    (moved,) = [
+        t for t in window.series.loadSection(other_n).tracesAsList()
+        if t.name == "otherTrace"
+    ]
+    assert moved.points[0][0] == pytest.approx(2 if undo else 2.1)
+    assert selected == []
+
