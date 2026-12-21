@@ -1491,8 +1491,11 @@ class Series():
                 os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
                 # a stub left in it is filled first; one that cannot be sets
                 # it aside, unless a series open in this process works in it
-                and lazy_sections.presentFolder(hidden_dir, fp, notifier)
+                and lazy_sections.presentFolder(hidden_dir, fp, notifier, ser_filepath)
             )
+        except section_map.MapUnread as e:
+            # the fill's own read of the map failed: nothing is filled or moved
+            raise SectionMapError(e.problem, hidden_dir) from e
         except lazy_sections.FolderHeld as e:
             if e.held == lazy_sections.HELD:
                 raise SeriesOpenError(

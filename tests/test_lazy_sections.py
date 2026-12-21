@@ -1387,3 +1387,208 @@ def test_an_interrupted_delete_leaves_no_stub_number_the_series_lacks(tmp_path, 
             series.saveAs(str(fp.parent / "moved.jser"))
         finally:
             series.close()
+
+
+# ---------------------------------------------------------------------------
+# the fill reads only the folder's own series file, once (section_map.sectionFiles)
+# ---------------------------------------------------------------------------
+
+def _edited_and_left(src, renumber=False):
+    """src opened, section 0 edited, renumbered or saved, left as a crash leaves it."""
+    first = _open(src)
+    section = first.loadSection(0)
+    section.thickness = 0.321
+    section.save()
+    if renumber:
+        first.reorderSections()
+    else:
+        first.save()
+    folder = Path(first.getwdir())
+    stubbed = _stubbed(first)
+    _crash(first)
+    return folder, stubbed
+
+
+def _moved_aside(folder) -> list:
+    return list(folder.parent.glob(f"{folder.name}.lazy-*"))
+
+
+@pytest.mark.parametrize("spare", ["bad_map", pytest.param("fifo", marks=needs_fifo)])
+def test_a_second_series_file_in_a_resumed_folder_leaves_the_resume_alone(spare, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A folder left by a crash with stubs and an edit in section 0, then a
+    second series file put beside its own: one whose map names a file the
+    folder lacks, or a named pipe. The resume reads only its own series
+    file: it resumes the folder in place, tells nothing and never waits on
+    the pipe. A store Save from it, and the next open, keep every section."""
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src)
+    assert stubbed
+    if spare == "fifo":
+        os.mkfifo(folder / "other.ser")
+    else:
+        (folder / "other.ser").write_text('{"section_files":{"0":77}}')
+    asker = _Quiet()
+    with _deadline() if spare == "fifo" else contextlib.nullcontext():
+        resumed = _open(src, notifier=asker)
+    try:
+        assert Path(resumed.getwdir()) == folder and asker.told == []
+        assert not _moved_aside(folder)
+        assert resumed.loadSection(0).thickness == 0.321
+        section = resumed.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        assert resumed.saveToStore()
+    finally:
+        _crash(resumed)
+    with _deadline() if spare == "fifo" else contextlib.nullcontext():
+        again = _open(src, notifier=_Quiet())
+    try:
+        assert Path(again.getwdir()) == folder and not _moved_aside(folder)
+        assert (again.loadSection(0).thickness, again.loadSection(2).thickness) == (0.321, 0.456)
+        for snum in sorted(again.sections):
+            again.loadSection(snum)
+    finally:
+        again.close()
+
+
+def test_a_resume_whose_fill_cannot_read_the_map_leaves_the_folder_in_place(tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with stubs and an edit. The open's
+    check of its map passes, then the fill's read of it fails (the folder
+    cannot be listed once). The open is refused and the folder stays where
+    it is, byte for byte. An open by another path then takes the store and
+    saves; the next open of the file resumes the folder with the edit."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SeriesOpenError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert 2 in stubbed
+    before = _entries(folder)
+    real, calls = section_map.listing, []
+
+    def fails_second(path):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError(5, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(section_map, "listing", fails_second)
+    asker = _Quiet()
+    with pytest.raises(SeriesOpenError):
+        _open(src, notifier=asker)
+    monkeypatch.setattr(section_map, "listing", real)
+    assert len(calls) == 2 and asker.told == []
+    assert _entries(folder) == before and not _moved_aside(folder)
+    alias = tmp_path / "alias.jser"
+    alias.symlink_to(src)
+    other = _open(alias)
+    try:
+        section = other.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        other.saveToStore()
+    finally:
+        other.close()
+    resumed = _open(src, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+        for snum in sorted(resumed.sections):
+            resumed.loadSection(snum)
+    finally:
+        resumed.close()
+
+
+unreadable_by_mode = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a file's mode does not stop its owner reading it here",
+)
+
+
+@pytest.mark.parametrize("failure", ["read_fails_once", pytest.param("unreadable", marks=unreadable_by_mode)])
+def test_a_folder_by_another_path_whose_series_file_cannot_be_read_keeps_the_store_unused(failure, tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder opened through a link, left by a crash with stubs, its map
+    naming one file for two sections. Its series file is read once and that
+    read fails, or it cannot be read at all: an open of the file itself
+    takes that for neither a missing map nor a usable one. It fills and
+    removes nothing there and does not take the store, so its Save does not
+    reach the rows the stubs name. With the series file readable again and
+    its own bytes back, the folder resumes with every section."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    alias, folder, stubbed = _left_by_a_link(src, tmp_path)
+    assert 2 in stubbed
+    ser = folder / f"{alias.stem}.ser"
+    raw = ser.read_bytes()
+    data = json.loads(raw)
+    data[section_map.KEY] = {"0": 0, "1": 1, "2": 1}
+    ser.write_text(json.dumps(data))
+    before = _entries(folder)
+    if failure == "read_fails_once":
+        real, calls = section_map.decode, []
+
+        def fails_once(payload):
+            if payload == before[ser.name]:
+                calls.append(payload)
+                if len(calls) == 1:
+                    raise OSError(5, "Input/output error")
+            return real(payload)
+
+        monkeypatch.setattr(section_map, "decode", fails_once)
+    else:
+        ser.chmod(0)
+    try:
+        second = _open(src)
+        try:
+            assert store_save.heldStore(second) is None
+            assert any(str(folder) in n for n in notes)
+            section = second.loadSection(2)
+            section.thickness = 0.456
+            section.save()
+            assert not second.saveToStore()
+        finally:
+            second.close()
+    finally:
+        ser.chmod(0o644)
+        if failure == "read_fails_once":
+            monkeypatch.setattr(section_map, "decode", real)
+    assert _entries(folder) == before
+    ser.write_bytes(raw)
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
+@needs_fifo
+def test_a_series_pipe_beside_a_folder_s_own_by_another_path_never_blocks_the_open(tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder opened through a link, left by a crash with stubs, with a
+    named pipe ending .ser put beside its series file. An open of the file
+    itself never waits on the pipe; with two series files there it cannot
+    tell which map the stubs follow, so it fills nothing there and does not
+    take the store. With the pipe gone the folder resumes with its edit."""
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    alias, folder, stubbed = _left_by_a_link(src, tmp_path)
+    assert stubbed
+    os.mkfifo(folder / "spare.ser")
+    before = _entries(folder)
+    with _deadline():
+        second = _open(src)
+    try:
+        assert store_save.heldStore(second) is None
+        assert second.loadSection(0).thickness == 0.05
+    finally:
+        second.close()
+    assert _entries(folder) == before
+    (folder / "spare.ser").unlink()
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+    finally:
+        resumed.close()

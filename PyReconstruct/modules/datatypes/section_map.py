@@ -303,21 +303,65 @@ def _writeMarker(folder : str, series_name : str):
             raise
 
 
-def namedNumbers(folder : str):
-    """The file numbers the map in a working folder's series file names, or
-    None when it has no map or it cannot be read (lazy_sections, which
-    refuses a map problemIn refuses before it asks)."""
+class MapUnread(OSError):
+    """A working folder's series file could not be read, or its section map
+    cannot be used (sectionFiles). `problem` is the line that says why.
+    `refused` is True when the map was read and cannot be used, which the
+    open refuses before it asks (problemIn); False when the file itself
+    could not be read, which the open reports as it always has. Not a
+    lazy_sections.SectionUnavailable: a resume never moves a folder aside
+    for it."""
+
+    def __init__(self, problem : str, refused : bool, detail : str = ""):
+        super().__init__(f"{problem} ({detail})" if detail else problem)
+        self.problem = problem
+        self.refused = refused
+
+
+def sectionFiles(ser_fp : str):
+    """{section number: file name} by the section map in a working folder's
+    series file, from one read of it. None when the folder has no map: no
+    series file at that path, or one that names none, and every numbered
+    file is the section of its number.
+
+    The file is read as a stub is, never waited on: a pipe or a device in
+    its place cannot be read (lazy_sections._readRegular).
+
+        Raises:
+            MapUnread: the file cannot be read or decoded, or is not a JSON
+                object; a file has the marker's number and is not the
+                marker; or the map cannot be used (resolve). A read that
+                fails is never taken for a folder with no map.
+    """
+    from .lazy_sections import SectionUnavailable, _readRegular
+    folder = os.path.dirname(ser_fp)
+    name = os.path.basename(ser_fp)[:-len(".ser")]
+    unreadable = MAP_UNREADABLE.format(ser=f"{name}.ser")
     try:
-        sers = [n for n in os.listdir(folder) if n.endswith(".ser")]
-        if len(sers) != 1:
+        data = decode(_readRegular(ser_fp))
+    except SectionUnavailable as e:
+        if isinstance(e.__cause__, (FileNotFoundError, NotADirectoryError)):
             return None
-        with open(os.path.join(folder, sers[0]), "rb") as f:
-            raw = decode(f.read()).get(KEY)
-    except (OSError, ValueError, AttributeError, RecursionError):
+        raise MapUnread(unreadable, False, str(e)) from e
+    except (OSError, ValueError, RecursionError) as e:
+        raise MapUnread(unreadable, False, str(e)) from e
+    try:
+        findMarker(folder)
+    except FileExistsError as e:
+        raise MapUnread(unreadable, True, str(e)) from e
+    except OSError:
+        pass  # a folder that cannot be listed fails resolve, or the open, as before
+    if not isinstance(data, dict):
+        raise MapUnread(unreadable, False)
+    if KEY not in data:
         return None
-    if not isinstance(raw, dict):
-        return None
-    return {n for n in raw.values() if type(n) is int}
+    try:
+        sections, problem = resolve(folder, name, data[KEY])
+    except OSError as e:
+        raise MapUnread(unreadable, True, str(e)) from e
+    if problem:
+        raise MapUnread(problem, True)
+    return sections
 
 
 def problemIn(ser_fp : str):
@@ -325,24 +369,10 @@ def problemIn(ser_fp : str):
     (no map, a usable one, or a series file that cannot be read, which the
     open reports as it always has). For the window's open, before it asks."""
     try:
-        with open(ser_fp, "rb") as f:
-            data = decode(f.read())
-    except (OSError, ValueError, RecursionError):
-        return None
-    folder = os.path.dirname(ser_fp)
-    name = os.path.basename(ser_fp)[:-len(".ser")]
-    try:
-        findMarker(folder)
-    except FileExistsError:
-        return MAP_UNREADABLE.format(ser=f"{name}.ser")
-    except OSError:
-        pass  # a folder that cannot be listed fails the open as before
-    if not isinstance(data, dict) or KEY not in data:
-        return None
-    try:
-        return resolve(folder, name, data[KEY])[1]
-    except OSError:
-        return MAP_UNREADABLE.format(ser=f"{name}.ser")
+        sectionFiles(ser_fp)
+    except MapUnread as e:
+        return e.problem if e.refused else None
+    return None
 
 
 def asideName(folder : str) -> str:

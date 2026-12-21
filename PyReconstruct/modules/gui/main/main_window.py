@@ -25,6 +25,7 @@ from PyReconstruct.modules.backend.image_name_match import (
     matchByNumber, zarrImageNames,
 )
 from PyReconstruct.modules.datatypes.series import (
+    SectionMapError,
     SeriesClosedError,
     SeriesOpenError,
     SeriesOptionError,
@@ -2070,7 +2071,17 @@ class MainWindow(QMainWindow):
         if problem:
             return self._openLastSaved(hidden_series_dir, problem)
         # a stub left in it is filled first; one that cannot be sets it aside
-        if new_series_fp and not lazy_sections.presentFolder(hidden_series_dir, jser_fp):
+        try:
+            filled = not new_series_fp or lazy_sections.presentFolder(
+                hidden_series_dir, jser_fp, ser_fp=new_series_fp
+            )
+        except section_map.MapUnread as e:
+            # the fill's own read of the map failed: nothing is filled or moved
+            notify(str(SectionMapError(e.problem, hidden_series_dir)))
+            if not self.series:
+                sys.exit()  # aborting the very first open (see sys.exit note above)
+            return _OPEN_ABORTED
+        if not filled:
             return None
 
         # if a series file has been found
