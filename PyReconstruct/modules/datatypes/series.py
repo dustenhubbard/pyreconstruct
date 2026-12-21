@@ -20,7 +20,7 @@ from typing import Optional, Union
 
 from .log import LogSet, LogSetPair, LOG_READ_ERRORS, LOG_WRITE_ERRORS
 from .ztrace import Ztrace
-from .section import Section, hasMag, seriesMag
+from .section import Section, hasMag, sameBCValue, seriesMag
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
 from .trace_id import TraceIDIssuer
@@ -4044,9 +4044,10 @@ class Series():
                 (bool): True if the displayed profile or the series data's
                     profiles changed, so the section list is out of date
         """
-        def pairs(profiles):
-            # a value read from a file is a list, one from the GUI a tuple
-            return [(k, tuple(v)) for k, v in profiles.items()]
+        def same(a, b):
+            # the names in order, and values as Undo compares them: a file
+            # holds a list, the GUI a tuple, and any other value as stored
+            return list(a) == list(b) and all(sameBCValue(a[k], b[k]) for k in a)
 
         changed = False
         pending = self.__dict__.get("_bc_unconfirmed", set())
@@ -4056,7 +4057,7 @@ class Series():
             cached = self.data["sections"].get(read.n)
             if cached is None:
                 continue
-            if pairs(cached["bc_profiles"]) != pairs(read.bc_profiles):
+            if not same(cached["bc_profiles"], read.bc_profiles):
                 cached["bc_profiles"] = read.bc_profiles.copy()
                 changed = True
             pending.discard(read.n)

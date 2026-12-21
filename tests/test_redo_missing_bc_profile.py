@@ -639,3 +639,148 @@ def test_redo_after_a_rename_whose_read_back_failed(
         assert recorded_excepthook == []
         _shows(main_window, "bright" if snum == SHOWN else TONE)
         _list_matches_files(main_window)
+
+
+def test_redo_reads_again_a_file_undo_could_not_read(
+    tone_only, main_window, recorded_excepthook, monkeypatch,
+):
+    """FAR, off screen, is still unreadable when Undo reads it again and
+    readable by Redo: Redo reads it, and the list shows its file's values."""
+    series, field = main_window.series, main_window.field
+    _list_with(main_window, ("Brightness", "Contrast"))
+    _read_back_fails(main_window, monkeypatch, "locked")
+    real = Series._fileBCProfileNames
+    refused = []
+
+    def unreadable(s, snum):
+        if snum == FAR:
+            refused.append(snum)
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real(s, snum)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Series, "_fileBCProfileNames", staticmethod(unreadable))
+        main_window.undo_act.trigger()
+    assert refused and recorded_excepthook == []
+    assert FAR not in (field.section.n, getattr(field.b_section, "n", None))
+
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    _shows(main_window, "bright")
+    _list_matches_files(main_window)
+
+
+## A section file can hold a profile value other than a pair, a number or
+## null; Undo and Redo keep it as stored (test_bc_undo_keeps_later_edits).
+## Reading the displayed or the B section back after an edit compared every
+## value as a pair and raised TypeError: a successful edit left Undo off and
+## closed without a save prompt, and after a refused rename Undo left Redo
+## off. Values are compared as Undo compares them.
+
+ODD = "unused"
+
+
+@pytest.fixture(
+    params=[(SHOWN, 17), (SHOWN, None), (BEYOND, 17), (BEYOND, None)],
+    ids=["A number", "A null", "B number", "B null"],
+)
+def odd(request, series_jser):
+    """One section's file has a profile whose value is not a pair: the
+    displayed section (A) or BEYOND, held as the B section."""
+    request.getfixturevalue("profiles")
+    snum, value = request.param
+    data = json.loads(series_jser.read_text())
+    for key, row in data.items():
+        if key.endswith(f".{snum}"):
+            row[PROFILES][ODD] = value
+    series_jser.write_text(json.dumps(data))
+    return request.param
+
+
+def _stored(series, snum):
+    """A section file's profiles, as stored."""
+    with open(series.presentSection(snum), "rb") as f:
+        return json.loads(f.read())[PROFILES]
+
+
+def _hold_beyond(main_window):
+    """Page to BEYOND and back, so BEYOND is the B section."""
+    main_window.changeSection(BEYOND)
+    main_window.changeSection(SHOWN)
+    assert main_window.field.b_section.n == BEYOND
+
+
+def _odd_kept(main_window, odd):
+    """The series displays a profile with its file's values, and the odd value
+    is still in the file and the series data as stored."""
+    series, section = main_window.series, main_window.field.section
+    pair = _stored(series, section.n)[series.bc_profile]
+    assert [section.brightness, section.contrast] == list(pair)
+    palette = [button.text() for button, _ in main_window.mouse_palette.bc_widgets[:2]]
+    assert palette == [str(v) for v in pair]
+    snum, value = odd
+    assert _stored(series, snum)[ODD] == value
+    assert series.data["sections"][snum]["bc_profiles"][ODD] == value
+
+
+def _renamed(main_window, name):
+    """The displayed section has name, its file's profiles in order, and the
+    series still displays the default profile every section has."""
+    series, section = main_window.series, main_window.field.section
+    assert series.bc_profile == ORIGINAL
+    assert list(section.bc_profiles) == list(_stored(series, section.n))
+    assert name in section.bc_profiles
+
+
+def test_an_edit_with_an_odd_value_on_a_held_section_asks_to_save(
+    odd, main_window, main_window_dialogs, recorded_excepthook, monkeypatch,
+):
+    series = main_window.series
+    _hold_beyond(main_window)
+    main_window.saveToJser(notify=False)
+    assert not series.modified and not main_window.undo_act.isEnabled()
+
+    _dialog(monkeypatch, "renameProfile", ["bright"])
+    main_window.bcprofiles_act.trigger()
+    assert recorded_excepthook == []
+    assert series.modified and main_window.undo_act.isEnabled()
+    _renamed(main_window, "bright")
+    _odd_kept(main_window, odd)
+
+    main_window_dialogs.save_response = "cancel"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1
+    assert not series.closed and series.modified
+
+    main_window.undo_act.trigger()
+    assert recorded_excepthook == []
+    assert main_window.redo_act.isEnabled()
+    _renamed(main_window, TONE)
+    _odd_kept(main_window, odd)
+
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    assert main_window.undo_act.isEnabled()
+    _renamed(main_window, "bright")
+    _odd_kept(main_window, odd)
+
+
+def test_a_refused_rename_with_an_odd_value_on_a_held_section_can_be_undone_and_redone(
+    odd, main_window, recorded_excepthook, monkeypatch,
+):
+    series = main_window.series
+    _hold_beyond(main_window)
+    _rename_refused_at_far(main_window, monkeypatch)
+    assert series.modified and main_window.undo_act.isEnabled()
+
+    main_window.undo_act.trigger()
+    assert recorded_excepthook == []
+    assert main_window.redo_act.isEnabled()
+    _renamed(main_window, TONE)
+    _odd_kept(main_window, odd)
+
+    main_window.redo_act.trigger()
+    assert recorded_excepthook == []
+    assert main_window.undo_act.isEnabled()
+    _renamed(main_window, "bright")
+    _odd_kept(main_window, odd)

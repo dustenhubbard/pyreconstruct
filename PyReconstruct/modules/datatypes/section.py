@@ -74,6 +74,20 @@ class ChangedAfterFailedImport(RuntimeError):
     back was changed, and Section.save did not write it."""
 
 
+def sameBCValue(a, b) -> bool:
+    """Whether two stored brightness/contrast profile values are the same.
+
+    A section file holds a (brightness, contrast) pair as a JSON list and the
+    app writes a tuple, so a list and a tuple with the same items are the
+    same value. Any other value a file holds is compared as it is and never
+    converted, so a malformed value in a profile cannot stop a series step
+    part way through its sections.
+    """
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return tuple(a) == tuple(b)
+    return type(a) is type(b) and a == b
+
+
 def hasMag(section_data) -> bool:
     """True when the section data has a mag key, as updateJSON fills a missing one."""
     return "mag" in section_data
