@@ -146,3 +146,150 @@ def test_checkbox_clicks_still_work_after_a_refusal(
     assert getattr(_trace(window), ATTRS[column]) is False
     assert _shown(table, column) is False
     assert raised[1:] == []
+
+
+# --- a field call that raises, a rebuilt row, a row with no trace -----------
+
+OTHER = {"Hidden": "Closed", "Closed": "Hidden"}
+METHODS = {"Hidden": "hideTraces", "Closed": "closeTraces"}
+
+
+@pytest.fixture
+def slot_errors(monkeypatch):
+    """Exceptions raised inside the checkbox slot. Qt hands them to
+    sys.excepthook and keeps dispatching signals."""
+    import sys
+
+    errors = []
+    monkeypatch.setattr(
+        sys, "excepthook", lambda kind, error, tb: errors.append(error))
+    return errors
+
+
+def _drawn_list(window, monkeypatch):
+    from tests.test_undo_object_followups import _draw
+
+    _draw(window, MINE)
+    return _trace_list(window, monkeypatch)
+
+
+def _accepted_click_on_the_other_column(window, table, column):
+    other = OTHER[column]
+    before = getattr(_trace(window), ATTRS[other])
+    _click(table, other)
+    assert getattr(_trace(window), ATTRS[other]) is not before
+    assert _shown(table, other) is not before
+    assert table.process_check_event
+    assert table.temp_selected is None
+
+
+@pytest.mark.parametrize("column", list(ATTRS))
+def test_a_field_call_that_raises_leaves_the_list_listening(
+        window, main_window_dialogs, monkeypatch, slot_errors, column):
+    """The field method itself raises: the error still reaches Qt, the box
+    shows the trace as it is, and the next click on the other column edits
+    its trace."""
+    table = _drawn_list(window, monkeypatch)
+    start = getattr(_trace(window), ATTRS[column])
+
+    def fail(*args, **kwargs):
+        raise OSError("injected")
+
+    with monkeypatch.context() as m:
+        m.setattr(window.field, METHODS[column], fail)
+        _click(table, column)
+
+    assert [str(e) for e in slot_errors] == ["injected"]
+    assert getattr(_trace(window), ATTRS[column]) is start
+    assert _shown(table, column) is start
+    assert table.process_check_event
+    assert table.temp_selected is None
+
+    _accepted_click_on_the_other_column(window, table, column)
+    assert len(slot_errors) == 1
+
+
+@pytest.mark.parametrize("column", list(ATTRS))
+def test_a_save_that_raises_leaves_the_list_listening(
+        window, main_window_dialogs, monkeypatch, slot_errors, column):
+    """The field method runs, reads the row, then saving raises: the box
+    shows whatever the trace now is, and the next click still works."""
+    table = _drawn_list(window, monkeypatch)
+
+    def fail(*args, **kwargs):
+        raise OSError("write failed")
+
+    with monkeypatch.context() as m:
+        m.setattr(window, "saveAllData", fail)
+        _click(table, column)
+
+    assert [str(e) for e in slot_errors] == ["write failed"]
+    assert _shown(table, column) is getattr(_trace(window), ATTRS[column])
+    assert table.process_check_event
+    assert table.temp_selected is None
+
+    _accepted_click_on_the_other_column(window, table, column)
+    assert len(slot_errors) == 1
+
+
+def _count_calls(monkeypatch, field, method):
+    calls = []
+    real = getattr(field, method)
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(field, method, counted)
+    return calls
+
+
+@pytest.mark.parametrize("column", list(ATTRS))
+def test_an_accepted_click_edits_once_when_the_rebuilt_row_lags(
+        window, main_window_dialogs, monkeypatch, slot_errors, column):
+    """An accepted edit rebuilds the row with the list listening again. If
+    the rebuilt box still shows the old mark (its row data lags the section),
+    setting it from the trace must not start a second edit."""
+    table = _drawn_list(window, monkeypatch)
+    start = getattr(_trace(window), ATTRS[column])
+    calls = _count_calls(monkeypatch, window.field, METHODS[column])
+    real_update = table.updateData
+
+    def lagging_update(names, *args, **kwargs):
+        real_update(names, *args, **kwargs)
+        if MINE in names:
+            table.process_check_event = False
+            _box(table, column).setCheckState(CHECKED if start else UNCHECKED)
+            table.process_check_event = True  # as DataTable.setRow leaves it
+
+    monkeypatch.setattr(table, "updateData", lagging_update)
+    _click(table, column)
+
+    assert len(calls) == 1
+    assert getattr(_trace(window), ATTRS[column]) is not start
+    assert _shown(table, column) is not start
+    assert table.process_check_event
+    assert table.temp_selected is None
+    assert slot_errors == []
+
+
+def test_an_accepted_hide_of_a_row_the_filter_then_drops(
+        window, main_window_dialogs, monkeypatch, slot_errors):
+    """With only unhidden traces listed, an accepted Hidden click removes
+    the row: the list keeps listening and edits nothing else."""
+    table = _drawn_list(window, monkeypatch)
+    assert _trace(window).hidden is False
+    table.hide_filter = "unhidden"
+    table.createTable(table.section)
+    calls = _count_calls(monkeypatch, window.field, "hideTraces")
+
+    _click(table, "Hidden")
+
+    assert len(calls) == 1
+    assert _trace(window).hidden is True
+    assert MINE not in [table.table.item(r, 0).text()
+                        for r in range(table.table.rowCount())]
+    assert table.process_check_event
+    assert table.temp_selected is None
+    assert slot_errors == []
+
