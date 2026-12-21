@@ -11,6 +11,8 @@ Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
 the fixture series: pointer clicks select, the real X and arrow keys act, and
 the saved .jser is read back from disk and reopened.
 """
+import json
+
 import pytest
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
@@ -195,3 +197,101 @@ def test_a_release_selects_a_ztrace_point_only_if_still_drawn(
     else:
         assert selected == []
         assert (file_x, z_x) == (4.0, 4.0)
+
+
+# Import from another series: a z-trace whose name the series already uses
+# comes in under a new name, "<name>-imported-1", beside the original. The
+# field selects the point it draws, whichever of the two it is.
+IMPORTED = ZTRACE + "-imported-1"
+UNIQUE = "importedOnly"
+
+
+def _import_ztraces(window, tmp_path, monkeypatch, n):
+    """Import z-traces from a second series through Series > Import, as a
+    user does: one with the name of the open series' z-trace (at x 6, apart
+    from the original at x 4) and one with a name of its own (at x 7)."""
+    from PyReconstruct.modules.gui.main import main_window as mw
+
+    path = tmp_path / "other.jser"
+    window.saveAllData()
+    window.series.saveJser(str(path))
+    doc = json.loads(path.read_bytes())
+    doc["series"]["ztraces"][ZTRACE] = dict(color=[255, 0, 0], points=[[6, 6, n]])
+    doc["series"]["ztraces"][UNIQUE] = dict(color=[0, 255, 0], points=[[7, 4, n]])
+    path.write_text(json.dumps(doc))
+    monkeypatch.setattr(mw.FileDialog, "get", lambda *a, **k: str(path))
+    monkeypatch.setattr(
+        mw.ImportSeriesDialog, "exec",
+        lambda self: ({"z-traces": [[], [("groups", False)]]}, True),
+    )
+    window.importfromseries_act.trigger()
+    window.activateWindow()
+    window.field.setFocus()
+    QApplication.processEvents()
+
+
+def _xs(series):
+    return {k: series.ztraces[k].points[0][0] for k in (ZTRACE, IMPORTED, UNIQUE)}
+
+
+@pytest.mark.parametrize("name", [IMPORTED, UNIQUE])
+@pytest.mark.parametrize("route", ["click", "find"])
+def test_an_imported_ztrace_point_selects_by_click_and_find(
+    main_window, local_series_settings, tmp_path, monkeypatch, name, route
+):
+    from test_ztrace_list_find import _open_list, _select
+
+    window = main_window
+    field = window.field
+    n, _, _ = _setup(window, local_series_settings(window), "trace")
+    _import_ztraces(window, tmp_path, monkeypatch, n)
+    z = window.series.ztraces[name]
+    assert window.series.ztraces[ZTRACE].points[0][0] == 4.0
+    x, y, _ = z.points[0]
+    field.section.deselectAllTraces()
+    if route == "click":
+        _click(field, (x, y))
+    else:
+        tab = _open_list(window)
+        _select(tab, name)
+        tab.findFirst()
+    assert field.section.selected_ztraces == [(z, 0)]
+    assert z.name == name  # the copy carries the name the series lists
+
+
+def test_moving_an_imported_ztrace_point_and_undo_leave_the_original(
+    main_window, local_series_settings, tmp_path, monkeypatch
+):
+    window = main_window
+    field = window.field
+    n, _, _ = _setup(window, local_series_settings(window), "trace")
+    _import_ztraces(window, tmp_path, monkeypatch, n)
+    before = _xs(window.series)
+    assert before == {ZTRACE: 4.0, IMPORTED: 6, UNIQUE: 7}
+    field.section.deselectAllTraces()
+    _click(field, (6, 6))
+    z = window.series.ztraces[IMPORTED]
+    assert field.section.selected_ztraces == [(z, 0)]
+
+    _key(Qt.Key_Right)  # moves the imported point only
+    assert _xs(window.series) == {ZTRACE: 4.0, IMPORTED: 6.1, UNIQUE: 7}
+    window.undo_act.trigger()
+    QApplication.processEvents()
+    assert _xs(window.series) == before
+
+    field.section.deselectAllTraces()
+    _click(field, (6, 6))  # Undo restores a new copy, not selected
+    z = window.series.ztraces[IMPORTED]
+    assert field.section.selected_ztraces == [(z, 0)]
+    _key(Qt.Key_Right)  # the move kept through Save and reopen
+    assert window.saveToJser(notify=False) != "cancel"
+    jser_fp = window.series.jser_fp
+    window.openSeries(jser_fp=jser_fp, query_prev=False)
+    QApplication.processEvents()
+    with open(jser_fp, "rb") as f:
+        raw = json.loads(f.read())["series"]["ztraces"]
+    saved = {k: raw[k]["points"][0][0] for k in (ZTRACE, IMPORTED, UNIQUE)}
+    after = {ZTRACE: 4.0, IMPORTED: 6.1, UNIQUE: 7}
+    assert saved == after
+    assert _xs(window.series) == after
+    assert window.series.ztraces[IMPORTED].name == IMPORTED
