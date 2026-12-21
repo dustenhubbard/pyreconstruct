@@ -488,11 +488,13 @@ class FieldWidgetTrace(FieldWidgetBase):
         # disbale if trace layer is hidden
         if self.hide_trace_layer:
             return
-        
+
         # check if ztrace point has been selected
         if ztrace_i in self.section.selected_ztraces:
             self.section.selected_ztraces.remove(ztrace_i)
-        else:
+        elif not self.focus_mode:
+            # focus mode draws no z-traces (as flagDrawn): an arrow key
+            # would move a point selected at its undrawn spot
             self.section.selected_ztraces.append(ztrace_i)
         
         self.generateView(generate_image=False)
@@ -1297,7 +1299,8 @@ class FieldWidgetTrace(FieldWidgetBase):
         # The dialog opens on the release. A press on one section and a
         # release after a section change would edit a flag the field no
         # longer shows, and the deselect and undo below act on this section.
-        if not any(f is flag for f in self.section.flags):
+        # Nor a flag the field does not draw (focus mode): the user cannot see it.
+        if not any(f is flag for f in self.section.flags) or not self.flagDrawn(flag):
             return False
         response, confirmed = FlagDialog(self, flag).exec()
         if confirmed:
