@@ -396,8 +396,9 @@ def test_the_copies_are_outside_the_series_and_removed(pair, monkeypatch):
 ])
 def test_a_section_that_cannot_go_back_keeps_its_copy(pair, monkeypatch, tmp_path, folder_name):
     """A file the rollback cannot write back keeps its copy, and the error
-    says where it is. The temporary folder's path may hold a colon (a
-    Windows drive, or a folder name on another system)."""
+    says where it is. The copies are beside the working folder, whose path
+    may hold a colon (a Windows drive, or a folder name on another system);
+    none goes to the system temporary folder."""
     import tempfile
 
     from PyReconstruct.modules.datatypes import trace_import_rollback
@@ -407,7 +408,12 @@ def test_a_section_that_cannot_go_back_keeps_its_copy(pair, monkeypatch, tmp_pat
     write = series_module._atomicWrite
     root = tmp_path / folder_name
     root.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    # Save As moves the working folder beside the new .jser
+    here.saveAs(str(root / "here.jser"))
+    assert os.path.dirname(here.getwdir()) == str(root)
+    temp = tmp_path / "system-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
     made = []
     mkdtemp = trace_import_rollback.tempfile.mkdtemp
     monkeypatch.setattr(
@@ -429,6 +435,7 @@ def test_a_section_that_cannot_go_back_keeps_its_copy(pair, monkeypatch, tmp_pat
     assert len(made) == 1
     folder = made[0]
     assert os.path.dirname(folder) == str(root)
+    assert os.listdir(temp) == []
     assert (
         "The import could not put back these sections; their files from "
         f"before the import are in {folder}: 0, 1"
@@ -1218,8 +1225,9 @@ def test_measuring_again_leaves_the_object_attributes_as_they_were(pair):
 
 def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
     """Copying section 1 fails part-way (a full disk), which stops the
-    import, and section 0 then will not go back. The note names section 0
-    alone, and the folder holds its copy and nothing else."""
+    import, and section 0 then will not go back. The error says so in a
+    sentence, from the copy's error; the note names section 0 alone, and the
+    folder holds its copy and nothing else."""
     import PyReconstruct.modules.datatypes.series as series_module
     from PyReconstruct.modules.datatypes import trace_import_rollback
 
@@ -1252,7 +1260,12 @@ def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
     with patch.object(series_module, "_atomicWrite", refuses), pytest.raises(OSError) as raised:
         here.importTraces(other, check_history=False)
 
-    assert raised.value is primary
+    assert raised.value.__cause__ is primary
+    assert str(raised.value).startswith(
+        "The import stopped before section 1, and the sections it had imported "
+        f"into are put back: PyReconstruct could not copy section 1 into {made[0]} "
+        "(injected: disk full while copying)."
+    )
     notes = "\n".join(getattr(raised.value, "__notes__", []))
     assert (
         "The import could not put back these sections; their files from "

@@ -11,10 +11,25 @@ the next Save kept them (fork #1352).
 it back: a copy of each section file, made just before the import first
 changes the section, what the trace id issuer knew of that file, the object
 id of each name on it, and the series attributes and history the import adds
-to. The section files go to a temporary folder outside the working folder.
-Memory use depends on the series attributes and history, the undo
+to. Memory use depends on the series attributes and history, the undo
 checkpoint, and the paths, changed names, issuer record and object ids kept
 for each section.
+
+The copies of the section files go in a folder of their own beside the
+series' working folder: `.import-copies-<random>`, in the folder that holds
+the working folder (and the .jser), as the open's own `.opening-` folder
+does. That is the volume that holds the files it copies, so an import with
+room beside the series does not also need room in the system temporary
+folder, which may be small, full or read-only. It is not in the working
+folder: an open, a Save As and the heartbeat list that folder and take a
+file named by a number for a section or a heartbeat, and an open or a save
+that replaces the folder stops at a subfolder in it. When a copy cannot be
+made there (the volume full, the folder read-only), the import stops before
+it changes that section, the sections before it go back, and the error names
+the folder; there is no second place to try. Unlike the system temporary folder, nothing
+empties this one at a restart: copies an undo stopped part way keeps stay
+until the user deletes them, and so does a folder left by a crash during an
+import.
 
 Putting back is done in steps, and a step that fails does not stop the
 others or hide the import's error: the error gets a note for it. A copy is
@@ -38,6 +53,9 @@ import os
 import shutil
 import tempfile
 from copy import deepcopy
+
+## The start of the name of the folder of copies, beside the working folder
+COPIES_PREFIX = ".import-copies-"
 
 
 ## The series attributes a trace import changes besides its sections, each
@@ -124,11 +142,24 @@ class TraceImportRollback():
         if section.n in self.sections or not hasattr(section, "filepath"):
             return
         if self.folder is None:
-            self.folder = tempfile.mkdtemp(prefix="pyreconstruct-import-")
+            # beside the working folder, which holds the section files
+            parent = os.path.dirname(os.path.dirname(os.path.abspath(section.filepath)))
+            try:
+                self.folder = tempfile.mkdtemp(prefix=COPIES_PREFIX, dir=parent)
+            except OSError as error:
+                raise self._notKept(
+                    error, f"could not make a folder in {parent} to copy the sections into",
+                ) from error
         # the section is listed to put back only once all it had is kept: a
         # keep stopped part way leaves a section the import has not changed
         try:
-            shutil.copyfile(section.filepath, self._copy(section.n))
+            try:
+                shutil.copyfile(section.filepath, self._copy(section.n))
+            except OSError as error:
+                raise self._notKept(
+                    error, f"could not copy section {section.n} into {self.folder}",
+                    section.n,
+                ) from error
             issuer = getattr(self.series, "trace_id_issuer", None)
             ids = None if issuer is None else issuer.sectionRecord(section.n)
             data = getattr(self.series, "data", None)
@@ -164,6 +195,31 @@ class TraceImportRollback():
             with contextlib.suppress(OSError):
                 os.remove(self._copy(section.n))
             raise
+
+    def _notKept(self, error : OSError, what : str, snum : int = None) -> OSError:
+        """The error for a copy keep() could not make: a plain sentence that
+        says what the import changed, with the error's own errno.
+
+            Params:
+                error (OSError): why the copy or its folder could not be made
+                what (str): what PyReconstruct could not do, after its name
+                snum (int): the section the import stopped before, if any
+        """
+        if self.sections:
+            done = (
+                f"The import stopped before section {snum}, and the sections "
+                f"it had imported into are put back"
+            )
+        else:
+            done = "The import changed nothing"
+        reason = error.strerror or str(error)
+        stopped = OSError(
+            f"{done}: PyReconstruct {what} ({reason}). It copies each section "
+            f"there before importing into it, so that a failed import can be "
+            f"undone."
+        )
+        stopped.errno = error.errno
+        return stopped
 
     def changed(self, section):
         """Note the names the import changed on a section it was given."""
