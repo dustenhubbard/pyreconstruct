@@ -46,6 +46,15 @@ def heldSectionNotice(n : int) -> str:
     )
 
 
+def flagShownBy(show_flags : str, flag : Flag) -> bool:
+    """Whether the flag display `show_flags` ("all", "unresolved" or "none")
+    shows `flag`. The one rule for findFlag and flagShown: a flag the display
+    hides must not be selected."""
+    return show_flags == "all" or (
+        show_flags == "unresolved" and not flag.resolved
+    )
+
+
 def refuseHeldSection(field) -> bool:
     """Refuse an edit to the section the field shows while it is a held copy.
 
@@ -421,9 +430,7 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.resyncColumnarStore()
 
         # set the selected flags
-        show_flags = self.series.getOption("show_flags")
-        if (show_flags == "all" or
-            (show_flags == "unresolved" and not flag.resolved)):
+        if flagShownBy(self.series.getOption("show_flags"), flag):
             self.section.selected_flags = [flag]
 
         self.generateView()
@@ -507,6 +514,10 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.section.selected_flags.append(flag)
         
         self.generateView(generate_image=False)
+
+    def flagShown(self, flag : Flag) -> bool:
+        """Whether the series' flag display (`show_flags`) shows `flag`."""
+        return flagShownBy(self.series.getOption("show_flags"), flag)
 
     def deselectFlags(self):
         """Deselect the flags on both sections the field holds.
@@ -1253,11 +1264,20 @@ class FieldWidgetTrace(FieldWidgetBase):
     def editFlag(self, event=None):
         """Edit a flag. (Triggered by action when a flag is right-clicked)"""
         flag : Flag = self.clicked_trace  # clicked_trace is defined later in the GUI functions
+        # The dialog opens on the release. A press on one section and a
+        # release after a section change would edit a flag the field no
+        # longer shows, and the deselect and undo below act on this section.
+        if not any(f is flag for f in self.section.flags):
+            return False
         response, confirmed = FlagDialog(self, flag).exec()
         if confirmed:
             flag.name, flag.color, flag.comments, new_comment, resolved = response
             if new_comment: flag.addComment(self.series.user, new_comment)
             flag.resolve(self.series.user, resolved)
+            # resolving can hide the flag: a hidden flag must not stay
+            # selected, or an arrow key would move it with the selection
+            if flag in self.section.selected_flags and not self.flagShown(flag):
+                self.section.selected_flags.remove(flag)
         return confirmed
     
     # no decorator: not an event that can be undone
