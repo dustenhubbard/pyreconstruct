@@ -1262,11 +1262,17 @@ def test_a_copy_cut_short_is_not_kept(pair, monkeypatch):
         here.importTraces(other, check_history=False)
 
     assert raised.value.__cause__ is primary
+    # the folder by name, short whatever its path; its path and the copy's
+    # own error are in the report, the copy's error first
     assert str(raised.value) == (
         f"PyReconstruct could not confirm that section 0 is back as it was. It "
         f"may still hold changes the import made, including traces it removed, "
         f"and saving now may keep them. Its file from before the import is in "
-        f"{made[0]}. The import stopped before section 1: PyReconstruct could "
+        f"the folder {os.path.basename(made[0])}, beside the series file. The "
+        f"report below gives that folder's full path and why the import stopped."
+    )
+    assert raised.value.__notes__[0] == (
+        f"The import stopped before section 1: PyReconstruct could "
         f"not copy section 1 into {made[0]} (injected: disk full while "
         f"copying). It copies each section there before importing into it, so "
         f"that a failed import can be undone."

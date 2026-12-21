@@ -28,12 +28,14 @@ made there (the volume full, the folder read-only), the import stops before
 it changes that section and puts back the sections before it, and the error
 names the folder; there is no second place to try. Putting a section back
 writes a new file beside it, which can fail on the same full volume: the
-error says how putting back ended only once it has. Any section
-PyReconstruct could not confirm is back comes first, ahead of the copy's own
-error: that it may still hold changes the import made (traces it added or
-removed), that saving may keep them, and where its copy is, with five
-sections named at most and the rest counted, so the window shows it at its
-starting size before a Save can keep them; the report lists every section.
+error says how putting back ended only once it has. When PyReconstruct
+could not confirm a section is back, that is all the error's own text says:
+that it may still hold changes the import made (traces it added or
+removed), that saving may keep them, and the name of the folder its copy is
+in, with five sections named at most and the rest counted. Nothing in it
+grows with a path or another error, so the window shows all of it at its
+starting size before a Save can keep them. The report has the rest: the
+copy's own error, the folder's full path and every section.
 Each such error opens its own window, a second import's too. A section the
 import left as it was needs no write to be back. The folder is beside the
 working folder as it is on the disk: a path to it through a folder link and up (`link/..`)
@@ -159,9 +161,13 @@ class TraceImportRollback():
         as they were, or which PyReconstruct could not confirm are back and
         where their copies are. The window shows the error's own text,
         before the user can Save, in a summary with no scroll bar above the
-        report: a section not confirmed back leads, with what saving may
-        keep and where the files are, and names at most NAMED_SECTIONS
-        sections and a count of the rest, which the report lists.
+        report, which neither scrolls nor breaks a long run of characters.
+        For a section not confirmed back that text is bounded: what saving
+        may keep, the folder of copies by its own name, at most
+        NAMED_SECTIONS sections and a count of the rest, and a pointer to the
+        report. The copy's own error, which names the folder's full path,
+        becomes the report's first note, and _keepCopies' note lists every
+        section.
 
         A section not confirmed back may hold anything from the import's
         change, an added trace or a removed one (an import that checks the
@@ -193,17 +199,36 @@ class TraceImportRollback():
             f"made, including traces it removed, and saving now may keep them."
         )
         if self.kept is not None:
+            # the folder by its own name, which is short whatever its path
             ended += (
                 f" {'Its file' if one else 'Their files'} from before the "
-                f"import {'is' if one else 'are'} in {self.kept}."
+                f"import {'is' if one else 'are'} in the folder "
+                f"{os.path.basename(self.kept)}{self._besideTheSeriesFile()}. "
+                f"The report below gives that folder's full path and why the "
+                f"import stopped."
             )
+        else:
+            ended += " The report below says why the import stopped."
         # each failed import says this in its own window: the error hook
         # takes a second error from the same line for a repeat, and logs
         # it without one (gui/utils/errors.customExcepthook). A marker
         # set on the instance: OSError declares no such attribute
         setattr(exc, "report_each_time", True)
-        # first, ahead of the copy's error, which names a path of any length
-        exc.args = (f"{ended} {exc.args[0]}",)
+        # the window's summary is the error's text, in a label that neither
+        # scrolls nor breaks a long run of characters: the copy's own error,
+        # which names a path of any length, goes to the report, first
+        exc.__notes__ = [exc.args[0], *getattr(exc, "__notes__", ())]
+        exc.args = (ended,)
+
+    def _besideTheSeriesFile(self) -> str:
+        """", beside the series file" when the folder of copies is in the
+        folder that holds the .jser, as it is for a series opened from one;
+        nothing for a series not yet saved to one."""
+        jser = getattr(self.series, "jser_fp", None)
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            if jser and os.path.samefile(os.path.dirname(jser), os.path.dirname(self.kept)):
+                return ", beside the series file"
+        return ""
 
     def keep(self, section):
         """Copy a section's file before the import changes the section.
