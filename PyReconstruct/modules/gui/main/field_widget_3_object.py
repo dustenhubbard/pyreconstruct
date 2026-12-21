@@ -201,7 +201,8 @@ def refuseWhileHeld(field) -> bool:
     The object commands that change traces on every section they appear on
     (Delete, Hide, Show all objects, Edit attributes and the rest) load
     those sections from their files and then read the field's two copies
-    again (reload). A held copy is one PyReconstruct could not
+    again (reload); Change object alignment rebuilds the lists from every
+    section file after its edit. A held copy is one PyReconstruct could not
     read again after a failed import (Section.predatesPutBack), so the
     command would stop at that read part-way, with an undo step recorded
     and the read error shown as a crash. It is refused whole, with the
@@ -251,7 +252,8 @@ class FieldWidgetObject(FieldWidgetTrace):
     #  - updating the host tree of an object
     #  - updating any other related objects that are not selected
     #  - refreshing the entire table
-    def object_function(update_objects: bool, reload_field: bool, roi_box_ok: bool = False):
+    def object_function(update_objects: bool, reload_field: bool, roi_box_ok: bool = False,
+                        reads_sections: bool = False):
         """Wrapper for functions on objects that are accessible through both the field and the object list.
         
         Handles determining the object names to pass to its functions and saving the mainwindow data.
@@ -265,8 +267,11 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         From the field, a command that names an object only a failed import
         had is refused (refuseImportOnlyNames). From the field or the list, a
-        command that reads the sections again (reload_field) is refused while
-        the field holds a held copy (refuseWhileHeld).
+        command that reads the sections again is refused while the field
+        holds a held copy (refuseWhileHeld), before anything changes. That is
+        every command that reloads the field (reload_field), and any other
+        that reads the section files itself (reads_sections), such as
+        rebuilding the lists from them.
         """
         def decorator(fn):
             def wrapper(self, *args, **kwargs):
@@ -296,7 +301,7 @@ class FieldWidgetObject(FieldWidgetTrace):
                 if not from_list and refuseImportOnlyNames(self, selected_names):
                     return
 
-                if reload_field and refuseWhileHeld(self):
+                if (reload_field or reads_sections) and refuseWhileHeld(self):
                     return
 
                 ## Check for locked objects
@@ -857,7 +862,8 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         return True        
 
-    @object_function(update_objects=True, reload_field=False)
+    # rebuilds the lists from every section file after the edit
+    @object_function(update_objects=True, reload_field=False, reads_sections=True)
     def editAlignment(self, obj_names : list):
         """Edit alignment for object(s)."""
         alignment_names = list(self.mainwindow.field.section.tforms.keys())

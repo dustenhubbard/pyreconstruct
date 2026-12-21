@@ -5,12 +5,14 @@ window could not read again stays as a held copy that refuses every change
 (test_trace_import_rollback_gui.py). The object commands that change traces on
 every section an object is on (Delete, Hide, Show all objects and the rest)
 load those sections and then read the field's two copies again. With a held
-copy that cannot be read, each one stopped at the read part-way: the error
-reached the exception hook, and an undo step was left behind. Each is now
-refused whole with the held-copy notice, from the field and from the Object
-List, before it changes anything; saved and opened on its own, the series is
-as a Save just before it left it. Once the section reads again, each works as
-before.
+copy that cannot be read, each one stopped at the read part-way and the error
+reached the exception hook; most also left an undo step behind. Change object
+alignment reads every section too, after its edit (it rebuilds the lists from
+the section files), so it stopped with the new alignment already set and the
+object gone from the lists. Each is now refused whole with the held-copy
+notice, from the field and from the Object List, before it changes anything;
+saved and opened on its own, the series is as a Save just before it left it.
+Once the section reads again, each works as before.
 
 Driven through the real window, under both store settings.
 """
@@ -282,3 +284,132 @@ def test_once_the_section_reads_again_the_command_works_and_undoes(
     assert raised[1:] == []
     names = {t[0]: t[1] for t in _saved(window, tmp_path, "undone")["traces"][first]}
     assert names == {MINE: command == "Show all objects"}
+
+
+# Change object alignment: an attribute edit, then the lists rebuilt from
+# every section file (TableManager.refresh), with no field reload after it.
+
+def _alignment_dialog(monkeypatch, choice):
+    """The real Object Alignment dialog, its combo set to choice and OK
+    pressed through the dialog's own check."""
+    from PyReconstruct.modules.gui.dialog import QuickDialog
+
+    def get(parent, structure, title):
+        dialog = QuickDialog(parent, structure, title)
+        combo = dialog.inputs[0].widget
+        assert combo.findText(choice) >= 0
+        combo.setCurrentIndex(combo.findText(choice))
+        assert dialog.accept(close=False)
+        return dialog.responses, True
+
+    monkeypatch.setattr(QuickDialog, "get", get)
+
+
+def _alignment_from(window, where, name=MINE):
+    """Change object alignment on name, chosen in the field or in the
+    Object List's own menu, with name selected there."""
+    from PySide6.QtWidgets import QApplication
+
+    if where == "field":
+        _select_in_field(window, [name])
+        window.checkActions()
+        target = window
+    else:
+        target = window.field.table_manager.tables["object"][-1]
+        window.show()
+        target.show()
+        target.raise_()
+        QApplication.setActiveWindow(target.window())
+        QApplication.processEvents()
+        target.table.selectRow(target.model.rowOf(name)[0])
+        target.table.setFocus()
+        QApplication.processEvents()
+        assert target.getSelected() == [name]
+        assert window.field.table_manager.hasFocus() is target
+    assert target.setobjalignment_act.isEnabled()
+    target.setobjalignment_act.trigger()
+
+
+def _undo_stacks(window):
+    states = window.field.series_states
+    return list(states.undos), list(states.redos)
+
+
+@pytest.mark.parametrize("held_as", ["shown", "kept"])
+@pytest.mark.parametrize("where", ["field", "list"])
+def test_change_object_alignment_is_refused_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, where, held_as):
+    """With the held copy shown, or kept as the one shown before: the
+    command says why and changes nothing. The object keeps its alignment
+    and its place in the series data, no history line or undo step is
+    added, there is nothing to save, and the series saved and opened on its
+    own is the one saved before. From the field with the held copy kept,
+    the object is OTHER, on the section shown."""
+    first, second = sorted(window.series.sections)[:2]
+    if where == "list":
+        window.field.openList("object")
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path, prepare=_with_other)
+    name = MINE
+    if held_as == "kept":
+        window.changeSection(second)
+        assert window.field.b_section.n == first
+        assert window.field.b_section.predatesPutBack()
+        if where == "field":
+            name = OTHER
+    alignment = window.series.getAttr(name, "alignment")
+    assert alignment == "default"
+    _alignment_dialog(monkeypatch, "")
+    before = _state(window)
+    stacks = _undo_stacks(window)
+
+    _alignment_from(window, where, name)
+
+    assert raised[1:] == []
+    assert held_notices == [_notice(first)]
+    assert {MINE, OTHER} <= set(window.series.data["objects"])
+    assert window.series.getAttr(name, "alignment") == alignment
+    assert "Edit default alignment" not in str(window.series.getFullHistory())
+    assert _undo_stacks(window) == stacks
+    assert not window.series.modified
+    assert _state(window) == before
+    after = _saved(window, tmp_path, "refused")
+    assert after == held
+    assert after["attrs"][name]["alignment"] == alignment
+
+
+@pytest.mark.parametrize("where", ["field", "list"])
+def test_once_the_section_reads_again_change_object_alignment_applies(
+        store, window, main_window_dialogs, held_notices, answers,
+        monkeypatch, tmp_path, where):
+    """The control: after the section reads again, the same command sets
+    the alignment, keeps MINE in the lists, saves that way, and Undo and
+    Redo take it back and bring it back."""
+    if where == "list":
+        window.field.openList("object")
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    _read_again(window, unreadable)
+    _alignment_dialog(monkeypatch, "")
+    undos = len(window.field.series_states.undos)
+
+    _alignment_from(window, where)
+
+    assert raised[1:] == []
+    assert held_notices == []
+    assert len(window.field.series_states.undos) == undos + 1
+    assert MINE in window.series.data["objects"]
+    assert window.series.getAttr(MINE, "alignment") is None
+    done = _saved(window, tmp_path, "done")
+    assert done["attrs"][MINE].get("alignment") is None
+    assert "Edit default alignment" in done["history"]
+
+    window.undo()
+    assert raised[1:] == []
+    assert window.series.getAttr(MINE, "alignment") == "default"
+    assert _saved(window, tmp_path, "undone")["attrs"][MINE]["alignment"] == "default"
+
+    window.undo(redo=True)
+    assert raised[1:] == []
+    assert window.series.getAttr(MINE, "alignment") is None
+    assert _saved(window, tmp_path, "redone")["attrs"][MINE].get("alignment") is None
