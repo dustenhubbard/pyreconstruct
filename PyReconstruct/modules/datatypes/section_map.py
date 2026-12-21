@@ -140,10 +140,12 @@ def checkRenumbering(folder : str, series_name : str, sections : dict):
     for snum, name in sorted(sections.items()):
         if not isSectionNumber(snum):
             raise ValueError(f"section {snum} has more digits than a section map can hold")
-        held = sorted(found.get(fileNumber(name), []))
+        number = fileNumber(name)
+        held = sorted(found.get(number, []))
         if held != [name]:
             raise ValueError(
-                f"section {snum} is {name!r}, but its file number is held as {held}"
+                f"a section map cannot name {name!r}: the folder holds file"
+                f" number {number} as {held}"
             )
     raise ValueError(f"the section map would not read back: {problem or sections}")
 
