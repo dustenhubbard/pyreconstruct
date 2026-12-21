@@ -922,11 +922,17 @@ def test_the_window_offers_the_last_save_for_a_map_it_cannot_use(
         assert files_of(folder) == files
 
 
+NOT_MOVED = "PyReconstruct could not move the working folder aside, so the last saved version was not opened."
+
+
+@pytest.mark.parametrize("fails", ["move", "free_name"])
 def test_a_folder_that_cannot_be_moved_aside_opens_nothing_and_stays(
-    tmp_path, monkeypatch, qapp
+    tmp_path, monkeypatch, qapp, fails
 ):
-    """Open last saved, but the move fails: the system's error is shown, the
-    open stops, and the folder stays where it was, whole."""
+    """Open last saved, but the folder cannot be moved aside (the move fails,
+    or no free name beside it can be found): the notice says so first, then
+    gives the system's error and the folder's path. The open stops, the last
+    save is not read, and the folder stays where it was, whole."""
     from PyReconstruct.modules.gui.main import main_window as mw_module
 
     path, folder = mapped_folder(tmp_path)
@@ -935,17 +941,27 @@ def test_a_folder_that_cannot_be_moved_aside_opens_nothing_and_stays(
     notices = []
     monkeypatch.setattr(mw_module, "sectionMapNotify", lambda parent, text: True)
     monkeypatch.setattr(mw_module, "notify", notices.append)
-    error = PermissionError(13, "injected: cannot move", str(folder))
+    monkeypatch.setattr(mw_module.Series, "openJser", lambda *a, **k: pytest.fail("the last save was opened"))
+    if fails == "move":
+        error = PermissionError(13, "injected: cannot move", str(folder))
 
-    def refuse(src, dst):
-        raise error
+        def refuse(src, dst):
+            raise error
 
-    monkeypatch.setattr(mw_module.os, "rename", refuse)
+        monkeypatch.setattr(mw_module.os, "rename", refuse)
+    else:
+        error = FileExistsError(17, "injected: no free name", str(folder) + ".unopened-x")
+
+        def taken(folder):
+            raise error
+
+        monkeypatch.setattr(section_map_module(), "asideName", taken)
     window = mw_module.MainWindow.__new__(mw_module.MainWindow)
     window.series = object()  # not the first open: no exit
-    result = window._recoverUnsavedSeries(str(path))
+    result = window._acquireSeries(str(path))
     assert result is mw_module._OPEN_ABORTED
-    assert notices == [str(error)]
+    assert notices == [f"{NOT_MOVED}\n\n{error}\n\n{folder}"]
+    assert notices[0].startswith(NOT_MOVED) and str(error) in notices[0] and str(folder) in notices[0]
     assert files_of(folder) == files
 
 
@@ -1381,8 +1397,9 @@ def test_a_first_open_whose_folder_cannot_be_moved_shows_the_error_and_exits(
     tmp_path, monkeypatch, qapp
 ):
     """The very first open, before the window is registered: the notice
-    shows the system's error, and the open ends as a refused first open
-    does, not with an error from the notice."""
+    says the folder could not be moved, then gives the system's error and
+    the folder, and the open ends as a refused first open does, not with an
+    error from the notice."""
     from PyReconstruct.modules.gui.main import main_window as mw_module
     from PyReconstruct.modules.gui.utils import utils as gui_utils
 
@@ -1404,7 +1421,7 @@ def test_a_first_open_whose_folder_cannot_be_moved_shows_the_error_and_exits(
     window.series = None  # the first open
     with pytest.raises(SystemExit):
         window._recoverUnsavedSeries(str(path))
-    assert shown == [str(error)]
+    assert shown == [f"{NOT_MOVED}\n\n{error}\n\n{folder}"]
     assert files_of(folder) == files
 
 

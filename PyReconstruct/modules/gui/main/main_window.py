@@ -2127,8 +2127,8 @@ class MainWindow(QMainWindow):
                 os.rename(hidden_series_dir, aside)
                 return None
         except OSError as e:
-            # the system's own words name the folder and why it could not move
-            notify(str(e))
+            # the system's own words say why it could not move; the folder stays
+            notify(f"{section_map.MAP_NOT_MOVED}\n\n{e}\n\n{hidden_series_dir}")
         if not self.series:
             sys.exit()  # aborting the very first open (see sys.exit note above)
         return _OPEN_ABORTED
