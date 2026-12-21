@@ -807,6 +807,56 @@ def test_a_crashed_folder_by_another_path_no_source_matches_keeps_the_store_unus
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
 
 
+@pytest.mark.parametrize("short", ["first", "last"])
+def test_a_folder_by_another_path_whose_map_cannot_be_used_keeps_the_store_unused(short, tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder renumbered through a link, left by a crash with stubs, its
+    series file then naming the map twice, the shorter map first or last.
+    The open of that path refuses it (section_map.problemIn). An open of the
+    file itself fills nothing and removes nothing there: it does not take the
+    store, and its Save does not reach the rows the stubs name. With the
+    series file put back, the folder resumes with every section."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    alias = tmp_path / "alias.jser"
+    alias.symlink_to(src)
+    first = _open(alias)
+    first.reorderSections()
+    ser = Path(first.filepath)
+    folder = ser.parent
+    stubbed = _stubbed(first)
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    _crash(first)
+    assert stubbed and (folder / lazy_sections.MARKER).exists()
+    raw = ser.read_text()
+    second_map = '"section_files":{"0":0,"1":1}'
+    if short == "first":
+        ser.write_text("{" + second_map + "," + raw[raw.index("{") + 1:])
+    else:
+        ser.write_text(raw[:raw.rindex("}")] + "," + second_map + "}")
+    assert section_map.problemIn(str(ser)) == section_map.MAP_UNREADABLE.format(ser=ser.name)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    second = _open(src)
+    try:
+        assert store_save.heldStore(second) is None
+        assert any(str(folder) in n for n in notes)
+        section = second.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        assert not second.saveToStore()
+        second.saveJser()
+    finally:
+        second.close()
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    ser.write_text(raw)
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
 def test_deleting_the_last_stub_keeps_the_store_until_close(tmp_path, switch_on):  # noqa: F811
     """The deleted section's stub stays in the folder until Close, and so
     does the marker that keeps its store; Close lets cleanup remove it."""

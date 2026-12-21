@@ -548,14 +548,20 @@ def _fillFolder(folder : str, jser_fp : str):
 
         Raises:
             SectionUnavailable: a stub no source holds; the folder is as it was,
-                less the stubs filled before it
+                less the stubs filled before it. Or a series file there whose
+                section map cannot be used, which the open of that folder
+                refuses too: then nothing is filled or removed
     """
     try:
         names = sorted(os.listdir(folder))
     except OSError as e:
         raise SectionUnavailable(f"{folder} could not be read ({e})") from e
     # with a section map, only the files it names are sections (section_map.py)
-    from .section_map import fileNumber, namedNumbers
+    from .section_map import fileNumber, namedNumbers, problemIn
+    for name in names:
+        problem = name.endswith(".ser") and problemIn(os.path.join(folder, name))
+        if problem:
+            raise SectionUnavailable(f"{folder}: {problem}")
     named = namedNumbers(folder)
     for name in names:
         stem, _, ext = name.rpartition(".")
@@ -579,8 +585,10 @@ def fillRecorded(held):
     using it.
 
         Raises:
-            StoreUnavailable: a stub no source holds; that folder is left as
-                it is, and the store is not used, so nothing replaces its rows
+            StoreUnavailable: a stub no source holds, or a section map
+                there that cannot be used (the open of that folder refuses
+                it); that folder is left as it is, and the store is not used,
+                so nothing replaces its rows
     """
     from . import store_open
 

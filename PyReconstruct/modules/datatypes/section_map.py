@@ -279,14 +279,14 @@ def _writeMarker(folder : str, series_name : str):
 
 def namedNumbers(folder : str):
     """The file numbers the map in a working folder's series file names, or
-    None when it has no map or it cannot be read (lazy_sections)."""
-    from PyReconstruct.modules.constants import fast_loads
+    None when it has no map or it cannot be read (lazy_sections, which
+    refuses a map problemIn refuses before it asks)."""
     try:
         sers = [n for n in os.listdir(folder) if n.endswith(".ser")]
         if len(sers) != 1:
             return None
         with open(os.path.join(folder, sers[0]), "rb") as f:
-            raw = fast_loads(f.read()).get(KEY)
+            raw = decode(f.read()).get(KEY)
     except (OSError, ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(raw, dict):
