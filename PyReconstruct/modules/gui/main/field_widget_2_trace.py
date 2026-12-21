@@ -546,6 +546,10 @@ class FieldWidgetTrace(FieldWidgetBase):
     
     def toggleHideAllTraces(self):
         """Hide the trace layer."""
+        if not self.hide_trace_layer:
+            # hiding deselects the flags and z-trace points below: a drag
+            # carrying them goes back whole rather than moving only the rest
+            self.abandonTraceMove("Hiding all traces ends a drag.")
         self.hide_trace_layer = not self.hide_trace_layer
         if self.hide_trace_layer:
             self.show_all_traces = False
@@ -568,6 +572,11 @@ class FieldWidgetTrace(FieldWidgetBase):
         if not self.focus_mode:
 
             if self.section.selected_traces:
+
+                # focus mode deselects the flags and z-trace points below: a
+                # drag carrying them goes back whole rather than moving only
+                # the focused traces
+                self.abandonTraceMove("Entering focus mode ends a drag.")
 
                 ## Force switch to pointer mode
                 self.mainwindow.mouse_palette.activateModeButton("Pointer")

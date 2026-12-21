@@ -8,7 +8,8 @@ selected a flag focus mode hides, a click in focus mode picked a flag at its
 undrawn spot, a click pressed on one section and released after a page picked
 the flag left behind, and Toggle hide all kept selected flags. The next arrow
 key then moved the hidden flag with the visible selection, and Save kept the
-move.
+move. A drag carrying a flag, then H or X before the release, deselected the
+flag mid-drag and moved only the trace; the drag now goes back whole.
 
 Driven against a real `MainWindow` and `FieldWidget` over a writable copy of
 the fixture series: pointer clicks select, the real X, Page Up, Page Down and
@@ -18,7 +19,7 @@ disk and reopened. Each case runs with a resolved flag under All flags and an
 unresolved one under Only unresolved flags.
 """
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -28,9 +29,12 @@ import test_hidden_flag_cached_section as cached
 from test_hidden_flag_cached_section import (
     FLAG, TRACE, ZTRACE, _click, _file_flag_x, _key, _save_and_read, _setup,
 )
+import test_drag_across_sections as dragging
 
 # the flags each trace layer drew in its last render
 drawn = cached.drawn
+# what `notify` would have shown from the field widget modules
+field_notices = dragging.field_notices
 
 pytestmark = pytest.mark.gui
 
@@ -304,3 +308,56 @@ def test_a_click_released_on_another_section_selects_no_flag(
     assert moved.points[0][0] == pytest.approx(2 if undo else 2.1)
     assert selected == []
 
+
+@pytest.mark.parametrize("ztrace", [False, True])
+@pytest.mark.parametrize("keys", ["H", "H twice", "X"])
+def test_hiding_or_focusing_during_a_drag_puts_it_back(
+    main_window, local_series_settings, drawn, field_notices, keys, ztrace
+):
+    """A drag carrying a trace, a flag and maybe a z-trace point, then H, H
+    twice or X before the release. Each deselects the flag and the z-trace
+    point, and the release used to move only what was left: the trace went
+    and the flag stayed. The whole drag is put back instead, nothing moves,
+    and the rest of the press is ignored."""
+    window = main_window
+    field = window.field
+    n, trace, flag = _prepare(window, local_series_settings(window), "all")
+    if ztrace:
+        _click(field, (4, 6))
+        assert [z.name for z, _ in field.section.selected_ztraces] == [ZTRACE]
+    steps = _undo_steps(field)
+
+    p = field.section_layer.pointToPix((2, 3), qpoint=True)
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, p)
+    QTest.mouseMove(field, p + QPoint(20, 0))
+    QTest.mouseMove(field, p + QPoint(40, 0))
+    assert field.is_moving_trace and field.moving_flags
+    assert bool(field.moving_points) == ztrace
+
+    if keys == "X":
+        _key(Qt.Key_X)
+        assert field.focus_mode == TRACE
+    else:
+        _key(Qt.Key_H)
+        if keys == "H twice":
+            _key(Qt.Key_H)
+        assert field.hide_trace_layer == (keys == "H")
+    assert not field.is_moving_trace
+    assert field.moving_flags == [] and field.moving_points == []
+    assert field.section.temp_hide == []
+    assert field_notices == [
+        "The traces you were dragging were put back.\n"
+        + ("Entering focus mode" if keys == "X" else "Hiding all traces")
+        + " ends a drag."
+    ]
+
+    # the rest of the press does not start another drag
+    QTest.mouseMove(field, p + QPoint(60, 0))
+    assert not field.is_moving_trace
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, p + QPoint(60, 0))
+    assert _undo_steps(field) == steps
+    assert len(field_notices) == 1
+
+    doc, xyz = _save_and_read(window, n)
+    assert _file_flag_x(doc, n) == pytest.approx(3)
+    assert xyz == (3, 2, 4.0)

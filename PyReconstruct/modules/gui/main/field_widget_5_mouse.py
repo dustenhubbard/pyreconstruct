@@ -332,7 +332,9 @@ class FieldWidgetMouse(FieldWidgetData):
             # draw to screen
             self.update()
     
-    def cancelTraceMove(self) -> bool:
+    def cancelTraceMove(
+        self, reason : str = "A drag has to end on the section it started on."
+    ) -> bool:
         """Abandon a pointer drag in progress, putting back what it hid.
 
         A drag hides the traces it is carrying in its own section's
@@ -355,6 +357,8 @@ class FieldWidgetMouse(FieldWidgetData):
         deliberately NOT gated on the object lock: a locked object's traces have
         to come back too (see the lock rule in ``refuseLockedTraces``).
 
+            Params:
+                reason (str): the notice's second line, why the drag ended
             Returns:
                 (bool): True if a drag was in progress and was cancelled
         """
@@ -379,11 +383,27 @@ class FieldWidgetMouse(FieldWidgetData):
         # on screen behind it
         self.generateView()
 
-        notify(
-            "The traces you were dragging were put back.\n"
-            "A drag has to end on the section it started on."
-        )
+        notify("The traces you were dragging were put back.\n" + reason)
 
+        return True
+
+    def abandonTraceMove(self, reason : str) -> bool:
+        """Put back a drag in progress and ignore the rest of its press.
+
+        For a change that deselects part of what a drag carries (Toggle hide
+        all, focus mode). The release used to commit what was still selected,
+        so the trace moved and its flag stayed behind. The whole drag goes
+        back instead, and the press is dropped so the moves still to come
+        cannot start a second drag of what is left.
+
+            Params:
+                reason (str): the notice's second line, why the drag ended
+            Returns:
+                (bool): True if a drag was in progress and was put back
+        """
+        if not self.cancelTraceMove(reason):
+            return False
+        self.dropPress()
         return True
 
     def cancelLasso(self) -> bool:
