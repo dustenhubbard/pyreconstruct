@@ -377,14 +377,45 @@ class TraceTableWidget(DataTable):
                 self.process_check_event = True
                 return
 
-        if self.horizontal_headers[c] == "Hidden":
+        column = self.horizontal_headers[c]
+        if column in ("Hidden", "Closed"):
             self.temp_selected = [(name, index)]
-            self.mainwindow.field.hideTraces(hide=value)
-        elif self.horizontal_headers[c] == "Closed":
-            self.temp_selected = [(name, index)]
-            self.mainwindow.field.closeTraces(closed=value)
+            if column == "Hidden":
+                self.mainwindow.field.hideTraces(hide=value)
+            else:
+                self.mainwindow.field.closeTraces(closed=value)
+            # a field that returns early never reads the row: drop it, or the
+            # next list action would act on it instead of the selection
+            self.temp_selected = None
+            # the box changed before the field could refuse the edit (a held
+            # copy, a hidden trace layer): show the trace as it now is
+            self.showTraceState(name, index, column)
 
         self.process_check_event = True
+
+    def showTraceState(self, name : str, index : int, column : str):
+        """Set a Hidden or Closed box to what the trace is. Only called with
+        process_check_event off, so it starts no edit.
+
+            Params:
+                name (str): the trace's name
+                index (int): the trace's index among the traces of that name
+                column (str): "Hidden" or "Closed"
+        """
+        traces = self.getTraces([(name, index)])
+        if not traces:
+            return
+        state = traces[0].hidden if column == "Hidden" else traces[0].closed
+        c = self.horizontal_headers.index(column)
+        for r, trace_data in enumerate(self.rows):
+            if (
+                trace_data is not None and trace_data.index == index
+                and self.table.item(r, 0).text() == name
+            ):
+                self.table.item(r, c).setCheckState(
+                    Qt.CheckState.Checked if state else Qt.CheckState.Unchecked
+                )
+                return
     
     def getSelected(self, include_locked=False, single=False):
         """Get the trace items that are selected by the user."""
