@@ -1098,7 +1098,11 @@ def pause_replace(monkeypatch, fp):
 
 class WatchedLock:
     """A lock that sets `waiting` when a thread finds it held by another
-    and starts to wait for it, so a test knows the waiter got that far."""
+    and starts to wait for it, so a test knows the waiter got that far.
+    The wait is bounded: a holder that never lets go fails the waiter's
+    `with` rather than hanging the test."""
+
+    WAIT = 30
 
     def __init__(self, lock):
         self.lock = lock
@@ -1110,13 +1114,14 @@ class WatchedLock:
         if not blocking:
             return False
         self.waiting.set()
-        return self.lock.acquire(timeout=timeout)
+        return self.lock.acquire(timeout=self.WAIT if timeout < 0 else timeout)
 
     def release(self):
         self.lock.release()
 
     def __enter__(self):
-        self.acquire()
+        if not self.acquire():
+            raise AssertionError(f"waited {self.WAIT} s for the lock")
         return self
 
     def __exit__(self, *exc):
@@ -1154,23 +1159,31 @@ def test_a_save_and_an_insert_on_two_threads_leave_one_view_whole(tmp_path, monk
     reached, release = pause_replace(monkeypatch, a.filepath)
     lock = WatchedLock(smap.PUBLISHING)
     monkeypatch.setattr(smap, "PUBLISHING", lock)
+    writers = []
     try:
         held = on_thread(save if first == "unmapped_save" else insert, errors)
+        writers.append(held)
         deadline = time.monotonic() + 30
         while not reached.wait(0.1):
             assert held.is_alive() and time.monotonic() < deadline, errors
         other = on_thread(insert if first == "unmapped_save" else save, errors)
+        writers.append(other)
         # the other waits for the held write to finish before it writes
         while not lock.waiting.wait(0.1):
             assert other.is_alive() and time.monotonic() < deadline, errors
         release.set()
-        held.join(30)
-        other.join(30)
+        deadline = time.monotonic() + 30
+        for writer in writers:
+            writer.join(max(0, deadline - time.monotonic()))
+        # both writes finished: the views compared are each handle's last
+        assert not [w for w in writers if w.is_alive()], "a writer is still running"
         assert not errors
         fresh = on_disk(path, a, tmp_path / "fresh")
         assert fresh in (memory(a), memory(b))
     finally:
         release.set()
+        for writer in writers:
+            writer.join(30)
         a.leave_open = b.leave_open = True
         a.close()
         b.close()
