@@ -263,8 +263,8 @@ def return_section_menu(self):
         "text": "Section",
         "opts":
         [
-            ("nextsection_act", "Next section", "PgUp", self.incrementSection),
-            ("prevsection_act", "Previous section", "PgDown", lambda : self.incrementSection(down=True)),
+            ("nextsection_act", "Next section", "PgUp", lambda : self.stepSection()),
+            ("prevsection_act", "Previous section", "PgDown", lambda : self.stepSection(down=True)),
             None,
             ("goto_act", "Go to section...", self.series, self.changeSection),
             None,
