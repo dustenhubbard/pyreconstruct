@@ -478,9 +478,12 @@ jobs:
         # palette layout tests and nobody to share it. In runs from Dec 22,
         # 2026 the last 5% took up to 10 minutes, and jobs reached the
         # 40-minute limit with nothing failed.
+        #
+        # faulthandler_timeout prints where a test is after 5 minutes in it. The
+        # test goes on, but one that waits forever is then named in the log.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 --part ${{ matrix.part }}/2   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 -o faulthandler_timeout=300 --part ${{ matrix.part }}/2   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
 
       - name: Upload the screenshots that did not match
         # tests/test_visual_regression.py writes what it rendered, the baseline
@@ -597,7 +600,7 @@ jobs:
         # Four workers that share what is left, as in `suite`.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 --part ${{ matrix.part }}/2
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 -o faulthandler_timeout=300 --part ${{ matrix.part }}/2
 
   # The in-place update swap engine renames install folders, waits on and stops
   # processes, and launches programs, and each of those behaves differently on

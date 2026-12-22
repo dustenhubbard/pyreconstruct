@@ -31,13 +31,13 @@ def test_the_parts_together_are_every_collected_test_once(pytester):
     pytester.makepyfile("""
         import pytest
 
-        @pytest.mark.parametrize("n", range(60))
-        def test_one(n):
+        @pytest.mark.parametrize("n", range(10))
+        def test_cases(n):
             pass
-
-        def test_two():
+    """ + "".join(f"""
+        def test_{n}():
             pass
-    """)
+    """ for n in range(20)))
 
     def ran(*args):
         reports = pytester.inline_run("-p", "no:cacheprovider", *args).getreports("pytest_runtest_logreport")
@@ -45,14 +45,34 @@ def test_the_parts_together_are_every_collected_test_once(pytester):
 
     everything = ran()
     first, second = ran("--part", "1/2"), ran("--part", "2/2")
-    assert len(everything) == 61
+    assert len(everything) == 30
     assert first and second
     assert sorted(first + second) == sorted(everything)
 
 
+def test_a_case_labeled_differently_on_each_machine_still_runs(pytester, monkeypatch):
+    pytester.makeconftest(CONFTEST)
+    pytester.makepyfile("""
+        import os
+        import pytest
+
+        @pytest.mark.parametrize("n", [1], ids=[os.environ["MACHINE"]])
+        def test_one(n):
+            pass
+    """)
+    # sixteen pairs of machines: with the label counted, some pair misses it
+    for pair in range(16):
+        ran = 0
+        for part in (1, 2):
+            monkeypatch.setenv("MACHINE", f"machine{pair}-{part}")
+            result = pytester.inline_run("-p", "no:cacheprovider", "--part", f"{part}/2")
+            ran += len(result.listoutcomes()[0])
+        assert ran == 1
+
+
 def test_a_test_keeps_its_part():
     # the machines agree without talking to each other
-    assert [part_of(f"tests/test_a.py::test_b[{n}]", 3) for n in range(8)] == [2, 2, 2, 2, 1, 1, 1, 1]
+    assert [part_of(f"tests/test_a.py::test_{name}", 3) for name in "abcdefgh"] == [2, 2, 3, 2, 3, 1, 2, 3]
 
 
 @pytest.mark.parametrize("text", ["0/2", "3/2", "1", "1/0", "a/b", "", "1/2/3", "-1/2"])

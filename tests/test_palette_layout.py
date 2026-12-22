@@ -449,9 +449,6 @@ def test_every_control_is_reachable_across_layouts(
     # each layout is reached by resizing the window from another size, as a
     # user does, with nothing else asking the palette to place itself
     away = (600, 400) if window == (1280, 800) else (1280, 800)
-    # where the controls are is checked, not how they look: placing and
-    # stacking them goes on, painting them thousands of times does not
-    main_window.setUpdatesEnabled(False)
     failures = []
     for name in SWEEP_NAMES:
         selected.name = name

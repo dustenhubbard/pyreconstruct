@@ -1,8 +1,10 @@
 """Split the suite into parts that run on separate machines (`--part K/N`).
 
-A test's part comes from its own id, so every test is in exactly one part
-whatever order the tests are collected in, and the slow cases of one file
-spread over all the parts.
+A test's part comes from its file and function name, so every test is in
+exactly one part whatever order the tests are collected in, and the slow tests
+of one file spread over the parts. The label of a parametrized case is left
+out: a label can depend on the machine (a path, a font), and a case labeled
+differently on two machines could otherwise land in neither part.
 """
 
 import argparse
@@ -12,7 +14,8 @@ import zlib
 
 def part_of(nodeid, parts):
     """Which part, 1 to `parts`, the test with this id belongs to."""
-    return zlib.crc32(nodeid.encode("utf-8")) % parts + 1
+    function = nodeid.split("[", 1)[0]
+    return zlib.crc32(function.encode("utf-8")) % parts + 1
 
 
 def suite_part(text):
