@@ -1142,7 +1142,16 @@ class Applier:
         atomic_write_json(os.path.join(self.staging, RESULT), result)
         self._log(f"finished: {status}, {installed} version in place. {reason}".rstrip())
         if self.state is not None:
-            self._journal("finish", "end", status="done", installed=installed, result=status)
+            journal = dict(self.state)
+            try:
+                self._journal("finish", "end", status="done", installed=installed, result=status)
+            except Exception:
+                # Not closed (a full disk): keep the step the disk still
+                # records, so error handling resumes from it and never infers
+                # a step this run did not reach, such as a finished swap.
+                self.state.clear()
+                self.state.update(journal)
+                raise
         return result
 
     def _refuse(self, reason):

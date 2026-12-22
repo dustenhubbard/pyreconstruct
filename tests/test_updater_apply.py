@@ -772,13 +772,10 @@ def _fail_restore_begin(monkeypatch, s, staged_copy):
     monkeypatch.setattr(A, "atomic_write_json", put)
 
 
-@pytest.mark.parametrize("style", ["windows", "macos", "file"])
-def test_another_copy_at_the_install_during_a_rollback_keeps_every_copy(tmp_path, can_symlink, monkeypatch, style):
-    """The new version is moved aside, then another copy takes the install path before old/ goes back.
+def _rollback_left_with_another_copy(tmp_path, can_symlink, monkeypatch, style):
+    """A rollback stops on a full disk after the new version moved aside, with another copy at the install path.
 
-    old/ is then the only copy of the version the rollback was putting back,
-    and rejected/ the only copy of the new one. Recovery at the next quit must
-    not report the rollback done, and a later run must not clear either copy.
+    Returns the setup, the staged copy, the timings, and a check that all three copies are as they were.
     """
     s = Setup(tmp_path, style, links=can_symlink)
     staged_copy = str(tmp_path / "staged-copy")
@@ -802,6 +799,27 @@ def test_another_copy_at_the_install_during_a_rollback_keeps_every_copy(tmp_path
         assert snapshot(rejected) == s.new_snap
 
     every_copy_kept()
+    return s, staged_copy, timings, every_copy_kept
+
+
+def _stage_again(s, staged_copy):
+    if s.plan["kind"] == "folder":
+        shutil.copytree(staged_copy, s.new, symlinks=True)
+    else:
+        _write(s.staging, "new", f"appimage {NEW_V}", 0o755)
+    s.write_tree()
+
+
+@pytest.mark.parametrize("style", ["windows", "macos", "file"])
+def test_another_copy_at_the_install_during_a_rollback_keeps_every_copy(tmp_path, can_symlink, monkeypatch, style):
+    """The new version is moved aside, then another copy takes the install path before old/ goes back.
+
+    old/ is then the only copy of the version the rollback was putting back,
+    and rejected/ the only copy of the new one. Recovery at the next quit must
+    not report the rollback done, and a later run must not clear either copy.
+    """
+    s, staged_copy, timings, every_copy_kept = _rollback_left_with_another_copy(
+        tmp_path, can_symlink, monkeypatch, style)
 
     # PyReconstruct's next quit starts recovery.
     result = s.applier(timings=timings, pid=s.plan["pid"], recover_only=True).run()
@@ -815,15 +833,72 @@ def test_another_copy_at_the_install_during_a_rollback_keeps_every_copy(tmp_path
     # A later run, with nothing staged and then with the update staged again, clears neither copy.
     assert s.applier(timings=timings).run()["status"] == "nothing_staged"
     every_copy_kept()
-    if s.plan["kind"] == "folder":
-        shutil.copytree(staged_copy, s.new, symlinks=True)
-    else:
-        _write(s.staging, "new", f"appimage {NEW_V}", 0o755)
-    s.write_tree()
+    _stage_again(s, staged_copy)
     result = s.applier(timings=timings).run()
     assert result["status"] == "refused"
     assert result["reason"] == "a backup from an earlier run is still in staging"
     every_copy_kept()
+    assert len(s.world.launches) == 1  # only the new version, in the first run
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+@pytest.mark.parametrize("style", ["windows", "macos", "file"])
+def test_a_full_disk_while_recording_the_unresolved_rollback_keeps_every_copy(
+        tmp_path, can_symlink, monkeypatch, style, failures):
+    """The quitting copy reports the offered version, then closing the journal on the unresolved rollback fails.
+
+    Install plus old/ with nothing staged looks like a finished swap, and the
+    copy at the install path reported healthy as the new version. Recovery
+    must still not take it for an update: no forward step, so no cleanup of
+    old/, and no later run clears rejected/. A failed close leaves the
+    rollback open for the next run.
+    """
+    s, staged_copy, timings, every_copy_kept = _rollback_left_with_another_copy(
+        tmp_path, can_symlink, monkeypatch, style)
+    quit_pid = s.plan["pid"]
+    A.write_health(s.staging, NEW_V, quit_pid)  # what the quitting app writes before it starts recovery
+
+    write = A.atomic_write_json
+    steps, failed = [], []
+
+    def put(path, data):
+        if os.path.basename(path) == A.STATE:
+            steps.append(data.get("step"))
+            if data.get("step") == "finish" and len(failed) < failures:
+                assert s.read("result.json")["status"] == "stuck"
+                failed.append(True)
+                raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, data)
+
+    monkeypatch.setattr(A, "atomic_write_json", put)
+
+    result = s.applier(timings=timings, pid=quit_pid, recover_only=True).run()
+    every_copy_kept()
+    assert len(failed) == failures
+    if failures == 1:
+        assert (result["status"], result["installed"]) == ("stuck", "unknown")
+    else:
+        # Still full: the journal stays open on the rollback, and the next quit tries again.
+        assert result["status"] == "error"
+        state = s.read("state.json")
+        assert (state["status"], state["step"]) == ("running", "rb_restore")
+        result = s.applier(timings=timings, pid=quit_pid, recover_only=True).run()
+        every_copy_kept()
+        assert (result["status"], result["installed"]) == ("stuck", "unknown")
+    state = s.read("state.json")
+    assert (state["status"], state["result"], state["installed"]) == ("done", "stuck", "unknown")
+    assert s.read("result.json")["status"] == "stuck"
+    assert not set(steps) & set(A.FORWARD)
+
+    assert s.applier(timings=timings, pid=quit_pid, recover_only=True).run()["status"] == "nothing_to_recover"
+    result = s.applier(timings=timings).run()
+    assert (result["status"], result["installed"]) == ("nothing_staged", "unknown")
+    every_copy_kept()
+    _stage_again(s, staged_copy)
+    result = s.applier(timings=timings).run()
+    assert result["status"] == "refused"
+    every_copy_kept()
+    assert not set(steps) & set(A.FORWARD)
     assert len(s.world.launches) == 1  # only the new version, in the first run
 
 
