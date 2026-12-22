@@ -415,10 +415,13 @@ Don't delete the working folder: it may contain unsaved changes. Check that you
 have permission to rename folders where the series is saved, then open the
 series again.
 
-If PyReconstruct can't read the working folder's list of section files, or the
-folder has series files only under other names, it says the unsaved version
-can't be opened, opens nothing and leaves the folder as it is. Don't delete or
-rename anything in it, and back it up before troubleshooting.
+If PyReconstruct can't read the series file in the working folder, which lists
+its section files, or the folder has series files only under other names, it
+says the unsaved version can't be opened, in place of that question. It opens
+nothing and leaves the folder as it is. Don't delete or rename anything in it,
+and back it up before troubleshooting. PyReconstruct reads and saves the series
+file by the series' own name. A copy or a link under another name, even one that
+differs only in capitals, is never used in its place.
 
 If the series is open in another PyReconstruct window, PyReconstruct shows
 **Series In Use** and doesn't open it, since two windows writing one series can
