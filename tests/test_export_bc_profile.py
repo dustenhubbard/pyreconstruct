@@ -407,3 +407,235 @@ def test_export_refuses_a_section_file_it_cannot_read(
 
     assert shown == []
     assert {p: p.read_bytes() for p in fp.rglob("*") if p.is_file()} == before
+
+
+## A profile can hold values the palette cannot set: a file is not clamped on
+## load (JSER_FORMAT.md). The field draws a section with such a profile only
+## when the section has no profile from -100 to 100 (Series.shownBCProfile), so
+## picking it is refused, and an export with it is refused for each section the
+## field would draw with another profile. The field's pixels after a save and
+## reopen are the export's.
+
+def _pick(main_window, name):
+    """Pick a profile from the status bar menu, as a user does."""
+    menu = main_window.quickSwitchBCProfile()
+    next(a for a in menu.actions() if a.text() == name).trigger()
+    menu.close()
+
+
+def _open_with_bright(main_window, series, tmp_path, values):
+    """Save series with bright set to values on those sections, and open it."""
+    for snum, value in values.items():
+        section = series.loadSection(snum)
+        section.bc_profiles["bright"] = value
+        section.save()
+    series.current_section = 0
+    path = str(tmp_path / "bc.jser")
+    series.saveJser(path, close=True)
+    main_window.openSeries(jser_fp=path, query_prev=False)
+    return path
+
+
+def _reopen(main_window, path):
+    main_window.saveToJser(notify=False, close=True)
+    main_window.openSeries(jser_fp=path, query_prev=False)
+
+
+def _shown(main_window):
+    """The profile name, palette values and drawn pair the window shows."""
+    w = main_window
+    w.field.updateStatusBar()
+    return (
+        w.series.bc_profile,
+        w.field.status_list[2],
+        [b.text() for b, _ in w.mouse_palette.bc_widgets[:2]],
+        w.field.section.shownBC(),
+    )
+
+
+def _field_matches_export(main_window, tmp_path, snum, name):
+    """Export section snum with the displayed profile; the interior pixels
+    are the field's. Returns how many of them the profile changed."""
+    w = main_window
+    series = w.series
+    assert w.field.section.n == snum and series.bc_profile == name
+    fp = conversions.seriesToZarr(
+        series, [snum], MAG, WINDOW, data_fp=str(tmp_path / f"{snum}-{name}.zarr"), bc=True,
+    )
+    raw = zarr.open(fp, "r")["raw"]
+    assert raw.attrs["bc_profile"] == name
+    field = w.field.section_layer.generateImageArray(PIXMAP_DIM, WINDOW, bc=True)
+    plain = w.field.section_layer.generateImageArray(PIXMAP_DIM, WINDOW, bc=False)
+    inside, edge = _footprint(series, snum, WINDOW, PIXMAP_DIM)
+    interior = inside & ~edge
+    np.testing.assert_array_equal(field[interior], raw[0][interior])
+    return int(np.count_nonzero((field != plain) & interior))
+
+
+def _stored_bright(path, snum):
+    """Section snum's bright profile as the saved .jser holds it."""
+    import json
+
+    with open(path) as f:
+        sections = json.load(f)["sections"]
+    return sections[snum]["brightness_contrast_profiles"]["bright"]
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("contrast", [100, 101])
+def test_a_picked_profile_exports_what_the_field_shows_after_reopen(
+    contrast, main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    w = main_window
+    path = _open_with_bright(w, bc_series, tmp_path, {0: (5, contrast)})
+    before = _shown(w)
+    assert before[0] == "default"
+
+    _pick(w, "bright")
+
+    if contrast == 100:
+        assert _shown(w) == (
+            "bright", "B/C Profile: bright", ["5", "100"], (5, 100)
+        )
+        assert main_window_dialogs.notices == []
+    else:
+        ## refused: nothing switched, and the stored values are kept
+        assert _shown(w) == before
+        assert len(main_window_dialogs.notices) == 1
+        assert "bright" in main_window_dialogs.notices[0]
+        assert tuple(w.field.section.bc_profiles["bright"]) == (5, 101)
+        assert not w.series.modified
+    _reopen(w, path)
+
+    assert _stored_bright(path, 0) == [5, contrast]
+    name = "bright" if contrast == 100 else "default"
+    assert w.series.bc_profile == name
+    changed = _field_matches_export(w, tmp_path, 0, name)
+    assert changed > 0 if contrast == 100 else changed == 0
+
+    ## the profile itself is not exported where the field draws another
+    w.series.bc_profile = "bright"
+    fp = tmp_path / "bright.zarr"
+    if contrast == 101:
+        with pytest.raises(ValueError, match=r"Section 0 .*'bright'"):
+            conversions.seriesToZarr(w.series, [0], MAG, WINDOW, data_fp=str(fp), bc=True)
+        assert not fp.exists()
+        assert _stored_bright(path, 0) == [5, 101]
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("contrast", [100, 101])
+def test_a_profile_picked_in_the_profiles_dialog_is_refused_out_of_range(
+    contrast, main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch
+):
+    from PyReconstruct.modules.gui.main import main_window as mw
+
+    class Picked:
+        def __init__(self, *args):
+            pass
+
+        def exec(self):
+            return ("bright", {}), True
+
+    monkeypatch.setattr(mw, "BCProfilesDialog", Picked)
+    w = main_window
+    _open_with_bright(w, bc_series, tmp_path, {0: (5, contrast)})
+    before = _shown(w)
+
+    w.changeBCProfiles()
+
+    if contrast == 100:
+        assert _shown(w)[0] == "bright" and main_window_dialogs.notices == []
+    else:
+        assert _shown(w) == before
+        assert len(main_window_dialogs.notices) == 1
+
+
+@pytest.mark.gui
+def test_a_profile_usable_on_one_section_only_exports_what_the_field_shows(
+    main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    w = main_window
+    path = _open_with_bright(w, bc_series, tmp_path, {0: (5, 100), 1: (5, 101)})
+
+    _pick(w, "bright")
+    assert _shown(w)[0] == "bright" and main_window_dialogs.notices == []
+    _reopen(w, path)
+
+    assert w.series.bc_profile == "bright"
+    assert _field_matches_export(w, tmp_path, 0, "bright") > 0
+    ## section 1 is drawn with another profile: an export with bright refuses it
+    fp = tmp_path / "both.zarr"
+    with pytest.raises(ValueError, match=r"Section 1 .*'bright'"):
+        conversions.seriesToZarr(w.series, [0, 1], MAG, WINDOW, data_fp=str(fp), bc=True)
+    assert not fp.exists()
+
+    ## on section 1 the window shows the profile the field draws, and bright
+    ## cannot be picked there
+    w.changeSection(1)
+    shown = _shown(w)
+    assert shown[0] == "default" and shown[3] == (0, 0)
+    _pick(w, "bright")
+    assert _shown(w) == shown
+    assert len(main_window_dialogs.notices) == 1
+    assert _field_matches_export(w, tmp_path, 1, "default") == 0
+
+    _reopen(w, path)
+    assert _stored_bright(path, 0) == [5, 100]
+    assert _stored_bright(path, 1) == [5, 101]
+
+
+def test_export_takes_a_section_with_no_profile_in_range(split_series, tmp_path, monkeypatch):
+    """With no profile from -100 to 100 the field draws the named one as it
+    is stored, and so does the export."""
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    section = split_series.loadSection(0)
+    section.bc_profiles = {"bright": (-50, 101)}
+    section.save()
+    assert section.shownBC() == (-50, 101)
+
+    raw = zarr.open(_split_export(split_series, [0], tmp_path / "far.zarr", bc=True), "r")["raw"]
+
+    layer = SectionLayer(split_series.loadSection(0), split_series)
+    np.testing.assert_array_equal(
+        raw[0], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
+    )
+
+
+@pytest.mark.parametrize(
+    "scalars, drawn", [((5, 101), None), ((150, 40), (0, 40))], ids=["outside", "fixed"]
+)
+def test_export_checks_the_default_an_older_section_file_loads_with(
+    scalars, drawn, split_series, tmp_path, monkeypatch
+):
+    """An older file keeps brightness and contrast outside its profiles, and
+    loads them as default (Section.updateJSON sets a brightness past 100 to
+    0). The export checks that default as the field draws it."""
+    import json
+
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    series = split_series
+    path = series.presentSection(0)
+    with open(path) as f:
+        data = json.load(f)
+    data["brightness"], data["contrast"] = scalars
+    data["brightness_contrast_profiles"] = {"bright": [-50, 0]}
+    with open(path, "w") as f:
+        json.dump(data, f)
+    series.bc_profile = "default"
+    fp = tmp_path / "older.zarr"
+
+    if drawn is None:
+        with pytest.raises(ValueError, match=r"Section 0 has brightness/contrast profile 'default'"):
+            _split_export(series, [0], fp, bc=True)
+        assert not fp.exists()
+    else:
+        assert series.loadSection(0).bc_profiles["default"] == drawn
+        raw = zarr.open(_split_export(series, [0], fp, bc=True), "r")["raw"]
+        assert raw.attrs["bc_profile"] == "default"
+        layer = SectionLayer(series.loadSection(0), series)
+        np.testing.assert_array_equal(
+            raw[0], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
+        )

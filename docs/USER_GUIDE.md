@@ -547,7 +547,9 @@ and `-` raise and lower brightness, `]` and `[` contrast (also under **Edit ▸
 Brightness/contrast**). A series can keep several sets of these values,
 called profiles: see **Series ▸ Brightness/contrast profiles…**. The values
 a series starts with are the **original** profile, which can't be renamed or
-removed.
+removed. A section file can hold a profile with values outside -100 to 100.
+While that section has a profile in range, you can't select the other one
+there: PyReconstruct says so and keeps the current profile.
 
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
@@ -568,6 +570,9 @@ it again replaces the uniform values. **Edit ▸ Undo** takes back the whole run
 brightness or contrast. To write them as the field shows them in the current
 profile, for example to train or run a model on images that look alike, check
 **Apply brightness/contrast** in its dialog. The export saves the series first.
+If a section lacks the current profile, or holds it with values outside -100
+to 100 while the field shows another profile there, the export stops before it
+writes anything.
 
 ### Scale bar
 

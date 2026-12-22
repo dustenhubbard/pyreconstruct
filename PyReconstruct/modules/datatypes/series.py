@@ -4067,11 +4067,23 @@ class Series():
 
     @staticmethod
     def _fileBCProfileNames(series, snum : int) -> list:
-        """The brightness/contrast profile names a section file loads with.
+        """The brightness/contrast profile names a section file loads with
+        (_fileBCProfiles).
 
-        Reads the file without building the Section: the profiles' keys, and
-        "default" where Section.updateJSON adds it to a file with no profiles
-        or with the brightness and contrast of an older version.
+            Params:
+                series (Series): the series
+                snum (int): the section number
+        """
+        return list(Series._fileBCProfiles(series, snum))
+
+    @staticmethod
+    def _fileBCProfiles(series, snum : int) -> dict:
+        """The brightness/contrast profiles a section file loads with.
+
+        Reads the file without building the Section: its profiles as stored,
+        and "default" where Section.updateJSON adds it to a file with no
+        profiles, (0, 0), or with the brightness and contrast of an older
+        version, as updateJSON fixes them (None where it cannot).
 
             Params:
                 series (Series): the series
@@ -4080,13 +4092,18 @@ class Series():
         # a stub is filled first, as loadSection does (lazy_sections.py)
         with open(series.presentSection(snum), "rb") as f:
             data = fast_loads(f.read())
-        profiles = data.get("brightness_contrast_profiles")
-        names = list(profiles) if isinstance(profiles, dict) else []
-        missing = "brightness_contrast_profiles" not in data
-        legacy = "brightness" in data and "contrast" in data
-        if "default" not in names and (missing or legacy):
-            names.append("default")
-        return names
+        stored = data.get("brightness_contrast_profiles")
+        profiles = dict(stored) if isinstance(stored, dict) else {}
+        if "default" not in profiles:
+            if "brightness" in data and "contrast" in data:
+                try:
+                    b = data["brightness"]
+                    profiles["default"] = (0 if abs(b) > 100 else b, int(data["contrast"]))
+                except (TypeError, ValueError, OverflowError):
+                    profiles["default"] = None
+            elif "brightness_contrast_profiles" not in data:
+                profiles["default"] = (0, 0)
+        return profiles
 
     def getZValues(self):
         """Return z-coordinates for each section.
@@ -9253,10 +9270,10 @@ class Series():
             names = data["bc_profiles"]
         self.bc_profile = self.shownBCProfile(names)
 
-    def shownBCProfile(self, names) -> str:
+    def shownBCProfile(self, names, shown=None) -> str:
         """The brightness/contrast profile a section with these profile names
-        is drawn with: the displayed one if it has it, else its default
-        profile, else its first by name. While the section has a profile
+        is drawn with: the displayed one (or shown) if it has it, else its
+        default profile, else its first by name. While the section has a profile
         whose value can be drawn (usableBCValue), only such a one is kept or
         picked: a file may hold a malformed value under a profile that is a
         pair on another section, and kept by name alone it raised in the
@@ -9268,16 +9285,19 @@ class Series():
                 names (dict or list): the section's profiles (a list of names
                     has no values to check); the displayed name when empty,
                     as there is none to fall back to
+                shown (str): the profile asked for; the displayed one if None
         """
+        if shown is None:
+            shown = self.bc_profile
         if not names:
-            return self.bc_profile
+            return shown
         if isinstance(names, dict):
             usable = [n for n, value in names.items() if usableBCValue(value)]
         else:
             usable = []
         names = usable or list(names)
-        if self.bc_profile in names:
-            return self.bc_profile
+        if shown in names:
+            return shown
         return "default" if "default" in names else sorted(names)[0]
 
     

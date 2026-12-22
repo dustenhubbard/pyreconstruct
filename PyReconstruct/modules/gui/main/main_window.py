@@ -78,6 +78,34 @@ def windowGeometrySettings():
     return settings_for("window/geometry")
 
 
+def chooseBCProfile(window, profile : str) -> bool:
+    """Display a brightness/contrast profile the user picked, if the field
+    draws the displayed section with it.
+
+    A file can hold values the palette cannot set, and the field then draws
+    the section with another of its profiles (Series.shownBCProfile).
+    Displayed anyway, the name and its values were in the status bar and
+    palette over the other profile's pixels. Nothing is switched or written.
+
+        Params:
+            window (MainWindow): the window
+            profile (str): the profile picked
+        Returns:
+            (bool): True if the profile is displayed
+    """
+    section = window.field.section
+    profiles = section.bc_profiles
+    if window.series.shownBCProfile(profiles, profile) != profile:
+        notify(
+            f'Section {section.n} has brightness/contrast profile '
+            f'"{bc_profile_label(profile, profiles)}" with values outside '
+            "-100 to 100, so it was not selected."
+        )
+        return False
+    window.field.changeBCProfile(profile)
+    return True
+
+
 def _notifyLabelProblem(problem):
     """Show why a label group was refused, with its zarr and group names as written."""
     # Qt can read a < or & in a name as markup. Keep spaces and allow wrapping.
@@ -4305,7 +4333,7 @@ class MainWindow(QMainWindow):
 
     def switchBCProfileFromStatusBar(self, profile : str):
         """Switch brightness/contrast profile and repaint the readout."""
-        self.field.changeBCProfile(profile)
+        chooseBCProfile(self, profile)
         self.field.updateStatusBar()
 
     def refreshAlignmentActions(self, alignments_before):
@@ -4421,9 +4449,8 @@ class MainWindow(QMainWindow):
                     self.field.keepFileBCProfiles()
                     self.refuseBCProfileName(occupied[0], None)
         
-        if profile_name:
-            self.field.changeBCProfile(profile_name)
-        elif modified:
+        chosen = bool(profile_name) and chooseBCProfile(self, profile_name)
+        if modified and not chosen:
             self.field.changeBCProfile(self.series.bc_profile)
             
     def refuseBCProfileName(self, snum : int, name):

@@ -545,15 +545,16 @@ def seriesToZarr(series : Series,
             other_attrs (dict): other infoformation to store in .zattrs
             chunk_size (tuple): the (z, y, x) chunks of raw
             bc (bool): draw each section with the brightness and contrast of
-                the series' current profile, as the field shows it; every
-                section exported must have that profile
+                the series' current profile, as the field shows it; the field
+                must draw every section exported with that profile
 
         Returns:
             the filepath for the zarr (None if a section failed)
 
         Raises:
             ValueError: bc is set and a section file lacks the current
-                profile, before anything is written
+                profile, or the field draws the section with another one
+                (Series.shownBCProfile), before anything is written
             OSError: bc is set and a section file cannot be read, before
                 anything is written
     """
@@ -567,11 +568,16 @@ def seriesToZarr(series : Series,
         # the series data can list other names: a save whose read-back fails
         # keeps the names from before a write that replaced the file
         # (Section.save). So the files are read, before the zarr at data_fp
-        # is replaced. One that cannot be read raises here.
-        lacking = [
-            snum for snum in sections
-            if bc_profile not in Series._fileBCProfileNames(series, snum)
-        ]
+        # is replaced. One that cannot be read raises here. A value the
+        # palette cannot set is drawn as stored, and the field draws such a
+        # section with another profile while it has one from -100 to 100.
+        lacking, other = [], []
+        for snum in sections:
+            profiles = Series._fileBCProfiles(series, snum)
+            if bc_profile not in profiles:
+                lacking.append(snum)
+            elif series.shownBCProfile(profiles, bc_profile) != bc_profile:
+                other.append(snum)
         if lacking:
             numbers = ", ".join(str(n) for n in lacking)
             raise ValueError(
@@ -579,6 +585,15 @@ def seriesToZarr(series : Series,
                 f"{'have' if len(lacking) > 1 else 'has'} no brightness/contrast "
                 f"profile {bc_profile!r}. Export sections that all have it, "
                 "or export without brightness/contrast."
+            )
+        if other:
+            many = len(other) > 1
+            raise ValueError(
+                f"Section{'s' if many else ''} {', '.join(str(n) for n in other)} "
+                f"{'have' if many else 'has'} brightness/contrast profile "
+                f"{bc_profile!r} with values outside -100 to 100, so the field "
+                f"draws {'them' if many else 'it'} with another profile. Export "
+                f"without brightness/contrast, or leave {'those sections' if many else 'that section'} out."
             )
 
     ## Calculate field attributes
