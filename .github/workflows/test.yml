@@ -6,8 +6,10 @@ name: tests
 # (gui.main), so the job installs the headless Qt system libs and runs under the
 # offscreen QPA platform, with no X server / xvfb needed.
 #
-# This file defines five jobs: `lint`, `type`, `test`, `test-python` and
-# `updater-apply`. Two of them block a merge: `test` and `type`. `lint`,
+# This file defines six jobs: `lint`, `type`, `suite`, `test`, `test-python`
+# and `updater-apply`. `suite` runs the tests in two parts, each on its own
+# machine, and `test` passes when both parts did. Two of the six block a
+# merge: `test` (and through it `suite`) and `type`. `lint`,
 # `test-python` and `updater-apply` do fail the run when they go red, but they
 # are not required status checks, so on their own they do not stop the pull
 # request merging. Fix a red `lint` anyway, it is the critical-error set and
@@ -349,16 +351,24 @@ jobs:
             exit 1
           fi
 
-  test:
+  suite:
+    # Half of the tests on each of two machines. In December 2026 a job with
+    # all of them took 26 to 39 minutes and was canceled at the 40-minute limit
+    # with nothing failed. --part gives every test to exactly one part
+    # (tests/suite_parts.py), and tests/test_suite_parts.py checks that the
+    # parts listed here are all of them.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    name: suite (part ${{ matrix.part }})
     # A fixed image, not ubuntu-latest: the Linux screenshot baselines record
     # the system FreeType that drew them (2.14.2 on 26.04, 2.13.2 on 24.04),
     # and ubuntu-latest moves between the two over several weeks from
     # Oct 19, 2026. Moving to a new image means accepting its visual-diffs.
     runs-on: ubuntu-26.04
-    # The suite is no longer seconds: green runs from Oct 3 to 7, 2026 took a
-    # median of 16 minutes and up to 24.4 on a loaded runner, and a 25-minute
-    # cap canceled jobs that had passed every test. 40 covers the slowest
-    # green run plus a full apt retry (10 minutes, below) with room to spare.
+    # Room for a slow runner plus a full apt retry (10 minutes, below). When
+    # a part takes 30 minutes, add a part instead of raising this.
     timeout-minutes: 40
     steps:
       # Still a shallow clone: no test reads the setuptools-scm version. Tags
@@ -413,18 +423,20 @@ jobs:
         run: uv sync --frozen --no-default-groups --extra test
 
       - name: Site builds (mkdocs --strict)
+        if: matrix.part == 1
         # The site is part of what a pull request can break: a broken link in
         # docs/, a page missing from the nav, an image that is not there.
         # docs.yml builds it too, but only when docs/** or mkdocs.yml change, so
         # it cannot be a required check without leaving every other pull
         # request waiting on a check that never reports. Running the build here
-        # puts it inside `test`, which is required. About a second warm.
+        # puts it behind `test`, which is required. About a second warm.
         #
         # --no-project: the docs build must not sync the app's own environment;
         # docs/requirements.txt is the whole of what it needs, same as docs.yml.
         run: uv run --no-project --with-requirements docs/requirements.txt mkdocs build --strict
 
       - name: Widget tests are present (fail if the gui marker collects nothing)
+        if: matrix.part == 1
         # The failure this catches is a green run with the widget tests silently
         # absent. pytest-qt is in the `test` extra, so an environment without it
         # has no `qapp` fixture; tests/conftest.py now raises on that, but this
@@ -468,7 +480,7 @@ jobs:
         # 40-minute limit with nothing failed.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 --part ${{ matrix.part }}/2   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
 
       - name: Upload the screenshots that did not match
         # tests/test_visual_regression.py writes what it rendered, the baseline
@@ -477,26 +489,41 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: visual-diffs
+          name: visual-diffs-${{ matrix.part }}
           path: tests/visual_diffs/
           if-no-files-found: ignore
           retention-days: 14
 
-  # The suite on every other Python that requires-python admits. `test` above
+  # The one check branch protection asks for by name. It runs whatever happened
+  # to the parts: a failed part would otherwise skip this job, and GitHub counts
+  # a skipped required check as passed.
+  test:
+    needs: suite
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both parts of the suite passed
+        env:
+          RESULT: ${{ needs.suite.result }}
+        run: |
+          echo "suite: $RESULT"
+          test "$RESULT" = success
+
+  # The suite on every other Python that requires-python admits. `suite` above
   # runs on 3.11, the version in .python-version and the one the installers
   # build on, so this matrix lists the rest. tests/test_python_support.py fails
   # if requires-python and the two lists stop matching, so widening
   # requires-python without adding the version here goes red.
   #
   # Not a merge gate, for the reason `updater-apply` below gives: branch
-  # protection requires `test` by name, and a matrix on `test` itself would
-  # rename it to `test (3.11)` and the required check would never report.
+  # protection requires `test` by name, and these legs are not part of it.
   #
   # UV_PYTHON is set for the whole job, not only on the sync. It outranks
   # .python-version, and without it the `uv run` below would read 3.11 from
   # that file and rebuild the environment on 3.11 before running anything.
   #
-  # Tags are fetched for the same reason as in `test`.
+  # Tags are fetched for the same reason as in `suite`.
   #
   # One more leg runs 3.11 with fonts-noto-core installed. fontconfig then
   # picks Noto Sans for sans-serif, as on Ubuntu 26.04, instead of the DejaVu
@@ -507,11 +534,17 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12", "3.13"]
+        part: [1, 2]
         include:
           - python: "3.11"
             fonts: fonts-noto-core
-    runs-on: ubuntu-26.04   # the image `test` pins, for its screenshot baselines
-    timeout-minutes: 40   # the suite's run time plus an apt retry, as in `test`
+            part: 1
+          - python: "3.11"
+            fonts: fonts-noto-core
+            part: 2
+    name: test-python (${{ matrix.python }}${{ matrix.fonts && ', ' }}${{ matrix.fonts }}, part ${{ matrix.part }})
+    runs-on: ubuntu-26.04   # the image `suite` pins, for its screenshot baselines
+    timeout-minutes: 40   # half the suite plus an apt retry, as in `suite`
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -526,13 +559,13 @@ jobs:
           cache-suffix: py${{ matrix.python }}
 
       - name: Install headless Qt system libs
-        # A 4-minute limit per attempt and one retry, as in `test`, for the
+        # A 4-minute limit per attempt and one retry, as in `suite`, for the
         # same hang.
         timeout-minutes: 10
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          # fonts-dejavu-core: the screenshot tests run here too, as in `test`
+          # fonts-dejavu-core: the screenshot tests run here too, as in `suite`
           attempt() {
             sudo timeout --kill-after=10 240 sh -c '
               apt-get -o Acquire::Retries=3 update &&
@@ -561,10 +594,10 @@ jobs:
           assert family == "Noto Sans", family'
 
       - name: Run test suite (headless / offscreen)
-        # Four workers that share what is left, as in `test`.
+        # Four workers that share what is left, as in `suite`.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 --part ${{ matrix.part }}/2
 
   # The in-place update swap engine renames install folders, waits on and stops
   # processes, and launches programs, and each of those behaves differently on
@@ -572,7 +605,7 @@ jobs:
   # a venv's python.exe there is a launcher, and macOS bundles carry framework
   # links. The suite above runs on Linux only, so the swap tests run here as
   # well, on the two platforms the swap ships on first. The Linux run inside
-  # `test` still covers them there.
+  # `suite` still covers them there.
   #
   # Not a merge gate: branch protection requires `test` by name, and this job
   # has its own name, so adding it changed nothing about what blocks a merge.
@@ -580,7 +613,7 @@ jobs:
   # matrix would rename `test` to `test (ubuntu-latest)` and the required check
   # would never report.
   #
-  # Same install line as `test`, so the environment matches. No Qt system libs
+  # Same install line as `suite`, so the environment matches. No Qt system libs
   # step: PySide6's Windows and macOS wheels carry what they need.
   #
   # The macOS leg runs on the project's own Apple Silicon Mac, a self-hosted
@@ -606,7 +639,7 @@ jobs:
           - os: macos-15
             runner: mac-builder
     runs-on: ${{ matrix.runner || matrix.os }}
-    timeout-minutes: 25   # the cold wheel install, as in `test`; the tests take seconds
+    timeout-minutes: 25   # the cold wheel install, as in `suite`; the tests take seconds
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
