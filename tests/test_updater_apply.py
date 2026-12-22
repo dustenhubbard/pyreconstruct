@@ -746,6 +746,113 @@ def test_a_journal_that_cannot_be_written_during_a_rollback_puts_the_old_version
     assert [p for p in win.world.alive if win.world.versions.get(p) == NEW_V] == []
 
 
+def _place_other_copy(s, staged_copy):
+    """Put a copy at the install path that is neither version this run moved, such as one the user installed."""
+    if s.plan["kind"] == "file":
+        _write(s.parent, os.path.basename(s.install), "appimage another copy", 0o755)
+        return
+    shutil.copytree(staged_copy, s.install, symlinks=True)
+    inner = "Contents" if s.style == "macos" else "_internal"
+    _write(s.install, f"{inner}/another-copy.txt", "another copy")
+
+
+def _fail_restore_begin(monkeypatch, s, staged_copy):
+    """Both writes of rb_restore's start fail on a full disk; another copy takes the install path at the second."""
+    write = A.atomic_write_json
+    failed = []
+
+    def put(path, data):
+        if os.path.basename(path) == A.STATE and (data.get("step"), data.get("phase")) == ("rb_restore", "begin"):
+            failed.append(True)
+            if len(failed) == 2:
+                _place_other_copy(s, staged_copy)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, data)
+
+    monkeypatch.setattr(A, "atomic_write_json", put)
+
+
+@pytest.mark.parametrize("style", ["windows", "macos", "file"])
+def test_another_copy_at_the_install_during_a_rollback_keeps_every_copy(tmp_path, can_symlink, monkeypatch, style):
+    """The new version is moved aside, then another copy takes the install path before old/ goes back.
+
+    old/ is then the only copy of the version the rollback was putting back,
+    and rejected/ the only copy of the new one. Recovery at the next quit must
+    not report the rollback done, and a later run must not clear either copy.
+    """
+    s = Setup(tmp_path, style, links=can_symlink)
+    staged_copy = str(tmp_path / "staged-copy")
+    if s.plan["kind"] == "folder":
+        shutil.copytree(s.new, staged_copy, symlinks=True)
+    s.world.healthy[NEW_V] = False
+    timings = replace(FAST, health=0.05)
+    old, rejected = os.path.join(s.staging, A.OLD), os.path.join(s.staging, A.REJECTED)
+
+    with monkeypatch.context() as m:
+        _fail_restore_begin(m, s, staged_copy)
+        result = s.applier(timings=timings).run()
+    assert result == {"status": "error", "installed": None, "reason": mock.ANY}
+    other = snapshot(s.install)
+    assert other not in (s.old_snap, s.new_snap)
+    assert s.read("state.json")["step"] == "rb_aside"
+
+    def every_copy_kept():
+        assert snapshot(s.install) == other
+        assert snapshot(old) == s.old_snap
+        assert snapshot(rejected) == s.new_snap
+
+    every_copy_kept()
+
+    # PyReconstruct's next quit starts recovery.
+    result = s.applier(timings=timings, pid=s.plan["pid"], recover_only=True).run()
+    every_copy_kept()
+    assert result["status"] == "stuck"
+    assert result["installed"] == "unknown"
+    assert s.read("result.json")["status"] == "stuck"
+    assert s.read("result.json")["offer_installer"] is True
+    assert NEW_V not in (s.read("failed-versions.json") or {}).get("versions", [])
+
+    # A later run, with nothing staged and then with the update staged again, clears neither copy.
+    assert s.applier(timings=timings).run()["status"] == "nothing_staged"
+    every_copy_kept()
+    if s.plan["kind"] == "folder":
+        shutil.copytree(staged_copy, s.new, symlinks=True)
+    else:
+        _write(s.staging, "new", f"appimage {NEW_V}", 0o755)
+    s.write_tree()
+    result = s.applier(timings=timings).run()
+    assert result["status"] == "refused"
+    assert result["reason"] == "a backup from an earlier run is still in staging"
+    every_copy_kept()
+    assert len(s.world.launches) == 1  # only the new version, in the first run
+
+
+def test_a_rollback_whose_restore_landed_before_the_disk_filled_still_completes(win, monkeypatch):
+    """old/ went back to the install path, then no journal write lands: the next run finishes the rollback."""
+    win.world.healthy[NEW_V] = False
+    timings = replace(FAST, health=0.05)
+    write = A.atomic_write_json
+    full = []
+
+    def put(path, data):
+        if os.path.basename(path) == A.STATE and (full or (data.get("step"), data.get("phase")) == ("rb_restore", "end")):
+            full.append(True)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(A, "atomic_write_json", put)
+        assert win.applier(timings=timings).run()["status"] == "error"
+    assert win.read("state.json")["step"] == "rb_restore"
+    assert snapshot(win.install) == win.old_snap
+    assert not os.path.lexists(os.path.join(win.staging, A.OLD))
+
+    result = win.applier(timings=timings, pid=win.plan["pid"], recover_only=True).run()
+    assert result["status"] == "rolled_back"
+    assert win.settled() == "old"
+    assert NEW_V in win.read("failed-versions.json")["versions"]
+
+
 def test_a_registry_error_never_rolls_back_the_update(win):
     win.world.registry_error = RuntimeError("not an OSError")
     assert win.applier().run()["status"] == "updated"

@@ -1730,6 +1730,12 @@ class Applier:
         return None
 
     def _do_rb_restore(self):
+        if os.path.lexists(self.install) and os.path.lexists(self.old):
+            # The new version went aside, so another copy took the install
+            # path since. old/ and rejected/ may be the only copies of each
+            # version: keep all three and leave the rollback unresolved.
+            return self._finish("stuck", "unknown",
+                                "another copy is at the install path; the backup stays in staging")
         if not os.path.lexists(self.install) and os.path.lexists(self.old):
             if not self._restore_backup():
                 return self._finish("stuck", None, "the backup vanished before it could be put back")
