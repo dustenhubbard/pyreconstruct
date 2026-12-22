@@ -1,1 +1,1 @@
-- **Paging through large PNG images is faster.** When you hold down `Page Up` or `Page Down`, PyReconstruct skips reading images it does not display.
+- **Pressing `Page Down` repeatedly is faster with large PNG images.**
