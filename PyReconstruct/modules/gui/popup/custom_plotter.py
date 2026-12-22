@@ -987,7 +987,7 @@ class Container(QMainWindow):
                 # stale objects still accrue and can be refreshed manually
                 # (Scene > Refresh edited objects) when this is off
                 if auto_refresh:
-                    plotter.refreshStale()
+                    plotter.refreshStale(quiet=True)
         return super().event(event)
 
     def closeEvent(self, event):
@@ -1394,7 +1394,18 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # load the JSON file
         with open(load_fp, "r") as f:
             d = json.load(f)
-            
+
+        # objects of the open series are built from every section file:
+        # refused while a section is held, before the scene or its history
+        # changes
+        opened = d["scene_objects"]["series_fps"].get(self.series.jser_fp)
+        if opened and buildsFromSeries(
+            self.series,
+            [o["name"] for o in opened["objects"]],
+            [z["name"] for z in opened["ztraces"]],
+        ) and self.refusedWhileHeld():
+            return
+
         # clear the plot if not adding to the scene
         if not add_only:
             self.clearScene()
@@ -1619,6 +1630,28 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         )
         return buildsFromSeries(self.series, obj_names, ztrace_names)
 
+    def refusedWhileHeld(self, quiet=False) -> bool:
+        """Refuse a build from the open series' sections while the main
+        window holds a section it could not read again after a failed import
+        (refuseWhileHeld): the build would stop at that read in a Task Error.
+
+            Params:
+                quiet (bool): True to refuse without the held-section notice
+            Returns:
+                (bool): True if the build was refused
+        """
+        field = self.mainwindow.field
+        if quiet:
+            return any(
+                getattr(section, "predatesPutBack", lambda: False)() is True
+                for section in (field.section, getattr(field, "b_section", None))
+            )
+        # imported here: the main window's modules import this package
+        from PyReconstruct.modules.gui.main.field_widget_3_object import (
+            refuseWhileHeld,
+        )
+        return refuseWhileHeld(field)
+
     def undo(self, redo=False):
         """Undo or redo a state.
         
@@ -1764,6 +1797,12 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             (objects if obj.type == "object" else ztraces).append(obj.name)
         if not by_series:
             return
+        # the open series' objects it still has are built from every section
+        # file: refused while a section is held, before anything is saved
+        opened = by_series.get(self.series.jser_fp)
+        if opened and any(partitionExisting(*opened, self.series)[:2]) and (
+                self.refusedWhileHeld()):
+            return
         self.mainwindow.saveAllData()
         for path, (objects, ztraces) in by_series.items():
             series = self.series if path == self.series.jser_fp else path
@@ -1802,13 +1841,20 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             return
         self.plt.objs.markAllStale(self.series.jser_fp)
 
-    def refreshStale(self):
+    def refreshStale(self, *, quiet=False):
         """Regenerate the meshes of stale scene objects from the series data.
 
         No-op if nothing in the scene was edited. Regeneration keeps each
         scene object's color, opacity, and 3D transform; objects that no
         longer exist in the series (deleted or renamed) are removed from the
         scene.
+
+        While a section is held it builds nothing and the objects keep their
+        marks, for a refresh once the section reads again.
+
+            Params:
+                quiet (bool): True to say nothing about a held section, for
+                    the refresh each activation of the window starts
         """
         if self.is_closed:
             return
@@ -1817,6 +1863,10 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # its mark until that series is open again
         obj_names, ztrace_names = self.plt.objs.popStale(self.series.jser_fp)
         if not (obj_names or ztrace_names):
+            return
+        if any(partitionExisting(obj_names, ztrace_names, self.series)[:2]) and (
+                self.refusedWhileHeld(quiet)):
+            self.plt.objs.markStale(obj_names, ztrace_names, self.series.jser_fp)
             return
 
         # write in-memory field edits to the hidden series files: mesh

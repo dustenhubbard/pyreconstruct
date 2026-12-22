@@ -158,7 +158,7 @@ def test_scene_menu_checkbox_resyncs_on_window_activate(qapp, tmp_path):
             self.refresh_calls = 0
             self.series = series
 
-        def refreshStale(self):
+        def refreshStale(self, *, quiet=False):
             self.refresh_calls += 1
 
     plotter = FakePlotter()
