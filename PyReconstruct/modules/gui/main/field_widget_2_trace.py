@@ -1455,7 +1455,14 @@ class FieldWidgetTrace(FieldWidgetBase):
                     selected_traces = list(restrict)
 
                 elif isinstance(data_table, TraceTableWidget):
-                    selected_traces = data_table.getTraces(data_table.getSelected() or [])
+                    items = data_table.getSelected() or []
+                    # a row names its trace by index, and an open Scissors
+                    # cut holds its trace outside the contour: put it back
+                    # first, or the row resolves to the next trace (the save
+                    # below would back the cut out anyway)
+                    if items:
+                        self.cancelOpenScissorsCut()
+                    selected_traces = data_table.getTraces(items)
 
                 else:
                     selected_traces = self.section.selected_traces.copy()
