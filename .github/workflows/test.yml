@@ -459,9 +459,16 @@ jobs:
         # so a test must not depend on another test having run before it. The
         # count is fixed rather than `auto` so a larger runner does not change
         # how the tests are split. --durations lists the slowest tests.
+        #
+        # --dist worksteal: a worker that runs out of tests takes half of what
+        # the busiest one still has waiting. The default never moves a test
+        # once a worker has it, so one worker could end with a queue of slow
+        # palette layout tests and nobody to share it. In runs from Dec 22,
+        # 2026 the last 5% took up to 10 minutes, and jobs reached the
+        # 40-minute limit with nothing failed.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --durations=25   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
 
       - name: Upload the screenshots that did not match
         # tests/test_visual_regression.py writes what it rendered, the baseline
@@ -554,10 +561,10 @@ jobs:
           assert family == "Noto Sans", family'
 
       - name: Run test suite (headless / offscreen)
-        # Four workers, as in `test`.
+        # Four workers that share what is left, as in `test`.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --durations=25
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25
 
   # The in-place update swap engine renames install folders, waits on and stops
   # processes, and launches programs, and each of those behaves differently on
