@@ -1352,15 +1352,30 @@ def test_reorder_refuses_a_target_that_is_not_a_section_number(tmp_path, target)
         series.close()
 
 
-@pytest.mark.parametrize("index", [True, 1.0, 10 ** 10, -1], ids=["bool", "float", "eleven_digits", "negative"])
-def test_insert_refuses_an_index_that_is_not_a_section_number(tmp_path, index):
+def invalid_number(n):
+    """Insert section's refusal of a number a map cannot name (approved text)."""
+    return f"Invalid section number {n!r}. Use a nonnegative integer with up to 10 digits."
+
+
+@pytest.mark.parametrize(
+    "index, message",
+    [
+        (True, invalid_number(True)),
+        (1.0, invalid_number(1.0)),
+        (10 ** 10, "Invalid section number 10000000000. Use a nonnegative integer with up to 10 digits."),
+        (-1, "Section number cannot be negative: -1"),  # its own check, first
+    ],
+    ids=["bool", "float", "eleven_digits", "negative"],
+)
+def test_insert_refuses_an_index_that_is_not_a_section_number(tmp_path, index, message):
     """Refused before anything changes, as its own open would refuse the map."""
     path, series = prepare(tmp_path / "s", "cycle")
     folder = Path(series.hidden_dir)
     files = files_of(folder)
     try:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as refused:
             series.insertSection(index, "new.tif", 0.001, 0.05)
+        assert str(refused.value) == message
         assert files_of(folder) == files
         assert sorted(series.sections) == [0, 1, 2, 3, 4]
     finally:
@@ -1375,10 +1390,25 @@ def test_insert_refuses_to_shift_a_section_past_the_largest_number(tmp_path):
         series.reorderSections({0: 0, 1: 1, 2: 2, 3: 3, 4: top})
         assert api("problemIn")(series.filepath) is None
         files = files_of(folder)
-        with pytest.raises(ValueError, match=r"^Invalid section number for Insert section: 10000000000$"):
+        with pytest.raises(ValueError) as refused:
             series.insertSection(0, "new.tif", 0.001, 0.05)
+        assert str(refused.value) == (
+            "Invalid section number 10000000000. Use a nonnegative integer with up to 10 digits."
+        )
         assert files_of(folder) == files
         assert sorted(series.sections) == [0, 1, 2, 3, top]
+    finally:
+        series.close()
+
+
+def test_insert_takes_the_largest_ten_digit_number(tmp_path):
+    """The boundary: 9,999,999,999 is a section number (10 ** 10 is refused above)."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    top = 10 ** 10 - 1
+    try:
+        series.insertSection(top, "new.tif", 0.001, 0.05)
+        assert sorted(series.sections) == [0, 1, 2, 3, 4, top]
+        assert api("problemIn")(series.filepath) is None
     finally:
         series.close()
 
