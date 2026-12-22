@@ -20,7 +20,7 @@ from typing import Optional, Union
 
 from .log import LogSet, LogSetPair, LOG_READ_ERRORS, LOG_WRITE_ERRORS
 from .ztrace import Ztrace
-from .section import Section, hasMag, sameBCValue, seriesMag, usableBCValue
+from .section import Section, drawableBCValue, hasMag, sameBCValue, seriesMag, usableBCValue
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
 from .trace_id import TraceIDIssuer
@@ -9277,9 +9277,10 @@ class Series():
         whose value can be drawn (usableBCValue), only such a one is kept or
         picked: a file may hold a malformed value under a profile that is a
         pair on another section, and kept by name alone it raised in the
-        palette and the view. Changes nothing. The B section of a blended view
-        is drawn this way (Section.shownBC): when the sections share no
-        profile it may lack the displayed one.
+        palette and the view. With none in range, a pair the field can draw
+        (drawableBCValue) is kept or picked the same way. Changes nothing. The
+        B section of a blended view is drawn this way (Section.shownBC): when
+        the sections share no profile it may lack the displayed one.
 
             Params:
                 names (dict or list): the section's profiles (a list of names
@@ -9293,12 +9294,33 @@ class Series():
             return shown
         if isinstance(names, dict):
             usable = [n for n, value in names.items() if usableBCValue(value)]
+            usable = usable or [n for n, value in names.items() if drawableBCValue(value)]
         else:
             usable = []
         names = usable or list(names)
         if shown in names:
             return shown
         return "default" if "default" in names else sorted(names)[0]
+
+    def bcProfileProblem(self, profiles : dict, profile : str):
+        """Why the field cannot draw a section with this profile, or None.
+
+            Params:
+                profiles (dict): the section's profiles
+                profile (str): the profile
+            Returns:
+                (str): "missing" if the section lacks it, "no pair" if its
+                    value cannot be drawn (drawableBCValue), "outside" if it
+                    is out of range and the field draws another profile
+                    (shownBCProfile), else None
+        """
+        if profile not in profiles:
+            return "missing"
+        if not drawableBCValue(profiles[profile]):
+            return "no pair"
+        if self.shownBCProfile(profiles, profile) != profile:
+            return "outside"
+        return None
 
     
 class SeriesIterator():

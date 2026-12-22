@@ -78,14 +78,42 @@ def windowGeometrySettings():
     return settings_for("window/geometry")
 
 
-def chooseBCProfile(window, profile : str) -> bool:
-    """Display a brightness/contrast profile the user picked, if the field
-    draws the displayed section with it.
+def bcProfileRefusal(series, snum : int, profiles : dict, profile : str):
+    """Why a picked brightness/contrast profile is not displayed, or None.
 
     A file can hold values the palette cannot set, and the field then draws
-    the section with another of its profiles (Series.shownBCProfile).
-    Displayed anyway, the name and its values were in the status bar and
-    palette over the other profile's pixels. Nothing is switched or written.
+    the section with another of its profiles, or cannot draw the value at all
+    (Series.bcProfileProblem). Displayed anyway, the status bar and palette
+    named it over the other profile's pixels, or the palette raised.
+
+        Params:
+            series (Series): the series
+            snum (int): the displayed section
+            profiles (dict): its profiles
+            profile (str): the profile picked
+    """
+    problem = series.bcProfileProblem(profiles, profile)
+    if problem is None:
+        return None
+    name = bc_profile_label(profile, profiles)
+    if problem == "outside":
+        reason = f'has brightness/contrast profile "{name}" with values outside -100 to 100'
+    else:
+        reason = f'has no usable brightness and contrast pair for profile "{name}"'
+    return f"Section {snum} {reason}, so it was not selected. Choose another profile."
+
+
+def _notifyLiteral(message):
+    """Show a message with the names in it as written (_notifyLabelProblem)."""
+    if "<" in message or "&" in message:
+        message = f'<p style="white-space: pre-wrap">{html.escape(message)}</p>'
+    notify(message)
+
+
+def chooseBCProfile(window, profile : str) -> bool:
+    """Display a brightness/contrast profile the user picked, if the field
+    draws the displayed section with it (bcProfileRefusal). Otherwise say why,
+    and nothing is switched or written.
 
         Params:
             window (MainWindow): the window
@@ -94,13 +122,9 @@ def chooseBCProfile(window, profile : str) -> bool:
             (bool): True if the profile is displayed
     """
     section = window.field.section
-    profiles = section.bc_profiles
-    if window.series.shownBCProfile(profiles, profile) != profile:
-        notify(
-            f'Section {section.n} has brightness/contrast profile '
-            f'"{bc_profile_label(profile, profiles)}" with values outside '
-            "-100 to 100, so it was not selected."
-        )
+    refusal = bcProfileRefusal(window.series, section.n, section.bc_profiles, profile)
+    if refusal:
+        _notifyLiteral(refusal)
         return False
     window.field.changeBCProfile(profile)
     return True
@@ -4386,6 +4410,18 @@ class MainWindow(QMainWindow):
                 if k != v:
                     modified = True
                     break
+            if modified and profile_name:
+                # The profile picked with the edit is checked as the edit
+                # leaves the displayed section, before anything is written.
+                section = self.field.section
+                edit = Series.bcProfileEdit(profiles_dict, bc_profiles)
+                refusal = bcProfileRefusal(
+                    self.series, section.n,
+                    Series.editedBCProfiles(section.bc_profiles, edit), profile_name,
+                )
+                if refusal:
+                    _notifyLiteral(f"{refusal} The changes in the dialog were not applied.")
+                    return
             if modified:
                 # The dialog checked new names against this section only. A
                 # name another section already has, or shows ("original" is

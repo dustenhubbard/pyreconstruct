@@ -552,9 +552,9 @@ def seriesToZarr(series : Series,
             the filepath for the zarr (None if a section failed)
 
         Raises:
-            ValueError: bc is set and a section file lacks the current
-                profile, or the field draws the section with another one
-                (Series.shownBCProfile), before anything is written
+            ValueError: bc is set and the field cannot draw a section file
+                with the current profile (Series.bcProfileProblem), before
+                anything is written
             OSError: bc is set and a section file cannot be read, before
                 anything is written
     """
@@ -568,16 +568,14 @@ def seriesToZarr(series : Series,
         # the series data can list other names: a save whose read-back fails
         # keeps the names from before a write that replaced the file
         # (Section.save). So the files are read, before the zarr at data_fp
-        # is replaced. One that cannot be read raises here. A value the
-        # palette cannot set is drawn as stored, and the field draws such a
-        # section with another profile while it has one from -100 to 100.
-        lacking, other = [], []
+        # is replaced. One that cannot be read raises here. Every section is
+        # checked before anything is written.
+        problems = {"missing": [], "no pair": [], "outside": []}
         for snum in sections:
-            profiles = Series._fileBCProfiles(series, snum)
-            if bc_profile not in profiles:
-                lacking.append(snum)
-            elif series.shownBCProfile(profiles, bc_profile) != bc_profile:
-                other.append(snum)
+            problem = series.bcProfileProblem(Series._fileBCProfiles(series, snum), bc_profile)
+            if problem:
+                problems[problem].append(snum)
+        lacking, unusable, other = problems.values()
         if lacking:
             numbers = ", ".join(str(n) for n in lacking)
             raise ValueError(
@@ -585,6 +583,14 @@ def seriesToZarr(series : Series,
                 f"{'have' if len(lacking) > 1 else 'has'} no brightness/contrast "
                 f"profile {bc_profile!r}. Export sections that all have it, "
                 "or export without brightness/contrast."
+            )
+        if unusable:
+            many = len(unusable) > 1
+            raise ValueError(
+                f"Section{'s' if many else ''} {', '.join(str(n) for n in unusable)} "
+                f"{'have' if many else 'has'} no usable brightness and contrast pair for "
+                f"profile {bc_profile!r}. Export without brightness/contrast, or "
+                f"leave {'those sections' if many else 'that section'} out."
             )
         if other:
             many = len(other) > 1

@@ -639,3 +639,246 @@ def test_export_checks_the_default_an_older_section_file_loads_with(
         np.testing.assert_array_equal(
             raw[0], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
         )
+
+
+## A file can hold a value that is not a pair of numbers, such as [5], under a
+## profile. Where the section has no profile from -100 to 100 the field keeps
+## a numeric pair as it is stored, but it cannot draw [5]: picking it, paging
+## to it, or exporting it is refused before anything switches or is written.
+
+def _hashes(fp):
+    """The sha256 of every file under fp."""
+    import hashlib
+
+    return {
+        str(p.relative_to(fp)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(fp.rglob("*")) if p.is_file()
+    }
+
+
+def _errors(monkeypatch):
+    """Exceptions a Qt slot raised, as sys.excepthook gets them."""
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda t, v, tb: errors.append(f"{t.__name__}: {v}"))
+    return errors
+
+
+def _no_pair_series(main_window, series, tmp_path):
+    """Default out of range on 0 and 1; bright [5] on 0, (5, 101) on 1."""
+    for snum in (0, 1):
+        section = series.loadSection(snum)
+        section.bc_profiles["default"] = (-50, 101)
+        section.save()
+    return _open_with_bright(main_window, series, tmp_path, {0: [5], 1: (5, 101)})
+
+
+@pytest.mark.gui
+def test_a_profile_with_no_pair_is_refused_where_no_profile_is_in_range(
+    main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch
+):
+    w = main_window
+    path = _no_pair_series(w, bc_series, tmp_path)
+    errors = _errors(monkeypatch)
+    states = w.field.series_states
+    before = _shown(w)
+    assert before == ("default", "B/C Profile: original", ["-50", "101"], (-50, 101))
+    files = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+
+    _pick(w, "bright")
+
+    assert errors == []
+    assert _shown(w) == before
+    assert main_window_dialogs.notices == [
+        'Section 0 has no usable brightness and contrast pair for profile "bright", '
+        "so it was not selected. Choose another profile."
+    ]
+    assert not w.series.modified and len(states.undos) == 0
+    assert list(w.field.section.bc_profiles["bright"]) == [5]
+    assert files == {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+
+    ## a numeric pair is drawn as stored where no profile is in range
+    w.changeSection(1)
+    _pick(w, "bright")
+    assert errors == []
+    assert _shown(w) == ("bright", "B/C Profile: bright", ["5", "101"], (5, 101))
+    assert len(main_window_dialogs.notices) == 1
+
+    ## paging back draws a profile section 0 can draw
+    w.changeSection(0)
+    assert errors == []
+    assert _shown(w) == before
+
+    _reopen(w, path)
+    assert errors == []
+    assert _stored_bright(path, 0) == [5]
+    assert _stored_bright(path, 1) == [5, 101]
+
+
+@pytest.mark.parametrize("exported", [[1], [0, 1]], ids=["alone", "mixed"])
+def test_export_refuses_a_profile_with_no_pair_and_keeps_the_zarr(
+    exported, split_series, tmp_path, monkeypatch
+):
+    """The real worker pool, over a zarr already at the path: a section with
+    [5] and no profile in range is refused before the zarr is touched."""
+    series = split_series
+    section = series.loadSection(1)
+    section.bc_profiles = {"default": [5, 101], "bright": [5]}
+    section.save()
+    files = {n: open(series.presentSection(n), "rb").read() for n in (0, 1)}
+    fp = tmp_path / "existing.zarr"
+    _existing_zarr(fp)
+    before = _hashes(fp)
+    assert len(before) >= 2
+    shown = _dialogs(monkeypatch)
+
+    with pytest.raises(ValueError) as refused:
+        _split_export(series, exported, fp, bc=True)
+
+    assert str(refused.value) == (
+        "Section 1 has no usable brightness and contrast pair for profile 'bright'. "
+        "Export without brightness/contrast, or leave that section out."
+    )
+    assert shown == []
+    assert _hashes(fp) == before
+    assert zarr.open(str(fp), "r")["raw"][0, 0, 0] == 42
+    assert series.bc_profile == "bright"
+    assert files == {n: open(series.presentSection(n), "rb").read() for n in (0, 1)}
+
+
+@pytest.mark.parametrize(
+    "value, drawn", [((5, 1000), True), ((5, 1001), False), ([5], False), (["5", 0], False)],
+    ids=["1000", "1001", "one", "text"],
+)
+def test_export_draws_only_a_pair_the_field_can_draw_with_no_profile_in_range(
+    value, drawn, split_series, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    section = split_series.loadSection(0)
+    section.bc_profiles = {"bright": value}
+    section.save()
+    fp = tmp_path / "far.zarr"
+
+    if drawn:
+        raw = zarr.open(_split_export(split_series, [0], fp, bc=True), "r")["raw"]
+        layer = SectionLayer(split_series.loadSection(0), split_series)
+        np.testing.assert_array_equal(
+            raw[0], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
+        )
+    else:
+        with pytest.raises(ValueError, match="Section 0 has no usable brightness and contrast pair"):
+            _split_export(split_series, [0], fp, bc=True)
+        assert not fp.exists()
+
+
+def test_export_refuses_an_out_of_range_profile_and_keeps_the_zarr(
+    split_series, tmp_path, monkeypatch
+):
+    """The real worker pool: out of range where the section has a profile in
+    range, the export names the field's other profile."""
+    series = split_series
+    section = series.loadSection(1)
+    section.bc_profiles["bright"] = (5, 101)
+    section.save()
+    fp = tmp_path / "existing.zarr"
+    _existing_zarr(fp)
+    before = _hashes(fp)
+    shown = _dialogs(monkeypatch)
+
+    with pytest.raises(ValueError) as refused:
+        _split_export(series, [0, 1], fp, bc=True)
+
+    assert str(refused.value) == (
+        "Section 1 has brightness/contrast profile 'bright' with values outside "
+        "-100 to 100, so the field draws it with another profile. Export "
+        "without brightness/contrast, or leave that section out."
+    )
+    assert shown == []
+    assert _hashes(fp) == before
+
+
+def _dialog_ok(monkeypatch, edit, select):
+    """OK the real profiles dialog after edit(table), with select's row chosen."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog
+
+    def ok(dialog):
+        table = dialog.table
+        edit(table)
+        table.clearSelection()
+        if select is not None:
+            table.selectRow(next(
+                r for r in range(table.rowCount())
+                if table.item(r, 0).data(Qt.UserRole) == select
+            ))
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", ok)
+
+
+def _rename(table):
+    table.renameProfile("bright", "renamed")
+
+
+def _add(table):
+    table.addProfile("copy")
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize(
+    "bright, edit, select, applied",
+    [
+        ((5, 101), _rename, "renamed", False),
+        ((5, 101), _add, "bright", False),
+        ([5], _rename, "renamed", False),
+        ((5, 100), _rename, "renamed", True),
+        ((5, 100), _add, "bright", True),
+        ((5, 101), _rename, None, True),
+    ],
+    ids=["rename-out", "add-out", "rename-no-pair", "rename-ok", "add-ok", "edit-only"],
+)
+def test_a_dialog_ok_with_edits_and_a_refused_choice_applies_nothing(
+    bright, edit, select, applied,
+    main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch,
+):
+    w = main_window
+    _open_with_bright(w, bc_series, tmp_path, {0: bright})
+    errors = _errors(monkeypatch)
+    states = w.field.series_states
+    before = _shown(w)
+    files = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    _dialog_ok(monkeypatch, edit, select)
+
+    w.changeBCProfiles()
+
+    assert errors == []
+    after = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    if applied:
+        assert main_window_dialogs.notices == []
+        assert after != files
+        assert w.series.modified and len(states.undos) == 1
+        assert _shown(w)[0] == (select or "default")
+    else:
+        assert after == files
+        assert not w.series.modified and len(states.undos) == 0
+        assert _shown(w) == before
+        assert sorted(w.field.section.bc_profiles) == ["bright", "default"]
+        assert len(main_window_dialogs.notices) == 1
+        assert main_window_dialogs.notices[0].endswith(
+            "Choose another profile. The changes in the dialog were not applied."
+        )
+
+
+def test_a_refusal_shows_the_profile_name_as_written(monkeypatch):
+    from types import SimpleNamespace
+
+    from PyReconstruct.modules.gui.main import main_window as mw
+
+    shown = []
+    monkeypatch.setattr(mw, "notify", shown.append)
+    series = Series.__new__(Series)
+    series.bc_profile = "default"
+    section = SimpleNamespace(n=0, bc_profiles={"default": [0, 0], "<b>x</b>": [5, 101]})
+    window = SimpleNamespace(series=series, field=SimpleNamespace(section=section))
+
+    assert mw.chooseBCProfile(window, "<b>x</b>") is False
+    assert len(shown) == 1 and "&lt;b&gt;x&lt;/b&gt;" in shown[0] and "<b>x" not in shown[0]
