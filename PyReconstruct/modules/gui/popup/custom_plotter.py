@@ -1573,6 +1573,25 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 save_state=False
             )
             
+    def rebuildsFromOpenSeries(self, save_state : dict) -> bool:
+        """Whether loading a scene state builds a mesh from the open series.
+
+        loadState builds again every object or z-trace the state has and the
+        scene does not; for the open series that reads every section.
+
+            Params:
+                save_state (dict): a state as exported by saveScene
+            Returns:
+                (bool): True if loading it reads the open series' sections
+        """
+        in_scene = set(self.plt.objs.keys())
+        oz_dict = save_state["series_fps"].get(self.series.jser_fp, {})
+        return any(
+            d["id"] not in in_scene
+            for scene_obj_list in oz_dict.values()
+            for d in scene_obj_list
+        )
+
     def undo(self, redo=False):
         """Undo or redo a state.
         
@@ -1583,7 +1602,19 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             return
         if not redo and not self.undo_states:
             return
-        
+
+        # a step that brings back an object of the open series builds its
+        # mesh from every section file: refused whole while the main window
+        # holds a section it could not read again, before either stack moves
+        state = (self.redo_states if redo else self.undo_states)[-1]
+        if self.rebuildsFromOpenSeries(state["scene_objects"]):
+            # imported here: the main window's modules import this package
+            from PyReconstruct.modules.gui.main.field_widget_3_object import (
+                refuseWhileHeld,
+            )
+            if refuseWhileHeld(self.mainwindow.field):
+                return
+
         current_state = self.saveScene(return_dict=True)
         if redo:
             state = self.redo_states.pop()
