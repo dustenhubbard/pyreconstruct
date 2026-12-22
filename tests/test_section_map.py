@@ -1765,10 +1765,13 @@ def test_the_series_keeps_its_own_words_for_a_shared_number(tmp_path):
         tmp_path, lambda f: shutil.copyfile(f / "s.4", f / "extra.4")
     )
     try:
+        # the listing picks one of the two as section 4, in the system's order
+        chosen = again.sections[4]
+        assert chosen in ("s.4", "extra.4")
         with pytest.raises(ValueError) as refused:
             again.deleteSections([3])
         assert str(refused.value) == (
-            "a section map cannot name 's.4': the folder holds file number 4 as ['extra.4', 's.4']"
+            f"a section map cannot name {chosen!r}: the folder holds file number 4 as ['extra.4', 's.4']"
         )
     finally:
         again.leave_open = True
