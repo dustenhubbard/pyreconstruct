@@ -363,37 +363,37 @@ class MapUnread(OSError):
 
 def sectionFiles(ser_fp : str):
     """{section number: file name} by the section map in a working folder's
-    series file, from one read of it. None when the folder has no map: no
-    series file at that path, or one that names none, and every numbered
-    file is the section of its number.
+    series file, from one read of it. None when that file names no map, and
+    every numbered file is the section of its number.
 
     The file is read as a stub is, never waited on: a pipe or a device in
-    its place cannot be read (lazy_sections._readRegular).
+    its place cannot be read (lazy_sections._readRegular). Whether there is
+    a series file to read is the caller's to tell, from the folder's
+    listing: a file that is listed and then cannot be read, even one gone
+    by the time it is read, is never taken for a folder with no map.
 
         Raises:
             MapUnread: the file cannot be read or decoded, or is not a JSON
-                object; a file has the marker's number and is not the
-                marker; or the map cannot be used (resolve). A read that
-                fails is never taken for a folder with no map.
+                object; the folder cannot be checked for a file with the
+                marker's number, or one there is not the marker; or the map
+                cannot be used (resolve)
     """
-    from .lazy_sections import SectionUnavailable, _readRegular
+    from .lazy_sections import _readRegular
     folder = os.path.dirname(ser_fp)
     name = os.path.basename(ser_fp)[:-len(".ser")]
     unreadable = MAP_UNREADABLE.format(ser=f"{name}.ser")
     try:
         data = decode(_readRegular(ser_fp))
-    except SectionUnavailable as e:
-        if isinstance(e.__cause__, (FileNotFoundError, NotADirectoryError)):
-            return None
-        raise MapUnread(unreadable, False, str(e)) from e
     except (OSError, ValueError, RecursionError) as e:
         raise MapUnread(unreadable, False, str(e)) from e
     try:
         findMarker(folder)
     except FileExistsError as e:
         raise MapUnread(unreadable, True, str(e)) from e
-    except OSError:
-        pass  # a folder that cannot be listed fails resolve, or the open, as before
+    except OSError as e:
+        # not checked is not checked clean: an older build would read a file
+        # with the marker's number as a section
+        raise MapUnread(unreadable, False, str(e)) from e
     if not isinstance(data, dict):
         raise MapUnread(unreadable, False)
     if KEY not in data:
@@ -409,8 +409,9 @@ def sectionFiles(ser_fp : str):
 
 def problemIn(ser_fp : str):
     """Why the map in a working folder's series file cannot be used, or None
-    (no map, a usable one, or a series file that cannot be read, which the
-    open reports as it always has). For the window's open, before it asks."""
+    (no map, a usable one, or a series file that cannot be read or is not
+    there, which the open reports as it always has). For the window's open,
+    before it asks."""
     try:
         sectionFiles(ser_fp)
     except MapUnread as e:

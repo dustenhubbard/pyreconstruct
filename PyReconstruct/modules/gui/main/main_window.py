@@ -2062,10 +2062,18 @@ class MainWindow(QMainWindow):
         if not os.path.isdir(hidden_series_dir):
             return None
 
-        scan = self._scanHiddenSeriesDir(hidden_series_dir)
+        scan = self._scanHiddenSeriesDir(hidden_series_dir, f"{sname}.ser")
         if scan is _OPEN_ABORTED:
             return _OPEN_ABORTED
         new_series_fp, sections = scan
+        if new_series_fp is None:
+            # only other series files: which series the folder holds cannot
+            # be told, so it is neither filled, opened nor cleared
+            problem = section_map.MAP_UNREADABLE.format(ser=f"{sname}.ser")
+            notify(str(SectionMapError(problem, hidden_series_dir)))
+            if not self.series:
+                sys.exit()  # aborting the very first open (see sys.exit note above)
+            return _OPEN_ABORTED
         # a section map that cannot be used: neither opened nor cleared
         problem = new_series_fp and section_map.problemIn(new_series_fp)
         if problem:
@@ -2136,7 +2144,7 @@ class MainWindow(QMainWindow):
             sys.exit()  # aborting the very first open (see sys.exit note above)
         return _OPEN_ABORTED
 
-    def _scanHiddenSeriesDir(self, hidden_series_dir):
+    def _scanHiddenSeriesDir(self, hidden_series_dir, ser_name=None):
         """Find the series and section files in a hidden series dir.
 
         Also enforces the concurrent-open lock: the open window rewrites a
@@ -2146,8 +2154,13 @@ class MainWindow(QMainWindow):
 
             Params:
                 hidden_series_dir (str): the hidden dir to scan
+                ser_name (str): the series' own file, "<name>.ser", as
+                    Series.openJser resumes by it; another .ser there is
+                    never taken for it, since its map would say which files
+                    are sections. None: the last .ser listed
             Returns:
-                (tuple): the .ser filepath ("" if none) and the {number:
+                (tuple): the .ser filepath ("" if none; None if ser_name is
+                    not there and another .ser is) and the {number:
                     filename} section map; _OPEN_ABORTED if the series is
                     already open in another window
         """
@@ -2168,6 +2181,7 @@ class MainWindow(QMainWindow):
                 return _OPEN_ABORTED
 
         new_series_fp = ""
+        others = False
         sections = {}
         for f in os.listdir(hidden_series_dir):
             if os.path.isdir(os.path.join(hidden_series_dir, f)):
@@ -2179,9 +2193,29 @@ class MainWindow(QMainWindow):
                 if ext.isnumeric():
                     sections[int(ext)] = f
                 elif ext == "ser":
-                    new_series_fp = os.path.join(hidden_series_dir, f)
+                    fp = os.path.join(hidden_series_dir, f)
+                    if ser_name is None or self._isSeriesFile(fp, ser_name):
+                        new_series_fp = fp
+                    else:
+                        others = True
 
+        if ser_name is not None and not new_series_fp and others:
+            return None, sections
         return new_series_fp, sections
+
+    @staticmethod
+    def _isSeriesFile(fp, ser_name):
+        """True when fp is the file `ser_name` names in its folder: that name,
+        or one differing only in case that is the same file."""
+        name = os.path.basename(fp)
+        if name == ser_name:
+            return True
+        if name.casefold() != ser_name.casefold():
+            return False
+        try:
+            return os.path.samefile(fp, os.path.join(os.path.dirname(fp), ser_name))
+        except OSError:
+            return False
 
     @staticmethod
     def _seriesHolder(hidden_series_dir):
