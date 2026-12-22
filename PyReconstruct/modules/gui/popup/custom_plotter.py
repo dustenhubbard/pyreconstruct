@@ -59,6 +59,45 @@ if GL_SCENE:
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
 
+def inSeries(series : Series, obj_names : list, ztrace_names : list) -> list:
+    """Split requested names by whether a series has them.
+
+        Params:
+            series (Series): the series
+            obj_names (list): object names
+            ztrace_names (list): z-trace names
+        Returns:
+            (list): (kind, names it has, names it lacks) for objects, then z-traces
+    """
+    return [
+        (kind, [n for n in names if n in check_in], [n for n in names if n not in check_in])
+        for kind, names, check_in in (
+            ("object", obj_names, series.data["objects"]),
+            ("ztrace", ztrace_names, series.ztraces),
+        )
+    ]
+
+
+def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> bool:
+    """Whether VPlotter.addToScene reads the open series' sections for these names.
+
+    It stops before the mesh worker, reading nothing, when no name is asked
+    for or when a kind is asked for and the series has none of it.
+
+        Params:
+            series (Series): the open series
+            obj_names (list): object names
+            ztrace_names (list): z-trace names
+        Returns:
+            (bool): True if adding them reads the series' sections
+    """
+    found = inSeries(series, obj_names, ztrace_names)
+    return (
+        any(names for _, names, _ in found)
+        and not any(missing and not names for _, names, missing in found)
+    )
+
+
 class VPlotter(vedo.Plotter):
 
     def __init__(self, qt_parent, *args, **kwargs):
@@ -674,41 +713,6 @@ class VPlotter(vedo.Plotter):
                 f"{failure['name']}: {failure['error']}" for failure in failures
             ))
     
-    def inOpenSeries(self, obj_names : list, ztrace_names : list) -> list:
-        """Split requested names by whether the open series has them.
-
-            Params:
-                obj_names (list): object names
-                ztrace_names (list): z-trace names
-            Returns:
-                (list): (kind, names it has, names it lacks) for objects, then z-traces
-        """
-        return [
-            (kind, [n for n in names if n in check_in], [n for n in names if n not in check_in])
-            for kind, names, check_in in (
-                ("object", obj_names, self.series.data["objects"]),
-                ("ztrace", ztrace_names, self.series.ztraces),
-            )
-        ]
-
-    def buildsFromOpenSeries(self, obj_names : list, ztrace_names : list) -> bool:
-        """Whether addToScene reads the open series' sections for these names.
-
-        It stops before the mesh worker, reading nothing, when no name is
-        asked for or when a kind is asked for and the series has none of it.
-
-            Params:
-                obj_names (list): object names
-                ztrace_names (list): z-trace names
-            Returns:
-                (bool): True if adding them reads the open series' sections
-        """
-        found = self.inOpenSeries(obj_names, ztrace_names)
-        return (
-            any(names for _, names, _ in found)
-            and not any(missing and not names for _, names, missing in found)
-        )
-
     def addToScene(self, objs : list, ztraces : list, remove_first=True, series=None, save_state=True):
         """Add objects to the scene.
         
@@ -759,7 +763,7 @@ class VPlotter(vedo.Plotter):
         
         # check for objects/ztraces that don't exist in the current series
         if series == self.series:  # operating from opened series
-            for s, names, removed in self.inOpenSeries(obj_names, ztrace_names):
+            for s, names, removed in inSeries(series, obj_names, ztrace_names):
                 if removed:
                     if not names:
                         notify(f"None of the requested {s}s exist in this series.")
@@ -1613,7 +1617,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             [d["name"] for d in oz_dict.get(kind, []) if d["id"] not in in_scene]
             for kind in ("objects", "ztraces")
         )
-        return self.plt.buildsFromOpenSeries(obj_names, ztrace_names)
+        return buildsFromSeries(self.series, obj_names, ztrace_names)
 
     def undo(self, redo=False):
         """Undo or redo a state.
