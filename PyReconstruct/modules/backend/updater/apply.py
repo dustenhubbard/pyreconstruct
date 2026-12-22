@@ -1142,7 +1142,16 @@ class Applier:
         atomic_write_json(os.path.join(self.staging, RESULT), result)
         self._log(f"finished: {status}, {installed} version in place. {reason}".rstrip())
         if self.state is not None:
-            self._journal("finish", "end", status="done", installed=installed, result=status)
+            journal = dict(self.state)
+            try:
+                self._journal("finish", "end", status="done", installed=installed, result=status)
+            except Exception:
+                # Not closed (a full disk): keep the step the disk still
+                # records, so error handling resumes from it and never infers
+                # a step this run did not reach, such as a finished swap.
+                self.state.clear()
+                self.state.update(journal)
+                raise
         return result
 
     def _refuse(self, reason):
@@ -1366,12 +1375,15 @@ class Applier:
                 if result is not None:
                     return result
                 self._journal(name, "end")
+            # Closing can fail too (a full disk). It counts as an error, so a
+            # retry resumes past the last step and only closes again, and a
+            # second failure leaves the journal open for the next run.
+            if steps is ROLLBACK:
+                reason = self.state.get("rollback_reason", "")
+                return self._finish("rolled_back", "old", reason)
+            return self._finish("updated", "new")
         except Exception:
             return self._on_error(traceback.format_exc())
-        if steps is ROLLBACK:
-            reason = self.state.get("rollback_reason", "")
-            return self._finish("rolled_back", "old", reason)
-        return self._finish("updated", "new")
 
     def _on_error(self, tb):
         """An unexpected error: treat it like a crash and let recovery decide from the disk."""
@@ -1730,6 +1742,12 @@ class Applier:
         return None
 
     def _do_rb_restore(self):
+        if os.path.lexists(self.install) and os.path.lexists(self.old):
+            # The new version went aside, so another copy took the install
+            # path since. old/ and rejected/ may be the only copies of each
+            # version: keep all three and leave the rollback unresolved.
+            return self._finish("stuck", "unknown",
+                                "another copy is at the install path; the backup stays in staging")
         if not os.path.lexists(self.install) and os.path.lexists(self.old):
             if not self._restore_backup():
                 return self._finish("stuck", None, "the backup vanished before it could be put back")
