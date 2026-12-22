@@ -21,6 +21,7 @@ save, with the section list open or sections blended.
 import errno
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -784,3 +785,151 @@ def test_a_refused_rename_with_an_odd_value_on_a_held_section_can_be_undone_and_
     assert main_window.undo_act.isEnabled()
     _renamed(main_window, "bright")
     _odd_kept(main_window, odd)
+
+
+## A file may hold a profile whose value is not a (brightness, contrast) pair
+## of numbers (docs/JSER_FORMAT.md asks for one), and the app keeps it as it
+## is. When the sections share no profile, the fallback picked one by name
+## only, so such a profile could be displayed even when the section had a
+## pair: Redo then raised in the palette after the sections and the undo
+## history had moved, and before the series was marked modified, and Close
+## after a Save just before Redo discarded the redone edit without asking. The
+## fallback now picks a profile whose value can be drawn, and the series is
+## marked modified as soon as the step has moved.
+
+EXTRA_VALUES = {
+    "number": 17, "null": None, "text": "17", "nested": [[0], [1]], "pair": [7, 2],
+}
+
+
+@pytest.fixture(
+    params=[
+        (where, name, kind)
+        for where in ("B", "every")
+        for name in ("backup", "unused")
+        for kind in EXTRA_VALUES
+    ],
+    ids=lambda p: "-".join(p),
+)
+def extra(request, tone_only, series_jser):
+    """tone_only, and one more profile, never displayed, on BEYOND or on every
+    section: named to sort before tone (backup) or after it (unused)."""
+    where, name, kind = request.param
+    value = EXTRA_VALUES[kind]
+    data = json.loads(series_jser.read_text())
+    for key, row in data.items():
+        if key.endswith(".ser"):
+            continue
+        if where == "every" or key.endswith(f".{BEYOND}"):
+            row[PROFILES][name] = value
+    series_jser.write_text(json.dumps(data))
+    return where, name, value
+
+
+def _jser_profiles(path, snum):
+    """A section's profiles as a saved .jser holds them."""
+    return json.loads(Path(path).read_text())["sections"][snum][PROFILES]
+
+
+def test_redo_after_a_save_on_a_split_series_with_an_extra_profile_asks_to_save(
+    extra, main_window, main_window_dialogs, recorded_excepthook, monkeypatch,
+):
+    """The rename of tone, refused at FAR, splits it: before FAR bright, from
+    FAR on tone. Undo, page to BEYOND, Save, Redo, then Close: the redone
+    rename is drawn with a pair BEYOND has, the save prompt appears, and the
+    saved series has it."""
+    where, name, value = extra
+    series, field = main_window.series, main_window.field
+    _rename_refused_at_far(main_window, monkeypatch)
+    _pick(main_window, "bright")
+    main_window.undo_act.trigger()
+    main_window.changeSection(BEYOND)
+    main_window.saveToJser(notify=False)
+    assert recorded_excepthook == []
+    assert not series.modified and main_window.redo_act.isEnabled()
+    assert set(_stored(series, SHOWN)) == ({TONE, name} if where == "every" else {TONE})
+
+    main_window.redo_act.trigger()
+    # what Redo left, checked after Close so a failure shows what was lost
+    errors = list(recorded_excepthook)
+    marked = (series.modified, main_window.undo_act.isEnabled())
+    on_shown = set(_stored(series, SHOWN))
+    # a pair is displayed: the extra one only when it is a pair and sorts first
+    # (BEYOND) or is the one every section has (every); else tone
+    usable = isinstance(value, list) and len(value) == 2 and isinstance(value[0], int)
+    if usable and (where == "every" or name < TONE):
+        shown = name
+    else:
+        shown = TONE
+    displayed = series.bc_profile
+    pair = _stored(series, BEYOND).get(displayed)
+    palette = [button.text() for button, _ in main_window.mouse_palette.bc_widgets[:2]]
+    kept = _stored(series, BEYOND)[name]
+
+    jser = series.jser_fp
+    main_window_dialogs.save_response = "yes"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1
+    assert series.closed
+    assert "bright" in _jser_profiles(jser, SHOWN)
+    assert TONE not in _jser_profiles(jser, SHOWN)
+    assert _jser_profiles(jser, BEYOND)[name] == value
+
+    assert errors == []
+    assert marked == (True, True)
+    assert on_shown == ({"bright", name} if where == "every" else {"bright"})
+    assert displayed == shown
+    assert palette == [str(v) for v in pair]
+    assert kept == value
+
+    # open it again: the redone rename is there, and each section draws
+    main_window.openSeries(jser_fp=jser, query_prev=False)
+    assert recorded_excepthook == []
+    series = main_window.series
+    series.presentAllSections()
+    assert "bright" in _stored(series, SHOWN) and TONE not in _stored(series, SHOWN)
+    for snum in (SHOWN, BEYOND):
+        main_window.changeSection(snum)
+        assert recorded_excepthook == []
+        section = main_window.field.section
+        assert usable or series.bc_profile != name
+        assert [section.brightness, section.contrast] == list(
+            _stored(series, snum)[series.bc_profile]
+        )
+
+
+@pytest.mark.parametrize("fails", ["palette", "view"])
+def test_a_redo_is_marked_even_if_drawing_it_fails(
+    fails, tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch,
+):
+    """A redo that has moved the sections and the history is marked modified
+    and turns Undo on before the palette or the view is drawn: a failure there
+    no longer lets Close skip the save prompt."""
+    series, field = main_window.series, main_window.field
+    _dialog(monkeypatch, "renameProfile", ["bright"])
+    main_window.changeBCProfiles()
+    main_window.undo_act.trigger()
+    main_window.saveToJser(notify=False)
+    assert not series.modified and main_window.redo_act.isEnabled()
+    marked = []
+
+    def broken(*args, **kwargs):
+        marked.append((series.modified, main_window.undo_act.isEnabled()))
+        raise RuntimeError("drawing failed")
+
+    with monkeypatch.context() as patch:
+        if fails == "palette":
+            patch.setattr(main_window.mouse_palette, "updateBC", broken)
+        else:
+            patch.setattr(field, "generateView", broken)
+        main_window.redo_act.trigger()
+    after = (series.modified, main_window.undo_act.isEnabled())
+
+    jser = series.jser_fp
+    main_window_dialogs.save_response = "yes"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1 and series.closed
+    assert list(_jser_profiles(jser, SHOWN)) == ["bright"]
+    assert recorded_excepthook == [("RuntimeError", "drawing failed")]
+    assert marked[:1] == [(True, True)]
+    assert after == (True, True)

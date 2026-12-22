@@ -88,6 +88,22 @@ def sameBCValue(a, b) -> bool:
     return type(a) is type(b) and a == b
 
 
+def usableBCValue(value) -> bool:
+    """Whether a stored brightness/contrast profile value can be drawn: a
+    (brightness, contrast) pair of finite numbers. A file may hold any other
+    value under a profile the user never shows, and the app keeps it as it is
+    (sameBCValue); the automatic choice of a profile skips it
+    (Series.shownBCProfile)."""
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) == 2
+        and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in value
+        )
+    )
+
+
 def hasMag(section_data) -> bool:
     """True when the section data has a mag key, as updateJSON fills a missing one."""
     return "mag" in section_data

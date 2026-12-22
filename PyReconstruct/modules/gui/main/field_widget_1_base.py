@@ -851,6 +851,10 @@ class FieldWidgetBase:
         # holds the new one, which a reload would mark modified
         if self.series is not series:
             return
+        # the step has rewritten the section files and moved the history:
+        # marked now, with Undo and Redo set, so a failure while the palette
+        # or the view is drawn below cannot let Close skip the save prompt
+        self.mainwindow.seriesModified(True)
         self.reload()
         self.table_manager.recreateTables()
         # a series undo can change palette buttons' object defaults (a custom

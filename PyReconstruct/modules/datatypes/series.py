@@ -20,7 +20,7 @@ from typing import Optional, Union
 
 from .log import LogSet, LogSetPair, LOG_READ_ERRORS, LOG_WRITE_ERRORS
 from .ztrace import Ztrace
-from .section import Section, hasMag, sameBCValue, seriesMag
+from .section import Section, hasMag, sameBCValue, seriesMag, usableBCValue
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
 from .trace_id import TraceIDIssuer
@@ -9206,22 +9206,28 @@ class Series():
         their old profile names back and the series file still named the new
         one. Such a save is refused now (seriesStep); a series already saved
         that way opens on the default profile, or on the first profile every
-        section has. Sections that share no profile are left as they are: no
-        name fits them all (fitBCProfile then fits the displayed section).
+        section has, of those whose value can be drawn on every section
+        (usableBCValue). Sections that share no such profile are left as they
+        are: no name fits them all (fitBCProfile then fits the displayed
+        section).
         Called once the series data holds every section (__init__, openJser),
         after a profile edit fails part way, and after each series Undo or
         Redo (SeriesStates.undoState), whose step can put back a profile that
         only the sections a refused edit wrote have.
         """
-        profiles = [
-            set(d["bc_profiles"]) for d in self.data["sections"].values()
-        ]
-        if not profiles:
+        sections = [d["bc_profiles"] for d in self.data["sections"].values()]
+        if not sections:
             return
-        common = set.intersection(*profiles)
-        if self.bc_profile in common or not common:
+        common = set.intersection(*(set(p) for p in sections))
+        if self.bc_profile in common:
             return
-        self.bc_profile = "default" if "default" in common else sorted(common)[0]
+        usable = {
+            name for name in common
+            if all(usableBCValue(p[name]) for p in sections)
+        }
+        if not usable:
+            return
+        self.bc_profile = "default" if "default" in usable else sorted(usable)[0]
 
     def fitBCProfile(self, names=None):
         """Display a brightness/contrast profile the displayed section has.
@@ -9250,16 +9256,26 @@ class Series():
     def shownBCProfile(self, names) -> str:
         """The brightness/contrast profile a section with these profile names
         is drawn with: the displayed one if it has it, else its default
-        profile, else its first by name. Changes nothing. The B section of a
-        blended view is drawn this way (Section.shownBC): when the sections
-        share no profile it may lack the displayed one.
+        profile, else its first by name. Only a profile whose value can be
+        drawn (usableBCValue) is picked this way while the section has one: a
+        file may keep a malformed value under a profile no one displays, and
+        picked by name alone it raised in the palette and the view. Changes
+        nothing. The B section of a blended view is drawn this way
+        (Section.shownBC): when the sections share no profile it may lack the
+        displayed one.
 
             Params:
-                names (dict or list): the section's profile names; the
-                    displayed name when empty, as there is none to fall back to
+                names (dict or list): the section's profiles (a list of names
+                    has no values to check); the displayed name when empty,
+                    as there is none to fall back to
         """
         if self.bc_profile in names or not names:
             return self.bc_profile
+        if isinstance(names, dict):
+            usable = [n for n, value in names.items() if usableBCValue(value)]
+        else:
+            usable = []
+        names = usable or list(names)
         return "default" if "default" in names else sorted(names)[0]
 
     
