@@ -35,7 +35,9 @@ removed), that saving may keep them, and the name of the folder its copy is
 in, with five sections named at most and the rest counted. Nothing in it
 grows with a path or another error, so the window shows all of it at its
 starting size before a Save can keep them. The report has the rest: the
-copy's own error, the folder's full path and every section.
+copy's own error, the folder's full path and every section. When the
+import's own error stopped it (a section or the series file that would not
+write), that error keeps its text, and its window says the same in its place.
 Each such error opens its own window, a second import's too. A section the
 import left as it was needs no write to be back. The folder is beside the
 working folder as it is on the disk: a path to it through a folder link and up (`link/..`)
@@ -152,6 +154,8 @@ class TraceImportRollback():
                     self._keepCopies(exc)
                 if exc is self.stopped:
                     self._sayHowItEnded(exc)
+                elif self.kept is not None:
+                    self._sayWhatMayBeLeft(exc)
         finally:
             self.close()
         return False
@@ -179,6 +183,32 @@ class TraceImportRollback():
             ended = "The sections it had imported into are back as they were."
             exc.args = (f"{exc.args[0]} {ended}",)
             return
+        ended = self._notConfirmed(left)
+        # each failed import says this in its own window: the error hook
+        # takes a second error from the same line for a repeat, and logs
+        # it without one (gui/utils/errors.customExcepthook). A marker
+        # set on the instance: OSError declares no such attribute
+        setattr(exc, "report_each_time", True)
+        # the window's summary is the error's text, in a label that neither
+        # scrolls nor breaks a long run of characters: the copy's own error,
+        # which names a path of any length, goes to the report, first
+        exc.__notes__ = [exc.args[0], *getattr(exc, "__notes__", ())]
+        exc.args = (ended,)
+
+    def _sayWhatMayBeLeft(self, exc : BaseException):
+        """Have the window say what _sayHowItEnded says when the import's
+        own error stopped it (a section or the series file that would not
+        write, on a full disk) and a section then could not go back. The
+        error stays as raised, with its own text for the report: an
+        OSError's text comes from its errno and file, not from what
+        _sayHowItEnded sets. The window shows report_summary in its place
+        (gui/utils/errors.customExcepthook), as its own window each time."""
+        setattr(exc, "report_each_time", True)
+        setattr(exc, "report_summary", self._notConfirmed(sorted(self.sections.keys() - self.back)))
+
+    def _notConfirmed(self, left : list) -> str:
+        """What the window says of the sections PyReconstruct could not
+        confirm are back (see _sayHowItEnded)."""
         one = len(left) == 1
         words = [str(snum) for snum in left]
         if one:
@@ -209,16 +239,7 @@ class TraceImportRollback():
             )
         else:
             ended += " The report below says why the import stopped."
-        # each failed import says this in its own window: the error hook
-        # takes a second error from the same line for a repeat, and logs
-        # it without one (gui/utils/errors.customExcepthook). A marker
-        # set on the instance: OSError declares no such attribute
-        setattr(exc, "report_each_time", True)
-        # the window's summary is the error's text, in a label that neither
-        # scrolls nor breaks a long run of characters: the copy's own error,
-        # which names a path of any length, goes to the report, first
-        exc.__notes__ = [exc.args[0], *getattr(exc, "__notes__", ())]
-        exc.args = (ended,)
+        return ended
 
     def _besideTheSeriesFile(self) -> str:
         """", beside the series file" when the folder of copies is in the
