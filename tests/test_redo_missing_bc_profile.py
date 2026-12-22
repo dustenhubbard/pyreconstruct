@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.section import usableBCValue
 
 from test_section_read_back_lock import (
     FAR, ORIGINAL, PROFILES, SHOWN, TONE, _dialog, _displays, _fault, _files,
@@ -799,7 +800,13 @@ def test_a_refused_rename_with_an_odd_value_on_a_held_section_can_be_undone_and_
 
 EXTRA_VALUES = {
     "number": 17, "null": None, "text": "17", "nested": [[0], [1]], "pair": [7, 2],
+    # pairs of numbers past the palette's -100 to 100: one too large for a
+    # float, one the slider overflowed on, one just past the bound
+    "huge": [10**309, 0], "large": [10**17, 0], "over": [0, -101],
+    # the bound itself is a pair that can be drawn
+    "bound": [100, -100],
 }
+USABLE = ("pair", "bound")
 
 
 @pytest.fixture(
@@ -856,7 +863,7 @@ def test_redo_after_a_save_on_a_split_series_with_an_extra_profile_asks_to_save(
     on_shown = set(_stored(series, SHOWN))
     # a pair is displayed: the extra one only when it is a pair and sorts first
     # (BEYOND) or is the one every section has (every); else tone
-    usable = isinstance(value, list) and len(value) == 2 and isinstance(value[0], int)
+    usable = value in [EXTRA_VALUES[kind] for kind in USABLE]
     if usable and (where == "every" or name < TONE):
         shown = name
     else:
@@ -898,7 +905,7 @@ def test_redo_after_a_save_on_a_split_series_with_an_extra_profile_asks_to_save(
         )
 
 
-@pytest.mark.parametrize("fails", ["palette", "view"])
+@pytest.mark.parametrize("fails", ["profile", "palette", "view"])
 def test_a_redo_is_marked_even_if_drawing_it_fails(
     fails, tone_only, main_window, main_window_dialogs, recorded_excepthook, monkeypatch,
 ):
@@ -918,7 +925,9 @@ def test_a_redo_is_marked_even_if_drawing_it_fails(
         raise RuntimeError("drawing failed")
 
     with monkeypatch.context() as patch:
-        if fails == "palette":
+        if fails == "profile":
+            patch.setattr(series, "fitBCProfile", broken)
+        elif fails == "palette":
             patch.setattr(main_window.mouse_palette, "updateBC", broken)
         else:
             patch.setattr(field, "generateView", broken)
@@ -933,3 +942,123 @@ def test_a_redo_is_marked_even_if_drawing_it_fails(
     assert recorded_excepthook == [("RuntimeError", "drawing failed")]
     assert marked[:1] == [(True, True)]
     assert after == (True, True)
+
+
+## A profile can be a pair on one section and malformed on another. Picked
+## automatically where it is a pair, it was kept by name on the other one: the
+## section list raised during Redo, and paging there after reopening raised in
+## the palette, though that section has a pair under another name.
+
+MIXED = "spare"
+
+
+@pytest.fixture
+def mixed(tone_only, series_jser):
+    """tone_only, and spare: a pair on BEYOND, a number on SHOWN."""
+    data = json.loads(series_jser.read_text())
+    for key, row in data.items():
+        if key.endswith(f".{BEYOND}"):
+            row[PROFILES][MIXED] = [5, 0]
+        elif key.endswith(f".{SHOWN}"):
+            row[PROFILES][MIXED] = 17
+    series_jser.write_text(json.dumps(data))
+
+
+def _palette(main_window):
+    return [button.text() for button, _ in main_window.mouse_palette.bc_widgets[:2]]
+
+
+def _draws_a_pair(main_window, snum, profile):
+    """Paged to snum, the section displays profile with its stored pair."""
+    main_window.changeSection(snum)
+    series, section = main_window.series, main_window.field.section
+    pair = _stored(series, snum)[profile]
+    assert series.bc_profile == profile
+    assert [section.brightness, section.contrast] == list(pair)
+    assert _palette(main_window) == [str(v) for v in pair]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["list", "no-list"])
+def test_a_profile_malformed_on_another_section_is_not_displayed_there(
+    listed, mixed, main_window, main_window_dialogs, recorded_excepthook, monkeypatch,
+):
+    """The rename of tone, refused at FAR, leaves SHOWN with bright and spare:
+    17, and BEYOND with tone and spare: [5, 0]. Undo, page to BEYOND, Save,
+    Redo: BEYOND displays spare, its first pair by name, and SHOWN displays
+    bright, the one pair it has, in the list, when paged to, and after Close
+    and reopening. The files keep spare as it was."""
+    series = main_window.series
+    if listed:
+        _list_with(main_window, ("Brightness", "Contrast"))
+    _rename_refused_at_far(main_window, monkeypatch)
+    assert recorded_excepthook == []
+    assert series.bc_profile == "bright"
+    main_window.undo_act.trigger()
+    main_window.changeSection(BEYOND)
+    main_window.saveToJser(notify=False)
+    assert recorded_excepthook == []
+    assert not series.modified and main_window.redo_act.isEnabled()
+
+    main_window.redo_act.trigger()
+    errors = list(recorded_excepthook)
+    marked = (series.modified, main_window.undo_act.isEnabled())
+    displayed = series.bc_profile
+    cells = (
+        [_column(main_window, h) for h in ("Brightness", "Contrast")]
+        if listed else None
+    )
+    on_shown = _stored(series, SHOWN)
+
+    jser = series.jser_fp
+    main_window_dialogs.save_response = "yes"
+    main_window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1 and series.closed
+    assert _jser_profiles(jser, SHOWN) == {"bright": [2, -12], MIXED: 17}
+    assert _jser_profiles(jser, BEYOND)[MIXED] == [5, 0]
+
+    assert errors == []
+    assert marked == (True, True)
+    assert displayed == MIXED
+    assert on_shown[MIXED] == 17 and "bright" in on_shown
+    if listed:
+        brightness, contrast = cells
+        assert (brightness[SHOWN], contrast[SHOWN]) == ("", "")
+        assert (brightness[BEYOND], contrast[BEYOND]) == ("5", "0")
+
+    # open it again, then page to each section: each draws a pair it has
+    main_window.openSeries(jser_fp=jser, query_prev=False)
+    series = main_window.series
+    series.presentAllSections()
+    if listed:
+        _list_with(main_window, ("Brightness", "Contrast"))
+    assert recorded_excepthook == []
+    _draws_a_pair(main_window, SHOWN, "bright")
+    if listed:
+        assert _column(main_window, "Brightness")[SHOWN] == "2"
+        assert _column(main_window, "Contrast")[BEYOND] == ""
+    _draws_a_pair(main_window, BEYOND, MIXED)
+    if listed:
+        assert _column(main_window, "Contrast")[BEYOND] == "0"
+        assert _column(main_window, "Brightness")[SHOWN] == ""
+    assert recorded_excepthook == []
+    assert _stored(series, SHOWN)[MIXED] == 17
+    assert _stored(series, BEYOND)[MIXED] == [5, 0]
+
+
+@pytest.mark.parametrize(
+    "value, usable",
+    [
+        ([0, 0], True), ((3, -4), True), ([100, -100], True), ([-100, 100], True),
+        ([0.5, -2.5], True),
+        ([101, 0], False), ([0, -101], False), ([100.5, 0], False),
+        ([10**17, 0], False), ([10**309, 0], False), ([0, -10**309], False),
+        ([float("nan"), 0], False), ([0, float("inf")], False),
+        ([True, 0], False), (["1", 0], False), ([None, 0], False),
+        ([0], False), ([0, 0, 0], False), ([], False), ([[0], [1]], False),
+        (17, False), (None, False), ("00", False), ({"b": 0, "c": 0}, False),
+    ],
+)
+def test_a_usable_value_is_a_pair_of_numbers_the_palette_can_set(value, usable):
+    """usableBCValue compares without converting, so an int too large for a
+    float is refused rather than raising."""
+    assert usableBCValue(value) is usable

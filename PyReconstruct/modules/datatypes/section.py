@@ -90,17 +90,22 @@ def sameBCValue(a, b) -> bool:
 
 def usableBCValue(value) -> bool:
     """Whether a stored brightness/contrast profile value can be drawn: a
-    (brightness, contrast) pair of finite numbers. A file may hold any other
-    value under a profile the user never shows, and the app keeps it as it is
-    (sameBCValue); the automatic choice of a profile skips it
-    (Series.shownBCProfile)."""
-    return (
-        isinstance(value, (list, tuple))
-        and len(value) == 2
-        and all(
-            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-            for v in value
-        )
+    (brightness, contrast) pair of numbers from -100 to 100, the range the
+    palette sets (FieldWidgetData.setBrightness). A file may hold any other
+    value under a profile, and the app keeps it as it is (sameBCValue); a
+    section is not displayed with it while it has a usable one
+    (Series.shownBCProfile), and the section list leaves it blank.
+
+    Never converts a value: an int too large for a float raised
+    OverflowError in math.isfinite, and a large finite pair overflowed the
+    palette slider. Bools and strings are not numbers here, and NaN and
+    infinity fail the range.
+    """
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return False
+    return all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and -100 <= v <= 100
+        for v in value
     )
 
 

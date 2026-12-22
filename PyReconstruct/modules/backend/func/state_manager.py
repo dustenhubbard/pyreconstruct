@@ -1930,11 +1930,14 @@ class SeriesStates():
         else:
             return None
     
-    def undoState(self, redo=False):
+    def undoState(self, redo=False, replayed=None):
         """Perform a series-wide undo or redo.
         
             Params:
                 redo (bool): True if redo should be performed instead of undo
+                replayed (callable): called with no arguments once the step
+                    has rewritten the sections and the series and moved the
+                    history, before the displayed profile is picked again
         """
         can_3D, can_2D, linked = self.canUndo(redo=redo)
         
@@ -1994,6 +1997,22 @@ class SeriesStates():
         
         # undo/redo the series attributes
         state.applySeriesAttributes(self.series, pre_series_attrs)
+
+        # move the state accordingly, stamped as it goes onto the other stack
+        # the way SectionStates stamps its states: favor3D compares these
+        # stamps with the section's, so a series state still carrying the stamp
+        # it was first made with would lose to any section step undone before
+        # it, and redo would replay the two in the wrong order
+        state.time = nextStamp()
+        if redo:
+            self.undos.append(self.redos.pop())
+        else:
+            self.redos.append(self.undos.pop())
+        # the step is done: told before the profile is picked below, so a
+        # failure there cannot let Close skip the prompt to save the step
+        if replayed is not None:
+            replayed()
+
         # A section file whose write could not be confirmed may have the
         # profiles written, which the series data does not: read it again
         # before the displayed profile is picked from the series data.
@@ -2006,17 +2025,6 @@ class SeriesStates():
         # and to one the displayed section has when the sections share none.
         self.series._repointBCProfile()
         self.series.fitBCProfile()
-
-        # move the state accordingly, stamped as it goes onto the other stack
-        # the way SectionStates stamps its states: favor3D compares these
-        # stamps with the section's, so a series state still carrying the stamp
-        # it was first made with would lose to any section step undone before
-        # it, and redo would replay the two in the wrong order
-        state.time = nextStamp()
-        if redo:
-            self.undos.append(self.redos.pop())
-        else:
-            self.redos.append(self.undos.pop())
         
     def commitSection(self, section : Section, merge=False) -> SectionStep:
         """Record an edit made on a section as an undo step, and bring the

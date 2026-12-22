@@ -889,16 +889,21 @@ class FieldWidgetBase:
         groups_before = set(self.series.object_groups.getGroupList())
 
         series = self.series
-        self.series_states.undoState(redo)
+
+        def replayed():
+            # the step has rewritten the section files and moved the history:
+            # marked now, with Undo and Redo set, so a failure while the
+            # profile is picked or the palette or the view is drawn cannot let
+            # Close skip the save prompt
+            if self.series is series:
+                self.mainwindow.seriesModified(True)
+
+        self.series_states.undoState(redo, replayed=replayed)
         # another series can open at the undo's last progress update. The
         # undo still finished on the series it began on, and the field now
         # holds the new one, which a reload would mark modified
         if self.series is not series:
             return
-        # the step has rewritten the section files and moved the history:
-        # marked now, with Undo and Redo set, so a failure while the palette
-        # or the view is drawn below cannot let Close skip the save prompt
-        self.mainwindow.seriesModified(True)
         self.reload()
         self.table_manager.recreateTables()
         # a series undo can change palette buttons' object defaults (a custom

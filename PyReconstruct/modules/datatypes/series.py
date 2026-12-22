@@ -9256,26 +9256,28 @@ class Series():
     def shownBCProfile(self, names) -> str:
         """The brightness/contrast profile a section with these profile names
         is drawn with: the displayed one if it has it, else its default
-        profile, else its first by name. Only a profile whose value can be
-        drawn (usableBCValue) is picked this way while the section has one: a
-        file may keep a malformed value under a profile no one displays, and
-        picked by name alone it raised in the palette and the view. Changes
-        nothing. The B section of a blended view is drawn this way
-        (Section.shownBC): when the sections share no profile it may lack the
-        displayed one.
+        profile, else its first by name. While the section has a profile
+        whose value can be drawn (usableBCValue), only such a one is kept or
+        picked: a file may hold a malformed value under a profile that is a
+        pair on another section, and kept by name alone it raised in the
+        palette and the view. Changes nothing. The B section of a blended view
+        is drawn this way (Section.shownBC): when the sections share no
+        profile it may lack the displayed one.
 
             Params:
                 names (dict or list): the section's profiles (a list of names
                     has no values to check); the displayed name when empty,
                     as there is none to fall back to
         """
-        if self.bc_profile in names or not names:
+        if not names:
             return self.bc_profile
         if isinstance(names, dict):
             usable = [n for n, value in names.items() if usableBCValue(value)]
         else:
             usable = []
         names = usable or list(names)
+        if self.bc_profile in names:
+            return self.bc_profile
         return "default" if "default" in names else sorted(names)[0]
 
     

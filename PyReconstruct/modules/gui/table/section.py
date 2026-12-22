@@ -28,7 +28,7 @@ from PyReconstruct.modules.backend.autoseg.label_presence import (
     local_copy_problem,
 )
 from PyReconstruct.modules.datatypes import Series, Section
-from PyReconstruct.modules.datatypes.section import transformStampLocal
+from PyReconstruct.modules.datatypes.section import transformStampLocal, usableBCValue
 
 
 def _notifyProblem(problem):
@@ -427,9 +427,12 @@ class SectionTableWidget(DataTable):
     def _bcText(self, section_data : dict, item_type : str) -> str:
         """A Brightness or Contrast cell: the displayed profile's value, or
         blank on a section without that profile (a profile rename refused
-        part way leaves the new name on some sections)."""
+        part way leaves the new name on some sections) or where its value is
+        not a pair that can be drawn (usableBCValue), which the file keeps."""
         pair = section_data["bc_profiles"].get(self.series.bc_profile)
-        return "" if pair is None else str(pair[0 if item_type == "Brightness" else 1])
+        if not usableBCValue(pair):
+            return ""
+        return str(pair[0 if item_type == "Brightness" else 1])
 
     def updateBC(self):
         """Show the displayed profile in the Brightness and Contrast columns.
