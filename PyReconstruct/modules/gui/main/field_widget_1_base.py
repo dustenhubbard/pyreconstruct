@@ -763,19 +763,55 @@ class FieldWidgetBase:
             return []
         if self.show_all_traces:
             return list(traces)
-        hidden_names = self.section.groupHiddenNames()
-        hidden_traces = set(self.section.traces_group_hide)
+        return self.shownTraces(traces)
+
+    def shownTraces(self, traces : list, section : Section = None) -> list:
+        """The traces of `traces` that `section` (this one by default) shows
+        while Show all and Hide all are off: not hidden, and not of an object
+        in a hidden group. Each section has its own `traces_group_hide`."""
+        if section is None:
+            section = self.section
+        hidden_names = section.groupHiddenNames()
+        hidden_traces = set(section.traces_group_hide)
         return [
             t for t in traces
             if not t.hidden
             and t.name not in hidden_names and t not in hidden_traces
         ]
 
+    def deselectUnshownTraces(self) -> None:
+        """Deselect the traces Show all was drawing, on both sections the
+        field holds.
+
+        Called when Show all ends, by its toggle or by Hide all. Paging in
+        focus mode under Show all selects hidden traces on the held (B)
+        section too, and going back to it outside focus mode swaps its
+        selection back in, so the next arrow key would move them unseen.
+        """
+        for section in (self.section, self.b_section):
+            if section is not None:
+                section.selected_traces = self.shownTraces(
+                    section.selected_traces, section
+                )
+
     def focusedObjectTraces(self, name : str) -> list:
         """The traces of object `name` on this section that the field draws."""
         return self.drawnTraces(
             [t for t in self.section.tracesAsList() if t.name == name]
         )
+
+    def focusEntryTraces(self, name : str) -> list:
+        """The traces X selects to focus on object `name`: those the field
+        draws, inside the ROI box while it is on.
+
+        The box is placed and the objects it keeps whole are found first, as
+        the redraw after X does (dropSelectedOutsideRoiBox), so the list is
+        what that redraw keeps selected.
+        """
+        if not self.interaction_depth:
+            self.placeFollowedRoiBox()
+            self.updateRoiKeep()
+        return [t for t in self.focusedObjectTraces(name) if self.inRoiBox(t)]
 
     def selectFocusedObject(self) -> None:
         """Make the focused object's traces on this section the selection.

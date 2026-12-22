@@ -220,7 +220,9 @@ If `X` does nothing, or PyReconstruct asks you to select a trace, no trace is
 selected. Press `P`, click one of the object's traces and press `X` again. If
 the click picked up a z-trace point instead of the trace, turn off **View ▸
 Show z-traces** first. If PyReconstruct says none of the object's traces are
-shown, **Toggle hide all** is on: press `H` and then `X`.
+shown: if **Toggle hide all** is on, press `H` to turn it off. Clear the
+selection with `Cmd+D`, click a shown trace of the object and press `X`. Use
+`A` to show hidden traces if needed.
 
 ### `Shift+M` does nothing, or the Knife asks for a selection
 

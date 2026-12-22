@@ -1,2 +1,2 @@
-- **Entering focus mode no longer selects traces you can't see.** An arrow
-  key now moves only the focused object's traces on the screen.
+- **Focus mode skips hidden traces when you press `X`.** With Toggle show all
+  on, it selects them too.
