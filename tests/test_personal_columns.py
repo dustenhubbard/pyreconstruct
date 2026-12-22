@@ -421,7 +421,7 @@ def test_toggling_curation_alone_survives_close_and_reopen(
 
 
 @pytest.mark.gui
-def test_reading_and_rebuilding_lists_stores_no_personal_columns(main_window):
+def test_reading_and_rebuilding_lists_stores_no_personal_columns(main_window, monkeypatch):
     from PyReconstruct.modules.gui.dialog.all_options import AllOptionsDialog
     from PySide6.QtCore import QTimer
 
@@ -439,11 +439,13 @@ def test_reading_and_rebuilding_lists_stores_no_personal_columns(main_window):
         QTimer.singleShot(0, dialog.accept)
         return original(dialog)
 
-    AllOptionsDialog.exec = accept
-    try:
+    # AllOptionsDialog inherits exec. Assigning the original back by hand would
+    # leave it a copy of its own, and a later test that replaces QDialog.exec
+    # would open the real window and wait for a click; the undo here removes it
+    with monkeypatch.context() as patch:
+        patch.setattr(AllOptionsDialog, "exec", accept)
         window.allOptions()
-    finally:
-        AllOptionsDialog.exec = original
+    assert "exec" not in vars(AllOptionsDialog)
     assert _personal_keys(window.series) == []
     assert not window.series.modified
 

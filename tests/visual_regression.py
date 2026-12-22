@@ -39,11 +39,14 @@ Updating baselines:
   --update-baselines``) writes the current platform's images and passes.
 * For CI: every failing check writes ``<name>.png`` (what was rendered),
   ``<name>.expected.png`` and ``<name>.diff.png`` (changed pixels in magenta)
-  to ``tests/visual_diffs/``, and the tests workflow uploads that folder as
-  the ``visual-diffs`` artifact. When a change to the screen is intended,
-  download it and copy the rendered images over the Linux baselines with
-  ``python tests/visual_regression.py accept <artifact folder>``, which skips
-  the expected and diff images and carries the renderer record along.
+  to ``tests/visual_diffs/``. The tests workflow runs the suite in parts, and
+  each part with a failure uploads that folder as its own artifact,
+  ``visual-diffs-1`` or ``visual-diffs-2``. When a change to the screen is
+  intended, download each one there is and copy its rendered images over the
+  Linux baselines with
+  ``python tests/visual_regression.py accept <artifact folder>``, once per
+  folder. It skips the expected and diff images and carries the renderer
+  record along.
 """
 
 from __future__ import annotations

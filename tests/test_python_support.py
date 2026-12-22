@@ -1,7 +1,7 @@
 """The Python versions PyReconstruct supports, and CI's coverage of them.
 
 requires-python in pyproject.toml is the promise. .python-version names the
-one `test` runs on (3.11, the version the installers build on), and the
+one `suite` runs on (3.11, the version the installers build on), and the
 `test-python` matrix in .github/workflows/test.yml lists the others. The
 three are edited by hand in three files, so they are checked against each
 other here: a version admitted by requires-python and tested nowhere fails.
@@ -55,7 +55,7 @@ def test_python_3_11_through_3_13_are_supported():
 
 
 def test_default_python_is_the_oldest_supported():
-    """`test`, `type` and local `uv sync` all run on .python-version. It is
+    """`suite`, `type` and local `uv sync` all run on .python-version. It is
     the oldest supported line because that is what the installers freeze."""
     assert _default_python() == min(_admitted_minors(), key=lambda v: int(v.split(".")[1]))
 
