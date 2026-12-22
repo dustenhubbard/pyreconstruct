@@ -56,23 +56,40 @@ FAULTS = {
 }
 
 
+def _as_raised(error):
+    """What the report must keep of an error: its type, arguments, OS error
+    number, reason and file, and its text."""
+    return (
+        type(error),
+        error.args,
+        getattr(error, "errno", None),
+        getattr(error, "strerror", None),
+        getattr(error, "filename", None),
+        str(error),
+    )
+
+
 def _import_failing(here, other, where, fault, putting_back_fails):
     """Import from other, with the write at `where` failing with `fault`,
     and with each write putting a section back failing on a full disk if
-    `putting_back_fails`. Returns the import's error."""
+    `putting_back_fails`. Returns the import's error and what it was when
+    the write raised it, before putting the sections back could touch it."""
     write_section, write = Section._writeFile, series_module._atomicWrite
     failed = []
 
+    def failing(path):
+        error = fault(path)
+        failed.append((error, _as_raised(error)))
+        return error
+
     def section_write(section, data):
         if where == "section 1" and section.series is here and section.n == 1:
-            failed.append(section.filepath)
-            raise fault(section.filepath + ".tmp")
+            raise failing(section.filepath + ".tmp")
         return write_section(section, data)
 
     def atomic_write(fp, data):
         if where == "series file" and fp == here.filepath:
-            failed.append(fp)
-            raise fault(fp)
+            raise failing(fp)
         # restore() writes each section back from its copy with a callable
         if putting_back_fails and failed and callable(data):
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), fp)
@@ -84,8 +101,9 @@ def _import_failing(here, other, where, fault, putting_back_fails):
         pytest.raises((OSError, ValueError)) as raised,
     ):
         here.importTraces(other, check_history=False)
-    assert failed, "the write failed"
-    return raised.value
+    (injected, as_raised), = failed
+    assert raised.value is injected, "the import raises the write's own error"
+    return raised.value, as_raised
 
 
 def _window(error, monkeypatch, tmp_path):
@@ -131,8 +149,9 @@ def test_a_failed_write_says_which_sections_may_still_hold_the_import(
     folder holds each section's file from before the import."""
     here, other, path = pair
     files = _files(here)
-    error = _import_failing(here, other, where, FAULTS[fault], putting_back_fails=True)
-    own = str(error)
+    error, as_raised = _import_failing(
+        here, other, where, FAULTS[fault], putting_back_fails=True)
+    own = as_raised[-1]
     left = WHERE[where]
     folder, = copies._copies(made)
 
@@ -147,9 +166,9 @@ def test_a_failed_write_says_which_sections_may_still_hold_the_import(
     assert os.path.dirname(folder) not in html.unescape(summary), "no path in the summary"
     assert own not in html.unescape(summary), "the write's own error is in the report"
     assert "If this error happens again" not in summary
-    # the error is the write's own, as it was raised
-    assert type(error) is type(FAULTS[fault]("x"))
-    assert str(error) == own
+    # the error is the write's own, as it was raised: its type, OS error
+    # number, reason and file, and the report keeps its text
+    assert _as_raised(error) == as_raised
     assert own in report
     assert (
         "The import could not put back these sections; their files from "
@@ -182,9 +201,12 @@ def test_a_failed_write_whose_sections_go_back_keeps_its_message(
     import."""
     here, other, path = pair
     before, files, content = _state(here), _files(here), _content(here)
-    error = _import_failing(here, other, where, FAULTS[fault], putting_back_fails=False)
+    error, as_raised = _import_failing(
+        here, other, where, FAULTS[fault], putting_back_fails=False)
+    assert _as_raised(error) == as_raised
 
     summary, report = _window(error, monkeypatch, tmp_path)
+    assert as_raised[-1] in report
     assert f"<b>An error occurred:</b><br><br>{html.escape(str(error))}" in summary
     assert "If this error happens again" in summary
     assert "could not confirm" not in summary
