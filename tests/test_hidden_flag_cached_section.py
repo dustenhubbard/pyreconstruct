@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QRadioBut
 from PyReconstruct.modules.backend.view.trace_layer import TraceLayer
 from PyReconstruct.modules.datatypes import Flag, Trace, Ztrace
 from PyReconstruct.modules.gui.dialog import QuickDialog
+from test_section_steps_draw_last import wait_for_draw
 
 pytestmark = pytest.mark.gui
 
@@ -64,6 +65,7 @@ def _key(key):
     target = QApplication.focusWidget()
     QTest.keyClick(target, key)
     QApplication.processEvents()
+    wait_for_draw()  # a page key draws once the keys stop
 
 
 def _click(field, xy):

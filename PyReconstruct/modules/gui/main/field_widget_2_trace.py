@@ -46,6 +46,15 @@ def heldSectionNotice(n : int) -> str:
     )
 
 
+def flagShownBy(show_flags : str, flag : Flag) -> bool:
+    """Whether the flag display `show_flags` ("all", "unresolved" or "none")
+    shows `flag`. The one rule for findFlag and flagShown: a flag the display
+    hides must not be selected."""
+    return show_flags == "all" or (
+        show_flags == "unresolved" and not flag.resolved
+    )
+
+
 def refuseHeldSection(field) -> bool:
     """Refuse an edit to the section the field shows while it is a held copy.
 
@@ -420,10 +429,8 @@ class FieldWidgetTrace(FieldWidgetBase):
             # See `series.py`'s `hideObjects` for the same shape.
             self.section.resyncColumnarStore()
 
-        # set the selected flags
-        show_flags = self.series.getOption("show_flags")
-        if (show_flags == "all" or
-            (show_flags == "unresolved" and not flag.resolved)):
+        # set the selected flags: only a flag the field draws
+        if self.flagDrawn(flag):
             self.section.selected_flags = [flag]
 
         self.generateView()
@@ -496,17 +503,32 @@ class FieldWidgetTrace(FieldWidgetBase):
             Params:
                 flag (Flag): the flag to select
         """
-        # disable if trace layer is hidden
-        if self.hide_trace_layer:
-            return
-        
         # check if flag has been selected
         if flag in self.section.selected_flags:
             self.section.selected_flags.remove(flag)
-        else:
+        elif any(f is flag for f in self.section.flags) and self.flagDrawn(flag):
+            # a flag the field does not draw (focus mode, the hidden layer,
+            # the Show flags choice) is not selected: an arrow key would
+            # move it unseen. Nor is one from another section: a click
+            # pressed before a page and released after it carries the flag
+            # it pressed, which the field left behind (as editFlag checks)
             self.section.selected_flags.append(flag)
+        else:
+            return
         
         self.generateView(generate_image=False)
+
+    def flagShown(self, flag : Flag) -> bool:
+        """Whether the series' flag display (`show_flags`) shows `flag`."""
+        return flagShownBy(self.series.getOption("show_flags"), flag)
+
+    def flagDrawn(self, flag : Flag) -> bool:
+        """Whether the field draws `flag`: the trace layer is shown, focus
+        mode is off (it draws no flags) and `show_flags` shows it."""
+        return (
+            not self.hide_trace_layer and not self.focus_mode
+            and self.flagShown(flag)
+        )
 
     def deselectFlags(self):
         """Deselect the flags on both sections the field holds.
@@ -524,6 +546,10 @@ class FieldWidgetTrace(FieldWidgetBase):
     
     def toggleHideAllTraces(self):
         """Hide the trace layer."""
+        if not self.hide_trace_layer:
+            # hiding deselects the flags and z-trace points below: a drag
+            # carrying them goes back whole rather than moving only the rest
+            self.abandonTraceMove("Hiding all traces ends a drag.")
         self.hide_trace_layer = not self.hide_trace_layer
         if self.hide_trace_layer:
             self.show_all_traces = False
@@ -532,6 +558,12 @@ class FieldWidgetTrace(FieldWidgetBase):
             for trace in self.section.selected_traces.copy():
                 if trace.hidden:
                     self.section.selected_traces.remove(trace)
+            # the hidden layer draws no flags or z-traces, on either section
+            # the field holds: a selected one would move with an arrow key
+            for section in (self.section, self.b_section):
+                if section is not None:
+                    section.selected_flags = []
+                    section.selected_ztraces = []
         self.generateView()
 
     def toggleFocusMode(self):
@@ -541,6 +573,11 @@ class FieldWidgetTrace(FieldWidgetBase):
 
             if self.section.selected_traces:
 
+                # focus mode deselects the flags and z-trace points below: a
+                # drag carrying them goes back whole rather than moving only
+                # the focused traces
+                self.abandonTraceMove("Entering focus mode ends a drag.")
+
                 ## Force switch to pointer mode
                 self.mainwindow.mouse_palette.activateModeButton("Pointer")
 
@@ -549,6 +586,10 @@ class FieldWidgetTrace(FieldWidgetBase):
                 
                 obj_traces = [t for t in self.section.tracesAsList() if t.name == self.focus_mode]
                 self.section.selected_traces = obj_traces
+                # focus mode draws no flags or z-traces: a selected one
+                # would move unseen with the focused traces
+                self.section.selected_flags = []
+                self.section.selected_ztraces = []
 
                 self.generateView()
                 self.copy()  # copy traces to paste attributes
@@ -1253,11 +1294,20 @@ class FieldWidgetTrace(FieldWidgetBase):
     def editFlag(self, event=None):
         """Edit a flag. (Triggered by action when a flag is right-clicked)"""
         flag : Flag = self.clicked_trace  # clicked_trace is defined later in the GUI functions
+        # The dialog opens on the release. A press on one section and a
+        # release after a section change would edit a flag the field no
+        # longer shows, and the deselect and undo below act on this section.
+        if not any(f is flag for f in self.section.flags):
+            return False
         response, confirmed = FlagDialog(self, flag).exec()
         if confirmed:
             flag.name, flag.color, flag.comments, new_comment, resolved = response
             if new_comment: flag.addComment(self.series.user, new_comment)
             flag.resolve(self.series.user, resolved)
+            # resolving can hide the flag: a hidden flag must not stay
+            # selected, or an arrow key would move it with the selection
+            if flag in self.section.selected_flags and not self.flagShown(flag):
+                self.section.selected_flags.remove(flag)
         return confirmed
     
     # no decorator: not an event that can be undone

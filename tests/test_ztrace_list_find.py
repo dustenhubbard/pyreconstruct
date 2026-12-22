@@ -655,11 +655,16 @@ def test_double_click_in_focus_mode_drops_a_hidden_selection(
     widget.updateData({"here"})
     flag = Flag("stale", 7.0, 8.0, n, (255, 255, 0))
     field.section.addFlag(flag, log_event=False)
-    # selected before focus mode, which leaves them selected and hides them
+    # selected before focus mode, which hides them: entering it drops them
     field.section.selected_ztraces = [(here, 0)]
     field.section.selected_flags = [flag]
     _focus_on_an_object(window)
-    assert field.section.selected_ztraces == [(here, 0)]
+    assert field.section.selected_ztraces == []
+    assert field.section.selected_flags == []
+    # the same hidden selection again, as one left in focus mode, so that
+    # the double-click's own drop is what is checked below
+    field.section.selected_ztraces = [(here, 0)]
+    field.section.selected_flags = [flag]
 
     _double_click_name(widget, "here")       # on this section
 

@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Report a pull request that changes what a user sees without touching the docs.
+"""Require a docs update or a reason for a user-facing change.
 
 A change to a menu, a dialog, a tool or a shortcut can leave the User Guide
 out of date with nothing to show it. This check asks the author whether the
 guide still matches PyReconstruct.
 
-The rule is narrow on purpose: a pull request that touches a user-facing path
-(listed in ``USER_FACING`` below) should also change something under ``docs/``
-or the top-level ``README.md``. Two ways out, both cheap:
-
-  * change the docs in the same pull request, which is the normal way;
-  * write an opt-out line in the pull request body and say why.
+A pull request that touches a path in ``USER_FACING`` must change a file under
+``docs/`` or the top-level ``README.md``, or explain why the docs still apply.
 
 The opt-out is a body line rather than a label, for the same reasons as the
 changelog check (``scripts/check_changelog_entry.py``): anyone who opened the
@@ -31,11 +27,8 @@ pull request touched. The map from each image to the files it shows lives in
 when it is missing, the list is skipped and the output says so. The list is
 advice for the reviewer and never fails the check, even when ``BLOCKING`` is on.
 
-REPORT-ONLY. ``BLOCKING = False`` below means this script exits 0 whatever it
-finds, and the finding arrives as a warning annotation and a job summary. Set
-``BLOCKING = True`` to make it a gate; nothing in the workflow needs to change.
-A gate also needs ``docs-entry`` added to the required checks in branch
-protection, which is a settings change, not a file change.
+Missing documentation without an explanation produces an error and exits 1.
+Branch protection determines whether a failed ``docs-entry`` job prevents a merge.
 
 Usage::
 
@@ -54,10 +47,8 @@ import re
 import sys
 from pathlib import Path
 
-# Flip to True to make this a gate. This is the only line that needs to change:
-# it switches the exit code from 0 to 1 on a finding, and the GitHub annotation
-# from `warning` to `error`. The stale-shot list stays a notice either way.
-BLOCKING = False
+# False restores warning-only behavior for a missing docs change.
+BLOCKING = True
 
 _MODULES = "PyReconstruct/modules/"
 

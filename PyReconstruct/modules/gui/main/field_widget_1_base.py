@@ -103,6 +103,14 @@ class FieldWidgetBase:
         self.new_traces : list              = []
         self.interaction_depth : int        = 0
         self.inner_modified : bool          = False
+        # A Page Up, Page Down or wheel step changes the section with
+        # defer_view set: all of the change but the drawing is made at once,
+        # and view_stale stays set until the next generateView, which the
+        # main window runs once the queued input is read (drawLater). The
+        # direction of the change is kept to read the next image ahead then.
+        self.defer_view : bool              = False
+        self.view_stale : bool              = False
+        self.view_read_ahead : int          = 0
         # Keep whole every object with a trace touching the box on any
         # section: all its traces are shown on every section (roiKeep). The
         # series' traces are read once (SeriesSquares) and an edited object
@@ -160,6 +168,7 @@ class FieldWidgetBase:
         self.selected_trace                 = None
         self.selected_type                  = None
         self.pointer_press_recorded : bool  = False
+        self.press_hit_selection : bool     = False  # see pointerPress
 
         self.lclick : bool                  = False
         self.rclick : bool                  = False
@@ -206,6 +215,9 @@ class FieldWidgetBase:
         ## to it, and must not outlive it
         dropReadAhead()
         READ_AHEAD.stop()
+        # nor is a drawing left waiting there, or its paging direction
+        self.view_stale = False
+        self.view_read_ahead = 0
         if hasattr(self, "section_read_timer"):
             self.section_read_timer.stop()
         else:
@@ -295,6 +307,7 @@ class FieldWidgetBase:
         self.selected_trace       = None
         self.selected_type        = None
         self.pointer_press_recorded = False
+        self.press_hit_selection  = False
         self.lclick               = False
         self.rclick               = False
         self.mclick               = False
@@ -382,25 +395,18 @@ class FieldWidgetBase:
                 generate_traces (bool): True if traces should be regenerated
                 update (bool): True if view widget should be updated
         """
-        ## Resize series window to match view proportions
-        self.resizeWindow(self.pixmap_dim)
+        ## A section change that left the drawing out (defer_view) has a
+        ## layer that was never drawn: draw all of it, whatever was asked.
+        ## view_stale stays set until the new picture is in place, so a draw
+        ## that fails leaves it set.
+        if self.view_stale:
+            generate_image = generate_traces = True
+            if self.view_read_ahead:
+                # as a change that draws at once does, before its draw
+                self.readAheadImage(self.view_read_ahead)
+        self.view_read_ahead = 0
 
-        ## A redraw follows every selection change, so the ROI box's one
-        ## selection rule is kept here; a box that follows an object is
-        ## placed first, section by section
-        self.dropSelectedOutsideRoiBox()
-
-        ## Calculate scaling
-        _, _, window_w, window_h = tuple(self.series.window)
-        pixmap_w, pixmap_h = tuple(self.pixmap_dim)
-        
-        ## Scaling: Screen pixels to image pixels ratio (should be equal)
-        x_scaling = pixmap_w / (window_w / self.section.mag)
-        y_scaling = pixmap_h / (window_h / self.section.mag)
-        
-        assert(abs(x_scaling - y_scaling) < 1e-6)
-        
-        self.scaling = x_scaling
+        self.prepareView()
 
         ## Generate section view
         view = self.section_layer.generateView(
@@ -452,7 +458,48 @@ class FieldWidgetBase:
                 painter.end()
         
         self.field_pixmap = view
+        self.view_stale = False
 
+        self.syncViewState()
+
+        if update:
+            self.update()
+
+    def prepareView(self):
+        """The part of a redraw that sets the window, the scaling and the
+        selection, made also by a section change that leaves the drawing out
+        (defer_view)."""
+        ## Resize series window to match view proportions
+        self.resizeWindow(self.pixmap_dim)
+
+        ## A redraw follows every selection change, so the ROI box's one
+        ## selection rule is kept here; a box that follows an object is
+        ## placed first, section by section
+        self.dropSelectedOutsideRoiBox()
+
+        ## Calculate scaling
+        _, _, window_w, window_h = tuple(self.series.window)
+        pixmap_w, pixmap_h = tuple(self.pixmap_dim)
+        
+        ## Scaling: Screen pixels to image pixels ratio (should be equal)
+        x_scaling = pixmap_w / (window_w / self.section.mag)
+        y_scaling = pixmap_h / (window_h / self.section.mag)
+        
+        assert(abs(x_scaling - y_scaling) < 1e-6)
+        
+        self.scaling = x_scaling
+
+        ## The layers convert points with their own geometry and read their
+        ## own section: both are this one's before the drawing, which a
+        ## section change may leave for later (defer_view)
+        self.section_layer.setGeometry(self.pixmap_dim, self.series.window)
+        if self.zarr_layer:
+            self.zarr_layer.section = self.section
+
+    def syncViewState(self):
+        """Bring the scale bar, the menus, the lists and the focus hint up to
+        the section: the end of every redraw, and of a section change that
+        leaves the drawing out (defer_view)."""
         # update the scale bar
         if self.mainwindow.mouse_palette:
             self.mainwindow.mouse_palette.setScale()
@@ -465,9 +512,6 @@ class FieldWidgetBase:
 
         # every focus mode change and every resize ends in a redraw
         self.updateFocusHint()
-
-        if update:
-            self.update()
 
     def roiBox(self) -> tuple:
         """The ROI box as (center x, center y, width, height) in field units,
@@ -919,6 +963,7 @@ class FieldWidgetBase:
         ## The requested section may already be loaded as the B section -- the
         ## A/B flicker asks for exactly that. Swapping is then the whole change
         ## and nothing is read from disk.
+        self.view_read_ahead = 0
         if self.b_section is not None and self.b_section.n == new_section_num:
             self.swapABsections()
 
@@ -956,7 +1001,11 @@ class FieldWidgetBase:
 
             # the next change is most often one more step the same way:
             # read that section's image while this one is on the screen
-            self.readAheadImage(new_section_num - self.b_section.n)
+            # (once it is drawn, when the drawing waits)
+            if self.defer_view:
+                self.view_read_ahead = new_section_num - self.b_section.n
+            else:
+                self.readAheadImage(new_section_num - self.b_section.n)
 
         # sections a refused profile rename split may share no profile: show
         # one this section has rather than raise KeyError (Series.fitBCProfile)
@@ -1000,7 +1049,15 @@ class FieldWidgetBase:
             self.propagated_sections.add(new_section_num)
 
         # generate view and update status bar
-        self.generateView()
+        if self.defer_view:
+            # a Page Up, Page Down or wheel step: the main window draws once
+            # the queued input is read, so a burst of steps draws only the
+            # section it ends on; the rest of a redraw is made now
+            self.view_stale = True
+            self.prepareView()
+            self.syncViewState()
+        else:
+            self.generateView()
 
         # A jump gives no paging direction. Wait briefly after an adjacent
         # step so held-down keys do not compete with speculative Python work.

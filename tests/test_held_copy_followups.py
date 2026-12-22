@@ -244,3 +244,110 @@ def test_the_object_list_offers_nothing_only_the_failed_import_had(
     assert _attrs(window, tmp_path, "locked") == {IMPORTED: None, MINE: True}
     assert raised[1:] == []
     assert held_notices == []
+
+
+# Object commands from the field after a failed import
+#
+# The held copy still shows the import's trace, and the field's object menu
+# acts on the selected traces, not the Object List. A command there on a name
+# only the failed import had is refused before it records anything.
+
+
+def _menu_action(window, name):
+    """An object menu action of the field, as the right-click menu has it."""
+    return next(getattr(o, name) for o in (window, window.field) if hasattr(o, name))
+
+
+def _select_in_field(window, names):
+    field = window.field
+    field.section.selected_traces = [
+        t for n in names for t in field.section.contours[n]]
+    assert field.table_manager.hasFocus() is None
+
+
+def _recorded(window, tmp_path, label):
+    """Save, then from a copy opened on its own: IMPORTED's and MINE's
+    curation, lock and user columns, and the history lines naming each."""
+    def read(opened):
+        history = opened.getFullHistory()
+        return {
+            n: (opened.obj_attrs.get(n, {}).get("curation"),
+                opened.obj_attrs.get(n, {}).get("locked"),
+                opened.obj_attrs.get(n, {}).get("user_columns"),
+                [log.event for log in history.all_logs if log.obj_name == n])
+            for n in (IMPORTED, MINE)
+        }
+    return _reopened(window, tmp_path, label, read)
+
+
+FIELD_COMMANDS = {
+    "Curated": "curated_act",
+    "Needs curation": "needscuration_act",
+    "Blank": "blankcurate_act",
+    "Lock": "lockobj_act",
+}
+
+
+@pytest.mark.parametrize("selection", [[IMPORTED], [IMPORTED, MINE]],
+                         ids=["imported only", "with an object the series has"])
+@pytest.mark.parametrize("command", list(FIELD_COMMANDS))
+def test_a_field_object_command_on_a_name_only_the_failed_import_had_is_refused(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path,
+        command, selection):
+    """Selected in the field on the held copy, the import's trace takes no
+    object command: it says why, records no attribute, undo step or history
+    line, and leaves nothing to save. Saved and opened on its own, the
+    series is as a Save just before it left it."""
+    series = window.series
+    first = sorted(series.sections)[0]
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    assert IMPORTED not in series.data["objects"]
+    _select_in_field(window, selection)
+    before = _state(window)
+    undos = list(window.field.series_states.undos)
+
+    _menu_action(window, FIELD_COMMANDS[command]).trigger()
+
+    assert IMPORTED not in series.obj_attrs
+    assert list(window.field.series_states.undos) == undos
+    assert _state(window) == before
+    assert not series.modified
+    assert _saved(window, tmp_path, "refused") == held
+    assert IMPORTED not in held["attrs"]
+    assert IMPORTED not in held["history"]
+    assert held_notices == [_notice(first)]
+    assert raised[1:] == []
+
+
+def test_curated_from_the_field_on_an_object_the_series_has_still_records(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path):
+    """The control on the same held copy: Curated on a trace of an object
+    the series has records its curation and says nothing."""
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    _select_in_field(window, [MINE])
+
+    _menu_action(window, "curated_act").trigger()
+
+    assert held_notices == []
+    assert window.series.obj_attrs[MINE]["curation"][0] is True
+    recorded = _recorded(window, tmp_path, "field")
+    assert recorded[MINE][0][0] is True
+    assert recorded[IMPORTED] == (None, None, None, [])
+    assert raised[1:] == []
+
+
+def test_curated_from_the_object_list_on_an_object_the_series_has_still_records(
+        store, window, main_window_dialogs, held_notices, monkeypatch, tmp_path):
+    """The Object List path on the held copy, unchanged: Curated on an
+    object the series has records its curation."""
+    raised, unreadable, held = _held_copy(window, monkeypatch, tmp_path)
+    window.field.openList("object")
+    _list(window, monkeypatch, [MINE])
+
+    window.field.bulkCurate("Curated")
+
+    assert held_notices == []
+    recorded = _recorded(window, tmp_path, "list")
+    assert recorded[MINE][0][0] is True
+    assert recorded[IMPORTED] == (None, None, None, [])
+    assert raised[1:] == []

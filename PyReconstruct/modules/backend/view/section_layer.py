@@ -24,6 +24,22 @@ class SectionLayer(ImageLayer, TraceLayer):
             
         TraceLayer.__init__(self, section, series)
     
+    def setGeometry(self, pixmap_dim : tuple, window : list):
+        """Set the view size and window, and the scaling they give.
+
+        Part of every draw, and set also by a section change that leaves the
+        drawing for later (FieldWidgetBase.defer_view), so a point converted
+        before the draw uses this section's scaling.
+
+            Params:
+                pixmap_dim (tuple): the dimensions of the view
+                window (list): the x, y, w, h of the field view
+        """
+        self.series.window = window
+        self.pixmap_dim = pixmap_dim
+        self.series.screen_mag = window[2] / pixmap_dim[0]
+        self.scaling = pixmap_dim[0] / (window[2] / self.section.mag)
+
     def generateView(
         self,
         pixmap_dim : tuple,
@@ -49,13 +65,7 @@ class SectionLayer(ImageLayer, TraceLayer):
                     height in field units), or None
                 roi_keep (frozenset): the objects the box keeps whole, or None
         """
-        ## Save attributes
-        self.series.window = window
-        self.pixmap_dim = pixmap_dim
-        
-        ## Set series screen mag and scaling
-        self.series.screen_mag = window[2] / pixmap_dim[0]
-        self.scaling = pixmap_dim[0] / (window[2] / self.section.mag)
+        self.setGeometry(pixmap_dim, window)
 
         ## Generate image
         if hide_image:
