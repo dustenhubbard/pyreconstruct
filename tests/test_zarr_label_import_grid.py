@@ -310,9 +310,15 @@ def _menu_import(window, dialogs, fp, groups):
 
 
 def _reopened(window, tmp_path, snum):
+    """Save, close, then read a copy of the .jser opened on its own.
+
+    The copy is made after the close: with the local store on, Save writes the
+    store alone and closing the series writes the .jser from it."""
     from PyReconstruct.modules.datatypes.series import Series
 
-    window.saveToJser()
+    assert window.saveToJser() != "cancel"
+    assert window.series.modified is False
+    assert window.saveToJser(notify=True, close=True) != "cancel"
     copy = tmp_path / "reopened" / "series.jser"
     copy.parent.mkdir()
     shutil.copyfile(window.series.jser_fp, copy)
