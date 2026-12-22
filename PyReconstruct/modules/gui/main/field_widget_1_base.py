@@ -1033,8 +1033,10 @@ class FieldWidgetBase:
 
         else:
             ## Read the section and build its view BEFORE any field state
-            ## moves, because these two lines are the only ones here that can
-            ## fail. Both touch the filesystem: the section file, which the OS
+            ## moves. A queued PNG step reads pixels on demand, so only
+            ## sections that need an image pay for the decode. Other layers
+            ## still open the image here. Both steps can touch the filesystem:
+            ## the section file, which the OS
             ## may not have finished releasing after the save that precedes
             ## every jump from a list, and whatever image the layer opens.
             ##
@@ -1050,7 +1052,11 @@ class FieldWidgetBase:
             ## first means a failure leaves the field displaying the section it
             ## was already displaying.
             new_section = self.series.loadSection(new_section_num)
-            new_section_layer = SectionLayer(new_section, self.series)
+            new_section_layer = SectionLayer(
+                new_section, self.series,
+                defer_image=(self.defer_view and not self.series.src_dir.endswith("zarr")
+                             and new_section.src.lower().endswith(".png")),
+            )
 
             ## Nothing below this line can fail: the field moves from one whole
             ## state to another.
