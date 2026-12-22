@@ -6835,7 +6835,11 @@ class Series():
                 n = 1
                 while (f"{o_zname}-imported-{n}") in self.ztraces:
                     n += 1
-                self.ztraces[f"{o_zname}-imported-{n}"] = o_ztrace.copy()
+                # the copy takes the name it is listed under, as a reopen
+                # gives it: selection, Find and undo look a z-trace up by name
+                new_ztrace = o_ztrace.copy()
+                new_ztrace.name = f"{o_zname}-imported-{n}"
+                self.ztraces[new_ztrace.name] = new_ztrace
         
         # import the group data
         if import_attrs:

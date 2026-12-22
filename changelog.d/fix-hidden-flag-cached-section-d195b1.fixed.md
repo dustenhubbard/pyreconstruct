@@ -1,3 +1,3 @@
-- **Arrow keys no longer move flags hidden by focus mode or Toggle hide all.**
-  Changing which flags show in the same window or resolving a flag out of
-  view also deselects the affected flags.
+- **Focus mode and Toggle hide all deselect flags and z-trace points.**
+  Right-clicks ignore hidden flags, and flags hidden by display changes or
+  resolution lose their selection.
