@@ -66,7 +66,8 @@ The other way in starts on the section you're on. With focus mode off, press
 
 Press `Page Up` for the next section and `Page Down` for the one before, or
 `Fn+↑` and `Fn+↓` on a MacBook. The object's traces are already selected on
-each section.
+each section, except hidden ones. While **Toggle show all** (`A`) is on, the
+hidden traces are shown, and the sections you go to select them too.
 
 On each section, look for green pieces that belong to the object
 ([split errors](#fix-a-split-error)) and parts of the yellow that don't
@@ -133,8 +134,9 @@ dendrite.
 2. Press `K` for the [Knife](USER_GUIDE.md#knife-k) tool and drag a line along
    the border between them. Start the drag outside the yellow trace and end it
    outside the trace on the other side. The Knife cuts every selected trace the
-   line crosses, and all of the object's traces start out selected, so keep the
-   line off its other traces.
+   line crosses, and all of the object's traces that are shown start out
+   selected (hidden ones too while **Toggle show all** is on), so keep the line
+   off its other traces.
 3. Press `P` to get the Pointer tool back.
 4. Check the cut before you click anything. **Selected Traces**, at the top
    left of the field, shows `d02` for one trace and `d02 * 2` for two. When a
@@ -217,7 +219,8 @@ asks whether to undo on **All sections** or **Only this section**, click
 If `X` does nothing, or PyReconstruct asks you to select a trace, no trace is
 selected. Press `P`, click one of the object's traces and press `X` again. If
 the click picked up a z-trace point instead of the trace, turn off **View ▸
-Show z-traces** first.
+Show z-traces** first. If PyReconstruct says none of the object's traces are
+shown, **Toggle hide all** is on: press `H` and then `X`.
 
 ### `Shift+M` does nothing, or the Knife asks for a selection
 

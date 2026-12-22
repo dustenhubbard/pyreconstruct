@@ -749,6 +749,34 @@ class FieldWidgetBase:
         self.roi_dropped = dropped
         return dropped
 
+    def drawnTraces(self, traces : list) -> list:
+        """The traces of `traces` on this section that the field draws.
+
+        The trace layer's rule (`TraceLayer.trace_visibile_p`): Hide all
+        draws none, Show all draws every one, and otherwise a hidden trace
+        or one whose object is in a hidden group is not drawn. The layer
+        hides both the traces listed when the section loaded and any later
+        additions whose object is now in a hidden group. A drag's own traces
+        are left out of the layer only while they move, so they count here.
+        """
+        if self.hide_trace_layer:
+            return []
+        if self.show_all_traces:
+            return list(traces)
+        hidden_names = self.section.groupHiddenNames()
+        hidden_traces = set(self.section.traces_group_hide)
+        return [
+            t for t in traces
+            if not t.hidden
+            and t.name not in hidden_names and t not in hidden_traces
+        ]
+
+    def focusedObjectTraces(self, name : str) -> list:
+        """The traces of object `name` on this section that the field draws."""
+        return self.drawnTraces(
+            [t for t in self.section.tracesAsList() if t.name == name]
+        )
+
     def selectFocusedObject(self) -> None:
         """Make the focused object's traces on this section the selection.
 
@@ -758,19 +786,11 @@ class FieldWidgetBase:
         that section had selected goes. Focus mode draws no z-traces or
         flags, and a trace of another object kept from before is not the one
         the user is editing, so the next nudge could move any of them unseen.
-        A trace nobody can see is not selected either, as Find trace does.
+        Only the traces the field draws are selected (drawnTraces): with Show
+        all on, that is every one of them, hidden ones too.
         The ROI box drops the traces outside it on the next redraw.
         """
-        # The layer hides both the traces listed when the section loaded
-        # and any later additions whose object is now in a hidden group.
-        hidden_names = self.section.groupHiddenNames()
-        hidden_traces = set(self.section.traces_group_hide)
-        self.section.selected_traces = [
-            t for t in self.section.tracesAsList()
-            if t.name == self.focus_mode
-            and not t.hidden and not self.hide_trace_layer
-            and t.name not in hidden_names and t not in hidden_traces
-        ]
+        self.section.selected_traces = self.focusedObjectTraces(self.focus_mode)
         self.section.selected_ztraces = []
         self.section.selected_flags = []
 

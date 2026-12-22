@@ -1,2 +1,2 @@
-- **Entering focus mode no longer selects the object's hidden traces.** An
-  arrow key now moves only the traces you can see.
+- **Entering focus mode no longer selects traces you can't see.** An arrow
+  key now moves only the focused object's traces on the screen.

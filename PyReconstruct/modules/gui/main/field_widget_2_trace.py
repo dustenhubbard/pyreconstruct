@@ -589,6 +589,20 @@ class FieldWidgetTrace(FieldWidgetBase):
 
             if self.section.selected_traces:
 
+                # Focus mode needs one of the object's traces to edit. With
+                # none of them drawn (Hide all keeps a selection), it would
+                # start with nothing selected: the next arrow key would move
+                # the section, and a focus-mode click would give a trace the
+                # previous focused object's name. A drawn trace that is
+                # selected is inside the ROI box, so the box needs no check.
+                name = self.section.selected_traces[-1].name
+                if not self.focusedObjectTraces(name):
+                    notify(
+                        "None of this object's traces are shown, so focus "
+                        "mode has nothing to select."
+                    )
+                    return
+
                 # focus mode deselects the flags and z-trace points below: a
                 # drag carrying them goes back whole rather than moving only
                 # the focused traces
@@ -634,12 +648,13 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.show_all_traces = not self.show_all_traces
         if self.show_all_traces:
             self.hide_trace_layer = False
-        # remove hidden traces that were selected (iterate a snapshot so
-        # removing one doesn't skip the next selected trace)
         else:
-            for trace in self.section.selected_traces.copy():
-                if trace.hidden:
-                    self.section.selected_traces.remove(trace)
+            # deselect the traces Show all was drawing: hidden ones and those
+            # of an object in a hidden group, which the next nudge would move
+            # unseen
+            self.section.selected_traces = self.drawnTraces(
+                self.section.selected_traces
+            )
         self.generateView()
     
     def toggleHideImage(self):
