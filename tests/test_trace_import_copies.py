@@ -1005,6 +1005,7 @@ def test_the_window_shows_what_saving_may_keep_and_where_the_files_are_at_its_si
                     report=dialog.findChild(QPlainTextEdit).toPlainText(),
                     fits=label.heightForWidth(label.width()) <= label.height(),
                     save=painted("saving now may keep them"),
+                    files=painted("from before the import"),
                     folder=painted(html.escape(name) + ", beside the series file"),
                     report_named=painted("The report below gives"),
                 )
@@ -1023,8 +1024,9 @@ def test_the_window_shows_what_saving_may_keep_and_where_the_files_are_at_its_si
 
     assert seen["size"] == (720, 480), "the window keeps its starting size"
     assert seen["size"][0] <= seen["screen"], "the window fits on the screen"
-    assert seen["save"] and seen["folder"] and seen["report_named"], (
-        "what saving may keep, the folder's name and where the rest is are drawn at 720 by 480")
+    assert seen["save"] and seen["files"] and seen["folder"] and seen["report_named"], (
+        "what saving may keep, which files, the folder's name and where the rest is "
+        "are drawn at 720 by 480")
     assert seen["fits"], "the whole summary is drawn at 720 by 480"
     summary = seen["summary"]
     assert summary.index("saving now may keep them") < summary.index(html.escape(name))
