@@ -10,7 +10,7 @@ import math
 import random
 
 import numpy as np
-import orjson
+import meteorjson
 import pytest
 
 from PyReconstruct.modules.datatypes.trace import Trace, roundedCoordinates
@@ -29,7 +29,7 @@ def _same(got, want):
             assert math.isnan(g)
         else:
             assert g == w and math.copysign(1, g) == math.copysign(1, w)
-    assert orjson.dumps(got) == orjson.dumps(want)
+    assert meteorjson.dumps(got) == meteorjson.dumps(want)
 
 
 def _check(points):
@@ -116,8 +116,8 @@ def test_get_list_writes_the_same_row_as_before():
         trace.color, trace.closed, trace.negative, trace.hidden,
         trace.fill_mode, ["a", "b"],
     ]
-    assert orjson.dumps(trace.getList()) == orjson.dumps(want)
-    assert orjson.dumps(trace.getList(include_name=False)) == orjson.dumps(want[1:])
+    assert meteorjson.dumps(trace.getList()) == meteorjson.dumps(want)
+    assert meteorjson.dumps(trace.getList(include_name=False)) == meteorjson.dumps(want[1:])
 
 
 def test_huge_and_not_finite_values_warn_nothing():

@@ -227,19 +227,8 @@ for _src, _dst in collect_data_files("skimage"):
         continue
     datas.append((_src, _dst))
 
-# --- cloud-volume and its compiled codecs (best-effort; import names vary and
-#     not all expose data/hooks). Failures here only affect remote-volume use.
-#
-#     include_py_files=False: collect_all defaults it to True, which copies each
-#     package's .py sources into the bundle as loose data files on top of the
-#     compiled copies already in the PYZ archive -- ~1.8 MB of duplicated source
-#     across cloudvolume, numcodecs and zarr alone. Nothing in these packages
-#     reads its own source at runtime; the hiddenimports and the compiled
-#     binaries, which this still collects, are what the codecs actually need.
-for _pkg in (
-    "cloudvolume", "DracoPy", "compressed_segmentation", "fpzip",
-    "compresso", "crackle", "zfpc", "numcodecs", "zarr", "fastremap",
-):
+# Collect the Zarr codecs without duplicating their Python sources.
+for _pkg in ("numcodecs", "zarr"):
     try:
         _d, _b, _h = collect_all(_pkg, include_py_files=False)
         datas += _d

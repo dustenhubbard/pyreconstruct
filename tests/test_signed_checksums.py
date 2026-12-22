@@ -69,8 +69,8 @@ def _join(lines):
 # --- A signer for tests, from the minisign test key --------------------------
 # The unencrypted minisign secret key is base64 of: "Ed", kdf "\0\0", "B2",
 # salt[32], opslimit[8], memlimit[8], key_id[8], seed[32] + public key[32],
-# checksum[32]. ``cryptography`` is a test-only convenience here (it arrives
-# through cloud-volume); PyReconstruct itself never imports it.
+# checksum[32]. ``cryptography`` is a test-only convenience in the test extra.
+# PyReconstruct itself never imports it.
 
 def _test_signer():
     ed = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")

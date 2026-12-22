@@ -3142,7 +3142,7 @@ class MainWindow(QMainWindow):
     def downloadExample(self):
         """Download example kharris2015 images to local machine."""
                 
-        if not modules_available(["cloudvolume", "tifffile"], notify=True):
+        if not modules_available(["brotli", "tifffile"], notify=True):
             return
 
         confirm = notifyConfirm(
