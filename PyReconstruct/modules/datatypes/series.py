@@ -1199,7 +1199,7 @@ class Series():
         self.hidden_dir = os.path.dirname(self.filepath)
         try:
             marked = section_map.findMarker(self.hidden_dir) is not None
-        except FileExistsError:
+        except (FileExistsError, section_map.MarkerUnread):
             raise SectionMapError(section_map.MAP_UNREADABLE.format(ser=f"{self.name}.ser"), self.hidden_dir)
         has_map = isinstance(series_data, dict) and section_map.KEY in series_data
         self._mapped = has_map or marked

@@ -279,18 +279,31 @@ def nextFileNumber(folder : str, sections : dict) -> int:
     return number + 1 if number == MARKER_NUMBER else number
 
 
+class MarkerUnread(OSError):
+    """A file with the marker's number could not be read, so whether it is
+    the marker cannot be told (findMarker). Not a FileExistsError: that says
+    the file is not the marker."""
+
+
 def _isMarker(path : str) -> bool:
     """True for the marker: MARKER_TEXT, or the start of it (a write a stop
     cut short), which no build reads as a section either. Its line ending
     may be CRLF too (a copy that changed line endings). Read as a stub is,
-    never waiting on a pipe or a device (lazy_sections._readRegular)."""
-    from .lazy_sections import _readRegular
+    never waiting on a pipe or a device (lazy_sections._readRegular): what
+    is not a regular file is not the marker.
+
+        Raises:
+            MarkerUnread: the file could not be opened or read
+    """
+    from .lazy_sections import NotRegular, _readRegular
     lf = MARKER_TEXT.encode("utf-8")
     crlf = MARKER_TEXT.replace("\n", "\r\n").encode("utf-8")
     try:
         data = _readRegular(path, len(crlf) + 1)
-    except OSError:
+    except NotRegular:
         return False
+    except OSError as e:
+        raise MarkerUnread(str(e)) from e
     return lf.startswith(data) or crlf.startswith(data)
 
 
@@ -303,6 +316,7 @@ def findMarker(folder : str):
             FileExistsError: with the system's words, when a file with the
                 marker's number is not the marker; an older build would read
                 it as a section (a section numbered 999,999,999, say)
+            MarkerUnread: a file with the marker's number cannot be read
             OSError: the folder cannot be listed
     """
     found = None
@@ -329,7 +343,8 @@ def _fitted(folder : str, stem : str, ending : str) -> str:
 def writeMarker(folder : str, series_name : str):
     """Write the marker, once, under the series' name shortened to fit; an
     existing one is kept. Raises FileExistsError, with the system's words,
-    when something that is not the marker has its number (findMarker)."""
+    when something that is not the marker has its number, and MarkerUnread
+    when a file with its number cannot be read (findMarker)."""
     from PyReconstruct.modules.backend.func.atomic_io import holding
     holding(PUBLISHING, lambda: _writeMarker(folder, series_name))
 
@@ -350,8 +365,9 @@ class MapUnread(OSError):
     """A working folder's series file could not be read, or its section map
     cannot be used (sectionFiles). `problem` is the line that says why.
     `refused` is True when the map was read and cannot be used, which the
-    open refuses before it asks (problemIn); False when the file itself
-    could not be read, which the open reports as it always has. Not a
+    open refuses before it asks (problemIn); False when the file itself, or
+    a file with the marker's number, could not be read or the folder could
+    not be checked, which the open reports as it always has. Not a
     lazy_sections.SectionUnavailable: a resume never moves a folder aside
     for it."""
 
@@ -392,7 +408,9 @@ def sectionFiles(ser_fp : str):
         raise MapUnread(unreadable, True, str(e)) from e
     except OSError as e:
         # not checked is not checked clean: an older build would read a file
-        # with the marker's number as a section
+        # with the marker's number as a section. A marker that cannot be read
+        # (MarkerUnread) is not known to be another file either: reported as
+        # a series file that cannot be read, never as an unusable map
         raise MapUnread(unreadable, False, str(e)) from e
     if not isinstance(data, dict):
         raise MapUnread(unreadable, False)

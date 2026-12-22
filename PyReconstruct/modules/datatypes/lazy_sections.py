@@ -69,6 +69,10 @@ class SectionUnavailable(OSError):
     """No source holds the bytes a stub names."""
 
 
+class NotRegular(SectionUnavailable):
+    """What a path names is not a regular file (_readRegular)."""
+
+
 class FolderHeld(SectionUnavailable):
     """A stub in a working folder could not be filled, and a series open in
     this process works in that folder (`held` is HELD) or may (MAYBE: a
@@ -281,8 +285,8 @@ def _readRegular(fp : str, limit=None) -> bytes:
     itself, not what it points to.
 
         Raises:
-            SectionUnavailable: fp cannot be opened or read, or is not a
-                regular file
+            SectionUnavailable: fp cannot be opened or read; NotRegular
+                when it is not a regular file
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
@@ -290,7 +294,7 @@ def _readRegular(fp : str, limit=None) -> bytes:
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise SectionUnavailable(f"{os.path.basename(fp)} is not a regular file")
+                raise NotRegular(f"{os.path.basename(fp)} is not a regular file")
             chunks, left = [], st.st_size + 1 if limit is None else limit
             while left > 0:
                 chunk = os.read(fd, left)

@@ -1980,6 +1980,85 @@ def test_a_pipe_at_the_markers_number_refuses_the_open_without_waiting(tmp_path)
     assert found == [api("MAP_UNREADABLE").format(ser="s.ser")]
 
 
+
+@pytest.mark.parametrize("fault", ["once", "always"])
+def test_a_marker_whose_read_fails_is_not_taken_for_another_file(tmp_path, monkeypatch, fault):
+    """The marker is there and its own read fails, once or every time. Whether
+    it is the marker cannot be told, so the check never says another file has
+    its number: the folder could not be checked, as when the series file
+    cannot be read, and nothing in it changes. Read again, it is the marker."""
+    smap = section_map_module()
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    marker = folder / f"s.{api('MARKER_NUMBER')}"
+    assert smap.findMarker(str(folder)) == str(marker)
+    files = files_of(folder)
+    real_read = os.read
+    faults = []
+
+    def failing(fd, n):
+        if os.path.samefile(fd, marker) and (fault == "always" or not faults):
+            faults.append(fd)
+            raise OSError(5, "injected: cannot read")
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "read", failing)
+    with pytest.raises(OSError) as unread:
+        smap.findMarker(str(folder))
+    assert faults and not isinstance(unread.value, FileExistsError)
+    faults.clear()
+    with pytest.raises(smap.MapUnread) as refused:
+        smap.sectionFiles(str(folder / "s.ser"))
+    assert faults and refused.value.refused is False
+    assert refused.value.problem == api("MAP_UNREADABLE").format(ser="s.ser")
+    assert files_of(folder) == files
+    monkeypatch.setattr(os, "read", real_read)
+    assert smap.findMarker(str(folder)) == str(marker)
+
+
+def test_a_series_file_read_beside_a_marker_that_fails_its_read_is_refused(tmp_path, monkeypatch):
+    """The series file is read (as after the unsaved-work question) while the
+    marker's read fails: it is refused as an unusable map always was, the
+    folder as it was, and never reported as a section that cannot be read."""
+    path, series = prepare(tmp_path / "s", "cycle")
+    series.reorderSections(dict(CYCLE))
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    marker = folder / f"s.{api('MARKER_NUMBER')}"
+    files = files_of(folder)
+    real_read = os.read
+
+    def failing(fd, n):
+        if os.path.samefile(fd, marker):
+            raise OSError(5, "injected: cannot read")
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "read", failing)
+    with pytest.raises(series_module.SectionMapError) as refused:
+        Series(str(folder / "s.ser"), {})
+    assert refused.value.problem == api("MAP_UNREADABLE").format(ser="s.ser")
+    assert files_of(folder) == files
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a folder is opened as a file on POSIX only")
+def test_a_folder_at_the_markers_number_is_another_file(tmp_path):
+    """A folder with the marker's number is not the marker, which is a file:
+    the check says so, and the open refuses as for any other such file."""
+    smap = section_map_module()
+    path, series = prepare(tmp_path / "s", "cycle")
+    folder = Path(series.hidden_dir)
+    series.leave_open = True
+    series.close()
+    (folder / f"s.{api('MARKER_NUMBER')}").mkdir()
+    with pytest.raises(FileExistsError):
+        smap.findMarker(str(folder))
+    assert smap.problemIn(str(folder / "s.ser")) == api("MAP_UNREADABLE").format(ser="s.ser")
+
+
 def a_cycled_folder_with_a_series_file(tmp_path, edit):
     """A working folder left after CYCLE, its series file's text changed by edit."""
     path, series = prepare(tmp_path / "s", "cycle")
