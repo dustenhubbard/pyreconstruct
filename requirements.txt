@@ -4,7 +4,7 @@ certifi==2026.10.19
 gitpython==3.2.1
 lxml==6.1.0
 meteorjson==3.13.0
-numcodecs==0.15.0
+numcodecs==0.15.2
 numpy==1.24.1; python_version < '3.12'
 numpy==1.26.4; python_version >= '3.12' and python_version < '3.13'
 numpy==2.2.6; python_version >= '3.13'
