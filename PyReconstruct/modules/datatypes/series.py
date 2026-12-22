@@ -6518,14 +6518,23 @@ class Series():
         """
         self.object_groups.merge(other.object_groups, regex_filters, group_filters)
     
-    def importZtraceGroups(self, other, regex_filters=[]):
+    def importZtraceGroups(self, other, regex_filters=[], names=None):
         """Import the ztrace groups from another series.
         
             Params:
                 other (Series): the other series
                 regex_filters (list): the regex filters for the ztraces to include
+                names (dict): {name in other: name here} for the ztraces an
+                    import just made; when given, only these get groups, each
+                    under the name it came in as. Without it, groups go by name
+                    to the ztraces this series has.
         """
-        self.ztrace_groups.merge(other.ztrace_groups, regex_filters)
+        if names is None:
+            self.ztrace_groups.merge(other.ztrace_groups, regex_filters)
+            return
+        for o_zname, zname in names.items():
+            for group in other.ztrace_groups.getObjectGroups(o_zname):
+                self.ztrace_groups.add(group, zname)
     
     def importHostTree(self, other, regex_filters=[], restrict_to=[]):
         """Import the host tree from another series.
@@ -6809,6 +6818,10 @@ class Series():
                 cal_conversions[snum] = (o_mag, s_mag)
 
         
+        # {name in other: name here} of each ztrace imported, for the groups:
+        # a renamed copy takes its donor's groups, and the original of that
+        # name keeps its own
+        imported_as = {}
         for o_zname, o_ztrace in other.ztraces.items():
             if not passesFilters(o_zname, regex_filters):
                 continue
@@ -6830,6 +6843,7 @@ class Series():
             # do not replace existing ztraces
             if o_zname not in self.ztraces:
                 self.ztraces[o_zname] = o_ztrace.copy()
+                imported_as[o_zname] = o_zname
             # add a new ztrace if same name but dont overlap
             elif not self.ztraces[o_zname].overlaps(o_ztrace):
                 n = 1
@@ -6840,10 +6854,14 @@ class Series():
                 new_ztrace = o_ztrace.copy()
                 new_ztrace.name = f"{o_zname}-imported-{n}"
                 self.ztraces[new_ztrace.name] = new_ztrace
+                imported_as[o_zname] = new_ztrace.name
+            # the same points: the series' own ztrace stands for this one
+            else:
+                imported_as[o_zname] = o_zname
         
         # import the group data
         if import_attrs:
-            self.importZtraceGroups(other, regex_filters)
+            self.importZtraceGroups(other, regex_filters, names=imported_as)
         
         if log_event:
             # import the history
