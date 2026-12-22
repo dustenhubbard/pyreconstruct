@@ -410,8 +410,9 @@ def sectionFiles(ser_fp : str):
 def problemIn(ser_fp : str):
     """Why the map in a working folder's series file cannot be used, or None
     (no map, a usable one, or a series file that cannot be read or is not
-    there, which the open reports as it always has). For the window's open,
-    before it asks."""
+    there, which the open reports as it always has). For Series.openJser,
+    before it fills anything, where the folder may not exist; the window,
+    which has listed the file, refuses a read that fails (sectionFiles)."""
     try:
         sectionFiles(ser_fp)
     except MapUnread as e:

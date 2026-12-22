@@ -2069,15 +2069,19 @@ class MainWindow(QMainWindow):
         if new_series_fp is None:
             # only other series files: which series the folder holds cannot
             # be told, so it is neither filled, opened nor cleared
-            problem = section_map.MAP_UNREADABLE.format(ser=f"{sname}.ser")
-            notify(str(SectionMapError(problem, hidden_series_dir)))
-            if not self.series:
-                sys.exit()  # aborting the very first open (see sys.exit note above)
-            return _OPEN_ABORTED
-        # a section map that cannot be used: neither opened nor cleared
-        problem = new_series_fp and section_map.problemIn(new_series_fp)
-        if problem:
-            return self._openLastSaved(hidden_series_dir, problem)
+            return self._keepUnread(
+                hidden_series_dir, section_map.MAP_UNREADABLE.format(ser=f"{sname}.ser")
+            )
+        if new_series_fp:
+            # the series file is listed, so one that cannot be read or checked
+            # is kept as it is, before any question; a map that cannot be used
+            # is neither opened nor cleared
+            try:
+                section_map.sectionFiles(new_series_fp)
+            except section_map.MapUnread as e:
+                if e.refused:
+                    return self._openLastSaved(hidden_series_dir, e.problem)
+                return self._keepUnread(hidden_series_dir, e.problem)
         # a stub left in it is filled first; one that cannot be sets it aside
         try:
             filled = not new_series_fp or lazy_sections.presentFolder(
@@ -2085,10 +2089,7 @@ class MainWindow(QMainWindow):
             )
         except section_map.MapUnread as e:
             # the fill's own read of the map failed: nothing is filled or moved
-            notify(str(SectionMapError(e.problem, hidden_series_dir)))
-            if not self.series:
-                sys.exit()  # aborting the very first open (see sys.exit note above)
-            return _OPEN_ABORTED
+            return self._keepUnread(hidden_series_dir, e.problem)
         if not filled:
             return None
 
@@ -2114,6 +2115,18 @@ class MainWindow(QMainWindow):
             self._clearHiddenSeriesDir(hidden_series_dir)
 
         return None
+
+    def _keepUnread(self, hidden_series_dir, problem):
+        """Say why a working folder's unsaved version cannot be opened, and open
+        nothing; the folder is not filled, moved or cleared.
+
+            Returns:
+                _OPEN_ABORTED
+        """
+        notify(str(SectionMapError(problem, hidden_series_dir)))
+        if not self.series:
+            sys.exit()  # aborting the very first open (see sys.exit note above)
+        return _OPEN_ABORTED
 
     def _openLastSaved(self, hidden_series_dir, problem):
         """Offer the last save of a series whose working folder's section map
@@ -2159,8 +2172,9 @@ class MainWindow(QMainWindow):
                     never taken for it, since its map would say which files
                     are sections. None: the last .ser listed
             Returns:
-                (tuple): the .ser filepath ("" if none; None if ser_name is
-                    not there and another .ser is) and the {number:
+                (tuple): the .ser filepath ("" if none; with ser_name, that
+                    path as asked for, never another name listed for it, or
+                    None if it is not there and another .ser is) and the {number:
                     filename} section map; _OPEN_ABORTED if the series is
                     already open in another window
         """
@@ -2194,8 +2208,12 @@ class MainWindow(QMainWindow):
                     sections[int(ext)] = f
                 elif ext == "ser":
                     fp = os.path.join(hidden_series_dir, f)
-                    if ser_name is None or self._isSeriesFile(fp, ser_name):
+                    if ser_name is None:
                         new_series_fp = fp
+                    elif self._isSeriesFile(fp, ser_name):
+                        # the path asked for: a Save replaces that entry alone
+                        # where case is told apart, and the next resume reads it
+                        new_series_fp = os.path.join(hidden_series_dir, ser_name)
                     else:
                         others = True
 
@@ -2205,17 +2223,16 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _isSeriesFile(fp, ser_name):
-        """True when fp is the file `ser_name` names in its folder: that name,
-        or one differing only in case that is the same file."""
+        """True when the listed fp stands for `ser_name` in its folder: that
+        name, or one differing only in case where `ser_name` is there too, as
+        a file system that ignores case finds it. A link by another name is
+        never the series file: the caller uses `ser_name` itself."""
         name = os.path.basename(fp)
         if name == ser_name:
             return True
         if name.casefold() != ser_name.casefold():
             return False
-        try:
-            return os.path.samefile(fp, os.path.join(os.path.dirname(fp), ser_name))
-        except OSError:
-            return False
+        return os.path.lexists(os.path.join(os.path.dirname(fp), ser_name))
 
     @staticmethod
     def _seriesHolder(hidden_series_dir):
