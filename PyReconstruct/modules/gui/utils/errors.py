@@ -423,12 +423,16 @@ def customExcepthook(exctype, value, tb):
     if signature is not None and signature in _reported_signatures and not each_time:
         return
 
+    # An error can carry the words its window shows in place of its own text,
+    # which the report keeps (a failed trace import's write error, after which
+    # a section could not go back: what saving may keep, and where).
+    shown = getattr(value, "report_summary", None)
     # Line breaks are kept, the way show_save_error keeps them: an exception
     # whose message is several lines (the malformed-option errors from
     # Series.getOption spell out the expected shape and the fix on their own
     # lines) otherwise arrives as one run-on paragraph, because the summary is
     # rich text and a bare newline is whitespace there.
-    message = html.escape(str(value)).replace("\n", "<br>")
+    message = html.escape(shown if isinstance(shown, str) else str(value)).replace("\n", "<br>")
     lead = f"<b>An error occurred:</b><br><br>{message}"
     if not each_time:
         lead += (
