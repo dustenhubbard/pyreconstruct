@@ -37,13 +37,23 @@ NAMES = EXISTING + (RENAMED, UNIQUE)
 FILTERS = ["importGroup(Z|Only|Same|Skipped)"]
 
 
-@pytest.fixture(params=["store off", "store on"])
+# autouse, so the switch is set before `main_window` opens the series: the
+# store is chosen when a series opens, so a switch set later reaches only the
+# donor and the reopen
+@pytest.fixture(params=["store off", "store on"], autouse=True)
 def store(request, tmp_path, monkeypatch):
     from PyReconstruct.modules.datatypes import hybrid_store, store_open
 
     monkeypatch.setenv(hybrid_store.ENV_DIR, str(tmp_path / "stores"))
     monkeypatch.setenv(store_open.ENV_SWITCH, "1" if request.param == "store on" else "0")
     return request.param
+
+
+def _assert_store(window, store):
+    """The series uses the local store exactly when the case asks for it."""
+    from PyReconstruct.modules.datatypes.store_save import heldStore
+
+    assert (heldStore(window.series) is not None) == (store == "store on")
 
 
 def _setup(window):
@@ -126,6 +136,7 @@ def test_imported_groups_go_to_the_ztraces_the_import_made(
     main_window, local_series_settings, tmp_path, monkeypatch, store
 ):
     window = main_window
+    _assert_store(window, store)
     local_series_settings(window)
     n = _setup(window)
     assert _groups(window.series) == BEFORE
@@ -148,6 +159,7 @@ def test_imported_groups_go_to_the_ztraces_the_import_made(
     jser_fp = window.series.jser_fp
     window.openSeries(jser_fp=jser_fp, query_prev=False)
     QApplication.processEvents()
+    _assert_store(window, store)
     assert _groups(window.series) == AFTER
     # read after the reopen: with the local store on, closing the series
     # writes the .jser
@@ -161,6 +173,7 @@ def test_without_groups_the_import_adds_none(
     main_window, local_series_settings, tmp_path, monkeypatch, store
 ):
     window = main_window
+    _assert_store(window, store)
     local_series_settings(window)
     n = _setup(window)
 
