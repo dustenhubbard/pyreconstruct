@@ -1353,7 +1353,7 @@ def test_reorder_refuses_a_target_that_is_not_a_section_number(tmp_path, target)
 
 
 def invalid_number(n):
-    """Insert section's refusal of a number a map cannot name (approved text)."""
+    """Insert section's refusal of a number a map cannot name, word for word."""
     return f"Invalid section number {n!r}. Use a nonnegative integer with up to 10 digits."
 
 
@@ -1732,7 +1732,7 @@ def section_list_on(series, monkeypatch, index=0):
 )
 def test_the_section_list_names_the_files_that_share_a_number(tmp_path, monkeypatch, op, extra, names):
     """Insert, Reorder and Delete in the Section list, refused because more
-    than one file has file number 4: the approved warning with the number,
+    than one file has file number 4: the shared-number warning with the number,
     then every one of those files, as named; nothing on disk or in memory
     changes, and the folder reopens as it was."""
     def add(folder):

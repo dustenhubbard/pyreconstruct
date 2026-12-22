@@ -399,6 +399,27 @@ when you close a series, the unsaved work is gone.
 - **No** deletes the unsaved work for good and opens the series as last saved.
   If you aren't sure, click **Yes**.
 
+Sometimes PyReconstruct can't tell which file in the working folder is which
+section, for example when the series file lists a file that is missing or lists
+a section or a file number twice, or when more than one file has a section's
+file number. Then it says why, in place of that question, and offers two
+choices:
+
+- **Open last saved** moves the working folder aside, whole, to the path the
+  message shows, and opens the series as last saved. PyReconstruct doesn't
+  delete that folder.
+- **Cancel** opens nothing and leaves the working folder as it is.
+
+If PyReconstruct can't move the folder aside, it says so and opens nothing.
+Don't delete the working folder: it may contain unsaved changes. Check that you
+have permission to rename folders where the series is saved, then open the
+series again.
+
+If PyReconstruct can't read the working folder's list of section files, or the
+folder has series files only under other names, it says the unsaved version
+can't be opened, opens nothing and leaves the folder as it is. Don't delete or
+rename anything in it, and back it up before troubleshooting.
+
 If the series is open in another PyReconstruct window, PyReconstruct shows
 **Series In Use** and doesn't open it, since two windows writing one series can
 corrupt it. Close it there first. Just after a crash, wait ten seconds and try
@@ -1196,6 +1217,12 @@ copies the selected values, and deletes sections. **Modify ▸ Edit all image so
 sources, and **Modify ▸ Reorder sections** renumbers the sections in order.
 Deleting sections and **Reorder sections** can't be undone, and
 PyReconstruct warns first.
+
+**Insert section**, **Reorder sections** and **Delete sections** record the new
+section numbers in the series file, and each section file keeps its name. If the
+new section list needs a file number that more than one file in the working
+folder has, PyReconstruct lists those files and stops. Don't delete or rename
+them, and back up the working folder before troubleshooting.
 
 ![The Section list docked to the left of the field, with a row for each section: thickness, locked, brightness and contrast.](assets/images/user-guide/09-section-list.png)
 
