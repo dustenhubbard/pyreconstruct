@@ -25,12 +25,19 @@ class _Trace:
 
 def _stub(selected, **flags):
     stub = types.SimpleNamespace(
-        section=types.SimpleNamespace(selected_traces=list(selected)),
+        section=types.SimpleNamespace(
+            selected_traces=list(selected),
+            # no object is in a hidden group
+            groupHiddenNames=lambda: set(),
+            traces_group_hide=[],
+        ),
         b_section=None,
         # no drag under way to put back
         abandonTraceMove=lambda reason: False,
         generateView=lambda *a, **k: None,
     )
+    # the field's rule for which traces it draws, which ending Show all uses
+    stub.drawnTraces = lambda traces: fwt.FieldWidgetTrace.drawnTraces(stub, traces)
     for k, v in flags.items():
         setattr(stub, k, v)
     return stub
