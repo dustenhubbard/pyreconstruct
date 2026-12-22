@@ -674,6 +674,41 @@ class VPlotter(vedo.Plotter):
                 f"{failure['name']}: {failure['error']}" for failure in failures
             ))
     
+    def inOpenSeries(self, obj_names : list, ztrace_names : list) -> list:
+        """Split requested names by whether the open series has them.
+
+            Params:
+                obj_names (list): object names
+                ztrace_names (list): z-trace names
+            Returns:
+                (list): (kind, names it has, names it lacks) for objects, then z-traces
+        """
+        return [
+            (kind, [n for n in names if n in check_in], [n for n in names if n not in check_in])
+            for kind, names, check_in in (
+                ("object", obj_names, self.series.data["objects"]),
+                ("ztrace", ztrace_names, self.series.ztraces),
+            )
+        ]
+
+    def buildsFromOpenSeries(self, obj_names : list, ztrace_names : list) -> bool:
+        """Whether addToScene reads the open series' sections for these names.
+
+        It stops before the mesh worker, reading nothing, when no name is
+        asked for or when a kind is asked for and the series has none of it.
+
+            Params:
+                obj_names (list): object names
+                ztrace_names (list): z-trace names
+            Returns:
+                (bool): True if adding them reads the open series' sections
+        """
+        found = self.inOpenSeries(obj_names, ztrace_names)
+        return (
+            any(names for _, names, _ in found)
+            and not any(missing and not names for _, names, missing in found)
+        )
+
     def addToScene(self, objs : list, ztraces : list, remove_first=True, series=None, save_state=True):
         """Add objects to the scene.
         
@@ -724,20 +759,7 @@ class VPlotter(vedo.Plotter):
         
         # check for objects/ztraces that don't exist in the current series
         if series == self.series:  # operating from opened series
-            # copy the lists
-            obj_names = obj_names.copy()
-            ztrace_names = ztrace_names.copy()
-
-            # run check on both objects and ztraces
-            for s, names, check_in in [
-                ("object", obj_names, series.data["objects"]), 
-                ("ztrace", ztrace_names, series.ztraces)
-            ]:
-                # check for objects that don't exist in the series (popping
-                # by position while enumerating a copy skipped the name after
-                # each removal, and raised once two were missing)
-                removed = [name for name in names if name not in check_in]
-                names[:] = [name for name in names if name in check_in]
+            for s, names, removed in self.inOpenSeries(obj_names, ztrace_names):
                 if removed:
                     if not names:
                         notify(f"None of the requested {s}s exist in this series.")
@@ -1577,7 +1599,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         """Whether loading a scene state builds a mesh from the open series.
 
         loadState builds again every object or z-trace the state has and the
-        scene does not; for the open series that reads every section.
+        scene does not; for the open series that reads every section, unless
+        addToScene stops first because the series no longer has them.
 
             Params:
                 save_state (dict): a state as exported by saveScene
@@ -1586,11 +1609,11 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         """
         in_scene = set(self.plt.objs.keys())
         oz_dict = save_state["series_fps"].get(self.series.jser_fp, {})
-        return any(
-            d["id"] not in in_scene
-            for scene_obj_list in oz_dict.values()
-            for d in scene_obj_list
+        obj_names, ztrace_names = (
+            [d["name"] for d in oz_dict.get(kind, []) if d["id"] not in in_scene]
+            for kind in ("objects", "ztraces")
         )
+        return self.plt.buildsFromOpenSeries(obj_names, ztrace_names)
 
     def undo(self, redo=False):
         """Undo or redo a state.

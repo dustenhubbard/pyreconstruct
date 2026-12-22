@@ -24,16 +24,20 @@ from tests.test_held_copy_object_commands import (  # noqa: F401  (fixture)
     answers,
 )
 from tests.test_held_copy_object_commands import (
+    OTHER,
     _moved_and_undone,
     _scene,
     _with_other,
 )
 from tests.test_trace_import_rollback_gui import (
+    AXIS,
     MINE,
     _held_copy,
     _notice,
     _read_again,
+    _with_axis,
 )
+from tests.test_undo_object_followups import _delete, _traces
 
 # the rollback tests' fixtures: the window, both store settings, and the
 # notices a held copy gives
@@ -42,12 +46,12 @@ window, store, held_notices = rollback.window, rollback.store, rollback.held_not
 pytestmark = pytest.mark.gui
 
 
-def _held_as(window, monkeypatch, tmp_path, held_as):
+def _held_as(window, monkeypatch, tmp_path, held_as, prepare=_with_other):
     """A held copy of the first section, shown or kept as the one shown
     before. Returns (raised, unreadable, first section number)."""
     first, second = sorted(window.series.sections)[:2]
     raised, unreadable, _ = _held_copy(
-        window, monkeypatch, tmp_path, prepare=_with_other)
+        window, monkeypatch, tmp_path, prepare=prepare)
     if held_as == "kept":
         window.changeSection(second)
         assert window.field.b_section.n == first
@@ -158,3 +162,143 @@ def test_a_scene_step_that_moves_in_place_works_on_a_held_copy(
     assert obj.tform[0][3] == 3
     assert list(viewer.plt.objs.values()) == [obj]
     assert (len(viewer.undo_states), len(viewer.redo_states)) == (1, 0)
+
+
+# what each scene object is, for the tests below: two objects and a z-trace
+KINDS = {MINE: "object", OTHER: "object", AXIS: "ztrace"}
+
+
+def _sources(window, deleted):
+    """OTHER and AXIS beside MINE, then the sources named in deleted gone
+    from the series: an object's last trace deleted, a z-trace deleted from
+    the Z-trace List."""
+    _with_other(window)
+    _with_axis(window)
+    if MINE in deleted:
+        _delete(window, _traces(window, MINE))
+        assert MINE not in window.series.data["objects"]
+    if AXIS in deleted:
+        manager = window.field.table_manager
+        window.field.openList("ztrace")
+        table = manager.tables["ztrace"][-1]
+        rows = table.table
+        rows.selectRow(next(
+            r for r in range(rows.rowCount()) if rows.item(r, 0).text() == AXIS))
+        # offscreen the list cannot take the focus a Delete key press needs
+        with pytest.MonkeyPatch.context() as focus:
+            focus.setattr(manager, "hasFocus", lambda: table)
+            table.backspace()
+        assert AXIS not in window.series.ztraces
+    window.saveAllData()
+
+
+def _in_scene(window, viewer, *names):
+    """names put in the scene as meshes made here, so that no section is
+    read to make them. Returns their scene objects."""
+    from tests.test_3d_scene_follows_open_series import _mesh
+
+    return [viewer.plt.objs.add(_mesh(), window.series, n, KINDS[n], (1, 1, 1), 1)
+            for n in names]
+
+
+def _scene_notices(monkeypatch):
+    """The notices the scene itself gives, and the questions it asks
+    (answered yes)."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    notes, asked = [], []
+    monkeypatch.setattr(custom_plotter, "notify", notes.append)
+    monkeypatch.setattr(custom_plotter, "notifyConfirm",
+                        lambda message, *a, **k: asked.append(message) or True)
+    return notes, asked
+
+
+# the scene objects removed in one step, and the sources then gone from the
+# series. In each, a kind asked for has none of its names left, so bringing
+# the step back stops before the mesh worker, at the notice that says so
+GONE = {
+    "an object gone": ([MINE], [MINE], "objects"),
+    "a z-trace gone": ([AXIS], [AXIS], "ztraces"),
+    "the objects gone, a z-trace kept": ([MINE, AXIS], [MINE], "objects"),
+    "the z-traces gone, an object kept": ([MINE, AXIS], [AXIS], "ztraces"),
+}
+
+
+@pytest.mark.parametrize("held_as", ["shown", "kept"])
+@pytest.mark.parametrize("gone", list(GONE))
+def test_a_scene_step_whose_sources_are_gone_reads_nothing_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, gone, held_as):
+    """An object moved in the scene, then a removal whose sources are gone
+    from the series, all on a held copy shown or kept: Undo of the removal
+    builds no mesh, so it is not refused. It says the sources do not exist,
+    as without a held copy, and a second Undo reaches the move and brings
+    the object back. No section is read and no error shows."""
+    removed, deleted, kind = GONE[gone]
+    raised, unreadable, first = _held_as(
+        window, monkeypatch, tmp_path, held_as,
+        prepare=lambda w: _sources(w, deleted))
+    viewer, reads, errors = _scene(window, monkeypatch)
+    notes, asked = _scene_notices(monkeypatch)
+    moved, *others = _in_scene(window, viewer, OTHER, *removed)
+    viewer.plt.selected = [moved]
+    viewer.plt.translateSelected(3, 0, 0)
+    viewer.plt.selected = others
+    viewer.plt.removeSelected()
+    assert list(viewer.plt.objs.values()) == [moved]
+    held_notices.clear()
+    reads.clear()
+
+    def now():
+        return len(viewer.undo_states), len(viewer.redo_states), moved.tform[0][3]
+
+    viewer.undo()
+    assert now() == (1, 1, 3)
+    viewer.undo()
+    assert now() == (0, 2, 0)
+
+    assert raised[1:] == []
+    assert held_notices == [] and errors == [] and reads == [] and asked == []
+    assert notes == [f"None of the requested {kind} exist in this series."] * 2
+    assert list(viewer.plt.objs.values()) == [moved]
+
+
+@pytest.mark.parametrize("held_as", ["shown", "kept"])
+def test_a_scene_step_with_one_source_gone_is_refused_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, held_as):
+    """Undo of a removal of two objects, one gone from the series and one
+    still there, on a held copy shown or kept: the step would go on to build
+    the other one, so it is refused before it asks about the gone one, and
+    the scene and its history stay as they were. Once the section reads
+    again, the step asks, and builds the other one."""
+    raised, unreadable, first = _held_as(
+        window, monkeypatch, tmp_path, held_as,
+        prepare=lambda w: _sources(w, [MINE]))
+    viewer, reads, errors = _scene(window, monkeypatch)
+    notes, asked = _scene_notices(monkeypatch)
+    viewer.plt.selected = _in_scene(window, viewer, MINE, OTHER)
+    viewer.plt.removeSelected()
+    held_notices.clear()
+    reads.clear()
+    before = _scene_now(viewer)
+
+    viewer.undo()
+
+    assert raised[1:] == []
+    assert held_notices == [_notice(first)]
+    assert errors == [] and reads == [] and asked == [] and notes == []
+    assert _scene_now(viewer) == before
+
+    _read_again(window, unreadable)
+    held_notices.clear()
+    reads.clear()
+
+    viewer.undo()
+
+    assert raised[1:] == []
+    assert held_notices == [] and errors == []
+    assert len(asked) == 1 and MINE in asked[0]
+    assert first in reads
+    assert [o.name for o in viewer.plt.objs.values()] == [OTHER]
+    assert (len(viewer.undo_states), len(viewer.redo_states)) == (0, 1)
