@@ -1375,12 +1375,15 @@ class Applier:
                 if result is not None:
                     return result
                 self._journal(name, "end")
+            # Closing can fail too (a full disk). It counts as an error, so a
+            # retry resumes past the last step and only closes again, and a
+            # second failure leaves the journal open for the next run.
+            if steps is ROLLBACK:
+                reason = self.state.get("rollback_reason", "")
+                return self._finish("rolled_back", "old", reason)
+            return self._finish("updated", "new")
         except Exception:
             return self._on_error(traceback.format_exc())
-        if steps is ROLLBACK:
-            reason = self.state.get("rollback_reason", "")
-            return self._finish("rolled_back", "old", reason)
-        return self._finish("updated", "new")
 
     def _on_error(self, tb):
         """An unexpected error: treat it like a crash and let recovery decide from the disk."""

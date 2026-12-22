@@ -928,6 +928,71 @@ def test_a_rollback_whose_restore_landed_before_the_disk_filled_still_completes(
     assert NEW_V in win.read("failed-versions.json")["versions"]
 
 
+@pytest.mark.parametrize("disk", ["fills_once", "stays_full"])
+@pytest.mark.parametrize("path", ["rollback", "inferred_swap"])
+@pytest.mark.parametrize("style", ["windows", "macos", "file"])
+def test_a_full_disk_when_closing_after_the_last_step_is_retried_once(
+        tmp_path, can_symlink, monkeypatch, style, path, disk):
+    """Every step is done and recorded, then closing the journal fails on a full disk.
+
+    A rollback whose new version quits, and a recovery that finds the swap
+    landed, both close from inside an earlier step. The retry resumes past the
+    last step, so it only closes again. A second failure returns an error with
+    the journal still open on that step, and a later run with room closes it
+    without repeating a step.
+    """
+    s = Setup(tmp_path, style, links=can_symlink)
+    if path == "rollback":
+        s.world.quits_on_start.add(NEW_V)
+        last, installed, status = "rb_cleanup", "old", "rolled_back"
+    else:
+        with pytest.raises(Crash):
+            s.applier(crashing_at(("swap_in", "end"), "before")).run()
+        last, installed, status = "cleanup", "new", "updated"
+
+    write = A.atomic_write_json
+    failed, at_failure = [], {}
+
+    def put(path_, data):
+        closing = os.path.basename(path_) == A.STATE and data.get("step") == "finish"
+        if closing and not failed:
+            at_failure.update(install=snapshot(s.install), staging=sorted(os.listdir(s.staging)),
+                              launches=len(s.world.launches))
+        if (closing and not failed) or (failed and disk == "stays_full"):
+            failed.append(os.path.basename(path_))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path_, data)
+
+    with monkeypatch.context() as m:
+        m.setattr(A, "atomic_write_json", put)
+        result = s.applier().run()
+    assert failed
+
+    def unchanged():
+        assert snapshot(s.install) == (s.old_snap if installed == "old" else s.new_snap)
+        assert snapshot(s.install) == at_failure["install"]
+        assert sorted(os.listdir(s.staging)) == at_failure["staging"]
+        assert len(s.world.launches) == at_failure["launches"]
+
+    unchanged()
+    if disk == "fills_once":
+        assert (result["status"], result["installed"]) == (status, installed)
+    else:
+        assert result["status"] == "error"
+        state = s.read("state.json")
+        assert (state["status"], state["step"], state["phase"]) == ("running", last, "end")
+        result = s.applier(pid=s.plan["pid"], recover_only=True).run()  # the next quit, with room
+        assert (result["status"], result["installed"]) == (status, installed)
+        unchanged()
+    assert s.settled() == installed
+    assert s.read("result.json")["status"] == status
+    assert s.applier().run()["status"] == "nothing_staged"
+    unchanged()
+    assert len(s.world.launches) == (2 if path == "rollback" else 1)
+    if path == "rollback":
+        assert s.read("failed-versions.json")["versions"] == [NEW_V]
+
+
 def test_a_registry_error_never_rolls_back_the_update(win):
     win.world.registry_error = RuntimeError("not an OSError")
     assert win.applier().run()["status"] == "updated"
