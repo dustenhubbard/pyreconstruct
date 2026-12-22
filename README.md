@@ -175,8 +175,8 @@ data model:
   speedup comes from doing the same work faster, not from skipping work.
 - **Algorithmic, single-threaded wins**: vectorized per-trace geometry, a lazy
   Feret-diameter (convex-hull) computation, NumPy point mapping, and
-  [orjson](https://github.com/ijl/orjson) on the JSON load/save paths. They help
-  every machine, and most on the large series that were previously near-unusable.
+  faster JSON reads and writes. The measurements used `orjson`. Current builds
+  use [meteorjson](https://github.com/trailofbits/meteorjson), a patched fork.
 
 The benchmark harness, raw results, and the full methodology and equivalence
 tables are in **[`benchmarks/`](benchmarks/)** (see

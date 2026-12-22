@@ -1,1 +1,1 @@
-kharris2015 = "s3://open-neurodata/kharris15/oblique/em"
+kharris2015 = "https://open-neurodata.s3.amazonaws.com/kharris15/oblique/em"

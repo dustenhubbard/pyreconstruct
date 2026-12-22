@@ -1,6 +1,6 @@
 """Equivalence + property tests for the performance rewrite (PR #1).
 
-Pins the vectorized / orjson hot paths to behave like the scalar / stdlib
+Pins the vectorized / meteorjson hot paths to behave like the scalar / stdlib
 reference on adversarial and random inputs, so the speedups can never silently
 drift from the original behavior. Tolerances are data-meaningful (one rounding
 step), not bit-exact, since two correct float computations may differ in the
@@ -11,8 +11,11 @@ import math
 import os
 import struct
 import sys
+import tomllib
+
 import numpy as np
 import pytest
+from packaging.requirements import Requirement
 
 from PyReconstruct.modules.calc.quantification import (
     area, lineDistance, centroid, traceGeometry,
@@ -104,7 +107,7 @@ def test_mapPointsArray_empty():
     assert Transform(TFORMS["identity"]).mapPointsArray([]).shape == (0, 2)
 
 # ---------------------------------------------------------------- fast_json fidelity
-# Cases the orjson wrapper MUST match stdlib json on -- the common, finite,
+# Cases the meteorjson wrapper MUST match stdlib json on -- the common, finite,
 # in-64-bit-range data PyReconstruct actually serializes.
 FJSON_SOUND = [
     {"a": 1, "b": [1, 2, 3], "c": {"d": 4.5}},
@@ -115,7 +118,7 @@ FJSON_SOUND = [
     {"tuples_become_lists": [(1, 2), (3, 4)]},
     {1: "int_key", 2: "another"},                        # int keys -> str in both
     {"neg_zero": -0.0, "round7": round(1 / 3, 7)},
-    {"i64": [2**63 - 1, -(2**63)], "u64max": 2**64 - 1},   # within orjson int range
+    {"i64": [2**63 - 1, -(2**63)], "u64max": 2**64 - 1},   # within meteorjson int range
     {"floats2": [3.141592653589793, 0.1 + 0.2, 1e308, 5e-324]},
     {"ctrl": "a\x00b\tc\n", "": "empty_key"},
 ]
@@ -139,7 +142,7 @@ def test_fastjson_bytes_and_str():
 # hand-edited .jser. xfail(strict) so a future fidelity fix flips these to XPASS
 # and flags that the markers (and the fast_json docstring caveat) should be removed.
 
-@pytest.mark.xfail(strict=True, reason="orjson.dumps silently coerces NaN/Inf -> null "
+@pytest.mark.xfail(strict=True, reason="meteorjson.dumps silently coerces NaN/Inf -> null "
                    "(does not raise, so the stdlib fallback never fires); stdlib json "
                    "preserves NaN/Infinity. DUMP-only; loads of those literals fall back.")
 @pytest.mark.parametrize("val", [float("nan"), float("inf"), float("-inf")])
@@ -150,7 +153,7 @@ def test_fastjson_nonfinite_dump_divergence(val):
     else:
         assert got == val
 
-@pytest.mark.xfail(strict=True, reason="orjson.loads silently parses integers outside "
+@pytest.mark.xfail(strict=True, reason="meteorjson.loads silently parses integers outside "
                    "[-2**63, 2**64-1] as float (does not raise); stdlib json keeps the exact "
                    "int. LOAD-only; boundary is 2**64 / -(2**63)-1.")
 @pytest.mark.parametrize("lit", [b'{"v": 18446744073709551616}',     # 2**64
@@ -158,14 +161,14 @@ def test_fastjson_nonfinite_dump_divergence(val):
 def test_fastjson_out_of_range_int_load_divergence(lit):
     assert isinstance(fast_loads(lit)["v"], int)
 
-def test_orjson_declared_in_pyproject():
-    """orjson powers the JSON speedups and changes JSON edge behavior, so it must
-    be a declared dependency. It was in requirements.txt but missing from
-    pyproject.toml -- so `pip install .` silently dropped both the speedup and
-    the orjson code path."""
+def test_fast_json_dependency_in_pyproject():
+    """A plain pip install must include the patched backend."""
     root = os.path.dirname(os.path.dirname(__file__))
-    with open(os.path.join(root, "pyproject.toml")) as f:
-        assert "orjson" in f.read(), "orjson must be in pyproject.toml dependencies"
+    with open(os.path.join(root, "pyproject.toml"), "rb") as f:
+        dependencies = tomllib.load(f)["project"]["dependencies"]
+    names = {Requirement(dep).name.lower() for dep in dependencies}
+    assert "meteorjson" in names
+    assert "orjson" not in names
 
 # ---------------------------------------------------------------- TraceData
 class _StubTrace:

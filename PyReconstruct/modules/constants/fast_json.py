@@ -1,10 +1,9 @@
 """Fast JSON (de)serialization with a stdlib fallback.
 
-Uses orjson when it is installed (much faster dumps, faster loads) and falls
-back to the stdlib json whenever orjson *raises* -- e.g. integers that overflow
-orjson's signed/unsigned 64-bit range on dump, exotic dict keys, or lone
-surrogates. orjson must therefore be a declared dependency (see pyproject.toml /
-requirements.txt); without it every call silently uses the slower stdlib path.
+The orjson API below comes from meteorjson, the patched fork. Never import
+upstream orjson, even in an environment left over from an older installation.
+Fall back to stdlib json whenever the fast backend raises, e.g. for integers
+outside the 64-bit range, exotic dict keys, or lone surrogates.
 
 Caveat: the fallback only catches cases where orjson RAISES. orjson also has two
 SILENT coercions that stdlib json does not, which the fallback cannot intercept:
@@ -38,9 +37,9 @@ import json
 import re
 
 try:
-    import orjson
+    import meteorjson as orjson
     _HAVE_ORJSON = True
-except ImportError:  # pragma: no cover - orjson is a listed dependency
+except ImportError:  # pragma: no cover - meteorjson is a listed dependency
     orjson = None
     _HAVE_ORJSON = False
 
@@ -95,7 +94,7 @@ def fast_loads(data):
 def orjson_dumps(obj) -> bytes:
     """``fast_dumps``'s orjson leg on its own: raises where it would fall back.
 
-    Only callable when orjson is installed (``HAVE_ORJSON``).
+    Only callable when meteorjson is installed (``HAVE_ORJSON``).
     """
     return _to_ascii(orjson.dumps(obj, option=orjson.OPT_NON_STR_KEYS))
 
@@ -106,7 +105,7 @@ def orjson_dumps_coords(a) -> bytes:
     orjson writes a numpy float64 with the shortest digits that read back to
     it, as it writes a float, so ``[a.tolist()]`` and this give the same bytes
     without the list of Python floats in between. Numbers are ASCII already.
-    Only callable when orjson is installed (``HAVE_ORJSON``).
+    Only callable when meteorjson is installed (``HAVE_ORJSON``).
     """
     return orjson.dumps(a, option=orjson.OPT_SERIALIZE_NUMPY)
 
@@ -116,7 +115,7 @@ def orjson_fragment(raw : bytes):
 
     ``orjson_dumps`` copies a fragment into its output byte for byte, so a
     document is built from parts already encoded (escaped to ASCII included)
-    without reading them back first. Only callable when orjson is installed.
+    without reading them back first. Only callable when meteorjson is installed.
     """
     return orjson.Fragment(raw)
 

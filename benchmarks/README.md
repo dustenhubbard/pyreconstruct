@@ -14,7 +14,7 @@ compared against originally (`SynapseWeb/PyReconstruct@7b2c92f`).
 
 Per `(checkout, series, condition)`, in a fresh interpreter per rep:
 
-- **open**: `Series.openJser(path)` (JSON load; the fork uses orjson)
+- **open**: `Series.openJser(path)` (the current fork reads JSON with `meteorjson`)
 - **refresh**: `SeriesData(series).refresh()` (builds every trace's geometry)
 - **save**: `Series.saveJser(...)` (JSON dump; skipped above `--skip-save-above-mb`)
 - **peak RSS**, plus resident size sampled after open and after refresh, so a
@@ -54,7 +54,7 @@ every checkout and condition. "cold" therefore means application-cold.
 | `profile_interactive.py` | scripted offscreen interactive session (pan/zoom/hover/lasso/knife/merge) for cProfile or py-spy |
 | `rank_hotspots.py` | py-spy speedscope JSON → ranked self-time table |
 | `make_scaled_series.py` | build a larger `.jser` from a real one by replicating sections, for the >700 MB size class; `tests/test_perf_gates.py` uses it to build the series its speed and memory limits run on |
-| `fork_requirements.txt` | the historical shared-venv deps (superseded by `uv.lock`) |
+| `fork_requirements.txt` | the shared environment with an updated JSON dependency (use `uv.lock` for new runs) |
 | `REPORT.md` | the written results, including the correction note |
 | `artifacts/` | profile outputs (flamegraph SVG, speedscope JSON, gate evidence scripts) |
 
@@ -66,6 +66,9 @@ Data files, and which run they belong to:
 | `results.jsonl`, `summary.csv` | the June 2026 run whose memory figures were **withdrawn**. Retained only as the evidence behind `REPORT.md` § *Correction*. `aggregate.py` deliberately refuses to process `results.jsonl`, because its reps silently mix cold and warm. |
 
 ## Reproduce
+
+The published timings used `orjson`. The current lockfile and
+`fork_requirements.txt` install `meteorjson` for new runs.
 
 ```bash
 # 1. environment — uv.lock is canonical; the named conda envs are gone
@@ -108,7 +111,7 @@ uv run python benchmarks/rank_hotspots.py out.speedscope.json
 
 - One shared venv is deliberate: numpy/scipy/shapely/PySide6 are pinned to the
   **same** versions for both checkouts, so the comparison isolates the *code*
-  difference. Upstream never imports orjson, so it runs as-shipped.
+  difference. The upstream checkout uses Python's standard JSON library.
 - Headless: `QT_QPA_PLATFORM=offscreen`.
 - `profile_interactive.py` keeps the real `QSettingsStore` rather than swapping in
   `DictSettingsStore`, because the render loops were tuned around its

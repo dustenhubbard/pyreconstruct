@@ -274,12 +274,12 @@ Consequences for anyone generating a `.jser`:
 | No `NaN` or `Infinity` | Every serialized number is finite. The fast writer would silently turn a non-finite float into `null`; nothing PyReconstruct serializes can reach that path. |
 | 64-bit integer range | Integers outside the signed/unsigned 64-bit range are not produced. Reading such a value coerces it to a float. |
 
-One caveat on separators. The writer prefers `orjson` and falls back to the standard
-library `json` module whenever `orjson` raises. The two produce different bytes for the
-same document: `orjson` is compact, the standard library inserts a space after `:` and
+One caveat on separators. The writer prefers `meteorjson` and falls back to the standard
+library `json` module whenever `meteorjson` raises. The two produce different bytes for the
+same document: `meteorjson` is compact, the standard library inserts a space after `:` and
 `,`. Both are valid JSON and both parse identically, but a `.jser` saved on a machine
-without `orjson` installed will differ from one saved with it, byte for byte, on every
-line. `orjson` is a declared dependency, so this is an install-integrity concern rather
+without `meteorjson` installed will differ from one saved with it, byte for byte, on every
+line. `meteorjson` is a declared dependency, so this is an install-integrity concern rather
 than a routine one. It is also the one exception to the byte-reproducibility guarantee
 above: reproducibility holds between saves that used the same JSON backend.
 
@@ -1545,10 +1545,10 @@ re-checked.
 | --- | --- |
 | ASCII-only output, `\uXXXX` escaping, surrogate pairs | `PyReconstruct/modules/constants/fast_json.py` (`_NON_ASCII`, `_ascii_escape`, `_to_ascii`) |
 | Rationale for ASCII escaping (Windows locale-mode readers) | `PyReconstruct/modules/constants/fast_json.py` (module docstring, "ASCII output guarantee") |
-| `orjson` preferred, standard library fallback on raise | `PyReconstruct/modules/constants/fast_json.py` (`fast_dumps`, `fast_loads`) |
+| `meteorjson` preferred, standard library fallback on raise | `PyReconstruct/modules/constants/fast_json.py` (`fast_dumps`, `fast_loads`) |
 | Non-string mapping keys coerced | `PyReconstruct/modules/constants/fast_json.py` (`orjson_dumps`, `OPT_NON_STR_KEYS`) |
 | Non-finite and out-of-range integer caveats | `PyReconstruct/modules/constants/fast_json.py` (module docstring, "Caveat") |
-| `orjson` is a pinned dependency | `pyproject.toml` (`dependencies`, the `orjson` pin), `requirements.txt` (`orjson`) |
+| `meteorjson` is a pinned dependency | `pyproject.toml` (`dependencies`, the `meteorjson` pin), `requirements.txt` (`meteorjson`) |
 | Atomic replace of the `.jser`, temporary file `fsync`ed | `PyReconstruct/modules/datatypes/series.py` (`_atomicWrite`) |
 | Written one section at a time, same bytes as `dumps_jser` | `PyReconstruct/modules/constants/jser_format.py` (`write_jser`, `_write_compact`, `_write_pretty`, and the "streaming writer" comment above them), `PyReconstruct/modules/datatypes/series.py` (`Series._saveJser`) |
 | Structural pretty printer (opt-in); `PYRECON_JSER_PRETTY` | `PyReconstruct/modules/constants/jser_format.py` (`dumps_jser`, `pretty_default`, `PRETTY_ENV_VAR`) |

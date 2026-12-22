@@ -73,7 +73,7 @@ of the running Python, so CI builds both arches natively on their own runners,
 now that vtk 9.4.2 ships wheels for both: arm64 on `macos-14` and x86_64 on
 `macos-15-intel` (GitHub retired the Intel `macos-13` image in Dec 2025). A
 single `universal2` build is intentionally avoided: not all of the
-native dependencies (vtk, scipy, scikit-image, opencv, the cloud-volume codecs)
+native dependencies (vtk, scipy, scikit-image, opencv)
 ship universal2 wheels, so a universal2 freeze would force source builds and
 likely fail.
 
