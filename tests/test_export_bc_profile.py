@@ -1196,3 +1196,218 @@ def test_a_refusal_shows_the_profile_name_as_written(monkeypatch):
 
     assert mw.chooseBCProfile(window, "<b>x</b>") is False
     assert len(shown) == 1 and "&lt;b&gt;x&lt;/b&gt;" in shown[0] and "<b>x" not in shown[0]
+
+
+## The dialog checks the pick against the displayed section's file. If that
+## file cannot be read, the held values may not be the file's: nothing is
+## checked against them and nothing is applied, and a later OK checks the file.
+def _add_spare(table):
+    table.addProfile("spare")
+
+
+def _one_shot(monkeypatch, path, fault):
+    """Fail the first read of the section file at path, then read as usual."""
+    import builtins
+
+    import json
+
+    failed = []
+    if fault in ("reader", "decode"):
+        read = Series._fileBCProfiles
+
+        def flaky(series, snum):
+            if not failed:
+                failed.append(snum)
+                if fault == "decode":
+                    raise json.JSONDecodeError("Expecting value", "", 0)
+                raise OSError("temporary read failure")
+            return read(series, snum)
+
+        monkeypatch.setattr(Series, "_fileBCProfiles", staticmethod(flaky))
+    else:
+        original = builtins.open
+
+        def once(file, mode="r", *args, **kwargs):
+            if mode == "rb" and str(file) == path and not failed:
+                failed.append(file)
+                raise PermissionError(13, "single read refused", file)
+            return original(file, mode, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", once)
+    return failed
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("fault", ["reader", "open", "decode"])
+@pytest.mark.parametrize(
+    "held, on_file, edit, select, applied",
+    [
+        ((5, 100), [5], _rename, "renamed", False),
+        ([5], (5, 100), _rename, "renamed", True),
+        ((5, 100), (5, 101), _add, "bright", False),
+        ((5, 101), (5, 100), _add, "bright", True),
+        ((5, 100), [5], _rename_empty, "", False),
+        ([5], (5, 100), _rename_empty, "", True),
+    ],
+    ids=["file-no-pair", "file-ok", "add-file-out", "add-file-ok", "empty-no-pair", "empty-ok"],
+)
+def test_a_dialog_ok_that_cannot_read_the_section_file_applies_nothing(
+    held, on_file, edit, select, applied, fault,
+    main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch,
+):
+    w = main_window
+    _open_with_bright(w, bc_series, tmp_path, {0: held})
+    errors = _errors(monkeypatch)
+    # an edit to redo: added, undone and saved
+    _dialog_ok(monkeypatch, _add_spare, None)
+    w.changeBCProfiles()
+    w.undo_act.trigger()
+    w.saveToJser(notify=False)
+    states = w.field.series_states
+    assert not w.series.modified and w.redo_act.isEnabled()
+    undos, redos = list(states.undos), list(states.redos)
+    # the file differs from the held section, both ways
+    section = w.series.loadSection(0)
+    section.bc_profiles["bright"] = on_file
+    section.save(update_series_data=False)
+    assert tuple(w.field.section.bc_profiles["bright"]) == tuple(held)
+    path = w.series.presentSection(0)
+    files = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    failed = []
+
+    def failing_edit(table):
+        edit(table)
+        failed.append(_one_shot(monkeypatch, path, fault))
+
+    _dialog_ok(monkeypatch, failing_edit, select)
+    w.changeBCProfiles()
+
+    assert errors == []
+    assert len(failed) == 1 and len(failed[0]) == 1
+    after = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    assert after == files
+    assert not w.series.modified
+    assert states is w.field.series_states
+    assert states.undos == undos and states.redos == redos and w.redo_act.isEnabled()
+    assert w.series.bc_profile == "default"
+    name = '"original"' if select == "default" else f'"{select}"'
+    assert main_window_dialogs.notices == [
+        f"Section 0 could not be read to check profile {name}, so it was not "
+        "selected. Try again. The changes in the dialog were not applied."
+    ]
+
+    # the same OK again, with the file read: checked against the file
+    _dialog_ok(monkeypatch, edit, select)
+    w.changeBCProfiles()
+
+    assert errors == []
+    after = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    if applied:
+        assert len(main_window_dialogs.notices) == 1
+        assert after != files
+        assert w.series.modified and len(states.undos) == len(undos) + 1
+        assert _shown(w)[0] == select
+        assert tuple(w.field.section.bc_profiles[select]) == tuple(on_file)
+    else:
+        assert after == files
+        assert not w.series.modified
+        assert states.undos == undos and states.redos == redos
+        assert w.series.bc_profile == "default"
+        assert len(main_window_dialogs.notices) == 2
+        assert main_window_dialogs.notices[1].endswith(
+            "Choose another profile. The changes in the dialog were not applied."
+        )
+        # and Redo still gives back the edit undone before
+        w.redo_act.trigger()
+        assert errors == []
+        assert "spare" in Series._fileBCProfiles(w.series, 0)
+        assert w.series.modified
+
+
+## A series whose saved profile is missing on the section it opens on, where
+## the only profile every section has is out of range on that section, opens
+## on that profile as it did before the range checks; a malformed one is not
+## picked.
+@pytest.mark.gui
+def test_a_series_opens_on_a_shared_pair_out_of_range_when_its_profile_is_missing(
+    main_window, bc_series, tmp_path, monkeypatch,
+):
+    w = main_window
+    section = bc_series.loadSection(0)
+    section.bc_profiles = {"bright": [1001, 0]}
+    section.save()
+    bc_series.bc_profile = "default"
+    bc_series.current_section = 0
+    path = str(tmp_path / "other.jser")
+    bc_series.saveJser(path, close=True)
+    errors = _errors(monkeypatch)
+
+    w.openSeries(jser_fp=path, query_prev=False)
+
+    assert errors == []
+    assert w.field.section.n == 0
+    assert _shown(w) == ("bright", "B/C Profile: bright", ["1001", "0"], (1001, 0))
+    _reopen(w, path)
+    assert errors == []
+    assert _shown(w)[0] == "bright"
+    assert _stored_bright(path, 0) == [1001, 0]
+    import json
+
+    with open(path) as f:
+        saved = json.load(f)
+    assert saved["series"]["current_brightness_contrast_profile"] == "bright"
+
+
+## The section a series opens on has the saved profile in range, and another
+## section lacks it: the series opens on the saved profile, not on the shared
+## one out of range there, and paging to the other section draws what it has.
+@pytest.mark.gui
+def test_a_series_opens_on_its_profile_where_the_section_has_it_in_range(
+    main_window, bc_series, tmp_path, monkeypatch,
+):
+    w = main_window
+    section = bc_series.loadSection(0)
+    section.bc_profiles = {"bright": [1001, 0]}
+    section.save()
+    section = bc_series.loadSection(1)
+    section.bc_profiles["bright"] = [5, 101]
+    section.save()
+    bc_series.bc_profile = "default"
+    bc_series.current_section = 1
+    path = str(tmp_path / "other.jser")
+    bc_series.saveJser(path, close=True)
+    errors = _errors(monkeypatch)
+
+    w.openSeries(jser_fp=path, query_prev=False)
+
+    assert errors == []
+    assert w.field.section.n == 1
+    assert _shown(w) == ("default", "B/C Profile: original", ["0", "0"], (0, 0))
+    w.changeSection(0)
+    assert errors == []
+    assert _shown(w) == ("bright", "B/C Profile: bright", ["1001", "0"], (1001, 0))
+
+
+@pytest.mark.parametrize(
+    "zero, other, current, shown",
+    [
+        ({"bright": [1001, 0]}, {"bright": (5, 6)}, 0, "bright"),
+        ({"bright": [1001, 0], "tone": (1, 2)}, {"bright": (5, 6), "tone": (3, 4)}, 0, "tone"),
+        ({"bright": [5]}, {"bright": (5, 6)}, 0, "default"),
+        ({"bright": [1001, float("nan")]}, {"bright": (5, 6)}, 0, "default"),
+        ({"bright": [1001, 0], "b": ["x", 0]}, {"bright": (5, 6), "b": (1, 1)}, 0, "bright"),
+        ({"bright": [1001, 0]}, {"default": (0, 0), "bright": (5, 101)}, 1, "default"),
+    ],
+    ids=["drawable", "in-range-first", "malformed", "nan", "malformed-sorts-first", "shown-has-it"],
+)
+def test_a_missing_saved_profile_falls_back_to_a_shared_drawable_pair(zero, other, current, shown):
+    series = Series.__new__(Series)
+    series.bc_profile = "default"
+    series.current_section = current
+    series.data = {"sections": {
+        0: {"bc_profiles": zero}, 1: {"bc_profiles": other}, 2: {"bc_profiles": dict(other)},
+    }}
+
+    series._repointBCProfile()
+
+    assert series.bc_profile == shown

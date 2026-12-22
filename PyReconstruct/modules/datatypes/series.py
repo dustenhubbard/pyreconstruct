@@ -9223,10 +9223,12 @@ class Series():
         their old profile names back and the series file still named the new
         one. Such a save is refused now (seriesStep); a series already saved
         that way opens on the default profile, or on the first profile every
-        section has, of those whose value can be drawn on every section
-        (usableBCValue). Sections that share no such profile are left as they
-        are: no name fits them all (fitBCProfile then fits the displayed
-        section).
+        section has, of those in range on every section (usableBCValue). With
+        none, while the displayed section lacks the profile, it opens on the
+        first of those two finite numbers on every section (drawableBCValue):
+        it opened on none, as the palette indexed the missing name. Sections
+        that share no such profile are left as they are: no name fits them
+        all (fitBCProfile then fits the displayed section).
         Called once the series data holds every section (__init__, openJser),
         after a profile edit fails part way, and after each series Undo or
         Redo (SeriesStates.undoState), whose step can put back a profile that
@@ -9242,6 +9244,12 @@ class Series():
             name for name in common
             if all(usableBCValue(p[name]) for p in sections)
         }
+        shown = self.data["sections"].get(self.current_section)
+        if not usable and shown is not None and self.bc_profile not in shown["bc_profiles"]:
+            usable = {
+                name for name in common
+                if all(drawableBCValue(p[name]) for p in sections)
+            }
         if not usable:
             return
         self.bc_profile = "default" if "default" in usable else sorted(usable)[0]

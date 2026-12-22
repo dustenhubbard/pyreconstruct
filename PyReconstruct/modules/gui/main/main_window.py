@@ -4416,12 +4416,18 @@ class MainWindow(QMainWindow):
                 # file, which Series.modifyBCProfiles edits, before anything
                 # is written. The held section can differ from its file.
                 section = self.field.section
+                edit = Series.bcProfileEdit(profiles_dict, bc_profiles)
                 try:
                     on_file = Series._fileBCProfiles(self.series, section.n)
-                except OSError:
-                    # left to the edit, which reads the file again
-                    on_file = section.bc_profiles
-                edit = Series.bcProfileEdit(profiles_dict, bc_profiles)
+                except (OSError, ValueError):
+                    # the held values may not be the file's: check nothing
+                    name = bc_profile_label(profile_name, bc_profiles)
+                    _notifyLiteral(
+                        f'Section {section.n} could not be read to check profile '
+                        f'"{name}", so it was not selected. Try again. '
+                        "The changes in the dialog were not applied."
+                    )
+                    return
                 refusal = bcProfileRefusal(
                     self.series, section.n,
                     Series.editedBCProfiles(on_file, edit), profile_name,

@@ -553,8 +553,8 @@ shown with one of those. Otherwise PyReconstruct draws any two numbers as
 stored, and a slider past 100 sits at its end. You can't select a profile
 that isn't two numbers, or one out of range where the section has one in
 range: PyReconstruct says why and keeps the current profile. If it refuses
-the profile you selected in the profiles dialog, it skips the other changes
-you made there too.
+the profile you selected in the profiles dialog, or can't read the section
+to check it, it skips the other changes you made there too.
 
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
