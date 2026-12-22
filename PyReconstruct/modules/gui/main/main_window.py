@@ -4410,14 +4410,21 @@ class MainWindow(QMainWindow):
                 if k != v:
                     modified = True
                     break
-            if modified and profile_name:
-                # The profile picked with the edit is checked as the edit
-                # leaves the displayed section, before anything is written.
+            if modified and profile_name is not None:
+                # The profile picked with the edit ("" is a name; None is no
+                # pick) is checked as the edit leaves the displayed section's
+                # file, which Series.modifyBCProfiles edits, before anything
+                # is written. The held section can differ from its file.
                 section = self.field.section
+                try:
+                    on_file = Series._fileBCProfiles(self.series, section.n)
+                except OSError:
+                    # left to the edit, which reads the file again
+                    on_file = section.bc_profiles
                 edit = Series.bcProfileEdit(profiles_dict, bc_profiles)
                 refusal = bcProfileRefusal(
                     self.series, section.n,
-                    Series.editedBCProfiles(section.bc_profiles, edit), profile_name,
+                    Series.editedBCProfiles(on_file, edit), profile_name,
                 )
                 if refusal:
                     _notifyLiteral(f"{refusal} The changes in the dialog were not applied.")
@@ -4485,7 +4492,7 @@ class MainWindow(QMainWindow):
                     self.field.keepFileBCProfiles()
                     self.refuseBCProfileName(occupied[0], None)
         
-        chosen = bool(profile_name) and chooseBCProfile(self, profile_name)
+        chosen = profile_name is not None and chooseBCProfile(self, profile_name)
         if modified and not chosen:
             self.field.changeBCProfile(self.series.bc_profile)
             

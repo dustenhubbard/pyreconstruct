@@ -793,8 +793,15 @@ class MousePalette():
         b = self.mainwindow.field.section.brightness
         c = self.mainwindow.field.section.contrast
 
-        b_slider_value = round((abs(b)/100) ** (1/2) * 100) * (-1 if b < 0 else 1)
-        c_slider_value = round((abs(c)/100) ** (1/2) * 100) * (-1 if c < 0 else 1)
+        # A file can hold any number: past 100 either way the slider sits at
+        # its end, and the button shows the number. Unclamped, a large one
+        # overflowed QSlider.setValue, or the division before it.
+        def position(v):
+            reach = 100 if abs(v) >= 100 else round((abs(v)/100) ** (1/2) * 100)
+            return -reach if v < 0 else reach
+
+        b_slider_value = position(b)
+        c_slider_value = position(c)
 
         # The sliders only show the section's values here. Unblocked, a moved
         # slider fires setBrightness/setContrast, which square and round its

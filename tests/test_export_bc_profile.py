@@ -745,11 +745,127 @@ def test_export_refuses_a_profile_with_no_pair_and_keeps_the_zarr(
     assert files == {n: open(series.presentSection(n), "rb").read() for n in (0, 1)}
 
 
+def _parent_brightness(self, image_layer, brightness):
+    """SectionLayer._drawBrightness as the parent commit a7985680 has it."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPainter
+
+    painter = QPainter(image_layer)
+    b = brightness / 100
+    painter.setBrush(Qt.white if b >= 0 else Qt.black)
+    painter.setOpacity(abs(b))
+    painter.drawPolygon(self.bc_poly)
+    painter.end()
+
+
+def _parent_contrast(self, image_layer, contrast):
+    """SectionLayer._drawContrast as the parent commit a7985680 has it."""
+    from PySide6.QtGui import QColor, QPainter, QPen
+
+    painter = QPainter(image_layer)
+    if contrast >= 0:
+        overlays = contrast / 20
+        painter.setCompositionMode(QPainter.CompositionMode_Overlay)
+        for _ in range(int(overlays)):
+            painter.drawImage(0, 0, image_layer)
+        opacity = overlays % 1
+        if opacity > 0:
+            painter.setOpacity(opacity)
+            painter.drawImage(0, 0, image_layer)
+    else:
+        opacity = abs(contrast) / 100
+        painter.setOpacity(opacity)
+        gray = QColor(128, 128, 128)
+        painter.setPen(QPen(gray, 0))
+        painter.setBrush(gray)
+        painter.drawPolygon(self.bc_poly)
+    painter.end()
+
+
+def _render(series, snum, value, dim, window, parent=False, rows=None):
+    """Section snum drawn with value as its only profile, held, not saved.
+    With parent, the parent commit's drawing code draws it."""
+    section = series.loadSection(snum)
+    section.bc_profiles = {"x": value}
+    series.bc_profile = "x"
+    layer = SectionLayer(section, series)
+    if parent:
+        layer._drawBrightness = _parent_brightness.__get__(layer)
+        layer._drawContrast = _parent_contrast.__get__(layer)
+    kwargs = {} if rows is None else {"rows": rows}
+    return layer.generateImageArray(dim, window, bc=True, **kwargs)
+
+
+## Any two finite numbers are drawn as the parent commit drew them. Past the
+## slider's range, brightness and a negative contrast draw as at 100, and a
+## positive contrast stops once another overlay changes no pixel, so a value
+## the parent drew without end, or raised on, is drawn as a converged one.
 @pytest.mark.parametrize(
-    "value, drawn", [((5, 1000), True), ((5, 1001), False), ([5], False), (["5", 0], False)],
-    ids=["1000", "1001", "one", "text"],
+    "value, reference",
+    [
+        ((5, 100), (5, 100)),
+        ((1001, 0), (1001, 0)),
+        ((5, 1001), (5, 1001)),
+        ((0, -1001), (0, -1001)),
+        ((-30, 2501), (-30, 2501)),
+        ((-40.5, 333.3), (-40.5, 333.3)),
+        ((0, 1e300), (0, 8000)),
+        ((10**400, -(10**400)), (100, -100)),
+        ((-(10**400), 10**400 + 7), (-100, 8007)),
+    ],
+    ids=["in-range", "1001-0", "5-1001", "0-m1001", "m30-2501", "float", "1e300", "huge", "huge-c"],
 )
-def test_export_draws_only_a_pair_the_field_can_draw_with_no_profile_in_range(
+def test_the_field_draws_two_finite_numbers_as_the_parent_did(value, reference, bc_series):
+    ## 8000 is past the point where another overlay changes no pixel
+    assert np.array_equal(
+        _render(bc_series, 0, (0, 8000), PIXMAP_DIM, WINDOW, parent=True),
+        _render(bc_series, 0, (0, 6000), PIXMAP_DIM, WINDOW, parent=True),
+    )
+    drawn = _render(bc_series, 0, value, PIXMAP_DIM, WINDOW)
+    expected = _render(bc_series, 0, reference, PIXMAP_DIM, WINDOW, parent=True)
+    np.testing.assert_array_equal(drawn, expected)
+    if value != (5, 100):
+        assert not np.array_equal(drawn, _render(bc_series, 0, (5, 100), PIXMAP_DIM, WINDOW))
+
+
+@pytest.mark.parametrize(
+    "contrast, overlays",
+    [(0, 1), (100, 6), (101, 7), (1001, range(8, 30)), (10**6, range(8, 30)), (1e300, range(8, 30))],
+    ids=["0", "100", "101", "1001", "1e6", "1e300"],
+)
+def test_a_large_contrast_stops_once_an_overlay_changes_no_pixel(
+    contrast, overlays, bc_series, monkeypatch
+):
+    from PySide6.QtGui import QPainter
+
+    from PyReconstruct.modules.backend.view import image_layer
+
+    drawn = []
+
+    class Counting(QPainter):
+        def drawImage(self, *args):
+            drawn.append(1)
+            return super().drawImage(*args)
+
+    monkeypatch.setattr(image_layer, "QPainter", Counting)
+    ## one draw of the image, then the overlays: the parent drew 50 for 1001
+    _render(bc_series, 0, (0, contrast), PIXMAP_DIM, WINDOW)
+    if isinstance(overlays, range):
+        assert len(drawn) in overlays
+    else:
+        assert len(drawn) == overlays
+
+
+@pytest.mark.parametrize(
+    "value, drawn",
+    [
+        ((5, 1000), True), ((5, 1001), True), ((1001, 0), True), ((0, -1001), True),
+        ([5], False), (["5", 0], False), ([True, 0], False), ([5, 1, 2], False),
+        ([None, 0], False),
+    ],
+    ids=["1000", "1001", "b1001", "m1001", "one", "text", "bool", "three", "null"],
+)
+def test_export_draws_two_numbers_as_the_field_and_the_parent_draw_them(
     value, drawn, split_series, tmp_path, monkeypatch
 ):
     monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
@@ -764,10 +880,99 @@ def test_export_draws_only_a_pair_the_field_can_draw_with_no_profile_in_range(
         np.testing.assert_array_equal(
             raw[0], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
         )
+        np.testing.assert_array_equal(
+            raw[0],
+            _render(split_series, 0, value, (32, 32), SPLIT_WINDOW, parent=True, rows=(0, 32)),
+        )
     else:
         with pytest.raises(ValueError, match="Section 0 has no usable brightness and contrast pair"):
             _split_export(split_series, [0], fp, bc=True)
         assert not fp.exists()
+
+
+@pytest.mark.parametrize("exported", [[0], [0, 1]], ids=["alone", "mixed"])
+def test_export_draws_a_large_pair_with_the_real_workers(
+    exported, split_series, tmp_path, monkeypatch
+):
+    """The real worker pool: [1001, 0] as a section's only profile is drawn as
+    stored, beside a section whose profile is in range."""
+    series = split_series
+    section = series.loadSection(0)
+    section.bc_profiles = {"bright": [1001, 0]}
+    section.save()
+    section = series.loadSection(1)
+    section.bc_profiles = {"default": (50, 0), "bright": (-50, 0)}
+    section.save()
+    shown = _dialogs(monkeypatch)
+
+    fp = _split_export(series, exported, tmp_path / "large.zarr", bc=True)
+
+    assert shown == []
+    raw = zarr.open(fp, "r")["raw"]
+    assert raw.shape[0] == len(exported)
+    for i, snum in enumerate(exported):
+        layer = SectionLayer(series.loadSection(snum), series)
+        np.testing.assert_array_equal(
+            raw[i], layer.generateImageArray((32, 32), SPLIT_WINDOW, bc=True, rows=(0, 32))
+        )
+    ## brightness 1001 draws white over the whole image, as 100 does
+    assert (raw[0] == 255).all()
+    assert Series._fileBCProfiles(series, 0) == {"bright": [1001, 0]}
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("value", [[1001, 0], [5, 1001]], ids=["1001-0", "5-1001"])
+def test_a_large_pair_stays_picked_on_paging_and_after_reopen(
+    value, main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch
+):
+    """Section 0 has no profile in range; section 1 has bright in range."""
+    import json
+
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    w = main_window
+    section = bc_series.loadSection(0)
+    section.bc_profiles["default"] = (1, 101)
+    section.save()
+    path = _open_with_bright(w, bc_series, tmp_path, {0: value, 1: (1, 2)})
+    errors = _errors(monkeypatch)
+    w.changeSection(1)
+    _pick(w, "bright")
+    assert w.series.bc_profile == "bright"
+
+    w.changeSection(0)
+
+    expected = ("bright", "B/C Profile: bright", [str(v) for v in value], tuple(value))
+    assert _shown(w) == expected
+    ## the slider stops at its end; the button shows the stored number
+    sliders = [s.value() for _, s in w.mouse_palette.bc_widgets[:2]]
+    assert sliders == [100 if v >= 100 else round((v / 100) ** 0.5 * 100) for v in value]
+    assert errors == [] and main_window_dialogs.notices == []
+    assert not w.series.modified
+    assert _field_matches_export(w, tmp_path, 0, "bright") > 0
+
+    w.saveToJser(notify=False, close=True)
+    with open(path) as f:
+        saved = json.load(f)
+    assert saved["series"]["current_brightness_contrast_profile"] == "bright"
+    assert _stored_bright(path, 0) == value
+    w.openSeries(jser_fp=path, query_prev=False)
+    assert w.field.section.n == 0
+    assert _shown(w) == expected
+    assert errors == []
+
+
+@pytest.mark.gui
+def test_the_palette_shows_a_pair_past_the_slider_range(main_window, bc_series, tmp_path, monkeypatch):
+    w = main_window
+    _open_with_bright(w, bc_series, tmp_path, {})
+    errors = _errors(monkeypatch)
+    for value, slider in [((10**400, -1e300), [100, -100]), ((-1001.5, 7), [-100, 26])]:
+        w.field.section.bc_profiles[w.series.bc_profile] = value
+        w.mouse_palette.updateBC()
+        assert [s.value() for _, s in w.mouse_palette.bc_widgets[:2]] == slider
+        assert [b.text() for b, _ in w.mouse_palette.bc_widgets[:2]] == [str(v) for v in value]
+        assert tuple(w.field.section.bc_profiles[w.series.bc_profile]) == value
+    assert errors == []
 
 
 def test_export_refuses_an_out_of_range_profile_and_keeps_the_zarr(
@@ -862,6 +1067,115 @@ def test_a_dialog_ok_with_edits_and_a_refused_choice_applies_nothing(
         assert not w.series.modified and len(states.undos) == 0
         assert _shown(w) == before
         assert sorted(w.field.section.bc_profiles) == ["bright", "default"]
+        assert len(main_window_dialogs.notices) == 1
+        assert main_window_dialogs.notices[0].endswith(
+            "Choose another profile. The changes in the dialog were not applied."
+        )
+
+
+def _rename_empty(table):
+    table.renameProfile("bright", "")
+
+
+def _no_edit(table):
+    pass
+
+
+## A profile can be named "" (the Rename dialog takes it), and the dialog
+## returns None when no row is selected: a selected "" is a choice.
+@pytest.mark.gui
+@pytest.mark.parametrize(
+    "profiles, edit, select, applied, shown",
+    [
+        ({"bright": [5]}, _rename_empty, "", False, "default"),
+        ({"bright": (5, 100)}, _rename_empty, "", True, ""),
+        ({"bright": [5]}, _rename, None, True, "default"),
+        ({"": [5]}, _no_edit, "", False, "default"),
+        ({"": (5, 100)}, _no_edit, "", False, ""),
+    ],
+    ids=["rename-empty-no-pair", "rename-empty-ok", "rename-no-selection", "empty-no-pair", "empty-ok"],
+)
+def test_a_selected_empty_profile_name_is_checked_like_any_other(
+    profiles, edit, select, applied, shown,
+    main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch,
+):
+    w = main_window
+    for snum in bc_series.sections:
+        section = bc_series.loadSection(snum)
+        section.bc_profiles = {"default": (0, 0), **profiles}
+        section.save()
+    _open_with_bright(w, bc_series, tmp_path, {})
+    errors = _errors(monkeypatch)
+    states = w.field.series_states
+    files = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    _dialog_ok(monkeypatch, edit, select)
+
+    w.changeBCProfiles()
+
+    assert errors == []
+    after = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    assert w.series.bc_profile == shown
+    if applied:
+        assert main_window_dialogs.notices == []
+        assert after != files
+        assert w.series.modified and len(states.undos) == 1
+    else:
+        assert after == files
+        assert not w.series.modified and len(states.undos) == 0
+        if shown == "default":
+            assert len(main_window_dialogs.notices) == 1
+            assert 'profile ""' in main_window_dialogs.notices[0]
+            if edit is not _no_edit:
+                assert main_window_dialogs.notices[0].endswith(
+                    "The changes in the dialog were not applied."
+                )
+        else:
+            assert main_window_dialogs.notices == []
+
+
+## The dialog's edit is applied to the section files, which the window's
+## held copy of the displayed section may not match (a write it did not
+## see). The pick is checked against what the files will hold.
+@pytest.mark.gui
+@pytest.mark.parametrize(
+    "held, on_file, edit, select, applied",
+    [
+        ((5, 100), [5], _rename, "renamed", False),
+        ([5], (5, 100), _rename, "renamed", True),
+        ((5, 100), (5, 101), _add, "bright", False),
+        ((5, 101), (5, 100), _add, "bright", True),
+    ],
+    ids=["file-no-pair", "file-ok", "add-file-out", "add-file-ok"],
+)
+def test_a_dialog_ok_checks_the_pick_against_the_section_file(
+    held, on_file, edit, select, applied,
+    main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch,
+):
+    w = main_window
+    _open_with_bright(w, bc_series, tmp_path, {0: held})
+    section = w.series.loadSection(0)
+    section.bc_profiles["bright"] = on_file
+    section.save(update_series_data=False)
+    assert tuple(w.field.section.bc_profiles["bright"]) == tuple(held)
+    errors = _errors(monkeypatch)
+    states = w.field.series_states
+    files = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    _dialog_ok(monkeypatch, edit, select)
+
+    w.changeBCProfiles()
+
+    assert errors == []
+    after = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    if applied:
+        assert main_window_dialogs.notices == []
+        assert after != files
+        assert w.series.modified and len(states.undos) == 1
+        assert _shown(w)[0] == select
+        assert tuple(w.field.section.bc_profiles[select]) == tuple(on_file)
+    else:
+        assert after == files
+        assert not w.series.modified and len(states.undos) == 0
+        assert w.series.bc_profile == "default"
         assert len(main_window_dialogs.notices) == 1
         assert main_window_dialogs.notices[0].endswith(
             "Choose another profile. The changes in the dialog were not applied."

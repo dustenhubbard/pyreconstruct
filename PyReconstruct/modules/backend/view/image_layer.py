@@ -28,6 +28,13 @@ from PyReconstruct.modules.datatypes import (
 from PyReconstruct.modules.calc import fieldPointToPixmap
 from .zarr_layer import _zarrIndex
 
+## The overlays a contrast the palette sets (at most 100) draws; past them,
+## the image is compared after each one. Each overlay moves every 8-bit
+## channel toward 0 or 255, and an image stops changing after about ten;
+## MAX_OVERLAYS bounds the work should one not.
+PALETTE_OVERLAYS = 5
+MAX_OVERLAYS = 1000
+
 class ImageLayer():
 
     def __init__(self, section : Section, series : Series):
@@ -170,14 +177,16 @@ class ImageLayer():
 
             Params:
                 image_layer (QImage): the image to draw brightness on
-                brightness (int): the brightness, -100 to 100
+                brightness (int): the brightness, -100 to 100; a file can
+                    hold any number, and past 100 either way it is drawn as
+                    100 (QPainter.setOpacity stops at 1)
         """
         # paint to image
         painter = QPainter(image_layer)
-        b = brightness / 100
         # different modes for high and low brightness
-        painter.setBrush(Qt.white if b >= 0 else Qt.black)
-        painter.setOpacity(abs(b))
+        painter.setBrush(Qt.white if brightness >= 0 else Qt.black)
+        # min first: an int too large for a float raised OverflowError
+        painter.setOpacity(min(abs(brightness), 100) / 100)
         painter.drawPolygon(self.bc_poly)
         painter.end()
     
@@ -206,25 +215,40 @@ class ImageLayer():
 
             Params:
                 image_layer (QImage): the image to draw contrast on
-                contrast (int): the contrast, -100 to 100
+                contrast (int): the contrast, -100 to 100. A file can hold
+                    any number: below -100 it is drawn as -100, and above
+                    100 the overlays stop once one changes no pixel, as
+                    every later one would change none either
         """
         painter = QPainter(image_layer)
 
         if contrast >= 0:
-            overlays = contrast / 20
+            try:
+                overlays = contrast / 20
+                passes, opacity = int(overlays), overlays % 1
+            except OverflowError:
+                # an int too large for a float
+                passes, rest = divmod(contrast, 20)
+                opacity = rest / 20
             # overlay image on itself for added contrast
             painter.setCompositionMode(QPainter.CompositionMode_Overlay)
             # draw the images n (int) times on itself
-            for _ in range(int(overlays)):
+            for i in range(min(passes, MAX_OVERLAYS)):
+                steady = i >= PALETTE_OVERLAYS
+                if steady:
+                    before = image_layer.copy()
                 painter.drawImage(0, 0, image_layer)
+                if steady and image_layer == before:
+                    break
             # draw another transparent image
-            opacity = overlays % 1
             if opacity > 0:
                 painter.setOpacity(opacity)
                 painter.drawImage(0, 0, image_layer)
         else:
-            # overlay gray on image for decreased contrast
-            opacity = abs(contrast) / 100
+            # overlay gray on image for decreased contrast; past -100 the
+            # opacity stops at 1, and min first: an int too large for a
+            # float raised OverflowError
+            opacity = min(abs(contrast), 100) / 100
             painter.setOpacity(opacity)
             gray = QColor(128, 128, 128)
             painter.setPen(QPen(gray, 0))

@@ -548,10 +548,13 @@ Brightness/contrast**). A series can keep several sets of these values,
 called profiles: see **Series ▸ Brightness/contrast profiles…**. The values
 a series starts with are the **original** profile, which can't be renamed or
 removed. A section file can hold a profile with values outside -100 to 100,
-or with values that aren't a pair of numbers. You can't select it there if
-it has no usable pair, or if it is out of range and the section has a profile
-in range: PyReconstruct says so and keeps the current profile. In the
-profiles dialog, it then applies none of the changes made with that choice.
+or with values that aren't two numbers. A section with a profile in range is
+shown with one of those. Otherwise PyReconstruct draws any two numbers as
+stored, and a slider past 100 sits at its end. You can't select a profile
+that isn't two numbers, or one out of range where the section has one in
+range: PyReconstruct says why and keeps the current profile. If it refuses
+the profile you selected in the profiles dialog, it skips the other changes
+you made there too.
 
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
@@ -572,9 +575,10 @@ it again replaces the uniform values. **Edit ▸ Undo** takes back the whole run
 brightness or contrast. To write them as the field shows them in the current
 profile, for example to train or run a model on images that look alike, check
 **Apply brightness/contrast** in its dialog. The export saves the series first.
-If a section lacks the current profile, has no usable pair for it, or holds it
-with values outside -100 to 100 while the field shows another profile there,
-the export stops before it writes or replaces the Zarr.
+If an exported section lacks the current profile, holds it as anything but
+two numbers, or holds it with values outside -100 to 100 while the field
+shows another profile there, the export stops before it writes or replaces
+the Zarr.
 
 ### Scale bar
 

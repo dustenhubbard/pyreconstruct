@@ -109,22 +109,21 @@ def usableBCValue(value) -> bool:
     )
 
 
-## Past this the field draws a contrast as the image over itself more than
-## 50 times for each view, and the palette's slider overflows far beyond it.
-DRAWABLE_BC_LIMIT = 1000
-
-
 def drawableBCValue(value) -> bool:
     """Whether the field and the palette can draw a stored value at all: a
-    (brightness, contrast) pair of numbers from -1000 to 1000. A section with
-    no usable value (usableBCValue) is drawn with such a pair as it is
-    stored. Any other value, such as [5], raised in the palette and the view.
+    (brightness, contrast) pair of finite numbers, of any size. A section
+    with no usable value (usableBCValue) is drawn with such a pair as it is
+    stored (ImageLayer._drawBC, MousePalette.updateBC). Any other value,
+    such as [5], raised in the palette and the view.
+
+    An int is finite and is never converted: one too large for a float
+    raised OverflowError in math.isfinite.
     """
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         return False
     return all(
-        isinstance(v, (int, float)) and not isinstance(v, bool)
-        and -DRAWABLE_BC_LIMIT <= v <= DRAWABLE_BC_LIMIT
+        (isinstance(v, int) and not isinstance(v, bool))
+        or (isinstance(v, float) and math.isfinite(v))
         for v in value
     )
 
