@@ -20,6 +20,8 @@ def pngs(window, tmp_path, monkeypatch):  # noqa: F811  (fixture)
     series.src_dir = str(tmp_path)
     slot = image_layer._ReadAhead()
     monkeypatch.setattr(image_layer, "_READ_AHEAD", slot)
+    back = image_layer._ReadAhead()
+    monkeypatch.setattr(image_layer, "_READ_BACK", back, raising=False)
     original = series.loadSection
     for n in range(START - 16, START):
         image = QImage(32, 24, QImage.Format_RGB32)
@@ -43,11 +45,12 @@ def pngs(window, tmp_path, monkeypatch):  # noqa: F811  (fixture)
 
     monkeypatch.setattr(image_layer, "QImage", CountImage)
     yield window, calls
-    slot.drop()
-    worker = slot._worker
-    if worker is not None:
-        worker.join(5)
-        assert not worker.is_alive()
+    for reader in (slot, back):
+        reader.drop()
+        worker = reader._worker
+        if worker is not None:
+            worker.join(5)
+            assert not worker.is_alive()
 
 
 def test_queued_png_reads(pngs):
@@ -107,3 +110,66 @@ def test_missing_png_does_not_show_previous_image(pngs, tmp_path, corrupt):
     assert not mw.field.view_stale
     mw.flickerSections()
     assert mw.field.section_layer.image.pixelColor(0, 0).blue() == START - 2
+
+
+@pytest.mark.parametrize("direction", [Qt.Key_PageUp, Qt.Key_PageDown])
+def test_settled_step_uses_the_ready_png(pngs, qtbot, direction):
+    mw, calls = pngs
+    keys(mw, Qt.Key_PageDown, 15)
+    mw.drawPending()
+    previous = START - 14
+    following = START - 16
+    expected = previous if direction == Qt.Key_PageUp else following
+
+    def both_ready():
+        return {f"{previous}.png", f"{following}.png"} <= {
+            name for name, thread in calls if thread is not threading.main_thread()
+        }
+
+    qtbot.waitUntil(both_ready, timeout=5000)
+    keys(mw, direction, 1)
+    mw.drawPending()
+    assert mw.field.section.n == expected
+    assert mw.field.section_layer.image.pixelColor(0, 0).blue() == expected
+    readers = [thread for name, thread in calls if name == f"{expected}.png"]
+    assert len(readers) == 1
+    assert readers.count(threading.main_thread()) <= LIMIT["settled_gui_reads"]
+
+
+def test_replaced_previous_png_wins_after_a_burst(pngs, qtbot, tmp_path):
+    mw, calls = pngs
+    keys(mw, Qt.Key_PageDown, 15)
+    mw.drawPending()
+    previous = START - 14
+    filename = f"{previous}.png"
+    qtbot.waitUntil(lambda: any(name == filename for name, _ in calls), timeout=5000)
+    image = QImage(32, 24, QImage.Format_RGB32)
+    image.fill(0xff0000fe)
+    assert image.save(str(tmp_path / "replacement.png"))
+    (tmp_path / "replacement.png").replace(tmp_path / filename)
+    keys(mw, Qt.Key_PageUp, 1)
+    mw.drawPending()
+    assert mw.field.section_layer.image.pixelColor(0, 0).blue() == 254
+
+
+def test_another_step_cancels_the_pending_read(pngs):
+    mw, calls = pngs
+    keys(mw, Qt.Key_PageDown, 15)
+    mw.drawPending()
+    keys(mw, Qt.Key_PageDown, 1)
+    mw.drawPending()
+    assert mw.field.section.n == START - 16
+    assert mw.field.section_layer.image.pixelColor(0, 0).blue() == START - 16
+    assert not mw.field.image_back_timer.isActive()
+    assert not any(name == f"{START - 14}.png" for name, _ in calls)
+
+
+def test_close_drops_both_ready_images(pngs, qtbot):
+    mw, _ = pngs
+    keys(mw, Qt.Key_PageDown, 15)
+    mw.drawPending()
+    slots = image_layer._READ_AHEAD, image_layer._READ_BACK
+    qtbot.waitUntil(lambda: all(slot._result is not None for slot in slots), timeout=5000)
+    mw.series.modified = False
+    assert mw.close()
+    assert all(slot._wanted is None and slot._result is None for slot in slots)

@@ -1,7 +1,7 @@
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtCore import Qt
 
-from .image_layer import ImageLayer
+from .image_layer import ImageLayer, readBack
 from .trace_layer import TraceLayer
 
 from PyReconstruct.modules.datatypes import (
@@ -46,6 +46,14 @@ class SectionLayer(ImageLayer, TraceLayer):
         if self._image_pending:
             self.loadImage()
         super().readAhead(section_num)
+
+    def readBack(self):
+        """Start reading the pixels this layer has not loaded yet on another
+        thread, for a later draw. Nothing on this layer changes here: the
+        draw takes the image when it loads it (ImageLayer.loadImage)."""
+        # a series moved to a zarr since keeps no PNG to read
+        if self._image_pending and not self.series.src_dir.endswith("zarr"):
+            readBack(self.section.src_fp)
 
     def setGeometry(self, pixmap_dim : tuple, window : list):
         """Set the view size and window, and the scaling they give.

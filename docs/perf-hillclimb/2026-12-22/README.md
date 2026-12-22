@@ -30,4 +30,16 @@ uv run --frozen --no-default-groups --extra test python -m pytest tests/test_png
 
 On the original, two of the five cases failed. The window read 15 PNGs instead of one, and blending read a skipped image. All five cases passed in 20 consecutive runs with the change.
 
-The queued case sends all 15 key presses before the event loop draws. It checks the read limit in `tests/png_paging.json`, verifies the selected image and switches back to the previous section. The next image may be read in advance. No skipped image should be decoded. The native runs also allow intermediate paints when the key sequence lasts longer than the draw timer. Those runs can read more images than the queued test.
+The queued case sends all 15 key presses before the event loop draws. It checks the read limit in `tests/png_paging.json`, verifies the selected image and switches back to the previous section. The next image may be read in advance. No skipped image should be decoded by the end of that draw. The native runs also allow intermediate paints when the key sequence lasts longer than the draw timer. Those runs can read more images than the queued test.
+
+## Preparing the previous PNG after a pause
+
+The first change made forward paging faster but left a skipped section unread. If that section is still the previous section 75 ms after the draw, PyReconstruct now reads its PNG on a background thread. It keeps the forward read. A change on disk invalidates a prepared image.
+
+I compared this with the first change (`3a73ae30`) in five more pairs, alternating which version ran first. Each run started in a fresh window. The median wait after pressing `Page Up` fell from 192 to 56 ms. Each version started seven image reads from the first press of `Page Down` through the return paint. One read moved from the main thread into the pause. The previous image finished decoding 198 to 237 ms after the paint of section 10. The sender waited at least a second after the last press of `Page Down` before posting `Page Up`.
+
+When I sent `Page Up` as the next key in the burst, the median was 174 ms before and 171 ms after. A single step took 182 and 185 ms. The forward burst took 272 and 281 ms. The ranges overlap in all three comparisons. These runs do not rule out a small slowdown. Continuing forward can waste one background read and hold an extra decoded image. An 8,000 by 8,000 image at four bytes per pixel takes about 244 MiB.
+
+[Return trials](return-runs.tsv) list the initial measurements and all five pairs. [Decisions](return-decisions.tsv) cover the three additional attempts. The goal was a median under 80 ms after the pause and under 300 ms forward, after at least three attempts. I kept attempt 6 and stopped after attempt 8.
+
+The same PNG test command now checks both directions after a pause. The original limit applies through the first draw. The new limit allows zero main thread reads of a prepared neighbor. The two new direction cases failed on the first change. All ten PNG cases passed in 20 consecutive runs with attempt 6. The tests also cover replacement of the file, cancellation of a pending read and closing the window.
