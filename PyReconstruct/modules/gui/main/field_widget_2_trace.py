@@ -599,13 +599,11 @@ class FieldWidgetTrace(FieldWidgetBase):
 
                 last_selected = self.section.selected_traces[-1] # last selected trace
                 self.focus_mode = last_selected.name
-                
-                obj_traces = [t for t in self.section.tracesAsList() if t.name == self.focus_mode]
-                self.section.selected_traces = obj_traces
-                # focus mode draws no flags or z-traces: a selected one
-                # would move unseen with the focused traces
-                self.section.selected_flags = []
-                self.section.selected_ztraces = []
+
+                # the object's traces that focus mode draws, and nothing
+                # else: a hidden trace, flag or z-trace point would move
+                # unseen with the next nudge
+                self.selectFocusedObject()
 
                 self.generateView()
                 self.copy()  # copy traces to paste attributes
