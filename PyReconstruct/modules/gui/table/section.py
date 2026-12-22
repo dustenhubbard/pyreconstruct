@@ -29,7 +29,7 @@ from PyReconstruct.modules.backend.autoseg.label_presence import (
 )
 from PyReconstruct.modules.datatypes import Series, Section
 from PyReconstruct.modules.datatypes.section import transformStampLocal
-from PyReconstruct.modules.datatypes.section_map import INSERT_WRITE_FAILED
+from PyReconstruct.modules.datatypes.section_map import INSERT_WRITE_FAILED, FileNumberShared
 
 
 def _notifyProblem(problem):
@@ -854,7 +854,12 @@ class SectionTableWidget(DataTable):
         # every list is empty while the numbers change (renumbering)
         with self.manager.renumbering():
             # saved below, once the field is off the deleted sections
-            self.series.deleteSections(section_numbers, save=False)
+            try:
+                self.series.deleteSections(section_numbers, save=False)
+            except FileNumberShared as e:
+                # refused before anything changed
+                notify(e.notice())
+                return
 
             # clear the states
             self.mainwindow.field.clearStates()
@@ -958,7 +963,12 @@ class SectionTableWidget(DataTable):
         # every list is empty while the numbers change (renumbering)
         with self.manager.renumbering():
             # saved below, once the field has the new numbers
-            self.series.reorderSections(d, save=False)
+            try:
+                self.series.reorderSections(d, save=False)
+            except FileNumberShared as e:
+                # refused before anything changed
+                notify(e.notice())
+                return
             self.series.addLog(None, None, "Reorder sections")
             self.reloadRenumberedField(d)
             self.series.saveAfterRenumbering()
@@ -1000,6 +1010,10 @@ class SectionTableWidget(DataTable):
                     thickness,
                     save=False,
                 )
+            except FileNumberShared as e:
+                # refused before anything changed
+                notify(e.notice())
+                return
             except OSError as e:
                 message = INSERT_WRITE_FAILED.format(error=e)
                 if message not in getattr(e, "__notes__", ()):

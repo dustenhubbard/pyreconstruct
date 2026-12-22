@@ -1679,6 +1679,124 @@ def test_a_file_number_the_folder_holds_under_two_names_refuses_the_renumbering(
         last.close()
 
 
+SHARED_FOUR = (
+    "Multiple files in the working folder have file number 4. PyReconstruct"
+    " cannot determine which file to use. Do not delete or rename these files."
+    " Back up the working folder before troubleshooting."
+)
+
+
+def section_list_on(series, monkeypatch, index=0):
+    """The Section list's Insert, Reorder and Delete slots on a stub around a
+    real series, with every dialog answered (Insert at index, OK to the
+    no-undo warning), and the notices it shows."""
+    import contextlib
+    from types import SimpleNamespace
+    from PyReconstruct.modules.gui.table import section as table_module
+
+    notices = []
+    monkeypatch.setattr(table_module, "notify", lambda message, *a, **k: notices.append(message))
+    monkeypatch.setattr(table_module, "noUndoWarning", lambda *a, **k: True)
+    monkeypatch.setattr(
+        table_module.QuickDialog, "get",
+        staticmethod(lambda *a, **k: (("", index, 0.001, 0.05), True)),
+    )
+    for snum in series.sections:
+        series.data["sections"][snum]["locked"] = False
+    stub = SimpleNamespace(
+        series=series,
+        getSelected=lambda *a, **k: [3],
+        mainwindow=SimpleNamespace(
+            field=SimpleNamespace(section=SimpleNamespace(mag=0.001, thickness=0.05)),
+            saveAllData=lambda: None,
+            seriesModified=lambda *a: None,
+        ),
+        manager=SimpleNamespace(renumbering=contextlib.nullcontext),
+    )
+    slots = {
+        "insert": lambda: table_module.SectionTableWidget.insertSection(stub, before=True),
+        "reorder": lambda: table_module.SectionTableWidget.reorderSections(stub),
+        "delete": lambda: table_module.SectionTableWidget.deleteSections(stub),
+    }
+    return slots, notices
+
+
+@pytest.mark.parametrize("op", ["insert", "reorder", "delete"])
+@pytest.mark.parametrize(
+    "extra, names",
+    [
+        (["extra.4"], "extra.4\ns.4"),
+        (["extra.4", "s.04"], "extra.4\ns.04\ns.4"),
+    ],
+    ids=["two_files", "three_files"],
+)
+def test_the_section_list_names_the_files_that_share_a_number(tmp_path, monkeypatch, op, extra, names):
+    """Insert, Reorder and Delete in the Section list, refused because more
+    than one file has file number 4: the approved warning with the number,
+    then every one of those files, as named; nothing on disk or in memory
+    changes, and the folder reopens as it was."""
+    def add(folder):
+        for name in extra:
+            shutil.copyfile(folder / "s.4", folder / name)
+
+    path, folder, again = an_unmapped_folder_with(tmp_path, add)
+    files = files_of(folder)
+    sections = dict(again.sections)
+    try:
+        slots, notices = section_list_on(again, monkeypatch)
+        slots[op]()
+        assert notices == [f"{SHARED_FOUR}\n\n{names}"]
+        assert files_of(folder) == files
+        assert again.sections == sections
+    finally:
+        again.leave_open = True
+        again.close()
+    last = reopen(path)
+    try:
+        assert last.sections == sections
+    finally:
+        last.close()
+
+
+def test_the_series_keeps_its_own_words_for_a_shared_number(tmp_path):
+    """The refusal itself is unchanged under the Section list's warning: a
+    ValueError with the same text as before, which says which section."""
+    path, folder, again = an_unmapped_folder_with(
+        tmp_path, lambda f: shutil.copyfile(f / "s.4", f / "extra.4")
+    )
+    try:
+        with pytest.raises(ValueError) as refused:
+            again.deleteSections([3])
+        assert str(refused.value) == (
+            "a section map cannot name 's.4': the folder holds file number 4 as ['extra.4', 's.4']"
+        )
+    finally:
+        again.leave_open = True
+        again.close()
+
+
+def test_an_unrelated_section_list_refusal_keeps_its_message(tmp_path, monkeypatch):
+    """Insert at 10 ** 10 is refused for its own reason, with its own words,
+    and never as the shared-number warning, even in a folder that has a
+    shared number too."""
+    path, folder, again = an_unmapped_folder_with(
+        tmp_path, lambda f: shutil.copyfile(f / "s.4", f / "extra.4")
+    )
+    files = files_of(folder)
+    try:
+        slots, notices = section_list_on(again, monkeypatch, index=10 ** 10)
+        with pytest.raises(ValueError) as refused:
+            slots["insert"]()
+        assert str(refused.value) == (
+            "Invalid section number 10000000000. Use a nonnegative integer with up to 10 digits."
+        )
+        assert notices == []
+        assert files_of(folder) == files
+    finally:
+        again.leave_open = True
+        again.close()
+
+
 @pytest.mark.parametrize("op", ["insert", "reorder", "delete"])
 def test_a_section_under_another_prefix_with_its_own_number_renumbers(tmp_path, op):
     """A file under another prefix whose number no other file has is a

@@ -87,6 +87,13 @@ INSERT_WRITE_FAILED = (
     "Insert section changed nothing. PyReconstruct could not write the new"
     " section's file: {error}"
 )
+#: Insert, Reorder or Delete sections refused because more than one file
+#: in the folder has a section's file number; the names follow, one a line
+FILE_NUMBER_SHARED = (
+    "Multiple files in the working folder have file number {number}."
+    " PyReconstruct cannot determine which file to use. Do not delete or"
+    " rename these files. Back up the working folder before troubleshooting."
+)
 #: a Save that finds another handle's numbering in the series file
 SAVE_OTHER_NUMBERING = (
     "Save skipped. Another window or script changed the section numbers of"
@@ -143,13 +150,29 @@ def entries(sections : dict) -> dict:
     return found
 
 
+class FileNumberShared(ValueError):
+    """A renumbering refused because more than one file in the folder has
+    the file number of one of its sections. `number` is that number and
+    `names` the files that have it, sorted; `notice()` is what the Section
+    list shows."""
+
+    def __init__(self, message : str, number : int, names : list):
+        super().__init__(message)
+        self.number = number
+        self.names = list(names)
+
+    def notice(self) -> str:
+        return FILE_NUMBER_SHARED.format(number=self.number) + "\n\n" + "\n".join(self.names)
+
+
 def checkRenumbering(folder : str, series_name : str, sections : dict):
     """Raise ValueError unless a map naming sections ({section number: file
     name}) reads back as exactly those files in folder (resolve). A
     renumbering checks the map it will write before anything changes,
     rather than write one its own open refuses: a section number past ten
     digits, or a file number the folder holds under two names (`s.4` and
-    `extra.4`, or `s.04`), which an unmapped folder's listing allowed."""
+    `extra.4`, or `s.04`), which an unmapped folder's listing allowed. The
+    second is a FileNumberShared."""
     mapped, problem = resolve(folder, series_name, entries(sections))
     if mapped == sections:
         return
@@ -160,10 +183,13 @@ def checkRenumbering(folder : str, series_name : str, sections : dict):
         number = fileNumber(name)
         held = sorted(found.get(number, []))
         if held != [name]:
-            raise ValueError(
+            message = (
                 f"a section map cannot name {name!r}: the folder holds file"
                 f" number {number} as {held}"
             )
+            if len(held) > 1:
+                raise FileNumberShared(message, number, held)
+            raise ValueError(message)
     raise ValueError(f"the section map would not read back: {problem or sections}")
 
 
