@@ -148,6 +148,9 @@ def section(real_series):
 
 
 def test_a_second_save_of_an_unchanged_section_writes_the_same_bytes(section, rounds):
+    # points built since the load, so the first save has to round every trace
+    for trace in section.tracesAsList():
+        trace.points = list(trace.points)
     first = fast_dumps(section.getDict())
     traces = len(section.tracesAsList())
     assert len(rounds) == traces

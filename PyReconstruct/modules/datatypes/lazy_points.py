@@ -17,10 +17,14 @@ list the load used to give, except that `type(points) is list` is False.
 (`coordinatesFromRow`), so `np.asarray(trace.points, dtype=float)`, which the
 per-trace draw, the hover and the bounds run, reads no tuple. The array is
 kept until the first change to the points, and `loadedArray` hands it to the
-store's rebuild while it is kept. With no dtype asked for, `np.array` infers
-one from the points as it did before, so a trace of integers still gives an
-integer array.
+store's rebuild while it is kept. `markRounded` finds, for a whole section at
+once, the points a save would write just as they were loaded, and
+`loadedAxes` gives their x and y lists without rounding them again. With no
+dtype asked for, `np.array` infers one from the points as it did before, so a
+trace of integers still gives an integer array.
 """
+
+from itertools import chain
 
 import numpy as np
 
@@ -33,7 +37,7 @@ class LazyPoints(list):
     points are kept beside is.
     """
 
-    __slots__ = ("_x", "_y", "_array")
+    __slots__ = ("_x", "_y", "_array", "_rounded")
 
     def __init__(self, x: list, y: list, array=None):
         list.__init__(self)
@@ -44,6 +48,8 @@ class LazyPoints(list):
         if array is not None:
             array.flags.writeable = False
         self._array = array
+        # None until markRounded has looked at the points
+        self._rounded = None
 
     @classmethod
     def fromRow(cls, x, y, array=None):
@@ -65,6 +71,17 @@ class LazyPoints(list):
         none."""
         return self._array
 
+    def loadedAxes(self):
+        """New x and y lists of the points as loaded, when markRounded found
+        that rounding leaves every value as it is and none has changed since;
+        else None."""
+        if not self._rounded:
+            return None
+        if self._x is not None:
+            return self._x.copy(), self._y.copy()
+        # every value is a float, so the array gives the same ones back
+        return self._array[:, 0].tolist(), self._array[:, 1].tolist()
+
     def _fill(self):
         if self._x is not None:
             list.extend(self, zip(self._x, self._y))
@@ -73,6 +90,7 @@ class LazyPoints(list):
     def _change(self):
         self._fill()
         self._array = None
+        self._rounded = False
 
     @staticmethod
     def _filled(other):
@@ -230,3 +248,38 @@ class LazyPoints(list):
     def sort(self, *, key=None, reverse=False):
         self._change()
         list.sort(self, key=key, reverse=reverse)
+
+
+def markRounded(point_lists):
+    """Find the loaded points that rounding to 7 places leaves as they are.
+
+    A save rounds every point to 7 places, and a file a save wrote holds
+    values that are rounded already. The values of all the points are checked
+    in one numpy pass, which costs far less than rounding trace by trace.
+    `loadedAxes` then answers for the ones found. Points that were looked at
+    before, read as tuples or changed since they were loaded are passed over.
+
+    A value counts only when it is a float and equals the nearest float to its
+    own 7-place rounding, which is what `round(v, 7)` gives. Values too large
+    for that arithmetic, or not finite, are left to the save's own rounding.
+
+        Params:
+            point_lists (iterable): traces' points; only LazyPoints are read
+    """
+    fresh = [
+        points for points in point_lists
+        if type(points) is LazyPoints and points._rounded is None
+        and points._x and points._array is not None
+    ]
+    if not fresh:
+        return
+    values = np.concatenate([points._array for points in fresh])
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled = values * 1e7
+        same = (np.abs(scaled) < 2.0 ** 52) & (np.rint(scaled) / 1e7 == values)
+    starts = np.cumsum([0] + [len(points._x) for points in fresh[:-1]])
+    whole = np.logical_and.reduceat(same.all(axis=1), starts).tolist()
+    for points, unchanged in zip(fresh, whole):
+        points._rounded = unchanged and (
+            set(map(type, chain(points._x, points._y))) == {float}
+        )
