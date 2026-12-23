@@ -276,12 +276,14 @@ def _make_fake_plotter(auto_refresh=True):
         def __init__(self):
             super().__init__()
             self.refresh_calls = 0
+            self.quiet = []
             self.series = SimpleNamespace(
                 getOption=lambda name: auto_refresh
             )
 
-        def refreshStale(self):
+        def refreshStale(self, *, quiet=False):
             self.refresh_calls += 1
+            self.quiet.append(quiet)
 
     return FakePlotter()
 
@@ -299,6 +301,9 @@ def test_window_activate_calls_refresh_stale():
 
     QApplication.sendEvent(container, QEvent(QEvent.Type.WindowActivate))
     assert plotter.refresh_calls == 1
+    # it comes with every return to the window: a held section is not
+    # announced each time
+    assert plotter.quiet == [True]
 
     # unrelated events do not trigger a refresh
     QApplication.sendEvent(container, QEvent(QEvent.Type.WindowDeactivate))
