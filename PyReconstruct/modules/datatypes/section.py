@@ -1741,10 +1741,21 @@ class Section():
         profiles = None if cached is None else cached["bc_profiles"]
         # the bytes of the write started below, if one is
         writing = None
+        # Whether the series data has all this file holds. Until the file is
+        # written it may not have, so a save that fails leaves the section to
+        # be read again before a command relies on the series data
+        # (SeriesData.readChangedSections). A save that leaves the series data
+        # alone keeps it in step only when it already has every edit.
+        series_data = self.series.data
+        in_step = series_data.matchesFile(self.n)
+        if not update_series_data:
+            in_step = in_step and not self.isModified()
+        self._written_inode = state = None
         try:
             # update the series data
             if update_series_data:
-                self.series.data.updateSection(self, update_traces=True)
+                series_data.updateForSave(self, in_step)
+                in_step = True
 
             d = self.getDict()
             # internal hidden working file -- write compact bytes to cut
@@ -1754,8 +1765,9 @@ class Section():
             # once anything in the series is edited it does so on every step. A
             # section whose file already holds these bytes is not written again:
             # reading the file to compare costs far less than writing it.
+            state = series_data.fileState(self.n)
             if not self._fileHolds(data):
-                writing = data
+                writing, state = data, None
                 self._writeFile(data)
         except BaseException as error:
             # A write can raise after the file was replaced: a network share
@@ -1775,7 +1787,7 @@ class Section():
                         markBCProfilesUnconfirmed(self.series, self.n)
                 raise
             try:
-                self._afterWrite(writing)
+                self._afterWrite(writing, in_step)
             except BaseException:
                 # the write's error is the one raised
                 raise error
@@ -1836,14 +1848,19 @@ class Section():
         # itself, a point moved below the 7-place rounding, a trace hidden
         # through Section and shown again outside it). Nothing cheaper than
         # the rebuild sees all of those.
-        self._afterWrite(data)
+        self._afterWrite(data, in_step, state)
 
-    def _afterWrite(self, data : bytes):
+    def _afterWrite(self, data : bytes, in_step : bool, state=None):
         """Finish a save once the section file holds these bytes.
 
             Params:
                 data (bytes): the bytes the file holds
+                in_step (bool): True if the series data has all they hold
+                state (tuple): the file's state (SeriesData.fileState) if it
+                    held them before the save
         """
+        self.series.data.fileWritten(self.n, in_step, state, self._written_inode)
+
         self._rebuildColumnarStoreForSave()
 
         # before the hook below: a field copy it reloads gets these same ids
@@ -1979,6 +1996,7 @@ class Section():
         try:
             with open(tmp_fp, "wb") as f:
                 f.write(data)
+                self._written_inode = os.fstat(f.fileno()).st_ino
             # a save fires on scroll / section switch; retry a transiently-locked
             # replace (Windows AV/indexer/sync) so it doesn't fail spuriously
             from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry

@@ -457,18 +457,11 @@ class FlagTableWidget(DataTable):
             return
         names = set(f.name for f in flags)
 
-        # the sections with a flag of that name, from the series data that
-        # saveAllData above brought up to date
-        holding = [
-            snum for snum, data in self.series.data["sections"].items()
-            if any(f.name in names for f in data["flags"])
-        ]
-
-        # iterate through those sections and delete
+        # iterate through the sections with a flag of that name and delete
         for snum, section in self.series.enumerateSections(
             message="Deleting flag(s)...",
             series_states=self.series_states,
-            section_numbers=holding,
+            section_numbers=self.series.getFlagSections(names),
         ):
             removed_any = False
             for section_flag in section.flags.copy():

@@ -1,1 +1,3 @@
-- **3D scenes, z-traces from objects and flag edits read only the sections they need.** Objects on a few sections of a long series build much sooner.
+- **Adding an object to a 3D scene can be faster when it covers only a few
+  sections of a long series.** Creating a z-trace from the object can be faster
+  too.
