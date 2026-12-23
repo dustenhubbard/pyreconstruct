@@ -331,52 +331,71 @@ def test_a_file_written_during_a_refresh_is_read(store, window, monkeypatch):
     assert late and series.flagSectionsToRead(["mine"]) == _flagged(series) == {60}
 
 
-def test_a_file_written_right_after_a_save_or_a_fill_is_read(store, window, monkeypatch):
-    """What the save or the fill wrote is not what is there when it ends."""
-    series = window.series
+def _thenWritten(monkeypatch, fp):
+    """Something else replaces the file at fp right after its next write."""
     replace = atomic_io.replace_with_retry
-    after = []
+    left = [os.path.basename(fp)]
 
     def replaceThenWritten(src, dst, *args, **kwargs):
-        done = replace(src, dst, *args, **kwargs)
-        name = os.path.basename(dst)
-        if name in after:
-            after.remove(name)
-            fp = os.path.join(os.path.dirname(dst), "another")
-            shutil.copyfile(dst, fp)
-            replace(fp, dst)
-        return done
+        replace(src, dst, *args, **kwargs)
+        if os.path.basename(dst) in left:
+            left.clear()
+            another = os.path.join(os.path.dirname(dst), "another")
+            shutil.copyfile(dst, another)
+            replace(another, dst)
 
     monkeypatch.setattr(atomic_io, "replace_with_retry", replaceThenWritten)
-    # with the store on, the first load of 65 fills its stub
-    after[:] = [series.sections[65]]
-    series.loadSection(65)
-    filled = not after
-    after[:] = [series.sections[30]]
-    _addFlags(series, (30,), "other")
-    assert not after
-    assert series.sectionsToRead([]) == ({30, 65} if filled else {30})
+    return left
 
 
-def test_a_save_builds_the_trace_data_of_the_object_it_changes_alone(store, window, tmp_path):
-    """An open from the store leaves each object's trace data to be built when
-    it is first read. The look at every name a saved section has reads none."""
+def test_a_file_written_right_after_a_save_is_read(store, window, monkeypatch):
+    series = window.series
+    left = _thenWritten(monkeypatch, series.sections[30])
+    _addFlags(series, (30,))
+    assert left == [], "fixture premise"
+    assert series.sectionsToRead([]) == {30}
+
+
+@pytest.fixture
+def stubbed(store, window, tmp_path):
+    """A series opened from the local store, every section file a stub."""
     if store == "store off":
-        pytest.skip("trace data is built at the open")
+        pytest.skip("only an open from the store writes stubs")
     path = str(tmp_path / "again.jser")
     shutil.copyfile(window.series.jser_fp, path)
     Series.openJser(path, progress=NullProgressReporter).close()
     with Series.openJser(path, progress=NullProgressReporter) as series:
-        objects = series.data["objects"]
-        assert all(obj.columnRows() for obj in objects.values()), "fixture premise"
-        section = series.loadSection(41)
-        assert len(section.contours) > 1, "fixture premise"
-        section.addTrace(section.contours[OBJECT][0].copy())
-        section.save()
-        assert [n for n, obj in objects.items() if not obj.columnRows()] == [OBJECT]
-        assert series.sectionsToRead([]) == set()
-        on = {name: {n for n in series.sections if obj.isOn(n)} for name, obj in objects.items()}
-        assert on == {name: set(obj.traces) for name, obj in objects.items()}
+        assert series._lazy == set(series.sections), "fixture premise"
+        yield series
+
+
+def test_a_section_read_from_its_stub_is_not_read_again(stubbed):
+    """Its first load puts the section's file in place of the stub."""
+    stubbed.loadSection(65)
+    assert 65 not in stubbed._lazy
+    assert stubbed.sectionsToRead([OBJECT]) == HOLDING
+
+
+def test_a_file_written_right_after_its_stub_is_filled_is_read(stubbed, monkeypatch):
+    left = _thenWritten(monkeypatch, stubbed.sections[65])
+    stubbed.loadSection(65)
+    assert left == [], "fixture premise"
+    assert stubbed.sectionsToRead([]) == {65}
+
+
+def test_a_save_builds_the_trace_data_of_the_object_it_changes_alone(stubbed):
+    """An open from the store leaves each object's trace data to be built when
+    it is first read. The look at every name a saved section has reads none."""
+    objects = stubbed.data["objects"]
+    assert all(obj.columnRows() for obj in objects.values()), "fixture premise"
+    section = stubbed.loadSection(41)
+    assert len(section.contours) > 1, "fixture premise"
+    section.addTrace(section.contours[OBJECT][0].copy())
+    section.save()
+    assert [n for n, obj in objects.items() if not obj.columnRows()] == [OBJECT]
+    assert stubbed.sectionsToRead([]) == set()
+    on = {name: {n for n in stubbed.sections if obj.isOn(n)} for name, obj in objects.items()}
+    assert on == {name: set(obj.traces) for name, obj in objects.items()}
 
 
 def test_a_write_that_raised_after_replacing_the_file_counts(store, window, monkeypatch):
