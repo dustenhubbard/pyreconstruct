@@ -6,9 +6,12 @@ copyable dialog. Every function here must never raise -- a report builder that
 throws while handling an error would mask the original problem.
 """
 import platform
+import re
 import traceback as _traceback
 from typing import Optional
 from urllib.parse import quote as _quote
+
+from PyReconstruct.modules.constants.developers import developers_email
 
 
 def _context_lines() -> list:
@@ -207,28 +210,82 @@ DEVELOPER_EMAILS = {
 }
 
 
-def developer_email(address: str, kind: str) -> tuple:
-    """A new email to ``address``, as ``(mailto link, the same email as text)``.
+# What an email may say about the computer: numbers, and the commit and build
+# date our own builds add to a version. Anyone can put their own words in a
+# version label or a Linux kernel name, so nothing else is copied.
+_NUMBER = re.compile(r"[0-9]{1,5}(\.[0-9]{1,6}){0,3}(?![0-9])")
+_BUILD_LABEL = re.compile(r"g[0-9a-f]{7,40}|d[0-9]{8}")
 
-    ``kind`` is a key of ``DEVELOPER_EMAILS``. The body is that email's
-    questions, then the version/OS/Python lines. The link stays under
-    ``MAILTO_MAX_CHARS`` by cutting the ends of long setup lines, so every
-    question, the version and the system name stay. Never raises: without the
-    setup lines, the email asks for them.
+
+def _number(text: str) -> str:
+    return _NUMBER.match(text)[0]
+
+
+def _email_version() -> str:
+    from packaging.version import Version
+
+    from PyReconstruct.modules.backend.updater import install_info
+
+    version = Version(install_info.current_version_str())
+    label = ".".join(filter(_BUILD_LABEL.fullmatch, (version.local or "").split(".")))
+    text = f"{version.public}+{label}" if label else version.public
+    if len(text) > 80:
+        raise ValueError("not one of our versions")
+    return text
+
+
+def _email_system() -> str:
+    from PyReconstruct.modules.backend.updater import install_info
+
+    return {"windows": "Windows", "macos": "macOS", "linux": "Linux"}[install_info.os_key()]
+
+
+def _email_release() -> str:
+    system = _email_system()
+    if system == "Windows":
+        release, build = platform.win32_ver()[:2]
+        return f"{_number(release)} ({_number(build)})"
+    return _number(platform.mac_ver()[0] if system == "macOS" else platform.release())
+
+
+def _email_machine() -> str:
+    from PyReconstruct.modules.backend.updater import install_info
+
+    machine = install_info.arch_key()
+    if machine not in ("x86_64", "arm64"):
+        raise ValueError("not a machine we build for")
+    return machine
+
+
+def _email_setup() -> str:
+    """The setup lines of an email. Each value that can't be read is asked for."""
+    lines = []
+    for name, look_up in (
+        ("Version", _email_version),
+        ("System", _email_system),
+        ("Release", _email_release),
+        ("Machine", _email_machine),
+        ("Python", lambda: _number(platform.python_version())),
+    ):
+        try:
+            value = look_up()
+        except Exception:
+            value = "unknown, please add it"
+        lines.append(f"{name}: {value}")
+    return "\n".join(lines)
+
+
+def developer_email(kind: str) -> tuple:
+    """A new email to the developers, as ``(mailto link, the same email as text)``.
+
+    ``kind`` is "bug" or "feature". The body is that email's questions, then the
+    setup lines, which are short enough that the link always stays under
+    ``MAILTO_MAX_CHARS``.
     """
     subject, questions = DEVELOPER_EMAILS[kind]
-    prefix = f"mailto:{address}?subject={_mailto_quote(subject)}&body="
-
-    def email(setup):
-        body = f"{questions}\n\nAbout your setup\n{setup}"
-        return prefix + _mailto_quote(body), f"To: {address}\nSubject: {subject}\n\n{body}"
-
-    try:
-        lines = _context_lines()
-        for width in (200, 100, 50, 30) if lines else ():
-            link, text = email("\n".join(line[:width] for line in lines))
-            if len(link) <= MAILTO_MAX_CHARS:
-                return link, text
-    except Exception:
-        pass
-    return email("Please add your PyReconstruct version and operating system.")
+    body = f"{questions}\n\nAbout your setup\n{_email_setup()}"
+    link = (
+        f"mailto:{developers_email}?subject={_mailto_quote(subject)}"
+        f"&body={_mailto_quote(body)}"
+    )
+    return link, f"To: {developers_email}\nSubject: {subject}\n\n{body}"

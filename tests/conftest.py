@@ -34,8 +34,8 @@ Four jobs, all deliberately small:
 5. Give each test its own empty local store folder in pytest's temp folder,
    and delete it after the test. See ``_local_store_folder``.
 
-6. Fail any test that hands a ``mailto:`` link to the operating system. See
-   ``refuse_mail_links``.
+6. Fail any test that hands a ``mailto:`` link to the operating system, and any
+   module that does it while pytest collects. See ``tests/mail_guard.py``.
 
 Note on (2): the ``needs_data``/``needs_pr2`` markers are **scaffolding, and
 nothing carries them yet**. That is intentional. The suite currently has no test
@@ -73,6 +73,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # two Qt-sanctioned alternatives that were measured and do not work on macOS.
 import qsettings_isolation  # noqa: E402
 from qsettings_isolation import isolated_qsettings  # noqa: E402,F401
+
+# Refuses every `mailto:` link in the session. Also imported before any test
+# module, for the same reason: a test module can save a launcher as it loads.
+import mail_guard  # noqa: E402
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -147,44 +151,29 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
     shutil.rmtree(folder, ignore_errors=True)
 
 
-@contextlib.contextmanager
-def refuse_mail_links():
-    """Never open a real mail program, and fail at the end if anything tried.
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown():
+    """Fail a test that tried to open a real mail program.
 
-    Covers both ways PyReconstruct opens a link. A refused link reports success
-    and is only recorded: raising here, inside a Qt slot, would reach
-    PyReconstruct's error window, which waits for a click. A test that replaces
-    ``openUrl`` or ``webbrowser.open`` itself never gets here.
+    Checked after the teardown, so it covers the fixtures too.
     """
-    import webbrowser
+    try:
+        return (yield)
+    finally:
+        attempts = mail_guard.take_attempts()
+        if attempts:
+            pytest.fail(f"this test {attempts}")
 
-    from PySide6.QtGui import QDesktopServices
 
-    attempts = []
-
-    def guarded(real, as_text):
-        def open_link(link, *args, **kwargs):
-            if as_text(link).lower().startswith("mailto:"):
-                attempts.append(as_text(link))
-                return True
-            return real(link, *args, **kwargs)
-        return open_link
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(
-            QDesktopServices, "openUrl",
-            staticmethod(guarded(QDesktopServices.openUrl, lambda url: url.toString())),
-        )
-        patch.setattr(webbrowser, "open", guarded(webbrowser.open, str))
-        yield
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """The same for a module that tried it while pytest was importing it."""
+    report = yield
+    attempts = mail_guard.take_attempts()
     if attempts:
-        pytest.fail(f"this test tried to open a real mail program: {attempts}")
-
-
-@pytest.fixture(autouse=True)
-def _no_real_mail_program():
-    with refuse_mail_links():
-        yield
+        report.outcome = "failed"
+        report.longrepr = f"{collector.nodeid} {attempts}"
+    return report
 
 
 # A small, real, multi-section series that ships with the repo (198 sections,

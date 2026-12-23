@@ -86,7 +86,7 @@ def test_email_developers_writes_to_the_fork_address():
     # address, no personal addresses (fork #458).
     assert developers.developers_email == "issues@pyreconstruct.org"
     for kind in ("bug", "feature"):
-        link, text = error_report.developer_email(developers.developers_email, kind)
+        link, text = error_report.developer_email(kind)
         assert link.startswith("mailto:issues@pyreconstruct.org?subject=")
         assert text.startswith("To: issues@pyreconstruct.org\n")
         assert "utexas.edu" not in link + text

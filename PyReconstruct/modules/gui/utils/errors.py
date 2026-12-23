@@ -351,11 +351,16 @@ def show_diagnostic_report(parent=None):
 def open_developer_email(kind: str, parent=None):
     """Help-menu action: open a filled-in email for the user to edit and send.
 
-    ``kind`` is "bug" or "feature". When no mail program takes the link, a
-    message shows the address and offers the same email as text.
+    ``kind`` is "bug" or "feature". When the computer reports that it could not
+    open the link, a message shows the address and offers the same email as
+    text. A computer can also take the link and then show nothing, and
+    PyReconstruct is not told about that.
     """
-    link, text = developer_email(developers_email, kind)
+    link, text = developer_email(kind)
     if _open_url(link):
+        return
+    if is_unattended():
+        print(f"Could not open an email to {developers_email}")
         return
     box = QMessageBox(
         QMessageBox.Information,

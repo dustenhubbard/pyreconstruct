@@ -1833,7 +1833,9 @@ You can also attach a short screen recording and say what you're doing as you
 record. Check it for anything private first. PyReconstruct never records,
 attaches or sends anything itself.
 
-If no email opens, write to `issues@pyreconstruct.org` and paste in the
+If PyReconstruct says it could not open your email program, click **Copy email
+text** and paste it into an email to `issues@pyreconstruct.org`. If neither an
+email nor a message appears, write to the same address and paste in the
 diagnostic report.
 
 ---
