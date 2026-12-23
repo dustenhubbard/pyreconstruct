@@ -1245,9 +1245,8 @@ class FieldWidgetObject(FieldWidgetTrace):
         """Create a ztrace from selected objects."""
         self.series_states.addState()
 
-        with self.series.data.checkedOnce():
-            for name in obj_names:
-                self.series.createZtrace(name, cross_sectioned)
+        for name in obj_names:
+            self.series.createZtrace(name, cross_sectioned)
         
         # manual call to update ztraces
         self.mainwindow.field.table_manager.updateZtraces()

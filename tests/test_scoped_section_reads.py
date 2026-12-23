@@ -51,8 +51,7 @@ def loaded(monkeypatch):
 
 def _every_section(monkeypatch, series):
     """Make the passes read every section, as they did before."""
-    for finder in ("getObjectSections", "indexedSections"):
-        monkeypatch.setattr(series, finder, lambda names: set(series.sections))
+    monkeypatch.setattr(series, "sectionsToRead", lambda names: set(series.sections))
 
 
 def _few(series, name=OBJECT):
