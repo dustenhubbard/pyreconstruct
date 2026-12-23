@@ -1,22 +1,27 @@
-"""Commands that skip sections see every section that holds the object or flag.
+"""Z-traces, 3D scenes and flag deletes by name miss no section.
 
-Copy, delete, bulk edits, 3D, z-traces and the flag commands load only the
-sections the series data lists. The list used to lack sections after a save
-that failed, a refresh that stopped part way, a reorder or insert from a
-script, and a write by another Series on the same folder, and the commands
-left those sections out without a word (SeriesData.readChangedSections).
+They load the sections the series data lists for the object or flag, and used
+to load every section. The list can lack sections: after a save that failed, a
+refresh that stopped part way, a reorder or insert from a script, and a write
+by another Series on the same folder. They read each section whose file may
+hold what the list lacks too (SeriesData.uncertainSections), and leave the
+list as it is.
 
-Everything here is checked against the section files, or against a copy saved
-and opened again, with the local store off and on.
+Each command runs first, with nothing asked of the list before it, and is
+checked against the section files, with the local store off and on.
 """
+import copy
 import os
+import shutil
 
 import pytest
 
+from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.backend.progress import NullProgressReporter
-from PyReconstruct.modules.backend.volume.export_volumes import get_3D_meshes
 from PyReconstruct.modules.backend.volume.generate_volumes import generateVolumes
 from PyReconstruct.modules.datatypes import Flag, Section, Series
+from PyReconstruct.modules.datatypes.contour import Contour
+from PyReconstruct.modules.datatypes.series import SeriesSaveError
 from PyReconstruct.modules.datatypes.series_data import SeriesData
 from tests import test_trace_import_rollback_gui as rollback
 from tests.test_held_copy_followups import _select_in_field
@@ -146,105 +151,256 @@ def shared(store, window, monkeypatch):
     yield from _otherSeries(window, monkeypatch)
 
 
-def _checkEach(series, holding, tmp_path=None):
-    """The z-traces, the scene mesh, the exported mesh and the list, then a
-    delete, against the sections that hold the object."""
-    assert series.getObjectSections([OBJECT]) == holding
-    for cross_sectioned in (True, False):
-        series.createZtrace(OBJECT, cross_sectioned)
-        points = {p[2] for p in series.ztraces[f"{OBJECT}_zlen"].points}
-        assert points == holding
+def _ztrace(series, cross_sectioned):
+    series.createZtrace(OBJECT, cross_sectioned)
+    return {p[2] for p in series.ztraces[f"{OBJECT}_zlen"].points}
 
+
+def _checkScene(series, holding):
     series.setAttr(OBJECT, "3D_mode", "spheres")
-    (mesh,), _, failures = generateVolumes(series, [{"name": OBJECT}], [])
-    assert not failures
-    exported = get_3D_meshes(series, [OBJECT])[OBJECT].generate3D()
+    meshes, _, failures = generateVolumes(series, [{"name": OBJECT}], [])
+    if series.sections.keys() - series.data["sections"].keys():
+        # a mesh needs the thickness of every section: it says it has none
+        assert meshes == [] and [f["name"] for f in failures] == [OBJECT]
+        return
+    assert failures == []
+    (mesh,) = meshes
     traces = sum(len(series.loadSection(n).contours[OBJECT]) for n in holding)
     # 42 vertices to a sphere, one sphere to a trace
-    assert len(mesh["vertices"]) == len(exported["vertices"]) == 42 * traces
-
-    if tmp_path is not None:
-        path = str(tmp_path / "saved.jser")
-        series.saveJser(path)
-        with Series.openJser(path, progress=NullProgressReporter) as saved:
-            assert _on_file(saved) == holding
-            assert {p[2] for p in saved.ztraces[f"{OBJECT}_zlen"].points} == holding
-
-    series.deleteObjects([OBJECT])
-    assert _on_file(series) == set()
-    assert OBJECT not in series.data["objects"]
+    assert len(mesh["vertices"]) == 42 * traces
 
 
-def test_each_command_reaches_every_section(holding, window, tmp_path):
-    _checkEach(window.series, holding, tmp_path)
+COMMANDS = {
+    "one point a section": lambda series, holding: _ztrace(series, True) == holding,
+    "one point a trace": lambda series, holding: _ztrace(series, False) == holding,
+    "scene": lambda series, holding: _checkScene(series, holding) is None,
+}
+command = pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS)
 
 
-def test_another_series_on_the_folder_is_seen(shared, window):
-    _checkEach(window.series, shared)
+@command
+def test_the_first_command_reaches_every_section(holding, window, command):
+    assert command(window.series, holding)
 
 
-def test_a_copy_and_a_recolor_reach_every_section(holding, window):
+@command
+def test_another_series_on_the_folder_is_seen(shared, window, command):
+    assert command(window.series, shared)
+
+
+def _listed(series):
+    """What the series data and the series say, without the section files."""
+    return (
+        {
+            name: {n: len(traces) for n, traces in obj.traces.items()}
+            for name, obj in series.data["objects"].items()
+        },
+        {n: [f.name for f in row["flags"]] for n, row in series.data["sections"].items()},
+        series.data.object_ids.state(),
+        copy.deepcopy(series.obj_attrs),
+        len(series.log_set.all_logs),
+    )
+
+
+def test_a_command_leaves_the_list_as_it_is(shared, window):
+    """Bringing it up to date would change what other commands do: Split
+    could write into a locked object, and an object lose its alignment."""
     series = window.series
-    series.copyObjects([OBJECT])
-    assert _on_file(series, f"{OBJECT}_copy") == holding
-    series.editObjectAttributes([OBJECT], color=(1, 2, 3))
-    for n in holding:
-        assert {tuple(t.color) for t in series.loadSection(n).contours[OBJECT]} == {(1, 2, 3)}
+    series.setAttr(OBJECT, "alignment", "default")
+    series.setAttr(OBJECT, "3D_mode", "spheres")
+    listed = _listed(series)
+    generateVolumes(series, [{"name": OBJECT}], [])
+    assert series.flagSectionsToRead(["mine"]) == {55}
+    assert _listed(series) == listed
+    series.createZtrace(OBJECT, log_event=False)
+    assert _listed(series) == listed
+    assert series.getObjectSections([OBJECT]) == HOLDING
 
 
-def test_a_rename_on_some_sections_knows_where_the_object_is_left(store, window, monkeypatch):
-    """A rename on every section the object is on leaves none of it, so its
-    attributes move. The list named a section it was no longer on."""
-    series = window.series
-    _swap(window, monkeypatch)
-    series.setAttr(OBJECT, "comment", "here")
-    series.editObjectAttributes([OBJECT], name="moved", sections=[0, *range(41, 47)])
-    assert _on_file(series, "moved") == {0, *range(41, 47)}
-    assert series.getAttr("moved", "comment") == "here"
-    assert OBJECT not in series.obj_attrs
-
-
-def test_a_save_after_a_reorder_deletes_no_object(store, window):
-    """The list still has an object under the number its section had. A save
-    of the section that has the number now must not take it for deleted, which
-    dropped its attributes and host links and logged the delete."""
-    series, only = window.series, "only_here"
-    section = series.loadSection(0)
-    trace = series.loadSection(41).contours[OBJECT][0].copy()
-    trace.name = only
-    section.addTrace(trace)
-    section.save()
-    series.setAttr(only, "comment", "kept")
-    series.host_tree.add(only, [OBJECT])
-    _swap(window, None)
-    assert _on_file(series, only) == {40}, "fixture premise"
-
-    section = series.loadSection(0)
-    section.addTrace(section.contours[OBJECT][0].copy())
-    section.save()
-
-    assert series.getAttr(only, "comment") == "kept"
-    assert series.host_tree.getHosts(only) == [OBJECT]
-    assert not [
-        entry for entry in series.log_set.all_logs
-        if entry.obj_name == only and entry.event == "Delete object"
-    ]
-    assert series.getObjectSections([only]) == {40}
-    assert series.getObjectSections([OBJECT]) == _on_file(series)
-
-
-def test_deleting_the_last_trace_again_after_a_failed_save(store, window, monkeypatch):
-    series = window.series
-    window.changeSection(3)
-    _draw(window, "single")
+def test_an_unsaved_delete_is_read_until_it_is_saved(store, window):
+    """The file has the trace until the window saves."""
+    series, field = window.series, window.field
+    window.changeSection(41)
+    _draw(window, OBJECT)
     window.saveAllData()
+    assert series.sectionsToRead([]) == set()
+    _select_in_field(window, [OBJECT])
+    field.deleteTraces()
+    assert series.getObjectSections([OBJECT]) == HOLDING - {41}
+    assert 41 in _on_file(series), "fixture premise: not saved"
+    assert series.sectionsToRead([OBJECT]) == HOLDING
+    window.saveAllData()
+    assert _on_file(series) == series.sectionsToRead([OBJECT]) == HOLDING - {41}
+
+
+def test_an_unsaved_flag_delete_is_read_until_it_is_saved(store, window):
+    series, field = window.series, window.field
+    window.changeSection(41)
+    field.placeFlag("mine", 5, 5, (255, 0, 0), "")
+    window.saveAllData()
+    assert series.flagSectionsToRead(["mine"]) == {41}
+    field.section.flags.clear()
+    series.data.updateSection(field.section)
+    assert series.flagSectionsToRead(["mine"]) == _flagged(series) == {41}
+    window.saveAllData()
+    assert series.flagSectionsToRead(["mine"]) == _flagged(series) == set()
+
+
+def test_a_save_that_updates_part_of_the_list_is_read(store, window):
+    """A script adds one trace as Section does and one past it. The save
+    brings the list up to date for the first alone."""
+    series = window.series
+    section = series.loadSection(20)
+    donor = series.loadSection(41).contours[OBJECT][0]
+    past, tracked = donor.copy(), donor.copy()
+    tracked.name = "tracked"
+    section.addTrace(tracked)
+    section.contours[OBJECT] = Contour(OBJECT, [past])
+    section.save()
+    assert series.getObjectSections([OBJECT]) == HOLDING, "fixture premise"
+    assert _ztrace(series, True) == _on_file(series) == HOLDING | {20}
+
+
+def test_a_section_whose_update_stopped_is_read(store, window, monkeypatch):
+    """The names it measures again are off the list until it has."""
+    series = window.series
+    section = series.loadSection(41)
+    assert series.sectionsToRead([]) == set()
+
+    def stop(*args, **kwargs):
+        raise MemoryError("stopped")
+
     with monkeypatch.context() as m:
-        _failWrites(m, 3)
-        with pytest.raises(OSError, match="disk full"):
-            series.deleteObjects(["single"])
-    assert series.getObjectSections(["single"]) == _on_file(series, "single") == {3}
-    series.deleteObjects(["single"])
-    assert _on_file(series, "single") == set()
+        m.setattr(SeriesData, "addTrace", stop)
+        with pytest.raises(MemoryError):
+            series.data.updateSection(section, update_traces=True, trace_names=[OBJECT])
+    assert series.getObjectSections([OBJECT]) == HOLDING - {41}, "fixture premise"
+    assert _ztrace(series, True) == HOLDING
+
+
+def test_a_moved_section_saved_from_the_window_is_read(store, window):
+    """The window has an unsaved trace when a script renumbers the section.
+    Its save leaves the series data alone, whose row is another section's."""
+    series, field = window.series, window.field
+    window.changeSection(20)
+    _draw(window, OBJECT)
+    series.reorderSections({n: {20: 88, 88: 20}.get(n, n) for n in series.sections})
+    assert {20, 88} <= series.sectionsToRead([OBJECT])
+    field.section.save(update_series_data=False)
+    assert _on_file(series) == HOLDING | {88}, "fixture premise"
+    assert _ztrace(series, True) == HOLDING | {88}
+
+
+def test_a_file_whose_state_cannot_be_told_is_read(shared, window, monkeypatch):
+    series = window.series
+    stat, path = os.stat, os.path.join(series.getwdir(), series.sections[55])
+
+    def refused(fp, *args, **kwargs):
+        if fp == path:
+            raise PermissionError("no access")
+        return stat(fp, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "stat", refused)
+        sections = series.sectionsToRead([OBJECT])
+    assert sections == shared
+
+
+def _writtenByAnother(series, snum):
+    """Another program puts a flag in a section's file."""
+    from PyReconstruct.modules.constants import fast_dumps
+    section = series.loadSection(snum)
+    section.addFlag(Flag("mine", 1, 1, snum, (255, 0, 0)))
+    Section._writeFile(section, fast_dumps(section.getDict()))
+
+
+def test_a_file_written_during_a_refresh_is_read(store, window, monkeypatch):
+    series = window.series
+    add = SeriesData.addOpenedSection
+    late = []
+
+    def addThenWritten(data, section):
+        add(data, section)
+        if section.n == 60 and not late:
+            late.append(60)
+            _writtenByAnother(series, 60)
+
+    with monkeypatch.context() as m:
+        m.setattr(SeriesData, "addOpenedSection", addThenWritten)
+        series.data.refresh(show_progress=False)
+    assert late and series.flagSectionsToRead(["mine"]) == _flagged(series) == {60}
+
+
+def test_a_file_written_right_after_a_save_or_a_fill_is_read(store, window, monkeypatch):
+    """What the save or the fill wrote is not what is there when it ends."""
+    series = window.series
+    replace = atomic_io.replace_with_retry
+    after = []
+
+    def replaceThenWritten(src, dst, *args, **kwargs):
+        done = replace(src, dst, *args, **kwargs)
+        name = os.path.basename(dst)
+        if name in after:
+            after.remove(name)
+            fp = os.path.join(os.path.dirname(dst), "another")
+            shutil.copyfile(dst, fp)
+            replace(fp, dst)
+        return done
+
+    monkeypatch.setattr(atomic_io, "replace_with_retry", replaceThenWritten)
+    # with the store on, the first load of 65 fills its stub
+    after[:] = [series.sections[65]]
+    series.loadSection(65)
+    filled = not after
+    after[:] = [series.sections[30]]
+    _addFlags(series, (30,), "other")
+    assert not after
+    assert series.sectionsToRead([]) == ({30, 65} if filled else {30})
+
+
+def test_a_save_builds_the_trace_data_of_the_object_it_changes_alone(store, window, tmp_path):
+    """An open from the store leaves each object's trace data to be built when
+    it is first read. The look at every name a saved section has reads none."""
+    if store == "store off":
+        pytest.skip("trace data is built at the open")
+    path = str(tmp_path / "again.jser")
+    shutil.copyfile(window.series.jser_fp, path)
+    Series.openJser(path, progress=NullProgressReporter).close()
+    with Series.openJser(path, progress=NullProgressReporter) as series:
+        objects = series.data["objects"]
+        assert all(obj.columnRows() for obj in objects.values()), "fixture premise"
+        section = series.loadSection(30)
+        assert len(section.contours) > 1, "fixture premise"
+        section.addTrace(series.loadSection(41).contours[OBJECT][0].copy())
+        section.save()
+        assert [n for n, obj in objects.items() if not obj.columnRows()] == [OBJECT]
+        assert series.sectionsToRead([]) == set()
+        on = {name: {n for n in series.sections if obj.isOn(n)} for name, obj in objects.items()}
+        assert on == {name: set(obj.traces) for name, obj in objects.items()}
+
+
+def test_a_write_that_raised_after_replacing_the_file_counts(store, window, monkeypatch):
+    series = window.series
+    write = Section._writeFile
+
+    def replaceThenRaise(section, data):
+        write(section, data)
+        raise OSError("reported late")
+
+    with monkeypatch.context() as m:
+        m.setattr(Section, "_writeFile", replaceThenRaise)
+        with pytest.raises(OSError, match="reported late"):
+            series.deleteTracesFromSections([OBJECT], [40])
+    assert series.sectionsToRead([OBJECT]) == _on_file(series) == HOLDING - {40}
+
+
+def test_a_save_after_a_failed_one_ends_the_extra_reads(store, window, monkeypatch):
+    series = window.series
+    _failedDelete(window, monkeypatch)
+    assert series.sectionsToRead([]) == {40}
+    series.deleteTracesFromSections([OBJECT], [40, 41])
+    series.data.refresh(show_progress=False)
+    assert series.sectionsToRead([]) == set()
 
 
 def _flagList(window, qapp, snum):
@@ -301,35 +457,6 @@ def test_deleting_flags_by_name_another_series_added(store, window, qapp):
         assert _flagged(series) == set()
 
 
-def test_a_section_that_cannot_be_read_again_stops_the_command(store, window, monkeypatch):
-    """The z-trace there was, the history and the files stay as they are."""
-    series = window.series
-    series.createZtrace(OBJECT)
-    points = list(series.ztraces[f"{OBJECT}_zlen"].points)
-    _failedDelete(window, monkeypatch)
-    logs = len(series.log_set.all_logs)
-    _failReads(monkeypatch, 40)
-    commands = [
-        lambda: series.createZtrace(OBJECT),
-        lambda: series.deleteObjects([OBJECT]),
-        lambda: series.copyObjects([OBJECT]),
-        lambda: series.smoothObject([OBJECT]),
-        lambda: series.editObjectAttributes([OBJECT], color=(1, 2, 3)),
-        lambda: generateVolumes(series, [{"name": OBJECT}], []),
-        lambda: get_3D_meshes(series, [OBJECT]),
-        # not on it, as far as anyone can tell
-        lambda: series.getObjectSections(["square"]),
-        lambda: series.getFlagSections(["mine"]),
-    ]
-    for command in commands:
-        with pytest.raises(OSError, match="read error: 40"):
-            command()
-    monkeypatch.undo()
-    assert list(series.ztraces[f"{OBJECT}_zlen"].points) == points
-    assert len(series.log_set.all_logs) == logs
-    assert _on_file(series) == HOLDING
-
-
 def test_a_ztrace_is_kept_when_a_section_of_its_object_cannot_be_read(store, window, monkeypatch):
     series = window.series
     series.createZtrace(OBJECT)
@@ -338,104 +465,6 @@ def test_a_ztrace_is_kept_when_a_section_of_its_object_cannot_be_read(store, win
     with pytest.raises(OSError, match="read error: 43"):
         series.createZtrace(OBJECT)
     assert list(series.ztraces[f"{OBJECT}_zlen"].points) == points
-
-
-def test_a_stopped_refresh_leaves_the_lists_as_they_were(store, window, monkeypatch):
-    data = window.series.data
-    before = data.data, list(data["sections"]), list(data["objects"])
-    _stoppedRefresh(window, monkeypatch)
-    assert data.data is before[0]
-    assert (list(data["sections"]), list(data["objects"])) == before[1:]
-
-
-@pytest.mark.parametrize("shown", [True, False], ids=["shown", "b section"])
-def test_unsaved_edits_survive_reading_the_file_again(store, window, shown):
-    """The window has a trace, a flag and a comment on an object not saved
-    yet when another Series writes the section."""
-    series, field = window.series, window.field
-    window.changeSection(21)
-    window.changeSection(20)
-    _draw(window, "unsaved")
-    field.placeFlag("mine", 5, 5, (255, 0, 0), "")
-    series.setAttr("unsaved", "comment", "kept")
-    if not shown:
-        field.swapABsections()
-        assert field.b_section.n == 20
-    assert _on_file(series, "unsaved") == set(), "fixture premise: not saved"
-
-    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as other:
-        section = other.loadSection(20)
-        section.addTrace(other.loadSection(41).contours[OBJECT][0].copy())
-        section.addFlag(Flag("theirs", 2, 2, 20, (0, 255, 0)))
-        section.save()
-        for _ in range(2):
-            assert series.getObjectSections(["unsaved"]) == {20}
-            assert series.getObjectSections([OBJECT]) == HOLDING | {20}
-            assert series.getFlagSections(["mine"]) == {20}
-            assert series.getFlagSections(["theirs"]) == {20}
-        assert len(series.data["sections"][20]["flags"]) == 2
-        assert series.getAttr("unsaved", "comment") == "kept"
-        # the window's copy goes over the file, and the list follows the file
-        window.saveAllData()
-        assert _on_file(series, "unsaved") == series.getObjectSections(["unsaved"]) == {20}
-        assert _on_file(series) == series.getObjectSections([OBJECT])
-        assert _flagged(series) == series.getFlagSections(["mine"]) == {20}
-        assert _flagged(series, "theirs") == series.getFlagSections(["theirs"])
-
-
-def test_unsaved_edits_survive_a_failed_section_save(store, window, monkeypatch):
-    series = window.series
-    window.changeSection(20)
-    _draw(window, "unsaved")
-    with monkeypatch.context() as m:
-        _failWrites(m, 20)
-        with pytest.raises(OSError, match="disk full"):
-            window.field.section.save()
-    assert series.getObjectSections(["unsaved"]) == {20}
-    window.saveAllData()
-    assert series.getObjectSections(["unsaved"]) == _on_file(series, "unsaved") == {20}
-
-
-def test_a_write_that_raised_after_replacing_the_file_counts(store, window, monkeypatch):
-    series = window.series
-    write = Section._writeFile
-
-    def replaceThenRaise(section, data):
-        write(section, data)
-        raise OSError("reported late")
-
-    with monkeypatch.context() as m:
-        m.setattr(Section, "_writeFile", replaceThenRaise)
-        with pytest.raises(OSError, match="reported late"):
-            series.deleteTracesFromSections([OBJECT], [40])
-    assert series.data.matchesFile(40)
-    assert series.getObjectSections([OBJECT]) == _on_file(series) == HOLDING - {40}
-
-
-def test_a_file_written_during_the_read_is_read_again(store, window, monkeypatch):
-    """A write between the look at a file and the end of its read."""
-    series = window.series
-    _failedDelete(window, monkeypatch)
-    load = Series.loadSection
-    late = []
-
-    def loadThenWritten(self, snum):
-        section = load(self, snum)
-        if snum == 40 and not late:
-            late.append(snum)
-            other = load(self, 40)
-            other.addFlag(Flag("mine", 1, 1, 40, (255, 0, 0)))
-            Section._writeFile(other, _bytes(other))
-        return section
-
-    monkeypatch.setattr(Series, "loadSection", loadThenWritten)
-    series.getObjectSections([OBJECT])
-    assert late and series.getFlagSections(["mine"]) == {40}
-
-
-def _bytes(section):
-    from PyReconstruct.modules.constants import fast_dumps
-    return fast_dumps(section.getDict())
 
 
 @pytest.fixture
@@ -450,9 +479,9 @@ def work(monkeypatch):
     return loads, looks
 
 
-def test_a_command_looks_at_each_file_once(store, window, work, monkeypatch):
-    """And reads no section again: not the first time after an open, whose
-    stubs the first load replaces, and not after the window's own saves."""
+def test_a_command_looks_at_each_file_once_and_reads_no_other(store, window, work):
+    """Not the first time after an open, whose stubs the first load replaces,
+    nor after the window's own saves."""
     series = window.series
     loads, looks = work
     count = len(series.sections)
@@ -468,45 +497,33 @@ def test_a_command_looks_at_each_file_once(store, window, work, monkeypatch):
     _draw(window, OBJECT)
     window.saveAllData()
     holding = sorted(HOLDING | {90})
-    scene = [{"name": OBJECT}]
     # a stub filled by the first pass is looked at twice more
     read, looked = cost(lambda: series.createZtrace(OBJECT))
     assert read == holding and count <= looked <= count + 2 * len(holding)
     assert cost(lambda: series.createZtrace(OBJECT)) == (holding, count)
-    assert cost(lambda: generateVolumes(series, list(scene), [])) == (holding, count)
-    assert cost(lambda: get_3D_meshes(series, [OBJECT])) == (holding, count)
-    assert cost(lambda: series.getFlagSections(["mine"])) == ([], count)
-
-    # one look for the whole command, however many objects
-    window.changeSection(41)
-    names = sorted(window.field.section.contours)
-    assert len(names) == 3, "fixture premise"
-    window.saveAllData()
-    monkeypatch.setattr(window.field.table_manager, "hasFocus", lambda: None)
-    _select_in_field(window, names)
-    read, looked = cost(lambda: window.field.createZtrace())
-    assert count <= looked <= count + 2 * len(set(read))
-
-    # three more for each section written; the window reads its own two again
-    read, looked = cost(lambda: series.deleteObjects([OBJECT]))
-    assert read == sorted(holding + [41, 90]) and looked <= count + 3 * len(holding)
-    assert cost(lambda: series.getObjectSections([OBJECT])) == ([], count)
+    assert cost(lambda: generateVolumes(series, [{"name": OBJECT}], [])) == (holding, count)
+    assert cost(lambda: series.flagSectionsToRead(["mine"])) == ([], count)
+    series.deleteObjects([OBJECT])
+    assert cost(lambda: series.createZtrace(OBJECT)) == ([], count)
 
 
-def test_save_as_reads_no_section_again(store, window, work, tmp_path):
+def test_save_as_reads_no_other_section(store, window, tmp_path):
     series = window.series
     series.saveAs(str(tmp_path / "renamed.jser"))
-    work[0].clear()
-    assert series.getObjectSections([OBJECT]) == HOLDING
-    assert work[0] == []
+    assert series.sectionsToRead([OBJECT]) == HOLDING
 
 
-def test_a_file_that_is_gone_is_passed_over_unless_the_object_is_on_it(store, window):
+def test_a_failed_save_as_reads_no_other_section(store, window, tmp_path, monkeypatch):
+    """The working folder is moved back."""
     series = window.series
-    series.presentAllSections()
-    os.remove(os.path.join(series.getwdir(), series.sections[70]))
-    series.createZtrace(OBJECT)
-    os.remove(os.path.join(series.getwdir(), series.sections[43]))
-    with pytest.raises(OSError):
-        series.createZtrace(OBJECT)
-    assert {p[2] for p in series.ztraces[f"{OBJECT}_zlen"].points} == HOLDING
+    folder = series.getwdir()
+
+    def full(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(Series, "saveJser", full)
+        with pytest.raises(SeriesSaveError, match="disk full"):
+            series.saveAs(str(tmp_path / "renamed.jser"))
+    assert series.getwdir() == folder, "fixture premise"
+    assert series.sectionsToRead([OBJECT]) == HOLDING

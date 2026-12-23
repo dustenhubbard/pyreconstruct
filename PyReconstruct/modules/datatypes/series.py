@@ -2515,7 +2515,7 @@ class Series():
             "." + new_name
         )
 
-        current = self.data.matchingSections()
+        files = self.data.matchingFiles()
         try:
             copied = _moveWorkingFolder(old_hidden_dir, new_hidden_dir, old_name, new_name)
         except _FolderNotRestored as e:
@@ -2564,8 +2564,7 @@ class Series():
         if b_section:
             b_section.filepath = renamed(b_section.filepath)
 
-        # moved, copied or renamed: the same bytes and another state
-        self.data.recordFiles(current)
+        self.data.filesMoved(files)
 
         store_save.attach(self, None)
         return moved
@@ -2593,7 +2592,7 @@ class Series():
                 SeriesSaveError: always
         """
         new_jser_fp = self.jser_fp
-        current = self.data.matchingSections()
+        files = self.data.matchingFiles()
         if isinstance(err, SeriesSaveError):
             save_err, cause = err, err.__cause__
         else:
@@ -2632,7 +2631,7 @@ class Series():
             # both names; the series uses it there
             folder = undo.folder if isinstance(undo, _FolderNotRestored) else moved.new_dir
             moved.settle(folder)
-            self.data.recordFiles(current)
+            self.data.filesMoved(files)
             self._surfaceSaveError(new_jser_fp, err, (
                 f"Save failed: {err}\n\n"
                 f"The working folder could not be moved back ({undo}). "
@@ -2641,7 +2640,7 @@ class Series():
             ))
             raise save_err from cause
         moved.restore()
-        self.data.recordFiles(current)
+        self.data.filesMoved(files)
         if new_jser_fp == self.jser_fp:
             self._surfaceSaveError(new_jser_fp, err)
         else:
@@ -3493,30 +3492,13 @@ class Series():
 
         Uses the in-memory object index (data["objects"][name].traces is keyed
         by section number) so callers can restrict a series-wide pass to only
-        the sections that actually contain the targeted objects. A section
-        whose file the index does not match is read first, and an error
-        reading it is raised (SeriesData.readChangedSections).
+        the sections that actually contain the targeted objects.
 
             Params:
                 obj_names (iterable): the object names to look up
             Returns:
                 (set): the section numbers containing any of the objects
         """
-        self.data.readChangedSections()
-        return self.indexedSections(obj_names)
-
-    def getFlagSections(self, names) -> set:
-        """Return the set of section numbers with a flag of any of the names,
-        from the series data, brought up to date as getObjectSections does."""
-        self.data.readChangedSections()
-        names = set(names)
-        return {
-            snum for snum, data in self.data["sections"].items()
-            if any(f.name in names for f in data["flags"])
-        }
-
-    def indexedSections(self, obj_names) -> set:
-        """getObjectSections, from the index as it is."""
         snums = set()
         for name in obj_names:
             obj_data = self.data["objects"].get(name)
@@ -3524,7 +3506,22 @@ class Series():
                 snums.update(obj_data.traces.keys())
         return snums
 
-    def _forEachObjectSection(self, obj_names, message, edit, series_states=None, eta=True, writes_after=False, checked=False):
+    def sectionsToRead(self, obj_names) -> set:
+        """The sections to read to find every trace of these objects: those
+        the index has them on (getObjectSections), and those whose files may
+        hold a trace it lacks (SeriesData.uncertainSections). The caller looks
+        for the objects on each, as one of the latter may have none."""
+        return self.getObjectSections(obj_names) | self.data.uncertainSections()
+
+    def flagSectionsToRead(self, names) -> set:
+        """sectionsToRead, for the flags of these names."""
+        names = set(names)
+        return self.data.uncertainSections() | {
+            snum for snum, data in self.data["sections"].items()
+            if any(f.name in names for f in data["flags"])
+        }
+
+    def _forEachObjectSection(self, obj_names, message, edit, series_states=None, eta=True, writes_after=False):
         """Run an edit on every section a set of objects appears on.
 
         The loop the bulk object operations all need: visit only the sections
@@ -3548,14 +3545,11 @@ class Series():
                 series_states (dict): optional dict for GUI undo states
                 writes_after (bool): True if the caller logs after the loop
                     (see enumerateSections)
-                checked (bool): True if the caller has just had the series
-                    data read what changed (readChangedSections)
         """
-        find = self.indexedSections if checked else self.getObjectSections
         for snum, section in self.enumerateSections(
             message=message,
             series_states=series_states,
-            section_numbers=find(obj_names),
+            section_numbers=self.getObjectSections(obj_names),
             eta=eta,
             writes_after=writes_after,
         ):
@@ -4305,7 +4299,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
-                    section_numbers=self.getObjectSections([obj_name]),
+                    section_numbers=self.sectionsToRead([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4323,7 +4317,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
-                    section_numbers=self.getObjectSections([obj_name]),
+                    section_numbers=self.sectionsToRead([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4489,7 +4483,6 @@ class Series():
                 (dict): group -> its visibility, for each group the delete
                     emptied and dropped (the caller rebuilds the Groups menu)
         """
-        self.data.readChangedSections()
         traceless = [
             name for name in obj_names
             if name not in self.data["objects"] and self._keepsObject(name)
@@ -4518,7 +4511,7 @@ class Series():
 
         self._forEachObjectSection(
             obj_names, "Deleting object(s)...", edit, series_states,
-            writes_after=bool(traceless), checked=True,
+            writes_after=bool(traceless),
         )
 
         for name in traceless:
@@ -4623,10 +4616,6 @@ class Series():
         if self.lockedDestinations(copy_names):
             return []
 
-        # before the history says it was copied: a section that cannot be
-        # read stops it here
-        section_numbers = self.getObjectSections(obj_names)
-
         if log_event:
 
             for obj_name in obj_names:
@@ -4635,7 +4624,7 @@ class Series():
         for snum, section in self.enumerateSections(
                 message="Copying object(s)...",
                 series_states=series_states,
-                section_numbers=section_numbers,
+                section_numbers=self.getObjectSections(obj_names),
                 writes_after=True,
         ):
 
@@ -4833,9 +4822,6 @@ class Series():
                 tag_choices (dict): the attribute dialog's pick-one answers,
                     passed through to Section.editTraceAttributes
         """
-        ## Before anything changes: a section that cannot be read stops the edit
-        self.data.readChangedSections()
-
         ## Preemptively create log
         if log_event:
             for obj_name in obj_names:
@@ -4851,7 +4837,7 @@ class Series():
         kept = set()
         if name and sections is not None:
             for obj_name in obj_names:
-                if self.indexedSections([obj_name]) - set(sections):
+                if self.getObjectSections([obj_name]) - set(sections):
                     kept.add(obj_name)
 
         ## An object renamed off its last trace loses its old name's
@@ -4868,7 +4854,7 @@ class Series():
 
         ## Modify object on every section
         attrs_migrated = False
-        section_numbers = self.indexedSections(obj_names)
+        section_numbers = self.getObjectSections(obj_names)
         for snum, section in self.enumerateSections(
             message="Modifying object(s)...",
             series_states=series_states,
@@ -4964,7 +4950,6 @@ class Series():
         # each object smooths with its own window (getSmoothWindow), so two
         # objects in one call can use two values
         windows = {name: self.getSmoothWindow(name) for name in obj_names}
-        section_numbers = self.getObjectSections(obj_names)
 
         if log_event:
 
@@ -4977,7 +4962,7 @@ class Series():
         for snum, section in self.enumerateSections(
                 message="Smoothing traces...",
                 series_states=series_states,
-                section_numbers=section_numbers,
+                section_numbers=self.getObjectSections(obj_names)
         ):
 
             section_modified = False
@@ -6641,7 +6626,6 @@ class Series():
                 (dict): {object name: {section number: [hidden, ...]}}, the list
                     indexed the same way the section's contour is
         """
-        self.data.readChangedSections()
         snapshot = {}
         for name in obj_names:
             obj_data = self.data["objects"].get(name)
@@ -7511,11 +7495,6 @@ class Series():
                 current (int): the new current section
         """
         object_ids = self.data.object_ids
-        # a number that names another file now is read again before the
-        # series data is used to choose sections (readChangedSections)
-        self.data.sectionsMoved(
-            [n for n, name in self.sections.items() if sections.get(n) != name]
-        )
         lazy = {n for n in self._lazy if sections.get(n) == self.sections[n]}
         old = (
             self.sections, self.current_section, self._mapped, self._lazy, object_ids.state(),

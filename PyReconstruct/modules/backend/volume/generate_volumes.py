@@ -42,9 +42,6 @@ def generateVolumes(series_like : Series_like_obj, objs : dict, ztraces : dict, 
     else:
         series = series_like
 
-    # an object can be on a section the series data has not caught up with
-    series.data.readChangedSections()
-
     # check the obj names
     for d in objs.copy():
         if d["name"] not in series.data["objects"]:
@@ -73,9 +70,9 @@ def generateVolumes(series_like : Series_like_obj, objs : dict, ztraces : dict, 
     # iterate through all sections and gather points (and colors)
     report = progress if progress is not None else (lambda percent: None)
     report(0)
-    # load only the sections that hold the objects, as get_3D_meshes does; a
+    # load only the sections that can hold the objects, as get_3D_meshes does; a
     # scene of z-traces alone loads none
-    section_numbers = sorted(series.indexedSections(obj_data))
+    section_numbers = sorted(series.sectionsToRead(obj_data) if obj_data else ())
     for i, (snum, section) in enumerate(series.enumerateSections(
         show_progress=False,
         section_numbers=section_numbers,
