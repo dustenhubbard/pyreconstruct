@@ -544,6 +544,13 @@ class TableManager():
             for snum in section_numbers:
                 table.updateData(snum)
     
+    def updateSectionBC(self):
+        """Update the Brightness and Contrast columns of every section list
+        for the displayed profile, one pass per list
+        (SectionTableWidget.updateBC)."""
+        for table in self.tables["section"]:
+            table.updateBC()
+
     def updateZtraces(self, ztrace_names : list = None):
         """Update ONLY THE ZTRACE LIST.
 

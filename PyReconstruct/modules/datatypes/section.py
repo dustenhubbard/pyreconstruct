@@ -62,9 +62,70 @@ def sectionPutBack(series, n : int) -> tuple:
     return (0, None) if get is None else get(n)
 
 
+def markBCProfilesUnconfirmed(series, n : int):
+    """Series.markBCProfilesUnconfirmed, or nothing for a stand-in series."""
+    mark = getattr(series, "markBCProfilesUnconfirmed", None)
+    if mark is not None:
+        mark(n)
+
+
 class ChangedAfterFailedImport(RuntimeError):
     """A copy of a section read before a failed trace import put its file
     back was changed, and Section.save did not write it."""
+
+
+def sameBCValue(a, b) -> bool:
+    """Whether two stored brightness/contrast profile values are the same.
+
+    A section file holds a (brightness, contrast) pair as a JSON list and the
+    app writes a tuple, so a list and a tuple with the same items are the
+    same value. Any other value a file holds is compared as it is and never
+    converted, so a malformed value in a profile cannot stop a series step
+    part way through its sections.
+    """
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return tuple(a) == tuple(b)
+    return type(a) is type(b) and a == b
+
+
+def usableBCValue(value) -> bool:
+    """Whether a stored brightness/contrast profile value can be drawn: a
+    (brightness, contrast) pair of numbers from -100 to 100, the range the
+    palette sets (FieldWidgetData.setBrightness). A file may hold any other
+    value under a profile, and the app keeps it as it is (sameBCValue); a
+    section is not displayed with it while it has a usable one
+    (Series.shownBCProfile), and the section list leaves it blank.
+
+    Never converts a value: an int too large for a float raised
+    OverflowError in math.isfinite, and a large finite pair overflowed the
+    palette slider. Bools and strings are not numbers here, and NaN and
+    infinity fail the range.
+    """
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return False
+    return all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and -100 <= v <= 100
+        for v in value
+    )
+
+
+def drawableBCValue(value) -> bool:
+    """Whether the field and the palette can draw a stored value at all: a
+    (brightness, contrast) pair of finite numbers, of any size. A section
+    with no usable value (usableBCValue) is drawn with such a pair as it is
+    stored (ImageLayer._drawBC, MousePalette.updateBC). Any other value,
+    such as [5], raised in the palette and the view.
+
+    An int is finite and is never converted: one too large for a float
+    raised OverflowError in math.isfinite.
+    """
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return False
+    return all(
+        (isinstance(v, int) and not isinstance(v, bool))
+        or (isinstance(v, float) and math.isfinite(v))
+        for v in value
+    )
 
 
 def hasMag(section_data) -> bool:
@@ -877,6 +938,17 @@ class Section():
     def contrast(self, c):
         b = self.brightness
         self.bc_profiles[self.series.bc_profile] = (b, c)
+
+    def shownBC(self) -> tuple:
+        """The (brightness, contrast) this section's image is drawn with.
+
+        The displayed profile's values when the section has it. A section
+        without it (the B section of a blend, when a refused profile rename
+        left the sections sharing none) is drawn with the one
+        Series.shownBCProfile picks for it. Nothing is written.
+        """
+        b, c = self.bc_profiles[self.series.shownBCProfile(self.bc_profiles)]
+        return b, c
     
     @property
     def zarr_key(self):
@@ -1696,6 +1768,11 @@ class Section():
             if writing is None or not self._replacedAnyway(writing):
                 if profiles is not None:
                     self.series.data["sections"][self.n]["bc_profiles"] = profiles
+                    if writing is not None:
+                        # The file may hold the profiles written all the
+                        # same: each series Undo and Redo reads it again
+                        # (Series.recheckBCProfiles).
+                        markBCProfilesUnconfirmed(self.series, self.n)
                 raise
             try:
                 self._afterWrite(writing)

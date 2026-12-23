@@ -59,7 +59,9 @@ def series(series_jser):
     opened.setProgressReporter(NullProgressReporter)
     for i, snum in enumerate(sorted(opened.sections)):
         section = opened.loadSection(snum)
-        section.bc_profiles[EXTRA] = (10 + i, -20 - i)
+        # within -100 to 100, as the palette sets them: a pair past that range
+        # is not displayed while a section has another (usableBCValue)
+        section.bc_profiles[EXTRA] = (10 + i % 80, -20 - i % 80)
         section.save()
     opened.bc_profile = EXTRA
     opened.save()

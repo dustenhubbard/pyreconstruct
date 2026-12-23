@@ -89,6 +89,7 @@ def test_opening_series_clears_pointer_selection_state(monkeypatch):
         sections={1: "section"},
         getOption=lambda _: None,
         loadSection=lambda _: section,
+        fitOpenedBCProfile=lambda _section: None,
         isWelcomeSeries=lambda: True,
         setPassWriteHook=lambda _hook: None,
     )
