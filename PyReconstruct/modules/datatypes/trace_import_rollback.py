@@ -93,6 +93,22 @@ KEPT_ATTRIBUTES = {
 }
 
 
+def _atomicCopy(src, fp : str) -> tuple:
+    """Write what an open file has to fp in one step (series._atomicWrite),
+    and give the state of the file written (store_open.fileIdentity)."""
+    from .series import _atomicWrite
+    from .store_open import fileIdentity
+    states = []
+
+    def write(dst):
+        shutil.copyfileobj(src, dst)
+        dst.flush()
+        states.append(fileIdentity(os.fstat(dst.fileno())))
+
+    _atomicWrite(fp, write)
+    return states[0]
+
+
 class TraceImportRollback():
 
     def __init__(self, series, series_states=None):
@@ -124,6 +140,11 @@ class TraceImportRollback():
         # section put back that will not read again cannot be measured, and
         # gets these back instead (_putBackData)
         self.measured = {}
+        # the sections whose row named all their file had when it was copied
+        # (SeriesData.namesFile), and section number -> the state of the file
+        # restore() put back: that row, put back too, names all of it
+        self.named = set()
+        self.states = {}
         # each attribute the import adds to, and how to keep it. A stand-in
         # series in a test has only some of them, and keeps those it has
         self.attrs = {
@@ -305,6 +326,9 @@ class TraceImportRollback():
                 self.ids[section.n] = ids
             if data is not None:
                 self.measured[section.n] = measured
+                # after the copy: a file written since it no longer matches
+                if data.namesFile(section.n):
+                    self.named.add(section.n)
             if registry is not None:
                 self.oids[section.n] = oids
             # listed last: restore() puts back the sections listed here
@@ -313,6 +337,7 @@ class TraceImportRollback():
             # a part copy is no copy: never listed as one, or left behind
             for record in (self.sections, self.paths, self.ids, self.measured, self.oids):
                 record.pop(section.n, None)
+            self.named.discard(section.n)
             with contextlib.suppress(OSError):
                 os.remove(self._copy(section.n))
             raise
@@ -447,7 +472,6 @@ class TraceImportRollback():
         if not self.sections or getattr(series, "closed", False) is True:
             return
 
-        from .series import _atomicWrite
         from .section_read_ahead import READ_AHEAD
         from .trace_id import sectionFileDigest
 
@@ -458,11 +482,13 @@ class TraceImportRollback():
         # the bytes first, each file on its own, whatever measuring does
         # after: once a file is back, its copy is no longer needed
         failed = None
+        data = getattr(series, "data", None)
         for snum in sorted(self.sections):
             # what the import wrote, which a copy read since it holds: a save
             # of that copy, unchanged, then writes nothing and loses nothing
             # (Section._readBeforePutBack). Unknown if the file will not read
             held : bytes | None = None
+            state = None if data is None else data.fileState(snum)
             written : bytes | None = None
             try:
                 with open(self.paths[snum], "rb") as f:
@@ -481,10 +507,7 @@ class TraceImportRollback():
                         or src.read() != held
                     ):
                         src.seek(0)
-                        _atomicWrite(
-                            self.paths[snum],
-                            lambda dst: shutil.copyfileobj(src, dst),
-                        )
+                        state = _atomicCopy(src, self.paths[snum])
             except BaseException as error:
                 failed = failed or (snum, error)
                 continue
@@ -492,6 +515,7 @@ class TraceImportRollback():
             # holds the import, and is not written again (Section.save)
             series.markSectionPutBack(snum, written)
             self.back.add(snum)
+            self.states[snum] = state
             # if this fails, the copy goes with the folder, unlisted
             with contextlib.suppress(OSError):
                 os.remove(self._copy(snum))
@@ -564,6 +588,7 @@ class TraceImportRollback():
                     ),
                 ):
                     measured.add(snum)
+                    series.data.fileHolds(section, self.states.get(snum))
                 # whatever measuring did: the window's copies hold the import
                 if self._step(
                     exc, f"the window's copies of section {snum}",
@@ -577,11 +602,11 @@ class TraceImportRollback():
         # file has: it gets back what it had before the import, which the
         # file it was measured from holds again
         for snum in sorted(self.back - measured):
-            if snum in self.measured:
-                self._step(
-                    exc, f"the series data of section {snum} from before the import",
-                    self._putBackData, snum,
-                )
+            if snum in self.measured and self._step(
+                exc, f"the series data of section {snum} from before the import",
+                self._putBackData, snum,
+            ) and snum in self.named:
+                series.data.read_from[snum] = series.data.sameFile(snum, self.states[snum])
         not_shown = sorted(self.back - shown)
         if not_shown:
             exc.add_note(

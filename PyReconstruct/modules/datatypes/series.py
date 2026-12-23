@@ -1817,6 +1817,7 @@ class Series():
                 lazy_sections.attach(series, stubs)
 
             # gather the series data
+            series.data.recordFiles()
             if store is not None:
                 store.fillSeriesData(series)
             else:
@@ -2514,6 +2515,7 @@ class Series():
             "." + new_name
         )
 
+        files = self.data.matchingFiles()
         try:
             copied = _moveWorkingFolder(old_hidden_dir, new_hidden_dir, old_name, new_name)
         except _FolderNotRestored as e:
@@ -2562,6 +2564,8 @@ class Series():
         if b_section:
             b_section.filepath = renamed(b_section.filepath)
 
+        self.data.filesMoved(files)
+
         store_save.attach(self, None)
         return moved
 
@@ -2588,6 +2592,7 @@ class Series():
                 SeriesSaveError: always
         """
         new_jser_fp = self.jser_fp
+        files = self.data.matchingFiles()
         if isinstance(err, SeriesSaveError):
             save_err, cause = err, err.__cause__
         else:
@@ -2626,6 +2631,7 @@ class Series():
             # both names; the series uses it there
             folder = undo.folder if isinstance(undo, _FolderNotRestored) else moved.new_dir
             moved.settle(folder)
+            self.data.filesMoved(files)
             self._surfaceSaveError(new_jser_fp, err, (
                 f"Save failed: {err}\n\n"
                 f"The working folder could not be moved back ({undo}). "
@@ -2634,6 +2640,7 @@ class Series():
             ))
             raise save_err from cause
         moved.restore()
+        self.data.filesMoved(files)
         if new_jser_fp == self.jser_fp:
             self._surfaceSaveError(new_jser_fp, err)
         else:
@@ -3499,6 +3506,21 @@ class Series():
                 snums.update(obj_data.traces.keys())
         return snums
 
+    def sectionsToRead(self, obj_names) -> set:
+        """The sections to read to find every trace of these objects: those
+        the index has them on (getObjectSections), and those whose files may
+        hold a trace it lacks (SeriesData.uncertainSections). The caller looks
+        for the objects on each, as one of the latter may have none."""
+        return self.getObjectSections(obj_names) | self.data.uncertainSections()
+
+    def flagSectionsToRead(self, names) -> set:
+        """sectionsToRead, for the flags of these names."""
+        names = set(names)
+        return self.data.uncertainSections() | {
+            snum for snum, data in self.data["sections"].items()
+            if any(f.name in names for f in data["flags"])
+        }
+
     def _forEachObjectSection(self, obj_names, message, edit, series_states=None, eta=True, writes_after=False):
         """Run an edit on every section a set of objects appears on.
 
@@ -4268,12 +4290,6 @@ class Series():
         else:  # use tracing_trace name
             ztrace_name = obj_name
 
-        ## Remove existing ztrace with same name
-        
-        if ztrace_name in self.ztraces:
-            del(self.ztraces[ztrace_name])
-            if log_event: self.addLog(ztrace_name, None, "Updated ztrace")
-
         if from_object:  # generate points from already traced object if none provided
 
             ## If create on midpoints, make one point per section
@@ -4283,6 +4299,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
+                    section_numbers=self.sectionsToRead([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4300,6 +4317,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
+                    section_numbers=self.sectionsToRead([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4310,6 +4328,13 @@ class Series():
                             # get the midpoint
                             p = (*trace.getMidpoint(), snum)
                             z_points.append(p)
+
+        ## Remove existing ztrace with same name, now that the points are read:
+        ## a section that cannot be read leaves it as it was
+
+        if ztrace_name in self.ztraces:
+            del(self.ztraces[ztrace_name])
+            if log_event: self.addLog(ztrace_name, None, "Updated ztrace")
 
         self.ztraces[ztrace_name] = Ztrace(
             ztrace_name,

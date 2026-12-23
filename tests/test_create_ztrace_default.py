@@ -41,7 +41,12 @@ def _make_series_stub():
         modified_ztraces=set(),
         alignment="current_align",
     )
-    stub.enumerateSections = lambda message=None, writes_after=False: iter(sections)
+    stub.sectionsToRead = lambda names: {
+        n for n, sec in sections if any(name in sec.contours for name in names)
+    }
+    stub.enumerateSections = lambda message=None, writes_after=False, section_numbers=None: iter(
+        [(n, sec) for n, sec in sections if section_numbers is None or n in section_numbers]
+    )
     stub.getAttr = lambda name, key: "obj_align"
     stub.setAttr = lambda name, key, val, ztrace=False: None
     stub.addLog = lambda *a, **k: None

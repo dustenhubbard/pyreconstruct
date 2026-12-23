@@ -447,13 +447,15 @@ def savedBytes(series, snum : int, key : bytes, indexes=()) -> "bytes | None":
     return checkedBytes(key, candidates)
 
 
-def fill(fp : str, jser_fp : str = "", index=None) -> bool:
-    """Put the section file in place of the stub at fp. False if fp is no stub."""
+def fill(fp : str, jser_fp : str = "", index=None) -> "tuple | None":
+    """Put the section file in place of the stub at fp, and give the state of
+    the file written (store_open.fileIdentity). None if fp is no stub."""
     from PyReconstruct.modules.backend.func import atomic_io
+    from .store_open import fileIdentity
 
     stub = readStub(fp)
     if stub is None:
-        return False
+        return None
     data = sectionBytes(stub, jser_fp, index)
     folder = os.path.dirname(fp)
     while True:
@@ -469,6 +471,8 @@ def fill(fp : str, jser_fp : str = "", index=None) -> bool:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
+        # once closed: Windows can set the modification time then
+        written = fileIdentity(os.stat(tmp))
         atomic_io.replace_with_retry(tmp, fp)
     except BaseException:
         try:
@@ -476,7 +480,7 @@ def fill(fp : str, jser_fp : str = "", index=None) -> bool:
         except OSError:
             pass
         raise
-    return True
+    return written
 
 
 ## ---------------------------------------------------------------------------
@@ -488,7 +492,11 @@ def present(series, snum : int, fp : str):
     with series._lazy_lock:
         if snum not in series._lazy:
             return
-        fill(fp, series.jser_fp, getattr(series, "_jser_splice_index", None))
+        data = getattr(series, "data", None)
+        stub = None if data is None else data.fileState(snum)
+        written = fill(fp, series.jser_fp, getattr(series, "_jser_splice_index", None))
+        if data is not None and written is not None:
+            data.fileFilled(snum, stub, written)
         series._lazy.discard(snum)
         # a stub Delete took out stays, and a series file may still name it
         if not series._lazy and not series._stub_left:

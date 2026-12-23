@@ -1741,6 +1741,8 @@ class Section():
         profiles = None if cached is None else cached["bc_profiles"]
         # the bytes of the write started below, if one is
         writing = None
+        # the state of the file written (_writeFile)
+        self._written_state = None
         try:
             # update the series data
             if update_series_data:
@@ -1754,9 +1756,11 @@ class Section():
             # once anything in the series is edited it does so on every step. A
             # section whose file already holds these bytes is not written again:
             # reading the file to compare costs far less than writing it.
+            state = self.series.data.fileState(self.n)
             if not self._fileHolds(data):
                 writing = data
                 self._writeFile(data)
+                state = self._written_state
         except BaseException as error:
             # A write can raise after the file was replaced: a network share
             # can report an error for a rename it carried out, and Ctrl+C can
@@ -1775,7 +1779,7 @@ class Section():
                         markBCProfilesUnconfirmed(self.series, self.n)
                 raise
             try:
-                self._afterWrite(writing)
+                self._afterWrite(writing, self._written_state)
             except BaseException:
                 # the write's error is the one raised
                 raise error
@@ -1836,14 +1840,17 @@ class Section():
         # itself, a point moved below the 7-place rounding, a trace hidden
         # through Section and shown again outside it). Nothing cheaper than
         # the rebuild sees all of those.
-        self._afterWrite(data)
+        self._afterWrite(data, state)
 
-    def _afterWrite(self, data : bytes):
+    def _afterWrite(self, data : bytes, state : Optional[tuple]):
         """Finish a save once the section file holds these bytes.
 
             Params:
                 data (bytes): the bytes the file holds
+                state (tuple): the state of that file (SeriesData.fileState)
         """
+        self.series.data.fileHolds(self, state)
+
         self._rebuildColumnarStoreForSave()
 
         # before the hook below: a field copy it reloads gets these same ids
@@ -1979,6 +1986,9 @@ class Section():
         try:
             with open(tmp_fp, "wb") as f:
                 f.write(data)
+            # once closed: Windows can set the modification time then
+            from .store_open import fileIdentity
+            self._written_state = fileIdentity(os.stat(tmp_fp))
             # a save fires on scroll / section switch; retry a transiently-locked
             # replace (Windows AV/indexer/sync) so it doesn't fail spuriously
             from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
