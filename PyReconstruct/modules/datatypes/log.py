@@ -476,21 +476,38 @@ class LogSet():
                 else:
                     self.all_logs.append(log)
             elif event == "Delete object":
-                # remove object from dynamic log
-                if obj_name in self.dyn_logs:
-                    del(self.dyn_logs[obj_name])
-                # remove all previous logs associated with the object in a
-                # single pass (the per-element list.remove() loop was O(n^2)
-                # per deleted object)
-                self.all_logs = [
-                    l for l in self.all_logs
-                    if not (l.obj_name == obj_name and "Create object" not in l.event)
-                ]
-                self.all_logs.append(log)
+                self.addDeletedObjects(user, [obj_name])
             # non-special cases
             else:
                 self.all_logs.append(log)
         
+    def addDeletedObjects(self, user : str, obj_names : list):
+        """Add a "Delete object" log for each of these objects.
+
+        Each object's earlier logs go, except the one of its creation. That
+        is one pass over the set for all the objects: a pass for each made
+        deleting thousands of objects at once grow with the square of their
+        number.
+
+            Params:
+                user (str): the user deleting the objects
+                obj_names (list): the names of the objects, each once
+        """
+        names = set(obj_names)
+        if not names:
+            return
+        if self.all_logs and user != self.all_logs[-1].user:
+            self.dyn_logs = {}
+        for obj_name in names:
+            self.dyn_logs.pop(obj_name, None)
+        self.all_logs = [
+            l for l in self.all_logs
+            if l.obj_name not in names or "Create object" in l.event
+        ]
+        for obj_name in obj_names:
+            d, t = getDateTime()
+            self.all_logs.append(Log(d, t, user, obj_name, None, "Delete object"))
+
     def addExistingLog(self, log : Log, track_dyn=False):
         """Add an existing log object to the set.
         

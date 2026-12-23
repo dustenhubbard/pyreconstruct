@@ -124,6 +124,30 @@ def test_a_command_that_raises_keeps_its_error_and_the_next_edit_checks(
     assert checks == ["addTrace"]
 
 
+@pytest.mark.parametrize("command", [
+    lambda s, n: s.deleteObjects([f"one_edit_{i}" for i in range(3)]),
+    lambda s, n: s.deleteTracesFromSections([f"one_edit_{i}" for i in range(3)], [n]),
+    lambda s, n: s.deleteAllTraces("one_edit_1"),
+    lambda s, n: s.copyObjects([f"one_edit_{i}" for i in range(3)]),
+    lambda s, n: s.copyTracesToSections([_trace("new", i) for i in range(4)], [n]),
+])
+def test_a_series_command_checks_each_section_once(section, checks, command):
+    section.save()
+    checks.clear()
+    command(section.series, section.n)
+    assert len(checks) == 1
+    section.series.loadSection(section.n)._assertColumnsMatchObjectModel("reload")
+
+
+def test_edits_inside_an_edit_are_checked_at_the_end_of_the_outer_one(section, checks):
+    traces = _mine(section)
+    with section.oneEdit("outer"):
+        section.makeNegative(traces)
+        section.deleteTraces(traces[:2])
+        assert checks == []
+    assert checks == ["outer"]
+
+
 def test_a_section_without_a_store_edits_as_before():
     section = Section.__new__(Section)
     trace = _trace("bare")

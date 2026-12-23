@@ -636,9 +636,9 @@ class SeriesData():
                     if self.series.getAttr(obj_name, "alignment") is None:
                         self.series.setAttr(obj_name, "alignment", self.series.alignment)
 
+                self.series.logDeletedObjects(list(removed_objects))
                 for obj_name in removed_objects:
 
-                    self.series.addLog(obj_name, None, "Delete object")
                     ## Remove object from object attributes dicts
                     self.series.removeObjAttrs(obj_name)
     

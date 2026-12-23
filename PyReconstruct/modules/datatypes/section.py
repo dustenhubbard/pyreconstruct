@@ -3,6 +3,7 @@ import sys
 import json
 import math
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import wraps
 from types import MappingProxyType
@@ -472,27 +473,11 @@ def _rowsAgree(before, before_rows, after, after_rows) -> bool:
 
 
 def _oneEdit(method):
-    """Make a Section method that edits many traces one edit to the row count
-    check.
-
-    `_assertLiveCountMatches` counts the section's traces over every contour.
-    Run after each trace added or removed, it made recoloring, moving or
-    deleting k traces cost k walks of the section. Here it runs once, when the
-    outermost such method ends. The check of each row written or removed still
-    runs at every trace. A method that raises leaves with its own error.
-    """
+    """Make a Section method that edits many traces one edit (`oneEdit`)."""
     @wraps(method)
     def edit(self, *args, **kwargs):
-        if self._in_one_edit:
+        with self.oneEdit(method.__name__):
             return method(self, *args, **kwargs)
-        self._in_one_edit = True
-        try:
-            result = method(self, *args, **kwargs)
-        finally:
-            self._in_one_edit = False
-        if self._columns is not None:
-            self._assertLiveCountMatches(method.__name__)
-        return result
     return edit
 
 
@@ -712,7 +697,7 @@ class Section():
     ## first.
     _columns = None
     _column_rows : dict = {}
-    ## True while a method that edits many traces runs (`_oneEdit`)
+    ## True while a method that edits many traces runs (`oneEdit`)
     _in_one_edit = False
     ## `{Trace: id}` for traces just built from the section file, alive only
     ## between the derivation in `__init__` and the first store build, which
@@ -2630,6 +2615,32 @@ class Section():
                 + "\n  ".join(differences)
             )
 
+    @contextmanager
+    def oneEdit(self, operation : str):
+        """Make the traces added and removed inside one edit to the row count
+        check.
+
+        `_assertLiveCountMatches` counts the section's traces over every
+        contour. Run after each trace added or removed, it made recoloring,
+        moving or deleting k traces cost k walks of the section. Here it runs
+        once, when the outermost such edit ends. The check of each row written
+        or removed still runs at every trace. An edit that raises leaves with
+        its own error.
+
+            Params:
+                operation (str): what is being done, for the message
+        """
+        if self._in_one_edit:
+            yield
+            return
+        self._in_one_edit = True
+        try:
+            yield
+        finally:
+            self._in_one_edit = False
+        if self._columns is not None:
+            self._assertLiveCountMatches(operation)
+
     def _assertLiveCountMatches(self, operation : str):
         """The store holds one live row per trace on the section, and no more.
 
@@ -2638,7 +2649,7 @@ class Section():
         *replacement* -- an undo restore swaps every trace for an equal-valued
         copy and the count is unchanged -- which is the case
         `_assertColumnsMatchObjectModel`'s identity comparison exists for.
-        A method that edits many traces runs it once, at its end (`_oneEdit`).
+        A method that edits many traces runs it once, at its end (`oneEdit`).
         """
         traces = sum([len(contour.traces) for contour in self.contours.values()])
         if len(self._columns) != traces or len(self._column_rows) != traces:
