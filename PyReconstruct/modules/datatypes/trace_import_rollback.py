@@ -124,6 +124,11 @@ class TraceImportRollback():
         # section put back that will not read again cannot be measured, and
         # gets these back instead (_putBackData)
         self.measured = {}
+        # the sections whose row of the series data matched the file copied
+        # (SeriesData.matchesFile), so it matches the file put back too
+        self.in_step = set()
+        # section number -> the state of the file restore() put back
+        self.states = {}
         # each attribute the import adds to, and how to keep it. A stand-in
         # series in a test has only some of them, and keeps those it has
         self.attrs = {
@@ -305,6 +310,10 @@ class TraceImportRollback():
                 self.ids[section.n] = ids
             if data is not None:
                 self.measured[section.n] = measured
+                # asked after the copy: a file written in between is not the
+                # one copied, and no longer matches
+                if data.matchesFile(section.n):
+                    self.in_step.add(section.n)
             if registry is not None:
                 self.oids[section.n] = oids
             # listed last: restore() puts back the sections listed here
@@ -313,6 +322,7 @@ class TraceImportRollback():
             # a part copy is no copy: never listed as one, or left behind
             for record in (self.sections, self.paths, self.ids, self.measured, self.oids):
                 record.pop(section.n, None)
+            self.in_step.discard(section.n)
             with contextlib.suppress(OSError):
                 os.remove(self._copy(section.n))
             raise
@@ -492,6 +502,8 @@ class TraceImportRollback():
             # holds the import, and is not written again (Section.save)
             series.markSectionPutBack(snum, written)
             self.back.add(snum)
+            if snum in self.measured:
+                self.states[snum] = series.data.fileState(snum)
             # if this fails, the copy goes with the folder, unlisted
             with contextlib.suppress(OSError):
                 os.remove(self._copy(snum))
@@ -577,11 +589,14 @@ class TraceImportRollback():
         # file has: it gets back what it had before the import, which the
         # file it was measured from holds again
         for snum in sorted(self.back - measured):
-            if snum in self.measured:
-                self._step(
-                    exc, f"the series data of section {snum} from before the import",
-                    self._putBackData, snum,
-                )
+            if snum in self.measured and self._step(
+                exc, f"the series data of section {snum} from before the import",
+                self._putBackData, snum,
+            ):
+                measured.add(snum)
+        # the row is the one from before the import, and so is the file
+        for snum in sorted(measured & self.states.keys()):
+            series.data.fileWritten(snum, snum in self.in_step, self.states[snum])
         not_shown = sorted(self.back - shown)
         if not_shown:
             exc.add_note(

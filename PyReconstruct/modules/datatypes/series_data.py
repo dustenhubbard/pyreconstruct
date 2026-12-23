@@ -3,6 +3,8 @@
 import contextlib
 import csv
 import io
+import os
+import threading
 from typing import Optional, Union
 
 from PyReconstruct.modules.calc import traceGeometry
@@ -421,6 +423,13 @@ class SeriesData():
             "sections": {},
             "objects": {},
         }
+        ## section number -> the state (fileState) of the working file its row
+        ## was read from or written to; see readChangedSections
+        self.read_from = {}
+        ## the sections whose rows have edits the window has not saved
+        self.unsaved = set()
+        ## the thread inside checkedOnce, if any
+        self._checked_by = None
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
         self.object_ids = ObjectIds(series)
@@ -447,8 +456,179 @@ class SeriesData():
 
         return trace_data
     
+    def fileState(self, snum : int) -> Optional[tuple]:
+        """What tells one version of a section's working file from another
+        (store_open.fileIdentity), or None if the file cannot be looked at.
+
+        It cannot see a program that changes a file in place and puts its
+        size and times back (on Windows, its size and modification time).
+        PyReconstruct never does: each write puts a new file in place."""
+        from .store_open import fileIdentity
+        series = self.series
+        try:
+            return fileIdentity(os.stat(os.path.join(series.getwdir(), series.sections[snum])))
+        except (OSError, KeyError):
+            return None
+
+    def recordFiles(self, snums=None):
+        """Note that the rows of these sections (every section by default)
+        are, or are about to be, read from the files as they are now."""
+        for snum in self.series.sections if snums is None else snums:
+            self.read_from[snum] = self.fileState(snum)
+
+    def forgetFiles(self, snums):
+        """The rows of these sections may not match their files."""
+        for snum in snums:
+            self.read_from.pop(snum, None)
+
+    def sectionsMoved(self, snums):
+        """These numbers name other files now, or none: their rows are other
+        sections'."""
+        self.forgetFiles(snums)
+        self.unsaved.difference_update(snums)
+
+    def fileWritten(self, snum : int, in_step : bool, state=None, inode=None):
+        """Section.save's file holds what the section has.
+
+            Params:
+                in_step (bool): True if the section's row has all of it too
+                state (tuple): the file's state, if the save found it holding
+                    the bytes already
+                inode (int): the inode of the file the save wrote, if it did.
+                    Another there now is a later write by something else.
+        """
+        self.unsaved.discard(snum)
+        self.forgetFiles([snum])
+        if state is None:
+            state = self.fileState(snum)
+            if state is not None and inode is not None and state[2] != inode:
+                return
+        if in_step:
+            self.read_from[snum] = state
+
+    def matchesFile(self, snum : int) -> bool:
+        """Whether a section's row was read from its file as it is now, less
+        the window's unsaved edits.
+
+        A file that cannot be found says nothing newer than the row does: a
+        pass that needs that section fails on loading it."""
+        return snum in self.data["sections"] and self.sameFile(snum)
+
+    def sameFile(self, snum : int) -> bool:
+        """Whether a section's file is the one recorded (recordFiles), or
+        cannot be found."""
+        recorded = self.read_from.get(snum)
+        return recorded is not None and self.fileState(snum) in (None, recorded)
+
+    def matchingSections(self) -> list:
+        """The sections matchesFile is true for."""
+        return [snum for snum in self.series.sections if self.matchesFile(snum)]
+
+    def readChangedSections(self):
+        """Read again each section whose row may not match its working file.
+
+        Commands skip the sections this data says hold none of their objects
+        or flags, so a row must not lack what the file holds. A row can after
+        a save that failed, after the sections were renumbered, and when
+        something else wrote the file (another Series on the same folder).
+        Each file is looked at (one os.stat), and only one that changed is
+        loaded. An error reading one is raised: the caller must not go on.
+        """
+        if self._checked_by == threading.get_ident():
+            return
+        series = self.series
+        rows, objects = self.data["sections"], self.data["objects"]
+        for snum in [n for n in rows if n not in series.sections]:
+            for name in self._namesOn(snum):
+                objects[name].clearSection(snum)
+                if objects[name].isEmpty():
+                    del objects[name]
+            del rows[snum]
+            self.forgetFiles([snum])
+        for snum in sorted(series.sections):
+            if self.matchesFile(snum):
+                continue
+            # a stub is filled first, so the state is that of the file read
+            series.presentSection(snum)
+            state = self.fileState(snum)
+            section = series.loadSection(snum)
+            if snum in self.unsaved and snum in rows:
+                self._addFromFile(section)
+                continue
+            self._updateRead(section, self.allNames(section))
+            if state is not None and self.fileState(snum) == state:
+                self.read_from[snum] = state
+
+    @contextlib.contextmanager
+    def checkedOnce(self):
+        """Look at the files now, and not again inside, for one command that
+        asks for the sections of several objects in turn."""
+        self.readChangedSections()
+        outer, self._checked_by = self._checked_by, threading.get_ident()
+        try:
+            yield
+        finally:
+            self._checked_by = outer
+
+    def _updateRead(self, section : Section, names : list):
+        """Update these names, and the section's own values, from a section
+        just loaded."""
+        self.updateSection(
+            section, update_traces=True, log_events=False,
+            read_store=True, trace_names=names,
+        )
+
+    def _addFromFile(self, section : Section):
+        """Add what the file holds to a row with the window's unsaved edits.
+
+        The row keeps what the window has, so a trace drawn since the last
+        save is not lost and a pass still visits what the file holds. Such a
+        row matches no file, so it is read again each time until its section
+        is saved."""
+        row = self.data["sections"][section.n]
+        kept = dict(row)
+        here = set(self._namesOn(section.n))
+        self._updateRead(section, [name for name in section.contours if name not in here])
+        known = [f.getList() for f in kept["flags"]]
+        kept["flags"] = kept["flags"] + [
+            f.copy() for f in section.flags if f.getList() not in known
+        ]
+        row.update(kept)
+
+    def updateForSave(self, section : Section):
+        """updateSection for Section.save, before it writes the file.
+
+        Until the file is written (fileWritten) the row may not match it, so
+        a save that fails leaves the section to be read again.
+
+        A row that did not match the file before takes the edit alone, and
+        still does not match. Clearing here the names only the row has would
+        log an object as deleted, and drop its attributes and host links,
+        while another section whose row is behind too still has it.
+        """
+        held = section.n in self.unsaved
+        self.forgetFiles([section.n])
+        try:
+            self.updateSection(section, update_traces=True)
+        finally:
+            # only an edit the window committed before is in its copy still
+            if not held:
+                self.unsaved.discard(section.n)
+
+    def _namesOn(self, snum : int) -> list:
+        """The objects this data has on a section."""
+        return [name for name, obj in self.data["objects"].items() if snum in obj.traces]
+
+    def allNames(self, section : Section) -> list:
+        """The names to update for a section's whole row: those it has, then
+        those only this data has there."""
+        return list(dict.fromkeys([*section.contours, *self._namesOn(section.n)]))
+
     def refresh(self, message="Loading series data...", show_progress=True, from_rows=False):
         """Completely refresh the series data.
+
+        One that stops part way puts back the data there was: half of it
+        would hide the sections not reached from every command.
 
             Params:
                 message (str): the progress text. `Series.__init__` names the
@@ -459,21 +639,29 @@ class SeriesData():
                     building a `Section` (`addOpenedSection`), as an open does
         """
 
+        before = self.data, self.read_from, self.unsaved
         self.data = {
             "sections": {},
             "objects": {},
         }
+        self.read_from, self.unsaved = {}, set()
 
         # No time estimate here: this is the pass behind the "Opening
         # <name>..." bar when a series opens, and an opening series must not
         # carry one (decided 2026-09-14). Every other operation bar does.
-        with contextlib.ExitStack() as stack:
-            load = stack.enter_context(openLoader(self.series)) if from_rows else None
-            for snum, section in self.series.enumerateSections(
-                show_progress=show_progress, message=message, eta=False, load=load,
-            ):
+        try:
+            # before the reads: a file written during them counts as changed
+            self.recordFiles()
+            with contextlib.ExitStack() as stack:
+                load = stack.enter_context(openLoader(self.series)) if from_rows else None
+                for snum, section in self.series.enumerateSections(
+                    show_progress=show_progress, message=message, eta=False, load=load,
+                ):
 
-                self.addOpenedSection(section)
+                    self.addOpenedSection(section)
+        except BaseException:
+            self.data, self.read_from, self.unsaved = before
+            raise
 
         # the ids carry over: traces that are still there keep their ids
         # (a renumbering moved them already, Series.reorderSections)
@@ -489,6 +677,7 @@ class SeriesData():
         Unmatched objects keep their cached measurements. As with a full
         refresh, removed traces retain object attributes and host links.
         """
+        self.readChangedSections()
         section_names = {}
         for name in set(names):
             obj = self.objects.get(name)
@@ -524,6 +713,10 @@ class SeriesData():
                 trace_names (iterable): explicit names to update, overriding
                     section tracking and all_traces when provided
         """
+        # an edit is committed before its section is saved, and tracked until then
+        if isinstance(section, Section) and section.isModified():
+            self.unsaved.add(section.n)
+
         # create/update the data for a section
         if section.n not in self.data["sections"]:
             

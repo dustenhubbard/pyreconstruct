@@ -545,11 +545,62 @@ def seriesToZarr(series : Series,
             other_attrs (dict): other infoformation to store in .zattrs
             chunk_size (tuple): the (z, y, x) chunks of raw
             bc (bool): draw each section with the brightness and contrast of
-                the series' current profile, as the field shows it
+                the series' current profile, as the field shows it; the field
+                must draw every section exported with that profile
 
         Returns:
             the filepath for the zarr (None if a section failed)
+
+        Raises:
+            ValueError: bc is set and the field cannot draw a section file
+                with the current profile (Series.bcProfileProblem), before
+                anything is written
+            OSError: bc is set and a section file cannot be read, before
+                anything is written
     """
+    ## raw.attrs names one profile, so every section is drawn with that one.
+    ## A profile rename refused part way leaves sections that share none: the
+    ## field draws such a section with a profile it has, and an export doing
+    ## the same wrote another profile's pixels under this name.
+    bc_profile = series.bc_profile if bc else None
+    if bc:
+        # The workers draw what each section file holds (exportSection), and
+        # the series data can list other names: a save whose read-back fails
+        # keeps the names from before a write that replaced the file
+        # (Section.save). So the files are read, before the zarr at data_fp
+        # is replaced. One that cannot be read raises here. Every section is
+        # checked before anything is written.
+        problems = {"missing": [], "no pair": [], "outside": []}
+        for snum in sections:
+            problem = series.bcProfileProblem(Series._fileBCProfiles(series, snum), bc_profile)
+            if problem:
+                problems[problem].append(snum)
+        lacking, unusable, other = problems.values()
+        if lacking:
+            numbers = ", ".join(str(n) for n in lacking)
+            raise ValueError(
+                f"Section{'s' if len(lacking) > 1 else ''} {numbers} "
+                f"{'have' if len(lacking) > 1 else 'has'} no brightness/contrast "
+                f"profile {bc_profile!r}. Export sections that all have it, "
+                "or export without brightness/contrast."
+            )
+        if unusable:
+            many = len(unusable) > 1
+            raise ValueError(
+                f"Section{'s' if many else ''} {', '.join(str(n) for n in unusable)} "
+                f"{'have' if many else 'has'} no usable brightness and contrast pair for "
+                f"profile {bc_profile!r}. Export without brightness/contrast, or "
+                f"leave {'those sections' if many else 'that section'} out."
+            )
+        if other:
+            many = len(other) > 1
+            raise ValueError(
+                f"Section{'s' if many else ''} {', '.join(str(n) for n in other)} "
+                f"{'have' if many else 'has'} brightness/contrast profile "
+                f"{bc_profile!r} with values outside -100 to 100, so the field "
+                f"draws {'them' if many else 'it'} with another profile. Export "
+                f"without brightness/contrast, or leave {'those sections' if many else 'that section'} out."
+            )
 
     ## Calculate field attributes
     shape = (
@@ -628,7 +679,7 @@ def seriesToZarr(series : Series,
     raw.attrs["true_mag"] = mag
     raw.attrs["alignment"] = alignment
     if bc:
-        raw.attrs["bc_profile"] = series.bc_profile
+        raw.attrs["bc_profile"] = bc_profile
 
     ## Save other info to root .zattrs
     if other_attrs:
@@ -648,7 +699,8 @@ def seriesToZarr(series : Series,
             i,
             window,
             pixmap_dim,
-            bc
+            bc,
+            bc_profile,
         )
         
     if not threadpool.startAll("Converting series to zarr..."):
@@ -947,7 +999,8 @@ def exportSection(blocks : SectionBlocks,
                   z : int,
                   window : list,
                   pixmap_dim : tuple,
-                  bc : bool = False):
+                  bc : bool = False,
+                  bc_profile : str = None):
     """Export the raw data for a single section.
 
     The section is drawn a band of rows at a time into its block, which is
@@ -961,7 +1014,12 @@ def exportSection(blocks : SectionBlocks,
             window (list): the frame for the raw export
             pixmap_dim (tuple): the w and h in pixels for the arr output
             bc (bool): draw the section's brightness and contrast
+            bc_profile (str): the profile to draw them from, the one
+                raw.attrs names; the series' current profile if None. A
+                section without it raises KeyError (ImageLayer._drawBC).
     """
+    if bc and bc_profile is None:
+        bc_profile = series.bc_profile
     try:
         plane = blocks.plane(z)  # may wait for a held block to be written
         section = series.loadSection(snum)
@@ -974,7 +1032,8 @@ def exportSection(blocks : SectionBlocks,
                 pixmap_dim,
                 window,
                 bc=bc,
-                rows=(r0, r1)
+                rows=(r0, r1),
+                bc_profile=bc_profile,
             )
         del slayer, section, plane  # not held while the block is written
     except BaseException:

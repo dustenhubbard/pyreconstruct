@@ -236,7 +236,10 @@ class FieldWidgetBase:
 
         ## Load section
         self.section = self.series.loadSection(self.series.current_section)
-        
+        # name the profile the field draws this section with, before the
+        # palette and the section list read it (Series.fitOpenedBCProfile)
+        self.series.fitOpenedBCProfile(self.section)
+
         ## Load/clear series states
         self.clearStates()
         self.series_states[self.section]  # initialize the current section
@@ -889,7 +892,16 @@ class FieldWidgetBase:
         groups_before = set(self.series.object_groups.getGroupList())
 
         series = self.series
-        self.series_states.undoState(redo)
+
+        def replayed():
+            # the step has rewritten the section files and moved the history:
+            # marked now, with Undo and Redo set, so a failure while the
+            # profile is picked or the palette or the view is drawn cannot let
+            # Close skip the save prompt
+            if self.series is series:
+                self.mainwindow.seriesModified(True)
+
+        self.series_states.undoState(redo, replayed=replayed)
         # another series can open at the undo's last progress update. The
         # undo still finished on the series it began on, and the field now
         # holds the new one, which a reload would mark modified
@@ -1003,6 +1015,14 @@ class FieldWidgetBase:
             else:
                 self.readAheadImage(new_section_num - self.b_section.n)
 
+        # sections a refused profile rename split may share no profile: show
+        # one this section has rather than raise KeyError (Series.fitBCProfile)
+        shown = self.series.bc_profile
+        self.series.fitBCProfile(self.section.bc_profiles)
+        if self.series.bc_profile != shown:
+            # the section list shows the displayed profile's values
+            self.table_manager.updateSectionBC()
+
         # in focus mode the focused object is the selection on every section,
         # the swapped-in B section too, which kept its selection from before
         if self.focus_mode:
@@ -1115,6 +1135,11 @@ class FieldWidgetBase:
         if self.b_section:
             self.b_section = self.series.loadSection(self.b_section.n)
             self.b_section_layer.section = self.b_section
+        # the files read may list other profiles than the series data (a
+        # write that could not be confirmed): display one this section has,
+        # and show the list what was read (Series.fitLoadedBCProfiles)
+        if self.series.fitLoadedBCProfiles(self.section, self.b_section):
+            self.table_manager.updateSectionBC()
         # clear all the section states
         if clear_states:
             self.clearStates()

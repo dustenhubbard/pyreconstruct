@@ -12,6 +12,7 @@ from PyReconstruct.modules.datatypes import (
     Ztrace,
     Trace
 )
+from PyReconstruct.modules.datatypes.section import sameBCValue
 from PyReconstruct.modules.datatypes.trace import copyObjDefaults
 from PyReconstruct.modules.datatypes.host_tree import HostTree
 
@@ -1103,20 +1104,6 @@ def applyColumnChange(trace, remove=None, add=None) -> bool:
     return True
 
 
-def _sameBCValue(a, b) -> bool:
-    """Whether two stored brightness/contrast profile values are the same.
-
-    A section file holds a (brightness, contrast) pair as a JSON list and the
-    app writes a tuple, so a list and a tuple with the same items are the
-    same value. Any other value a file holds is compared as it is and never
-    converted, so a malformed value in a profile cannot stop a series step
-    part way through its sections.
-    """
-    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        return tuple(a) == tuple(b)
-    return type(a) is type(b) and a == b
-
-
 @dataclass
 class BCProfilesChange:
     """One section's brightness/contrast profiles on one side of a series step
@@ -1285,7 +1272,7 @@ class SeriesState():
         touched = [
             name for name in dict.fromkeys([*before, *after])
             if (name in before) != (name in after)
-            or (name in before and not _sameBCValue(before[name], after[name]))
+            or (name in before and not sameBCValue(before[name], after[name]))
         ]
         change = self.bc_profiles.get(snum)
         if change is None:
@@ -1943,11 +1930,14 @@ class SeriesStates():
         else:
             return None
     
-    def undoState(self, redo=False):
+    def undoState(self, redo=False, replayed=None):
         """Perform a series-wide undo or redo.
         
             Params:
                 redo (bool): True if redo should be performed instead of undo
+                replayed (callable): called with no arguments once the step
+                    has rewritten the sections and the series and moved the
+                    history, before the displayed profile is picked again
         """
         can_3D, can_2D, linked = self.canUndo(redo=redo)
         
@@ -2018,6 +2008,23 @@ class SeriesStates():
             self.undos.append(self.redos.pop())
         else:
             self.redos.append(self.undos.pop())
+        # the step is done: told before the profile is picked below, so a
+        # failure there cannot let Close skip the prompt to save the step
+        if replayed is not None:
+            replayed()
+
+        # A section file whose write could not be confirmed may have the
+        # profiles written, which the series data does not: read it again
+        # before the displayed profile is picked from the series data.
+        self.series.recheckBCProfiles()
+        # The profile put back was the one displayed when the step was taken,
+        # and a profile edit refused part way leaves some sections without
+        # it: the status bar offers a written section's new name. Displayed
+        # anyway, it raised KeyError on a section the edit did not reach, so
+        # the series falls back as it does after that refusal and on open,
+        # and to one the displayed section has when the sections share none.
+        self.series._repointBCProfile()
+        self.series.fitBCProfile()
         
     def commitSection(self, section : Section, merge=False) -> SectionStep:
         """Record an edit made on a section as an undo step, and bring the

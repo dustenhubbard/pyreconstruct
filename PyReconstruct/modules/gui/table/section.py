@@ -28,7 +28,7 @@ from PyReconstruct.modules.backend.autoseg.label_presence import (
     local_copy_problem,
 )
 from PyReconstruct.modules.datatypes import Series, Section
-from PyReconstruct.modules.datatypes.section import transformStampLocal
+from PyReconstruct.modules.datatypes.section import transformStampLocal, usableBCValue
 from PyReconstruct.modules.datatypes.section_map import INSERT_WRITE_FAILED, FileNumberShared
 
 
@@ -184,16 +184,8 @@ class SectionTableWidget(DataTable):
             item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             item.setCheckState(Qt.CheckState.Checked if section_data["locked"] else Qt.CheckState.Unchecked)
             items.append(item)
-        elif item_type == "Brightness":
-            brightness, contrast = section_data["bc_profiles"][self.series.bc_profile]
-            items.append(QTableWidgetItem(
-                str(brightness)
-            ))
-        elif item_type == "Contrast":
-            brightness, contrast = section_data["bc_profiles"][self.series.bc_profile]
-            items.append(QTableWidgetItem(
-                str(contrast)
-            ))
+        elif item_type in ("Brightness", "Contrast"):
+            items.append(QTableWidgetItem(self._bcText(section_data, item_type)))
         elif item_type == "Image Source":
             items.append(QTableWidgetItem(
                 str(section_data["src"])
@@ -433,6 +425,44 @@ class SectionTableWidget(DataTable):
             labels.forget()
         super().refresh()
     
+    def _bcText(self, section_data : dict, item_type : str) -> str:
+        """A Brightness or Contrast cell: the displayed profile's value, or
+        blank on a section without that profile (a profile rename refused
+        part way leaves the new name on some sections) or where its value is
+        not a pair that can be drawn (usableBCValue), which the file keeps."""
+        pair = section_data["bc_profiles"].get(self.series.bc_profile)
+        if not usableBCValue(pair):
+            return ""
+        return str(pair[0 if item_type == "Brightness" else 1])
+
+    def updateBC(self):
+        """Show the displayed profile in the Brightness and Contrast columns.
+
+        One pass over the rows, writing those two columns only, and one
+        column resize: updateData finds a section's row by reading every row,
+        and resizes every column for each. A list showing neither column is
+        left alone.
+        """
+        columns = [
+            (col, name) for col in range(self.table.columnCount())
+            if (name := self.columnName(col)) in ("Brightness", "Contrast")
+        ]
+        if not columns:
+            return
+        sections = self.series.data["sections"]
+        processing = self.process_check_event
+        self.process_check_event = False
+        try:
+            for r in range(self.table.rowCount()):
+                section_data = sections[int(self.table.item(r, 0).text().split()[0])]
+                for col, name in columns:
+                    self.table.setItem(r, col, QTableWidgetItem(
+                        self._bcText(section_data, name)
+                    ))
+        finally:
+            self.process_check_event = processing
+        self.table.resizeColumnsToContents()
+
     def updateData(self, snum : int):
         """Update the tables for a single section.
         

@@ -20,7 +20,7 @@ from typing import Optional, Union
 
 from .log import LogSet, LogSetPair, LOG_READ_ERRORS, LOG_WRITE_ERRORS
 from .ztrace import Ztrace
-from .section import Section, hasMag, seriesMag
+from .section import Section, drawableBCValue, hasMag, sameBCValue, seriesMag, usableBCValue
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
 from .trace_id import TraceIDIssuer
@@ -1817,6 +1817,7 @@ class Series():
                 lazy_sections.attach(series, stubs)
 
             # gather the series data
+            series.data.recordFiles()
             if store is not None:
                 store.fillSeriesData(series)
             else:
@@ -2514,6 +2515,7 @@ class Series():
             "." + new_name
         )
 
+        current = self.data.matchingSections()
         try:
             copied = _moveWorkingFolder(old_hidden_dir, new_hidden_dir, old_name, new_name)
         except _FolderNotRestored as e:
@@ -2562,6 +2564,9 @@ class Series():
         if b_section:
             b_section.filepath = renamed(b_section.filepath)
 
+        # moved, copied or renamed: the same bytes and another state
+        self.data.recordFiles(current)
+
         store_save.attach(self, None)
         return moved
 
@@ -2588,6 +2593,7 @@ class Series():
                 SeriesSaveError: always
         """
         new_jser_fp = self.jser_fp
+        current = self.data.matchingSections()
         if isinstance(err, SeriesSaveError):
             save_err, cause = err, err.__cause__
         else:
@@ -2626,6 +2632,7 @@ class Series():
             # both names; the series uses it there
             folder = undo.folder if isinstance(undo, _FolderNotRestored) else moved.new_dir
             moved.settle(folder)
+            self.data.recordFiles(current)
             self._surfaceSaveError(new_jser_fp, err, (
                 f"Save failed: {err}\n\n"
                 f"The working folder could not be moved back ({undo}). "
@@ -2634,6 +2641,7 @@ class Series():
             ))
             raise save_err from cause
         moved.restore()
+        self.data.recordFiles(current)
         if new_jser_fp == self.jser_fp:
             self._surfaceSaveError(new_jser_fp, err)
         else:
@@ -3485,13 +3493,30 @@ class Series():
 
         Uses the in-memory object index (data["objects"][name].traces is keyed
         by section number) so callers can restrict a series-wide pass to only
-        the sections that actually contain the targeted objects.
+        the sections that actually contain the targeted objects. A section
+        whose file the index does not match is read first, and an error
+        reading it is raised (SeriesData.readChangedSections).
 
             Params:
                 obj_names (iterable): the object names to look up
             Returns:
                 (set): the section numbers containing any of the objects
         """
+        self.data.readChangedSections()
+        return self.indexedSections(obj_names)
+
+    def getFlagSections(self, names) -> set:
+        """Return the set of section numbers with a flag of any of the names,
+        from the series data, brought up to date as getObjectSections does."""
+        self.data.readChangedSections()
+        names = set(names)
+        return {
+            snum for snum, data in self.data["sections"].items()
+            if any(f.name in names for f in data["flags"])
+        }
+
+    def indexedSections(self, obj_names) -> set:
+        """getObjectSections, from the index as it is."""
         snums = set()
         for name in obj_names:
             obj_data = self.data["objects"].get(name)
@@ -3499,7 +3524,7 @@ class Series():
                 snums.update(obj_data.traces.keys())
         return snums
 
-    def _forEachObjectSection(self, obj_names, message, edit, series_states=None, eta=True, writes_after=False):
+    def _forEachObjectSection(self, obj_names, message, edit, series_states=None, eta=True, writes_after=False, checked=False):
         """Run an edit on every section a set of objects appears on.
 
         The loop the bulk object operations all need: visit only the sections
@@ -3523,11 +3548,14 @@ class Series():
                 series_states (dict): optional dict for GUI undo states
                 writes_after (bool): True if the caller logs after the loop
                     (see enumerateSections)
+                checked (bool): True if the caller has just had the series
+                    data read what changed (readChangedSections)
         """
+        find = self.indexedSections if checked else self.getObjectSections
         for snum, section in self.enumerateSections(
             message=message,
             series_states=series_states,
-            section_numbers=self.getObjectSections(obj_names),
+            section_numbers=find(obj_names),
             eta=eta,
             writes_after=writes_after,
         ):
@@ -3843,6 +3871,7 @@ class Series():
             # The undo step keeps the profile displayed before the edit, so
             # Undo displays it again and Redo displays the one set here.
             self._repointBCProfile()
+            self.fitBCProfile()
             raise
 
         if log_event:
@@ -4086,13 +4115,102 @@ class Series():
                 profiles = self.loadSection(snum).bc_profiles
                 self.data["sections"][snum]["bc_profiles"] = profiles.copy()
 
+    def markBCProfilesUnconfirmed(self, snum : int):
+        """Note that a write of section snum could not be confirmed.
+
+        Section.save puts back the series data's profiles when a write
+        raised and reading the file back could not show it was replaced. The
+        file may hold the profiles written all the same, and the section is
+        not in the undo step. recheckBCProfiles reads such a file again.
+
+            Params:
+                snum (int): the section number
+        """
+        # this series' own record, made on first use and changed in place
+        self.__dict__.setdefault("_bc_unconfirmed", set()).add(snum)
+
+    def recheckBCProfiles(self):
+        """Give the series data the brightness/contrast profiles the section
+        files markBCProfilesUnconfirmed noted have now.
+
+        Called by each series Undo and Redo (SeriesStates.undoState) before
+        it picks the displayed profile from the series data. A file that can
+        be read is no longer noted; one that cannot stays noted, and the
+        field fits the displayed profile to the section it reads
+        (fitLoadedBCProfiles). Nothing is written and no undo step is added.
+        """
+        pending = self.__dict__.get("_bc_unconfirmed")
+        if not pending:
+            return
+        for snum in sorted(pending):
+            if snum not in self.data["sections"]:
+                pending.discard(snum)
+                continue
+            try:
+                names = Series._fileBCProfileNames(self, snum)
+                self.cacheFileBCProfiles([snum], {snum: names})
+            except Exception:
+                continue  # read again at the next Undo or Redo
+            pending.discard(snum)
+
+    def fitLoadedBCProfiles(self, section, *others) -> bool:
+        """Give the series data the profiles of sections just read from
+        their files, and display one the first has (fitBCProfile).
+
+        A section file can list other profiles than the series data: a write
+        that could not be confirmed (markBCProfilesUnconfirmed), and a file
+        changed outside the open series. Nothing is written.
+
+            Params:
+                section (Section): the displayed section, just read
+                others (Section): other sections just read (the B section)
+            Returns:
+                (bool): True if the displayed profile or the series data's
+                    profiles changed, so the section list is out of date
+        """
+        def same(a, b):
+            # the names in order, and values as Undo compares them: a file
+            # holds a list, the GUI a tuple, and any other value as stored
+            return list(a) == list(b) and all(sameBCValue(a[k], b[k]) for k in a)
+
+        changed = False
+        pending = self.__dict__.get("_bc_unconfirmed", set())
+        for read in (section, *others):
+            if read is None:
+                continue
+            cached = self.data["sections"].get(read.n)
+            if cached is None:
+                continue
+            if not same(cached["bc_profiles"], read.bc_profiles):
+                cached["bc_profiles"] = read.bc_profiles.copy()
+                changed = True
+            pending.discard(read.n)
+        shown = self.bc_profile
+        self.fitBCProfile(section.bc_profiles)
+        return changed or self.bc_profile != shown
+
     @staticmethod
     def _fileBCProfileNames(series, snum : int) -> list:
-        """The brightness/contrast profile names a section file loads with.
+        """The brightness/contrast profile names a section file loads with
+        (_fileBCProfiles).
 
-        Reads the file without building the Section: the profiles' keys, and
-        "default" where Section.updateJSON adds it to a file with no profiles
-        or with the brightness and contrast of an older version.
+            Params:
+                series (Series): the series
+                snum (int): the section number
+        """
+        return list(Series._fileBCProfiles(series, snum))
+
+    @staticmethod
+    def _fileBCProfiles(series, snum : int) -> dict:
+        """The brightness/contrast profiles a section file loads with.
+
+        Raises OSError if the file cannot be read, and ValueError if it does
+        not hold a section's JSON object.
+
+        Reads the file without building the Section: its profiles as stored,
+        and "default" where Section.updateJSON adds it to a file with no
+        profiles, (0, 0), or with the brightness and contrast of an older
+        version, as updateJSON fixes them (None where it cannot).
 
             Params:
                 series (Series): the series
@@ -4100,14 +4218,26 @@ class Series():
         """
         # a stub is filled first, as loadSection does (lazy_sections.py)
         with open(series.presentSection(snum), "rb") as f:
-            data = fast_loads(f.read())
-        profiles = data.get("brightness_contrast_profiles")
-        names = list(profiles) if isinstance(profiles, dict) else []
-        missing = "brightness_contrast_profiles" not in data
-        legacy = "brightness" in data and "contrast" in data
-        if "default" not in names and (missing or legacy):
-            names.append("default")
-        return names
+            content = f.read()
+        try:
+            data = fast_loads(content)
+        except RecursionError as error:
+            # JSON nested deeper than the decoder reads is not a section
+            raise ValueError(f"section {snum} is nested too deeply to read") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"section {snum} does not hold a section")
+        stored = data.get("brightness_contrast_profiles")
+        profiles = dict(stored) if isinstance(stored, dict) else {}
+        if "default" not in profiles:
+            if "brightness" in data and "contrast" in data:
+                try:
+                    b = data["brightness"]
+                    profiles["default"] = (0 if abs(b) > 100 else b, int(data["contrast"]))
+                except (TypeError, ValueError, OverflowError):
+                    profiles["default"] = None
+            elif "brightness_contrast_profiles" not in data:
+                profiles["default"] = (0, 0)
+        return profiles
 
     def getZValues(self):
         """Return z-coordinates for each section.
@@ -4166,12 +4296,6 @@ class Series():
         else:  # use tracing_trace name
             ztrace_name = obj_name
 
-        ## Remove existing ztrace with same name
-        
-        if ztrace_name in self.ztraces:
-            del(self.ztraces[ztrace_name])
-            if log_event: self.addLog(ztrace_name, None, "Updated ztrace")
-
         if from_object:  # generate points from already traced object if none provided
 
             ## If create on midpoints, make one point per section
@@ -4181,6 +4305,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
+                    section_numbers=self.getObjectSections([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4198,6 +4323,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
+                    section_numbers=self.getObjectSections([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4208,6 +4334,13 @@ class Series():
                             # get the midpoint
                             p = (*trace.getMidpoint(), snum)
                             z_points.append(p)
+
+        ## Remove existing ztrace with same name, now that the points are read:
+        ## a section that cannot be read leaves it as it was
+
+        if ztrace_name in self.ztraces:
+            del(self.ztraces[ztrace_name])
+            if log_event: self.addLog(ztrace_name, None, "Updated ztrace")
 
         self.ztraces[ztrace_name] = Ztrace(
             ztrace_name,
@@ -4356,6 +4489,7 @@ class Series():
                 (dict): group -> its visibility, for each group the delete
                     emptied and dropped (the caller rebuilds the Groups menu)
         """
+        self.data.readChangedSections()
         traceless = [
             name for name in obj_names
             if name not in self.data["objects"] and self._keepsObject(name)
@@ -4385,7 +4519,7 @@ class Series():
 
         self._forEachObjectSection(
             obj_names, "Deleting object(s)...", edit, series_states,
-            writes_after=bool(traceless),
+            writes_after=bool(traceless), checked=True,
         )
 
         for name in traceless:
@@ -4490,6 +4624,10 @@ class Series():
         if self.lockedDestinations(copy_names):
             return []
 
+        # before the history says it was copied: a section that cannot be
+        # read stops it here
+        section_numbers = self.getObjectSections(obj_names)
+
         if log_event:
 
             for obj_name in obj_names:
@@ -4498,7 +4636,7 @@ class Series():
         for snum, section in self.enumerateSections(
                 message="Copying object(s)...",
                 series_states=series_states,
-                section_numbers=self.getObjectSections(obj_names),
+                section_numbers=section_numbers,
                 writes_after=True,
         ):
 
@@ -4700,6 +4838,9 @@ class Series():
                 tag_choices (dict): the attribute dialog's pick-one answers,
                     passed through to Section.editTraceAttributes
         """
+        ## Before anything changes: a section that cannot be read stops the edit
+        self.data.readChangedSections()
+
         ## Preemptively create log
         if log_event:
             for obj_name in obj_names:
@@ -4715,7 +4856,7 @@ class Series():
         kept = set()
         if name and sections is not None:
             for obj_name in obj_names:
-                if self.getObjectSections([obj_name]) - set(sections):
+                if self.indexedSections([obj_name]) - set(sections):
                     kept.add(obj_name)
 
         ## An object renamed off its last trace loses its old name's
@@ -4732,7 +4873,7 @@ class Series():
 
         ## Modify object on every section
         attrs_migrated = False
-        section_numbers = self.getObjectSections(obj_names)
+        section_numbers = self.indexedSections(obj_names)
         for snum, section in self.enumerateSections(
             message="Modifying object(s)...",
             series_states=series_states,
@@ -4828,6 +4969,7 @@ class Series():
         # each object smooths with its own window (getSmoothWindow), so two
         # objects in one call can use two values
         windows = {name: self.getSmoothWindow(name) for name in obj_names}
+        section_numbers = self.getObjectSections(obj_names)
 
         if log_event:
 
@@ -4840,7 +4982,7 @@ class Series():
         for snum, section in self.enumerateSections(
                 message="Smoothing traces...",
                 series_states=series_states,
-                section_numbers=self.getObjectSections(obj_names)
+                section_numbers=section_numbers,
         ):
 
             section_modified = False
@@ -6504,6 +6646,7 @@ class Series():
                 (dict): {object name: {section number: [hidden, ...]}}, the list
                     indexed the same way the section's contour is
         """
+        self.data.readChangedSections()
         snapshot = {}
         for name in obj_names:
             obj_data = self.data["objects"].get(name)
@@ -7386,6 +7529,11 @@ class Series():
                 current (int): the new current section
         """
         object_ids = self.data.object_ids
+        # a number that names another file now is read again before the
+        # series data is used to choose sections (readChangedSections)
+        self.data.sectionsMoved(
+            [n for n, name in self.sections.items() if sections.get(n) != name]
+        )
         lazy = {n for n in self._lazy if sections.get(n) == self.sections[n]}
         old = (
             self.sections, self.current_section, self._mapped, self._lazy, object_ids.state(),
@@ -9256,19 +9404,130 @@ class Series():
         their old profile names back and the series file still named the new
         one. Such a save is refused now (seriesStep); a series already saved
         that way opens on the default profile, or on the first profile every
-        section has. Sections that share no profile are left as they are: no
-        name fits them all, and the error that follows names the one held.
-        Called once the series data holds every section (__init__, openJser).
+        section has, of those in range on every section (usableBCValue). With
+        none, while the displayed section lacks the profile, it opens on the
+        first of those two finite numbers on every section (drawableBCValue):
+        it opened on none, as the palette indexed the missing name. Sections
+        that share no such profile are left as they are: no name fits them
+        all (fitBCProfile then fits the displayed section; a window opening
+        the series fits the section it shows, fitOpenedBCProfile).
+        Called once the series data holds every section (__init__, openJser),
+        after a profile edit fails part way, and after each series Undo or
+        Redo (SeriesStates.undoState), whose step can put back a profile that
+        only the sections a refused edit wrote have.
         """
-        profiles = [
-            set(d["bc_profiles"]) for d in self.data["sections"].values()
-        ]
-        if not profiles:
+        sections = [d["bc_profiles"] for d in self.data["sections"].values()]
+        if not sections:
             return
-        common = set.intersection(*profiles)
-        if self.bc_profile in common or not common:
+        common = set.intersection(*(set(p) for p in sections))
+        if self.bc_profile in common:
             return
-        self.bc_profile = "default" if "default" in common else sorted(common)[0]
+        usable = {
+            name for name in common
+            if all(usableBCValue(p[name]) for p in sections)
+        }
+        shown = self.data["sections"].get(self.current_section)
+        if not usable and shown is not None and self.bc_profile not in shown["bc_profiles"]:
+            usable = {
+                name for name in common
+                if all(drawableBCValue(p[name]) for p in sections)
+            }
+        if not usable:
+            return
+        self.bc_profile = "default" if "default" in usable else sorted(usable)[0]
+
+    def fitBCProfile(self, names=None):
+        """Display a brightness/contrast profile the displayed section has.
+
+        A profile rename refused part way can leave sections that share no
+        profile: the rename of the only one they shared reached some of them.
+        _repointBCProfile leaves those as they are, and Section.brightness
+        raised KeyError on a section without the displayed profile. Such a
+        section displays its default profile, or its first profile by name.
+        Called after _repointBCProfile, which keeps a profile every section
+        has, when a profile edit fails part way and after each series Undo or
+        Redo, on each change of the displayed section
+        (FieldWidget.changeSection), and when a window opens the series
+        (fitOpenedBCProfile).
+
+            Params:
+                names (iterable): the displayed section's profile names; by
+                    default, those the series data holds for current_section
+        """
+        if names is None:
+            data = self.data["sections"].get(self.current_section)
+            if data is None:
+                return
+            names = data["bc_profiles"]
+        self.bc_profile = self.shownBCProfile(names)
+
+    def fitOpenedBCProfile(self, section):
+        """Display the brightness/contrast profile the field draws the section
+        a window opens on with (fitBCProfile), so the status bar shows its
+        name and the palette its values. Opening repoints the profile for
+        every section (_repointBCProfile), which can leave one this section
+        lacks, or one it has out of range beside a profile in range that the
+        field draws.
+        A section with no pair the field can draw (drawableBCValue) keeps
+        the profile as opening left it. Writes nothing.
+
+            Params:
+                section (Section): the section the window shows first
+        """
+        if any(drawableBCValue(value) for value in section.bc_profiles.values()):
+            self.fitBCProfile(section.bc_profiles)
+
+    def shownBCProfile(self, names, shown=None) -> str:
+        """The brightness/contrast profile a section with these profile names
+        is drawn with: the displayed one (or shown) if it has it, else its
+        default profile, else its first by name. While the section has a profile
+        whose value can be drawn (usableBCValue), only such a one is kept or
+        picked: a file may hold a malformed value under a profile that is a
+        pair on another section, and kept by name alone it raised in the
+        palette and the view. With none in range, a pair the field can draw
+        (drawableBCValue) is kept or picked the same way. Changes nothing. The
+        B section of a blended view is drawn this way (Section.shownBC): when
+        the sections share no profile it may lack the displayed one.
+
+            Params:
+                names (dict or list): the section's profiles (a list of names
+                    has no values to check); the displayed name when empty,
+                    as there is none to fall back to
+                shown (str): the profile asked for; the displayed one if None
+        """
+        if shown is None:
+            shown = self.bc_profile
+        if not names:
+            return shown
+        if isinstance(names, dict):
+            usable = [n for n, value in names.items() if usableBCValue(value)]
+            usable = usable or [n for n, value in names.items() if drawableBCValue(value)]
+        else:
+            usable = []
+        names = usable or list(names)
+        if shown in names:
+            return shown
+        return "default" if "default" in names else sorted(names)[0]
+
+    def bcProfileProblem(self, profiles : dict, profile : str):
+        """Why the field cannot draw a section with this profile, or None.
+
+            Params:
+                profiles (dict): the section's profiles
+                profile (str): the profile
+            Returns:
+                (str): "missing" if the section lacks it, "no pair" if its
+                    value cannot be drawn (drawableBCValue), "outside" if it
+                    is out of range and the field draws another profile
+                    (shownBCProfile), else None
+        """
+        if profile not in profiles:
+            return "missing"
+        if not drawableBCValue(profiles[profile]):
+            return "no pair"
+        if self.shownBCProfile(profiles, profile) != profile:
+            return "outside"
+        return None
 
     
 class SeriesIterator():
