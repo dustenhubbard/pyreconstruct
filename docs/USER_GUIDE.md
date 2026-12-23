@@ -1824,7 +1824,17 @@ feature…** open the form there with your version and OS already filled in.
 
 If you report another way, choose **Help ▸ Diagnostics ▸ Copy diagnostic
 report…**, click **Copy report to clipboard** and paste the report in.
-**Help ▸ Diagnostics ▸ Email developers** starts an email to the developers.
+
+To write by email, choose **Help ▸ Diagnostics ▸ Email developers ▸ Bug
+report…** or **Feature request…**. Your mail program opens a new email with a
+few questions and your PyReconstruct version, operating system and Python
+version filled in. Answer the questions, change anything you like, then send it.
+You can also attach a short screen recording and say what you're doing as you
+record. Check it for anything private first. PyReconstruct never records,
+attaches or sends anything itself.
+
+If no email opens, write to `issues@pyreconstruct.org` and paste in the
+diagnostic report.
 
 ---
 

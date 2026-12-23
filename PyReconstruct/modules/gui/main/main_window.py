@@ -6494,6 +6494,11 @@ class MainWindow(QMainWindow):
         from PyReconstruct.modules.gui.utils.errors import show_diagnostic_report
         show_diagnostic_report(self)
 
+    def emailDevelopers(self, kind):
+        """Open a new "bug" or "feature" email in the user's mail program."""
+        from PyReconstruct.modules.gui.utils.errors import open_developer_email
+        open_developer_email(kind, self)
+
     def viewLogFile(self):
         """Show the recent log output (stdout/stderr + tracebacks) in a dialog."""
         from PyReconstruct.modules.gui.utils.errors import show_log_file

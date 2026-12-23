@@ -16,7 +16,7 @@ pytestmark = pytest.mark.gui
 def test_diagnostics_commands_and_search_paths(main_window, monkeypatch):
     calls = []
     for name in (
-        "copyDiagnosticReport", "openWebsite", "openIssueForm",
+        "copyDiagnosticReport", "emailDevelopers", "openWebsite", "openIssueForm",
         "viewLogFile", "openLogFolder",
     ):
         monkeypatch.setattr(
@@ -42,14 +42,22 @@ def test_diagnostics_commands_and_search_paths(main_window, monkeypatch):
     )
 
     paths = [path for path, *_ in collect_menu_commands(main_window.menubar)]
-    assert [path for path in paths if path.startswith("Help > Diagnostics > ")] == [
-        "Help > Diagnostics > " + label.removesuffix("...") for label in expected
+    email = "Email developers"
+    labels = [
+        *expected[:1], f"{email} > Bug report...", f"{email} > Feature request...",
+        *expected[2:],
     ]
-    for action in diagnostics.actions():
-        action.trigger()
+    assert [path for path in paths if path.startswith("Help > Diagnostics > ")] == [
+        "Help > Diagnostics > " + label.removesuffix("...") for label in labels
+    ]
+    assert main_window.emailmenu.title() == email
+    for path, _, _, action in collect_menu_commands(main_window.menubar):
+        if path.startswith("Help > Diagnostics > "):
+            action.trigger()
     assert calls == [
         ("copyDiagnosticReport", ()),
-        ("openWebsite", ("mailto:issues@pyreconstruct.org",)),
+        ("emailDevelopers", ("bug",)),
+        ("emailDevelopers", ("feature",)),
         ("openIssueForm", ("https://github.com/dustenhubbard/PyReconstruct/issues/new?template=bug.yml",)),
         ("openIssueForm", ("https://github.com/dustenhubbard/PyReconstruct/issues/new?template=feature.yml",)),
         ("openWebsite", ("https://github.com/dustenhubbard/PyReconstruct/issues",)),

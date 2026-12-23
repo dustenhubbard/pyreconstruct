@@ -18,7 +18,7 @@ def _context_lines() -> list:
         from PyReconstruct.modules.backend.updater.install_info import (
             current_version_str,
         )
-        lines.append(f"Version:  {current_version_str()}")
+        lines.append(f"Version:  {current_version_str() or 'unknown'}")
     except Exception:
         pass
     try:
@@ -180,3 +180,55 @@ def mailto_for_report(address: str, report: str) -> str:
         return with_subject if url is None else url
     except Exception:
         return base
+
+
+# Subject and questions of the two Help > Diagnostics > Email developers rows.
+_RECORDING_NOTE = (
+    "If you record your screen, check it for anything private before you attach it. "
+    "On macOS press Cmd+Shift+5 and pick a microphone under Options. "
+    "On Windows 11 use Snipping Tool with the microphone on."
+)
+DEVELOPER_EMAILS = {
+    "bug": (
+        "PyReconstruct bug report",
+        "What happened?\n\n\n"
+        "What did you expect?\n\n\n"
+        "How can we make it happen again? Write the steps, or attach a short "
+        "screen recording and say what you're doing as you record.\n\n\n"
+        + _RECORDING_NOTE,
+    ),
+    "feature": (
+        "PyReconstruct feature request",
+        "What are you trying to do, and how do you do it now?\n\n\n"
+        "What would help? If it's easier to show, attach a short screen "
+        "recording and say what you're doing as you record.\n\n\n"
+        + _RECORDING_NOTE,
+    ),
+}
+
+
+def developer_email(address: str, kind: str) -> tuple:
+    """A new email to ``address``, as ``(mailto link, the same email as text)``.
+
+    ``kind`` is a key of ``DEVELOPER_EMAILS``. The body is that email's
+    questions, then the version/OS/Python lines. The link stays under
+    ``MAILTO_MAX_CHARS`` by cutting the ends of long setup lines, so every
+    question, the version and the system name stay. Never raises: without the
+    setup lines, the email asks for them.
+    """
+    subject, questions = DEVELOPER_EMAILS[kind]
+    prefix = f"mailto:{address}?subject={_mailto_quote(subject)}&body="
+
+    def email(setup):
+        body = f"{questions}\n\nAbout your setup\n{setup}"
+        return prefix + _mailto_quote(body), f"To: {address}\nSubject: {subject}\n\n{body}"
+
+    try:
+        lines = _context_lines()
+        for width in (200, 100, 50, 30) if lines else ():
+            link, text = email("\n".join(line[:width] for line in lines))
+            if len(link) <= MAILTO_MAX_CHARS:
+                return link, text
+    except Exception:
+        pass
+    return email("Please add your PyReconstruct version and operating system.")

@@ -34,6 +34,9 @@ Four jobs, all deliberately small:
 5. Give each test its own empty local store folder in pytest's temp folder,
    and delete it after the test. See ``_local_store_folder``.
 
+6. Fail any test that hands a ``mailto:`` link to the operating system. See
+   ``refuse_mail_links``.
+
 Note on (2): the ``needs_data``/``needs_pr2`` markers are **scaffolding, and
 nothing carries them yet**. That is intentional. The suite currently has no test
 that depends on an external dataset or on a second interpreter, so there is
@@ -142,6 +145,47 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
     # Windows refuses to delete a store a leaked series still holds open; the
     # folder then goes with pytest's temp folder.
     shutil.rmtree(folder, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def refuse_mail_links():
+    """Never open a real mail program, and fail at the end if anything tried.
+
+    Covers both ways PyReconstruct opens a link. A refused link reports success
+    and is only recorded: raising here, inside a Qt slot, would reach
+    PyReconstruct's error window, which waits for a click. A test that replaces
+    ``openUrl`` or ``webbrowser.open`` itself never gets here.
+    """
+    import webbrowser
+
+    from PySide6.QtGui import QDesktopServices
+
+    attempts = []
+
+    def guarded(real, as_text):
+        def open_link(link, *args, **kwargs):
+            if as_text(link).lower().startswith("mailto:"):
+                attempts.append(as_text(link))
+                return True
+            return real(link, *args, **kwargs)
+        return open_link
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            QDesktopServices, "openUrl",
+            staticmethod(guarded(QDesktopServices.openUrl, lambda url: url.toString())),
+        )
+        patch.setattr(webbrowser, "open", guarded(webbrowser.open, str))
+        yield
+    if attempts:
+        pytest.fail(f"this test tried to open a real mail program: {attempts}")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_mail_program():
+    with refuse_mail_links():
+        yield
+
 
 # A small, real, multi-section series that ships with the repo (198 sections,
 # used by the checker's own tests). Real enough to exercise loadSection/save
