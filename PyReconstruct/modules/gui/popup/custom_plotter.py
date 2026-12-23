@@ -1403,9 +1403,12 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
 
         # objects of the open series are built from every section file:
         # refused while a section is held, before the scene or its history
-        # changes
+        # changes. Its group is looked into only then, and a group that asks
+        # for nothing is skipped, as VPlotter.addToScene skips it.
         opened = d["scene_objects"]["series_fps"].get(self.series.jser_fp)
-        if opened and buildsFromSeries(
+        if opened and self.refusedWhileHeld(quiet=True) and (
+            opened["objects"] or opened["ztraces"]
+        ) and buildsFromSeries(
             self.series,
             sceneEntries(opened["objects"])[1],
             sceneEntries(opened["ztraces"])[1],

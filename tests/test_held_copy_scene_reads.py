@@ -477,3 +477,94 @@ def test_a_scene_file_of_names_is_refused_on_a_held_copy(
     viewer.undo(redo=True)
     assert obj.tform[0][3] == 3
     assert list(viewer.plt.objs.values()) == [obj]
+
+
+# A scene file may give the open series' group null for one list beside an
+# empty other list; VPlotter.addToScene skips such a group, as it skips two
+# empty lists, and goes on to the other series' groups.
+EMPTY_GROUPS = {
+    "two empty lists": {"objects": [], "ztraces": []},
+    "null objects": {"objects": None, "ztraces": []},
+    "null z-traces": {"objects": [], "ztraces": None},
+}
+
+
+def _with_empty_group(window, viewer, tmp_path, group):
+    """A scene file of IMPORTED in another series, beside the open series'
+    group given as group. Returns its path and the other series' path."""
+    other = str(tmp_path / "other.jser")
+    path = _scene_file(window, viewer, tmp_path, [MINE], series_fp=other)
+    with open(path) as f:
+        d = json.load(f)
+    fps = d["scene_objects"]["series_fps"]
+    fps[other]["objects"][0]["name"] = IMPORTED
+    fps[window.series.jser_fp] = group
+    with open(path, "w") as f:
+        json.dump(d, f)
+    return path, other
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["readable", "held"])
+@pytest.mark.parametrize("group", list(EMPTY_GROUPS))
+@pytest.mark.parametrize("load", list(LOADS))
+def test_an_empty_group_of_the_open_series_is_skipped(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, load, group, held):
+    """A scene file whose group for the open series asks for nothing (two
+    empty lists, or null beside an empty list) and which holds an object of
+    another series, added or loaded with every section readable or on a held
+    copy: it reads nothing of the open series and starts the mesh worker on
+    the other series, as before, with no notice and no error."""
+    add_only = LOADS[load]
+    if held:
+        raised, unreadable, first = _held_as(window, monkeypatch, tmp_path, "shown")
+    else:
+        raised = []
+    viewer, reads, errors = _scene(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    path, other = _with_empty_group(window, viewer, tmp_path, EMPTY_GROUPS[group])
+    _in_scene(window, viewer, OTHER)
+    launched = _launches(monkeypatch)
+    held_notices.clear()
+    reads.clear()
+
+    viewer.loadScene(path, add_only=add_only)
+
+    assert raised[1:] == []
+    assert held_notices == [] and errors == [] and reads == []
+    assert launched == [(other, [IMPORTED])]
+    assert _names(viewer) == ([OTHER] if add_only else [])
+
+
+@pytest.mark.parametrize("load", list(LOADS))
+def test_a_scene_file_is_not_looked_into_on_a_section_that_reads(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, load):
+    """With every section readable, loading a scene file never asks whether
+    it reads the open series, so no shape of file can stop it there: it
+    loads as before."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    def asked(*a, **k):
+        raise AssertionError("the scene file was checked on a readable series")
+
+    add_only = LOADS[load]
+    first, second = sorted(window.series.sections)[:2]
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, MINE)
+    _sources(window, [])
+    viewer, reads, errors = _scene(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    path = _scene_file(window, viewer, tmp_path, [MINE])
+    _in_scene(window, viewer, OTHER)
+    # VPlotter.addToScene still standardizes its lists with sceneEntries
+    monkeypatch.setattr(custom_plotter, "buildsFromSeries", asked)
+    held_notices.clear()
+    reads.clear()
+
+    viewer.loadScene(path, add_only=add_only)
+
+    assert held_notices == [] and errors == []
+    assert reads
+    assert _names(viewer) == (sorted([MINE, OTHER]) if add_only else [MINE])
