@@ -78,6 +78,20 @@ def inSeries(series : Series, obj_names : list, ztrace_names : list) -> list:
     ]
 
 
+def sceneEntries(entries : list) -> tuple:
+    """A scene list of objects or z-traces, given as names alone or as
+    dictionaries with a name, as dictionaries and as names.
+
+        Params:
+            entries (list): names, or dictionaries with a name
+        Returns:
+            (list, list): the dictionaries, and their names
+    """
+    if entries and type(entries[0]) is str:
+        entries = [{"name": s} for s in entries]
+    return entries, [e["name"] for e in entries]
+
+
 def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> bool:
     """Whether VPlotter.addToScene reads the open series' sections for these names.
 
@@ -729,17 +743,9 @@ class VPlotter(vedo.Plotter):
         if save_state:
             self.saveState()
                 
-        # check if only names were provided and standardize the format
-        if objs and type(objs[0]) is str:
-            obj_names = objs
-            objs = [{"name": s} for s in objs]
-        else:
-            obj_names = [o["name"] for o in objs]
-        if ztraces and type(ztraces[0]) is str:
-            ztrace_names = ztraces
-            ztraces = [{"name": s} for s in ztraces]
-        else:
-            ztrace_names = [z["name"] for z in ztraces]
+        # names alone may be given: standardize the format
+        objs, obj_names = sceneEntries(objs)
+        ztraces, ztrace_names = sceneEntries(ztraces)
         
         # parse through the provided series
         if series is None:
@@ -1401,8 +1407,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         opened = d["scene_objects"]["series_fps"].get(self.series.jser_fp)
         if opened and buildsFromSeries(
             self.series,
-            [o["name"] for o in opened["objects"]],
-            [z["name"] for z in opened["ztraces"]],
+            sceneEntries(opened["objects"])[1],
+            sceneEntries(opened["ztraces"])[1],
         ) and self.refusedWhileHeld():
             return
 

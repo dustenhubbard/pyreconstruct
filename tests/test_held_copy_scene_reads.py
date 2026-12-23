@@ -35,11 +35,13 @@ from tests.test_held_copy_object_commands import (  # noqa: F401  (fixture)
 from tests.test_held_copy_object_commands import OTHER, _moved_and_undone, _scene
 from tests.test_held_copy_scene_undo import _held_as, _in_scene, _scene_notices, _sources
 from tests.test_trace_import_rollback_gui import (
+    AXIS,
     IMPORTED,
     MINE,
     _notice,
     _read_again,
 )
+from tests.test_undo_object_followups import _draw
 
 # the rollback tests' fixtures: the window, both store settings, and the
 # notices a held copy gives
@@ -396,3 +398,82 @@ def test_a_scene_file_of_gone_objects_reads_nothing_on_a_held_copy(
     assert held_notices == [] and errors == [] and reads == [] and asked == []
     assert notes == ["None of the requested objects exist in this series."]
     assert _names(viewer) == ([OTHER] if add_only else [])
+
+
+# A scene file may list the open series' objects or z-traces by name alone,
+# as VPlotter.addToScene takes them; each kind is read either way.
+FORMS = {
+    "object names": ({"objects": [MINE], "ztraces": []}, [MINE]),
+    "z-trace names": ({"objects": [], "ztraces": [AXIS]}, [AXIS]),
+    "dictionaries": (None, sorted([MINE, AXIS])),
+}
+
+
+def _named_scene_file(window, viewer, tmp_path, form):
+    """A scene file of MINE and AXIS as File > Save scene... writes it, its
+    lists then given in form. Returns its path and the names it loads."""
+    path = _scene_file(window, viewer, tmp_path, [MINE, AXIS])
+    lists, names = FORMS[form]
+    if lists is not None:
+        with open(path) as f:
+            d = json.load(f)
+        d["scene_objects"]["series_fps"][window.series.jser_fp].update(lists)
+        with open(path, "w") as f:
+            json.dump(d, f)
+    return path, names
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+@pytest.mark.parametrize("load", list(LOADS))
+def test_a_scene_file_of_names_loads_on_a_section_that_reads(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, load, form):
+    """A scene file listing the open series' objects or z-traces by name, or
+    as dictionaries, added to the scene or loaded with every section
+    readable: it builds them from the section files, as before."""
+    add_only = LOADS[load]
+    first, second = sorted(window.series.sections)[:2]
+    window.changeSection(second)
+    window.changeSection(first)
+    _draw(window, MINE)
+    _sources(window, [])
+    viewer, reads, errors = _scene(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    path, names = _named_scene_file(window, viewer, tmp_path, form)
+    _in_scene(window, viewer, OTHER)
+    held_notices.clear()
+    reads.clear()
+
+    viewer.loadScene(path, add_only=add_only)
+
+    assert held_notices == [] and errors == []
+    assert reads
+    assert _names(viewer) == sorted(names + [OTHER] if add_only else names)
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+@pytest.mark.parametrize("load", list(LOADS))
+def test_a_scene_file_of_names_is_refused_on_a_held_copy(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, load, form):
+    """The same scene files on a held copy: each says why before it saves,
+    clears the scene, takes a scene step or starts the mesh worker, so Redo
+    still brings back a move undone in the scene."""
+    add_only = LOADS[load]
+    raised, unreadable, first = _held_as(
+        window, monkeypatch, tmp_path, "shown",
+        prepare=lambda w: _sources(w, []))
+    viewer, reads, errors = _scene(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    path, _ = _named_scene_file(window, viewer, tmp_path, form)
+    obj = _moved_and_undone(window, viewer, OTHER)
+    notes, asked, saves = _watched(window, monkeypatch, viewer)
+    launched = _launches(monkeypatch)
+
+    _refused(window, viewer, lambda: viewer.loadScene(path, add_only=add_only),
+             first, raised, held_notices, reads, errors, notes, asked, saves)
+    assert launched == []
+
+    viewer.undo(redo=True)
+    assert obj.tform[0][3] == 3
+    assert list(viewer.plt.objs.values()) == [obj]
