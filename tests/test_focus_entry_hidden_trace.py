@@ -451,3 +451,213 @@ def test_ending_show_all_deselects_hidden_traces_on_the_held_section(
         shift,
     )
     assert back == [("target", 7, False)]
+
+
+# X switches to the Pointer tool, which finishes a trace still being drawn.
+# Its automatic merge deletes the traces it joins and adds the merged one;
+# without merging, the new trace is one more of the object's outlines.
+# Focus mode has to select the traces on the section after that: a deleted
+# trace left selected stopped Right Arrow partway, and Save kept the
+# partial move; a new outline left out did not move.
+
+SQUARES = [1, 4, 5]   # the third overlaps the second
+
+
+def _draw(window, name, x, finish):
+    """Draw a 1.5 µm square at (x, 6) with the Closed Trace tool, in clicks.
+    A right-click finishes it; otherwise it is left being drawn."""
+    field = window.field
+    window.mouse_palette.activateModeButton("Closed Trace")
+    field.setTracingTrace(Trace(name, (0, 255, 0), True))
+    for point in [(x, 6), (x + 1.5, 6), (x + 1.5, 7.5), (x, 7.5)]:
+        pos = field.section_layer.pointToPix(point, qpoint=True)
+        assert field.rect().contains(pos)
+        QTest.mouseClick(field, Qt.LeftButton, Qt.NoModifier, pos)
+    if finish:
+        QTest.mouseClick(field, Qt.RightButton, Qt.NoModifier, pos)
+    QApplication.processEvents()
+
+
+def _min_xs(section, names):
+    """Each named object's traces as sorted lowest x, by name."""
+    return {
+        name: sorted(round(min(p[0] for p in t.points), 4)
+                     for t in section.contours[name])
+        for name in names if name in section.contours
+    }
+
+
+def _disk_min_xs(fp, n, names):
+    """The same, read from the saved series file: a "sections" list, or the
+    older layout, one key per section ending in ".<n>"."""
+    import json
+
+    with open(fp) as f:
+        data = json.load(f)
+    if "sections" in data:
+        contours = data["sections"][n]["contours"]
+    else:
+        (contours,) = [
+            v["contours"] for k, v in data.items() if k.rsplit(".", 1)[-1] == str(n)
+        ]
+    return {
+        name: sorted(round(min(row[0]), 4) for row in contours[name])
+        for name in names if name in contours
+    }
+
+
+@pytest.mark.parametrize("case", [
+    "merge-pending", "merge-finished", "separate-pending", "separate-finished",
+    "other-object-pending",
+])
+def test_x_while_drawing_focuses_the_traces_left_after_the_draw(
+    main_window, local_series_settings, field_notices, case
+):
+    import sys
+
+    window = main_window
+    field = window.field
+    series = local_series_settings(window)
+    _show_all_setup(window, series)
+    series.setOption("trace_mode", "poly")
+    series.setOption("auto_merge", case.startswith("merge"))
+    series.setOption("auto_merge_selected_only", True)
+    series.setAttr("square", "locked", False)
+    section = field.section
+    n = section.n
+    names = ("square", "prior", "other", "target")
+
+    # a previous focus on another object, which puts it on the clipboard
+    _click(window, 2)
+    _key(window, Qt.Key_X)
+    _key(window, Qt.Key_X)
+    assert field.clipboard[0].name == "prior"
+    if case == "other-object-pending":
+        # prior stays selected while a trace of another object is drawn
+        _draw(window, "square", SQUARES[0], finish=False)
+        count = 1
+    else:
+        _click(window, 2)
+        assert not section.selected_traces
+        _draw(window, "square", SQUARES[0], finish=True)
+        _draw(window, "square", SQUARES[1], finish=True)
+        _draw(window, "square", SQUARES[2], finish=case.endswith("finished"))
+        count = 2 if case.startswith("merge") else 3
+    assert field.is_line_tracing == case.endswith("pending")
+    window.checkActions()
+    assert window.focus_act.isEnabled()
+
+    errors = []
+    previous_hook = sys.excepthook
+    sys.excepthook = lambda kind, value, tb: errors.append(repr(value))
+    try:
+        _key(window, Qt.Key_X)
+
+        live = section.contours["square"].getTraces()
+        entry = (
+            field.focus_mode,
+            field.is_line_tracing,
+            len(live),
+            # every selected trace is on the section, and every one of the
+            # object's traces there is selected
+            sorted(map(id, section.selected_traces)) == sorted(map(id, live)),
+            [t.name for t in field.clipboard],
+            list(field_notices),
+        )
+        before = _min_xs(section, names)
+
+        _key(window, Qt.Key_Right)
+        moved = _min_xs(section, names)
+
+        window.undo_act.trigger()
+        QApplication.processEvents()
+        undone = _min_xs(field.section, names)
+        window.redo_act.trigger()
+        QApplication.processEvents()
+        redone = _min_xs(field.section, names)
+    finally:
+        sys.excepthook = previous_hook
+
+    fp = window.series.jser_fp
+    assert window.saveToJser(notify=False) != "cancel"
+    window.openSeries(jser_fp=fp, query_prev=False)
+    QApplication.processEvents()
+    # read after the reopen: with the local store on, Save writes the store
+    # and the .jser is written when the series closes
+    disk = _disk_min_xs(fp, n, names)
+    reopened = _min_xs(window.series.loadSection(n), names)
+
+    expected = dict(before)
+    expected["square"] = [round(x + 0.1, 4) for x in before["square"]]
+    assert errors == []
+    assert entry == ("square", False, count, True, ["square"] * count, [])
+    assert (moved, undone, redone) == (expected, before, expected)
+    assert disk == reopened == expected
+
+
+def test_x_inside_a_field_operation_copies_only_the_traces_in_the_roi_box(
+    roi_mode_shown, main_window, local_series_settings, field_notices
+):
+    from test_roi_box import _turn_on
+
+    window = main_window
+    field = window.field
+    series = local_series_settings(window)
+    _show_all_setup(window, series)
+    section = field.section
+    _square(section, "prior", 25, False)   # outside the box
+    field.saveState()
+    _turn_on(window, QApplication.instance(), (9, 4), section.tform.map(5, 3))
+    window.mouse_palette.activateModeButton("Pointer")
+    assert [field.inRoiBox(t) for t in section.contours["prior"]] == [True, False]
+    _click(window, 2)
+
+    # no redraw drops the trace outside the box until the operation ends
+    with field.fieldOperation():
+        _key(window, Qt.Key_X)
+        inside = (
+            field.focus_mode,
+            [round(t.points[0][0], 6) for t in section.selected_traces],
+            len(field.clipboard),
+        )
+
+    assert inside == ("prior", [2], 1)
+    assert [round(t.points[0][0], 6) for t in section.selected_traces] == [2]
+    assert len(field.clipboard) == 1
+
+
+def test_x_is_refused_when_finishing_the_draw_leaves_nothing_shown(
+    main_window, local_series_settings, field_notices, monkeypatch
+):
+    # Not reachable by hand today: a trace the switch finishes is drawn and
+    # selected. The switch here also hides the object, so the second read
+    # finds nothing to select.
+    window = main_window
+    field = window.field
+    series = local_series_settings(window)
+    _show_all_setup(window, series)
+    section = field.section
+
+    _click(window, 2)
+    _key(window, Qt.Key_X)
+    _key(window, Qt.Key_X)
+    donor = [t.points for t in field.clipboard]
+    palette = window.mouse_palette
+    switch = palette.activateModeButton
+
+    def switch_and_hide(name):
+        switch(name)
+        for trace in section.contours["prior"]:
+            trace.hidden = True
+
+    monkeypatch.setattr(palette, "activateModeButton", switch_and_hide)
+    assert [t.name for t in section.selected_traces] == ["prior"]
+
+    _key(window, Qt.Key_X)
+
+    assert not field.focus_mode
+    assert field_notices == [
+        "None of this object's traces are shown, so focus mode has nothing "
+        "to select."
+    ]
+    assert [t.points for t in field.clipboard] == donor

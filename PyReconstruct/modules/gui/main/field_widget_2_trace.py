@@ -36,6 +36,13 @@ from PyReconstruct.modules.gui.table import (
 from .field_widget_1_base import FieldWidgetBase
 
 
+# what X says when focus mode would start with nothing selected
+FOCUS_NOTHING_SHOWN = (
+    "None of this object's traces are shown, so focus mode has nothing to "
+    "select."
+)
+
+
 def heldSectionNotice(n : int) -> str:
     """What an edit refused on a held copy of section n says
     (refuseHeldSection)."""
@@ -598,14 +605,11 @@ class FieldWidgetTrace(FieldWidgetBase):
                 # siblings are outside it), it would start with nothing
                 # selected: the next arrow key would move the section, and a
                 # focus-mode click would give a trace the previous focused
-                # object's name. So it is refused before anything changes.
+                # object's name. So it is refused before the tool, a drag,
+                # the selection, focus or the clipboard changes.
                 name = self.section.selected_traces[-1].name
-                traces = self.focusEntryTraces(name)
-                if not traces:
-                    notify(
-                        "None of this object's traces are shown, so focus "
-                        "mode has nothing to select."
-                    )
+                if not self.focusEntryTraces(name):
+                    notify(FOCUS_NOTHING_SHOWN)
                     return
 
                 # focus mode deselects the flags and z-trace points below: a
@@ -615,6 +619,18 @@ class FieldWidgetTrace(FieldWidgetBase):
 
                 ## Force switch to pointer mode
                 self.mainwindow.mouse_palette.activateModeButton("Pointer")
+
+                # The switch finishes a trace being drawn. The new trace is
+                # selected last, and its automatic merge deletes the traces
+                # it joins, so the object and its traces are read again from
+                # the section as it is now: a deleted trace left selected
+                # would stop the next nudge partway.
+                if self.section.selected_traces:
+                    name = self.section.selected_traces[-1].name
+                traces = self.focusEntryTraces(name)
+                if not traces:
+                    notify(FOCUS_NOTHING_SHOWN)
+                    return
 
                 self.focus_mode = name
 
