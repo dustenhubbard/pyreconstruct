@@ -43,7 +43,7 @@ from PyReconstruct.modules.constants import fast_loads, fast_dumps
 from PyReconstruct.modules.constants.fast_json import stdlib_dumps
 from PyReconstruct.modules.constants.jser_splice import SpliceIndex, _stat_key, section_digest
 
-from . import lazy_sections, store_save
+from . import lazy_sections, section_map, store_save
 from .hybrid_store import HybridStore, _now, storePaths
 from .local_stores import ENV_SWITCH, META_OPENED, enabled  # noqa: F401  (Series.openJser)
 from .log import LOG_READ_ERRORS
@@ -530,6 +530,8 @@ class _WorkingFolderSource():
         }
         with open(series.filepath, "rb") as f:
             self.series = fast_loads(f.read())
+        # the working folder's map is not the series' (section_map.py)
+        self.series.pop(section_map.KEY, None)
         with open(os.path.join(wdir, "existing_log.csv"), "r", encoding="utf-8", errors=LOG_READ_ERRORS) as f:
             self.log = f.read()
         self.keys : dict = {}

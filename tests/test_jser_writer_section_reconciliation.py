@@ -5,8 +5,9 @@ working directory. The writer used to ignore it and build the .jser from
 ``os.listdir(self.hidden_dir)`` instead, sizing the sections array from the index
 but filling it from the listing, with no reconciliation in either direction.
 
-The two disagree after an ordinary section delete, with no error to say so.
-``deleteSections`` removes the file and the index entry, but the field is still
+The two disagreed after an ordinary section delete, with no error to say so.
+``deleteSections`` then removed the file and the index entry (it now leaves the
+file until Close, and the series file stops naming it), but the field is still
 holding the deleted ``Section`` object: ``changeSection`` parks it in
 ``field.b_section`` through ``swapABsections``, and ``MainWindow.saveAllData``
 writes ``b_section``'s file back into the hidden dir on every save, including the
@@ -59,6 +60,7 @@ from PyReconstruct.modules.backend.progress import (
     ProgressReporter,
 )
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import section_map
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 
 FIXTURE = os.path.join(
@@ -117,7 +119,7 @@ def numbered_files(series):
         if "." not in filename:  # the timer file
             continue
         ext = filename[filename.rfind(".") + 1:]
-        if ext.isnumeric():
+        if ext.isnumeric() and int(ext) != section_map.MARKER_NUMBER:  # not a section
             found[int(ext)] = filename
     return found
 
@@ -196,14 +198,15 @@ def test_the_field_gesture_leaves_a_section_object_pointing_at_a_deleted_file(se
     """The setup the resurrection needs is real: a live Section outlives its entry.
 
     ``Section.filepath`` is resolved from ``series.sections`` at construction, so
-    the object the field holds still names the file ``deleteSections`` removed.
+    the object the field holds still names the file of the section
+    ``deleteSections`` took out. The file stays until Close; no section names it.
     """
     held = series.loadSection(2)
     expected_fp = os.path.join(series.hidden_dir, "s.2")
     assert held.filepath == expected_fp
     series.deleteSections([2])
     assert 2 not in series.sections
-    assert not os.path.isfile(expected_fp)
+    assert "s.2" not in series.sections.values()
     assert held.filepath == expected_fp, "the held object still names the deleted file"
 
 
@@ -282,19 +285,23 @@ def test_deleting_the_highest_numbered_section_does_not_wedge_later_saves(series
 
 
 def test_section_save_does_not_rewrite_a_section_the_series_has_deleted(series):
-    """The stale file is not created in the first place.
+    """The held section writes nothing.
 
-    Belt as well as braces: the writer ignores the file, and the hidden dir is
-    also what ``openJser``'s recovery path scans after a crash, where ignoring is
-    not an option because there is no index to compare against.
+    Belt as well as braces: the writer ignores the file, and the deleted
+    section's file, kept until Close, is left as Delete found it.
     """
     held = series.loadSection(2)
     series.deleteSections([2])
+    kept = os.path.join(series.hidden_dir, "s.2")
+    with open(kept, "rb") as f:
+        before = f.read()
 
+    held.thickness = 0.123
     held.save(update_series_data=False)
 
-    assert sorted(numbered_files(series)) == [0, 1, 3, 4]
-    assert not os.path.isfile(os.path.join(series.hidden_dir, "s.2"))
+    with open(kept, "rb") as f:
+        assert f.read() == before
+    assert "s.2" not in series.sections.values()
 
 
 # --------------------------------------------------------------------------

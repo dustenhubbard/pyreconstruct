@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 from PySide6.QtCore import QObject, Qt
 
 from PyReconstruct.modules.constants.settings_domain import user_action
@@ -649,6 +651,25 @@ class TableManager():
                     t.columns = self.series.getOption("object_columns")
                 self.recreateTable(t)
     
+    @contextmanager
+    def renumbering(self):
+        """Empty every list while section numbers change; rebuild them after.
+
+        A row names its section by number. Read before a renumbering and
+        acted on after it (Delete, a comment, an image source), it reached the
+        section that has that number now. Emptied first, a list never shows
+        an old number: rebuilt in a finally, a stop in the renumbering or in
+        the rebuild leaves a list empty or current, never stale.
+        """
+        for tables in self.tables.values():
+            for t in tables:
+                if t.table is not None:
+                    t.table.setRowCount(0)
+        try:
+            yield
+        finally:
+            self.recreateTables(refresh_data=True)
+
     def updateObjCols(self):
         """Update the columns in the object lists."""
         for table in self.tables["object"]:

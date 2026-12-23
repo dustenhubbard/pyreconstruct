@@ -17,12 +17,32 @@ import os
 
 import pytest
 
+from PyReconstruct.modules.datatypes.section_map import MARKER_NUMBER
+
 pytestmark = pytest.mark.gui
+
+
+def disk_map(series):
+    """{section number: file name}, as the working folder says on disk.
+
+    A renumbering moves no file: the series file names each section's file
+    (section_map.py). With no map there, each file is its number's section.
+    """
+    with open(series.filepath, "rb") as f:
+        named = json.loads(f.read()).get("section_files")
+    if named is not None:
+        return {int(n): f"{series.name}.{number}" for n, number in named.items()}
+    prefix = f"{series.name}."
+    return {
+        int(f[len(prefix):]): f for f in os.listdir(series.hidden_dir)
+        if f.startswith(prefix) and f[len(prefix):].isdigit()
+        and int(f[len(prefix):]) != MARKER_NUMBER
+    }
 
 
 def disk_src(series, snum):
     """The image source stored in a section's hidden file, read straight from disk."""
-    fp = os.path.join(series.hidden_dir, f"{series.name}.{snum}")
+    fp = os.path.join(series.hidden_dir, disk_map(series)[snum])
     with open(fp, "rb") as f:
         return json.loads(f.read())["src"]
 
@@ -127,10 +147,9 @@ def test_reorder_with_gap_on_unsaved_series(main_window, gui_dialogs):
 
 def section_files(series):
     """The section numbers that have a file in the hidden dir."""
-    prefix = f"{series.name}."
     return sorted(
-        int(f[len(prefix):]) for f in os.listdir(series.hidden_dir)
-        if f.startswith(prefix) and f[len(prefix):].isdigit()
+        n for n, name in disk_map(series).items()
+        if os.path.isfile(os.path.join(series.hidden_dir, name))
     )
 
 

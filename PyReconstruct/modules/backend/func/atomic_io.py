@@ -30,6 +30,18 @@ def _is_retriable(exc: OSError) -> bool:
     return getattr(exc, "errno", None) in _RETRIABLE_ERRNO
 
 
+def holding(lock, call):
+    """call(), with lock held, and released however call ends.
+
+    A `with` in the data model's modules can be left held by the section
+    number tests, which raise an interrupt at every line run there, the last
+    line of a `with` too; a real Ctrl+C cannot stop between that line and the
+    release.
+    """
+    with lock:
+        return call()
+
+
 def call_with_retry(call, attempts: int = 5, base_delay: float = 0.1, _sleep=None):
     """``call()``, retrying the transient locks replace_with_retry retries.
 

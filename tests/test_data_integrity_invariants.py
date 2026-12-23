@@ -44,6 +44,11 @@ I1 ``sections/disk``      every section the series believes it has is a file in
                           hidden directory is a section the series knows about.
                           Both directions: a missing file is data loss, an
                           unreferenced file is data the app can no longer reach.
+                          Checked against the series file on disk, read
+                          apart from memory: its map, or with no map the
+                          files by number (section_map.py). A deleted
+                          section's file stays until Close and nothing names
+                          it, so it is no section.
 I2 ``sections/index``     every section number is present in the in-memory index
                           (``series.data["sections"]``). One direction only, see
                           "Not asserted" below.
@@ -97,6 +102,7 @@ attributes, so ``enrich`` adds them: an invariant that data survives an
 operation proves nothing when the data is not there to begin with.
 """
 
+import contextlib
 import copy
 import json
 import os
@@ -107,6 +113,7 @@ import pytest
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import section_map
 from PyReconstruct.modules.datatypes.section import Section
 
 pytestmark = pytest.mark.gui
@@ -213,16 +220,34 @@ def unlock(series):
 # the invariants
 # ---------------------------------------------------------------------------
 
-def _section_files(series):
-    """snum -> filename, for every numbered file actually in the hidden dir."""
+def _numbered_files(series):
+    """file number -> filename, for every numbered file in the hidden dir.
+
+    The marker for older builds (section_map.py) is numbered but is never a
+    section's file, so it is left out."""
     found = {}
     for filename in os.listdir(series.hidden_dir):
         if "." not in filename:  # the timer file
             continue
         ext = filename[filename.rfind(".") + 1:]
-        if ext.isnumeric():
+        if ext.isnumeric() and int(ext) != section_map.MARKER_NUMBER:
             found[int(ext)] = filename
     return found
+
+
+def _committed(series):
+    """section number -> filename as the series file on disk has them, read
+    apart from memory: through its map, or with no map each numbered file
+    is the section of its number (section_map.py)."""
+    with open(series.filepath, "rb") as f:
+        files = json.loads(f.read()).get(section_map.KEY)
+    numbered = _numbered_files(series)
+    if files is None:
+        return numbered
+    return {
+        int(snum): numbered.get(number, f"{series.name}.{number}")
+        for snum, number in files.items()
+    }
 
 
 def check_series(series, ignore=()):
@@ -240,25 +265,36 @@ def check_series(series, ignore=()):
     """
     problems = []
 
-    on_disk = _section_files(series)
+    committed = _committed(series)
     known = dict(series.sections)
+    missing = {
+        snum for snum, filename in known.items()
+        if not os.path.isfile(os.path.join(series.hidden_dir, filename))
+    }
 
-    # I1: sections <-> files, both directions
-    for snum in sorted(set(known) - set(on_disk)):
+    # I1: the sections the series holds <-> the series file, both directions,
+    # and each a file. A file nothing names (a deleted section's, kept until
+    # Close) is no section.
+    for snum in sorted(set(known) - set(committed)):
         problems.append(
             f"I1 sections/disk: series claims section {snum} "
-            f"({known[snum]!r}) but no such file exists"
+            f"({known[snum]!r}) but the series file does not name it"
         )
-    for snum in sorted(set(on_disk) - set(known)):
+    for snum in sorted(set(committed) - set(known)):
         problems.append(
-            f"I1 sections/disk: file {on_disk[snum]!r} is not referenced by "
-            f"any section in the series"
+            f"I1 sections/disk: the series file names section {snum} "
+            f"({committed[snum]!r}) but the series does not have it"
         )
     for snum, filename in sorted(known.items()):
-        if snum in on_disk and on_disk[snum] != filename:
+        if snum in committed and committed[snum] != filename:
             problems.append(
                 f"I1 sections/disk: section {snum} names {filename!r} but the "
-                f"file on disk is {on_disk[snum]!r}"
+                f"series file names {committed[snum]!r}"
+            )
+        if snum in missing:
+            problems.append(
+                f"I1 sections/disk: series claims section {snum} "
+                f"({filename!r}) but no such file exists"
             )
 
     # I2: the in-memory index never lacks a live section
@@ -272,7 +308,7 @@ def check_series(series, ignore=()):
     seen_names = set()
 
     for snum in sorted(known):
-        if snum not in on_disk:
+        if snum in missing:
             continue  # already reported by I1; loading would raise
         section = series.loadSection(snum)
         for key, contour in section.contours.items():
@@ -525,7 +561,8 @@ def test_delete_sections_keeps_the_series_coherent(rich_series):
 
     assert_coherent(rich_series, "deleteSections([2])")
     assert sorted(rich_series.sections) == [0, 1, 3, 4]
-    assert 2 not in _section_files(rich_series)
+    # the file stays until Close, and the series file no longer names it
+    assert 2 in _numbered_files(rich_series) and 2 not in _committed(rich_series)
 
     # the surviving sections are untouched, byte for byte
     after = snapshot(rich_series)
@@ -930,6 +967,49 @@ def test_teeth_a_half_deleted_section_is_caught(rich_series):
     )
 
 
+def _i1(series):
+    return [p for p in check_series(series) if p.startswith("I1")]
+
+
+def _edit_map(series, change):
+    with open(series.filepath, "rb") as f:
+        data = json.loads(f.read())
+    change(data[section_map.KEY])
+    with open(series.filepath, "w") as f:
+        json.dump(data, f)
+
+
+@pytest.mark.parametrize("how", ["cycle", "delete", "cycle_then_save_as"])
+def test_i1_holds_for_a_renumbered_folder(series, tmp_path, how):
+    """A cycle names files under other numbers, a delete keeps its file
+    until Close, and Save As changes the files' prefix: none breaks I1."""
+    if how == "delete":
+        series.deleteSections([4])
+    else:
+        series.reorderSections({0: 2, 1: 0, 2: 1, 3: 4, 4: 3})
+    if how == "cycle_then_save_as":
+        series.saveAs(str(tmp_path / "moved.jser"))
+    assert _i1(series) == []
+
+
+@pytest.mark.parametrize("damage", ["missing_key", "extra_key", "other_file", "missing_file"])
+def test_teeth_i1_compares_the_series_file_both_ways(series, damage):
+    """I1 compares the series file's map with the sections the series holds,
+    in both directions, and that every file it names is there."""
+    series.deleteSections([4])
+    assert _i1(series) == []
+    if damage == "missing_key":
+        _edit_map(series, lambda m: m.pop("1"))
+    elif damage == "extra_key":
+        _edit_map(series, lambda m: m.__setitem__("4", 4))  # the deleted file, kept
+    elif damage == "other_file":
+        _edit_map(series, lambda m: m.__setitem__("1", 4))
+    else:
+        os.remove(os.path.join(series.getwdir(), series.sections[1]))
+    problems = _i1(series)
+    assert problems and all(" 1 " in p or " 4 " in p or "s.1" in p for p in problems), problems
+
+
 def test_teeth_tag_wiping_sentinel_is_caught(rich_series, monkeypatch):
     """Inject the mixed-selection tag defect and watch the tag assertion fire.
 
@@ -1054,6 +1134,14 @@ class _StubTableManager:
 
     def recreateTables(self, refresh_data=False):
         pass
+
+    @contextlib.contextmanager
+    def renumbering(self):
+        """As ``TableManager.renumbering``: rebuild the lists in a finally."""
+        try:
+            yield
+        finally:
+            self.recreateTables(refresh_data=True)
 
 
 @pytest.fixture

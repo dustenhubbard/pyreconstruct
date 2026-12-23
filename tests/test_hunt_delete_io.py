@@ -52,6 +52,9 @@ def ztrace_points(series):
 def test_failed_multi_delete_does_not_save_dangling_ztrace_points(
     small_series, series_jser, monkeypatch
 ):
+    # Delete takes the sections out of the series file and removes no file
+    # (Close removes the folder), so no removal can fail, and the series saved
+    # after has no point on a deleted section.
     series = small_series
     original = snapshot(series)
     original_points = ztrace_points(series)
@@ -59,9 +62,9 @@ def test_failed_multi_delete_does_not_save_dangling_ztrace_points(
 
     with monkeypatch.context() as patch:
         calls = inject_io_failure(patch, series, "remove", 2)
-        with pytest.raises(OSError, match="injected section I/O failure"):
-            series.deleteSections([2, 3])
-    assert calls == ["s.2", "s.3"]
+        series.deleteSections([2, 3])
+    assert calls == []
+    assert sorted(series.sections) == [0, 1, 4]
 
     series.saveJser()
     series.close()
@@ -73,38 +76,44 @@ def test_failed_multi_delete_does_not_save_dangling_ztrace_points(
             point[2] for trace in points.values() for point in trace
             if point[2] not in observed
         })
-        assert (sorted(observed), dangling) == (sorted(original), [])
-        assert points == original_points
+        assert (sorted(observed), dangling) == ([0, 1, 4], [])
+        assert observed == {n: original[n] for n in (0, 1, 4)}
+        assert points == {
+            name: [p for p in pts if p[2] not in (2, 3)]
+            for name, pts in original_points.items()
+        }
     finally:
         reopened.close()
 
 
-def test_failed_delete_whose_write_back_fails_names_the_file(
+def test_failed_delete_whose_series_write_fails_removes_no_file(
     small_series, monkeypatch
 ):
     from PyReconstruct.modules.datatypes import series as series_module
 
     series = small_series
+    hidden = Path(series.hidden_dir)
+    before = {name: (hidden / name).read_bytes() for name in ("s.2", "s.3")}
     with monkeypatch.context() as patch:
-        inject_io_failure(patch, series, "remove", 2)
+        removed = inject_io_failure(patch, series, "remove", 99)
 
         def no_write(fp, data):
             raise OSError(errno.EIO, "injected write failure", fp)
 
         patch.setattr(series_module, "_atomicWrite", no_write)
-        with pytest.raises(OSError, match="injected section I/O failure") as info:
-            series.deleteSections([2, 3])
-    assert "could not put these section files back: s.2" in "".join(
-        getattr(info.value, "__notes__", [])
-    )
-    # nothing else changed: the index still names both sections
-    assert 2 in series.sections and 3 in series.sections
+        patch.setattr(series, "_saveFailed", lambda *args: None)
+        series.deleteSections([2, 3])  # "Save failed", as on main
+    # the series file still names both sections, so both files stay
+    assert removed == []
+    assert {name: (hidden / name).read_bytes() for name in before} == before
+    assert 2 not in series.sections and 3 not in series.sections
 
 
 def test_delete_finishes_when_the_series_file_cannot_be_written(
     small_series, monkeypatch
 ):
     series = small_series
+    real_save = series.save
 
     def no_save():
         raise OSError(errno.EIO, "injected save failure")
@@ -112,29 +121,32 @@ def test_delete_finishes_when_the_series_file_cannot_be_written(
     monkeypatch.setattr(series, "save", no_save)
     series.deleteSections([2])
     assert sorted(series.sections) == [0, 1, 3, 4]
-    assert not (Path(series.hidden_dir) / "s.2").exists()
+    # still named by the series file on disk, so still there
+    assert (Path(series.hidden_dir) / "s.2").exists()
     assert all(
         point[2] != 2 for trace in series.ztraces.values() for point in trace.points
     )
+    monkeypatch.setattr(series, "save", real_save)
+    series.save()
+    # out of the series file now, and kept until Close
+    assert (Path(series.hidden_dir) / "s.2").exists()
 
 
-def test_interrupt_right_after_a_removal_puts_the_file_back(small_series, monkeypatch):
+def test_a_crash_after_delete_reopens_the_new_numbering_with_every_file_kept(
+    small_series, series_jser, tmp_path
+):
     series = small_series
     hidden = Path(series.hidden_dir)
     before = {name: (hidden / name).read_bytes() for name in ("s.2", "s.3")}
-    original = os.remove
-    calls = []
-
-    def remove_then_interrupt(path, *args, **kwargs):
-        original(path, *args, **kwargs)
-        calls.append(Path(path).name)
-        if len(calls) == 2:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(os, "remove", remove_then_interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        series.deleteSections([3, 2])
-    monkeypatch.undo()
-    assert calls == ["s.3", "s.2"]
+    series.deleteSections([3, 2])
+    assert sorted(series.sections) == [0, 1, 4]
     assert {name: (hidden / name).read_bytes() for name in before} == before
-    assert sorted(series.sections) == [0, 1, 2, 3, 4]
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    shutil.copyfile(series_jser, copy / series_jser.name)
+    shutil.copytree(hidden, copy / hidden.name)
+    recovered = reopen(copy / series_jser.name)
+    try:
+        assert sorted(recovered.sections) == [0, 1, 4]
+    finally:
+        recovered.close()

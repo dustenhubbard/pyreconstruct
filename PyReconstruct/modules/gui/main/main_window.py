@@ -19,12 +19,13 @@ from PySide6.QtGui import QKeySequence
 from .main_imports import *
 
 from PyReconstruct.modules.datatypes.section import Section, zarrHasScaleLevels
-from PyReconstruct.modules.datatypes import collector, lazy_sections, local_stores, store_open, store_recovery, store_save
+from PyReconstruct.modules.datatypes import collector, lazy_sections, local_stores, section_map, store_open, store_recovery, store_save
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 from PyReconstruct.modules.backend.image_name_match import (
     matchByNumber, zarrImageNames,
 )
 from PyReconstruct.modules.datatypes.series import (
+    SectionMapError,
     SeriesClosedError,
     SeriesOpenError,
     SeriesOptionError,
@@ -76,6 +77,28 @@ def windowGeometrySettings():
     side, and a shared blob would put one window exactly over the other.
     """
     return settings_for("window/geometry")
+
+
+def sectionMapNotify(parent, text : str) -> bool:
+    """Ask whether to open the last save of a series whose working folder's
+    section map cannot be used (section_map.py). True for the button that
+    opens the last save.
+
+    Cancel, Escape and the close box open nothing and move nothing. With no
+    user present the answer is True: the folder is moved aside, not removed.
+    """
+    if not user_is_present():
+        print(text)
+        return True
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(section_map.MAP_DIALOG_TITLE)
+    box.setText(text)
+    open_saved = box.addButton(section_map.MAP_OPEN_LAST_SAVED_BUTTON, QMessageBox.AcceptRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(QMessageBox.Cancel)
+    box.exec()
+    return box.clickedButton() is open_saved
 
 
 def _notifyLabelProblem(problem):
@@ -2039,12 +2062,35 @@ class MainWindow(QMainWindow):
         if not os.path.isdir(hidden_series_dir):
             return None
 
-        scan = self._scanHiddenSeriesDir(hidden_series_dir)
+        scan = self._scanHiddenSeriesDir(hidden_series_dir, f"{sname}.ser")
         if scan is _OPEN_ABORTED:
             return _OPEN_ABORTED
         new_series_fp, sections = scan
+        if new_series_fp is None:
+            # only other series files: which series the folder holds cannot
+            # be told, so it is neither filled, opened nor cleared
+            return self._keepUnread(
+                hidden_series_dir, section_map.MAP_UNREADABLE.format(ser=f"{sname}.ser")
+            )
+        if new_series_fp:
+            # the series file is listed, so one that cannot be read or checked
+            # is kept as it is, before any question; a map that cannot be used
+            # is neither opened nor cleared
+            try:
+                section_map.sectionFiles(new_series_fp)
+            except section_map.MapUnread as e:
+                if e.refused:
+                    return self._openLastSaved(hidden_series_dir, e.problem)
+                return self._keepUnread(hidden_series_dir, e.problem)
         # a stub left in it is filled first; one that cannot be sets it aside
-        if new_series_fp and not lazy_sections.presentFolder(hidden_series_dir, jser_fp):
+        try:
+            filled = not new_series_fp or lazy_sections.presentFolder(
+                hidden_series_dir, jser_fp, ser_fp=new_series_fp
+            )
+        except section_map.MapUnread as e:
+            # the fill's own read of the map failed: nothing is filled or moved
+            return self._keepUnread(hidden_series_dir, e.problem)
+        if not filled:
             return None
 
         # if a series file has been found
@@ -2070,7 +2116,48 @@ class MainWindow(QMainWindow):
 
         return None
 
-    def _scanHiddenSeriesDir(self, hidden_series_dir):
+    def _keepUnread(self, hidden_series_dir, problem):
+        """Say why a working folder's unsaved version cannot be opened, and open
+        nothing; the folder is not filled, moved or cleared.
+
+            Returns:
+                _OPEN_ABORTED
+        """
+        notify(str(SectionMapError(problem, hidden_series_dir)))
+        if not self.series:
+            sys.exit()  # aborting the very first open (see sys.exit note above)
+        return _OPEN_ABORTED
+
+    def _openLastSaved(self, hidden_series_dir, problem):
+        """Offer the last save of a series whose working folder's section map
+        cannot be used, in place of the unsaved-version question.
+
+        Opening the last save moves the folder aside, whole, and the open goes
+        on from the .jser. PyReconstruct never removes the folder.
+
+            Returns:
+                None to open the .jser; _OPEN_ABORTED to open nothing
+        """
+        try:
+            aside = section_map.asideName(hidden_series_dir)
+            text = (
+                f"{section_map.MAP_UNUSABLE}\n\n{problem}\n\n"
+                + section_map.MAP_OPEN_LAST_SAVED.format(aside=aside)
+            )
+            if sectionMapNotify(self, text):
+                os.rename(hidden_series_dir, aside)
+                return None
+        except OSError as e:
+            # the system's own words say why it could not move; the folder stays
+            notify(
+                f"{section_map.MAP_NOT_MOVED}\n\n{section_map.MAP_NOT_MOVED_KEEP}"
+                f"\n\n{e}\n\n{hidden_series_dir}"
+            )
+        if not self.series:
+            sys.exit()  # aborting the very first open (see sys.exit note above)
+        return _OPEN_ABORTED
+
+    def _scanHiddenSeriesDir(self, hidden_series_dir, ser_name=None):
         """Find the series and section files in a hidden series dir.
 
         Also enforces the concurrent-open lock: the open window rewrites a
@@ -2080,8 +2167,14 @@ class MainWindow(QMainWindow):
 
             Params:
                 hidden_series_dir (str): the hidden dir to scan
+                ser_name (str): the series' own file, "<name>.ser", as
+                    Series.openJser resumes by it; another .ser there is
+                    never taken for it, since its map would say which files
+                    are sections. None: the last .ser listed
             Returns:
-                (tuple): the .ser filepath ("" if none) and the {number:
+                (tuple): the .ser filepath ("" if none; with ser_name, that
+                    path as asked for, never another name listed for it, or
+                    None if it is not there and another .ser is) and the {number:
                     filename} section map; _OPEN_ABORTED if the series is
                     already open in another window
         """
@@ -2102,6 +2195,7 @@ class MainWindow(QMainWindow):
                 return _OPEN_ABORTED
 
         new_series_fp = ""
+        others = False
         sections = {}
         for f in os.listdir(hidden_series_dir):
             if os.path.isdir(os.path.join(hidden_series_dir, f)):
@@ -2113,9 +2207,32 @@ class MainWindow(QMainWindow):
                 if ext.isnumeric():
                     sections[int(ext)] = f
                 elif ext == "ser":
-                    new_series_fp = os.path.join(hidden_series_dir, f)
+                    fp = os.path.join(hidden_series_dir, f)
+                    if ser_name is None:
+                        new_series_fp = fp
+                    elif self._isSeriesFile(fp, ser_name):
+                        # the path asked for: a Save replaces that entry alone
+                        # where case is told apart, and the next resume reads it
+                        new_series_fp = os.path.join(hidden_series_dir, ser_name)
+                    else:
+                        others = True
 
+        if ser_name is not None and not new_series_fp and others:
+            return None, sections
         return new_series_fp, sections
+
+    @staticmethod
+    def _isSeriesFile(fp, ser_name):
+        """True when the listed fp stands for `ser_name` in its folder: that
+        name, or one differing only in case where `ser_name` is there too, as
+        a file system that ignores case finds it. A link by another name is
+        never the series file: the caller uses `ser_name` itself."""
+        name = os.path.basename(fp)
+        if name == ser_name:
+            return True
+        if name.casefold() != ser_name.casefold():
+            return False
+        return os.path.lexists(os.path.join(os.path.dirname(fp), ser_name))
 
     @staticmethod
     def _seriesHolder(hidden_series_dir):

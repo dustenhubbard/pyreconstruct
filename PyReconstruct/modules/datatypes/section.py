@@ -1596,18 +1596,19 @@ class Section():
         return section_data
     
     @staticmethod
-    def new(series_name : str, snum : int, image_location : str, mag : float, thickness : float, wdir : str):
+    def new(series_name : str, snum : int, image_location : str, mag : float, thickness : float, wdir : str, exclusive=False):
         """Create a new blank section file.
-        
+
             Params:
                 series_name (str): the name for the series
-                snum (int): the section number
+                snum (int): the section number, or with `exclusive` the file
+                    number (Series.insertSection)
                 image_location (str): the file path for the image
                 mag (float): microns per pixel for the section
                 thickness (float): the section thickness in microns
                 wdir (str): the working directory for the sections
-            Returns:
-                (Section): the newly created section object
+                exclusive (bool): create the file only where no file has its
+                    name (FileExistsError otherwise)
         """
         section_data = Section.getEmptyDict()
         section_data["src"] = os.path.basename(image_location)  # image location
@@ -1615,8 +1616,12 @@ class Section():
         section_data["thickness"] = thickness  # section thickness
 
         section_fp = os.path.join(wdir, series_name + "." + str(snum))
-        with open(section_fp, "w") as section_file:
+        with open(section_fp, "x" if exclusive else "w") as section_file:
             section_file.write(json.dumps(section_data, indent=2))
+            if exclusive:
+                # on disk before the series file names it (Series.insertSection)
+                section_file.flush()
+                os.fsync(section_file.fileno())
    
     def save(self, update_series_data=True):
         """Save file into json.
@@ -1631,15 +1636,24 @@ class Section():
 
         # A section the series no longer has is not written back. self.filepath
         # was resolved from series.sections at construction, so a Section object
-        # outlives its entry in the index and keeps pointing at the file that
-        # deleteSections removed: the field holds the deleted section in
-        # b_section (changeSection -> swapABsections), and MainWindow.saveAllData
-        # saves b_section on every save, recreateTables included, which put the
-        # file straight back and resurrected the section on the next open. There
+        # outlives its entry in the index and keeps pointing at its file, which
+        # deleteSections used to remove and now leaves until Close: the field
+        # holds the deleted section in b_section (changeSection ->
+        # swapABsections), and MainWindow.saveAllData saves b_section on every
+        # save, recreateTables included, which once put the file straight back
+        # and resurrected the section on the next open. There
         # is nothing to persist for a section that is not part of the series, so
         # this is a no-op and not a refusal.
-        if self.n not in self.series.sections:
+        #
+        # A section follows its file, not its number. Insert, Reorder and
+        # Delete sections renumber without moving a file (section_map.py), so
+        # a section loaded before one writes its own file, under the number
+        # that file has now, and never a file that now holds another section.
+        n = self.series.sectionOfFile(os.path.basename(self.filepath), self.n)
+        if n is None:
             return
+        self.n = n
+        self.filepath = os.path.join(self.series.getwdir(), self.series.sections[n])
 
         # A copy read before a failed trace import put this section's file
         # back can hold what the import wrote, and writing it would bring the

@@ -29,6 +29,7 @@ from PyReconstruct.modules.backend.autoseg.label_presence import (
 )
 from PyReconstruct.modules.datatypes import Series, Section
 from PyReconstruct.modules.datatypes.section import transformStampLocal
+from PyReconstruct.modules.datatypes.section_map import INSERT_WRITE_FAILED, FileNumberShared
 
 
 def _notifyProblem(problem):
@@ -849,28 +850,31 @@ class SectionTableWidget(DataTable):
             return
         
         self.mainwindow.saveAllData()
-        
-        # saved below, once the field is off the deleted sections
-        self.series.deleteSections(section_numbers, save=False)
 
-        # clear the states
-        self.mainwindow.field.clearStates()
-        
-        # switch to first section if current section is deleted
-        if self.series.current_section in section_numbers:
-            self.mainwindow.changeSection(sorted(list(self.series.sections.keys()))[0], save=False)
+        # every list is empty while the numbers change (renumbering)
+        with self.manager.renumbering():
+            # saved below, once the field is off the deleted sections
+            try:
+                self.series.deleteSections(section_numbers, save=False)
+            except FileNumberShared as e:
+                # refused before anything changed
+                notify(e.notice())
+                return
 
-        # drop a flickered section that was deleted, or the next save writes
-        # its file back
-        field = self.mainwindow.field
-        if field.b_section is not None and field.b_section.n in section_numbers:
-            field.b_section = None
-            field.b_section_layer = None
+            # clear the states
+            self.mainwindow.field.clearStates()
 
-        self.series.saveAfterRenumbering()
-        
-        # refresh the data in all tables
-        self.manager.recreateTables(refresh_data=True)
+            # switch to first section if current section is deleted
+            if self.series.current_section in section_numbers:
+                self.mainwindow.changeSection(sorted(list(self.series.sections.keys()))[0], save=False)
+
+            # drop a flickered section that was deleted
+            field = self.mainwindow.field
+            if field.b_section is not None and field.b_section.n in section_numbers:
+                field.b_section = None
+                field.b_section_layer = None
+
+            self.series.saveAfterRenumbering()
 
         self.mainwindow.seriesModified(True)
     
@@ -956,16 +960,18 @@ class SectionTableWidget(DataTable):
         self.mainwindow.saveAllData()
 
         d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.series.sections))))
-        # saved below, once the field has the new numbers: an interrupt while
-        # saving must not leave the field writing its sections under old ones
-        self.series.reorderSections(d, save=False)
-        self.series.addLog(None, None, "Reorder sections")
-        self.reloadRenumberedField(d)
-        self.series.saveAfterRenumbering()
-        
-        # refresh all table data
-        self.manager.recreateTables(refresh_data=True)
-        self.manager.refresh()
+        # every list is empty while the numbers change (renumbering)
+        with self.manager.renumbering():
+            # saved below, once the field has the new numbers
+            try:
+                self.series.reorderSections(d, save=False)
+            except FileNumberShared as e:
+                # refused before anything changed
+                notify(e.notice())
+                return
+            self.series.addLog(None, None, "Reorder sections")
+            self.reloadRenumberedField(d)
+            self.series.saveAfterRenumbering()
     
     def insertSection(self, before=True):
         """Insert a section into the series."""
@@ -993,29 +999,38 @@ class SectionTableWidget(DataTable):
             src = os.path.basename(src)
 
         self.mainwindow.saveAllData()
-        
-        renumbered = self.series.insertSection(
-            index,
-            src,
-            mag,
-            thickness,
-            save=False,
-        )
-        self.series.addLog(None, index, "Insert section")
-        self.reloadRenumberedField(renumbered)
-        self.series.saveAfterRenumbering()
 
-        # refresh the data for all tables
-        self.manager.recreateTables(refresh_data=True)
-        self.manager.refresh()
+        # every list is empty while the numbers change (renumbering)
+        with self.manager.renumbering():
+            try:
+                renumbered = self.series.insertSection(
+                    index,
+                    src,
+                    mag,
+                    thickness,
+                    save=False,
+                )
+            except FileNumberShared as e:
+                # refused before anything changed
+                notify(e.notice())
+                return
+            except OSError as e:
+                message = INSERT_WRITE_FAILED.format(error=e)
+                if message not in getattr(e, "__notes__", ()):
+                    raise
+                notify(message)
+                return
+            self.series.addLog(None, index, "Insert section")
+            self.reloadRenumberedField(renumbered)
+            self.series.saveAfterRenumbering()
 
     def reloadRenumberedField(self, renumbered : dict):
-        """Load the field's sections again after the section files were renumbered.
+        """Load the field's sections again after the sections were renumbered.
 
-        The field still holds its sections under their old numbers, and the
-        next save (recreateTables saves first) would write each one over the
-        section that now has its number. Everything was saved before the
-        renumbering, so the files on disk are current.
+        The field still holds its sections under their old numbers. A save
+        writes each one to its own file (Section.save), but the field shows
+        them, and loads the B section, by number. Everything was saved before
+        the renumbering, so the files on disk are current.
 
             Params:
                 renumbered (dict): old_snum : new_snum for every existing section

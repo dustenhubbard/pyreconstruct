@@ -1,2 +1,3 @@
-- **A failed Insert section no longer adds a section on the next save.**
-  The series keeps the sections it had before the insert.
+- **If Insert section cannot write the new section's file, the next save adds
+  no section.** After a crash, the unsaved work opens with either the original
+  or the new section numbers.

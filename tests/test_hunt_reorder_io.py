@@ -7,6 +7,7 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes.section_map import MARKER_NUMBER
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "dev/assets/checker/files/shapes1.jser"
@@ -47,9 +48,37 @@ def inject_io_failure(patch, series, operation, call_to_fail):
 def snapshot(series):
     return {n: series.loadSection(n).src for n in sorted(series.sections)}
 
-@pytest.mark.parametrize("failed_rename", [2, 6])
+def fail_series_writes(patch, series, failing):
+    """The k-th write of the series file (1-based, for k in failing) raises
+    EIO and changes nothing. Reorder renames no file: the write of the series
+    file is the renumbering on disk."""
+    from PyReconstruct.modules.datatypes import series as series_module
+
+    calls = []
+    write = series_module._atomicWrite
+
+    def failing_write(fp, data):
+        calls.append(Path(fp).name)
+        if len(calls) in failing:
+            raise OSError(errno.EIO, "injected section I/O failure", fp)
+        return write(fp, data)
+
+    patch.setattr(series_module, "_atomicWrite", failing_write)
+    patch.setattr(series, "_saveFailed", lambda *args: None)
+    return calls
+
+
+def recover_copy(series_jser, series, where):
+    where.mkdir()
+    shutil.copyfile(series_jser, where / series_jser.name)
+    shutil.copytree(series.hidden_dir, where / Path(series.hidden_dir).name)
+    recovered = reopen(where / series_jser.name)
+    assert recovered.leave_open
+    return recovered
+
+
 def test_failed_reorder_keeps_every_section_in_working_folder(
-    small_series, series_jser, monkeypatch, failed_rename
+    small_series, series_jser, monkeypatch, tmp_path
 ):
     series = small_series
     series.deleteSections([1])
@@ -61,24 +90,23 @@ def test_failed_reorder_keeps_every_section_in_working_folder(
     }
 
     with monkeypatch.context() as patch:
-        calls = inject_io_failure(patch, series, "rename", failed_rename)
-        with pytest.raises(OSError, match="injected section I/O failure"):
-            series.reorderSections()
-    # the failed rename, then one rename back for each rename before it
-    assert len(calls) == 2 * failed_rename - 1
+        calls = fail_series_writes(patch, series, {1})
+        series.reorderSections()  # "Save failed", as on main
+    assert calls == ["s.ser"]
 
-    recovered = reopen(series_jser)
-    assert recovered.leave_open
-    observed = snapshot(recovered)
-    directory = Path(recovered.hidden_dir)
-    named_files = {
-        name: (directory / name).read_bytes()
-        for name in before_files
-        if (directory / name).exists()
-    }
-    temporary_files = sorted(path.name for path in directory.glob("*.temp"))
-
-    assert (observed, named_files, temporary_files) == (expected, before_files, [])
+    recovered = recover_copy(series_jser, series, tmp_path / "recovery")
+    try:
+        observed = snapshot(recovered)
+        directory = Path(recovered.hidden_dir)
+        named_files = {
+            name: (directory / name).read_bytes()
+            for name in before_files
+            if (directory / name).exists()
+        }
+        temporary_files = sorted(path.name for path in directory.glob("*.temp"))
+        assert (observed, named_files, temporary_files) == (expected, before_files, [])
+    finally:
+        recovered.close()
 
 
 def test_reorder_map_that_skips_a_section_changes_no_files(small_series):
@@ -101,62 +129,60 @@ def test_reorder_map_that_skips_a_section_changes_no_files(small_series):
 
 
 def section_bytes(directory, name):
-    """The bytes of every section file, under a number or a temporary name."""
-    pattern = re.compile(rf"{re.escape(name)}\.\d+(\.temp)?")
+    """The bytes of every section file."""
+    pattern = re.compile(rf"{re.escape(name)}\.\d+")
     return sorted(
         path.read_bytes() for path in directory.iterdir()
-        if pattern.fullmatch(path.name)
+        if pattern.fullmatch(path.name) and not path.name.endswith(f".{MARKER_NUMBER}")
     )
 
 
 @pytest.mark.parametrize("retry", [False, True])
-def test_reorder_whose_undo_also_fails_keeps_every_section(
-    small_series, monkeypatch, retry
+def test_reorder_whose_writes_fail_twice_keeps_every_section(
+    small_series, monkeypatch, retry, series_jser, tmp_path
 ):
-    # The 8th rename (second move to a final name) fails, then so does the
-    # 9th, the first undo. The undo of an earlier move would land on the name
-    # the stranded file still holds; it must leave that file alone.
+    # The write of the series file fails, and so does the next Save's: every
+    # section's bytes stay, and the folder holds the old numbering whole.
     series = small_series
     series.deleteSections([1])
     series.saveJser()
+    expected = snapshot(series)
     directory = Path(series.hidden_dir)
-    contents = sorted(
-        (directory / name).read_bytes() for name in series.sections.values()
-    )
-    original = os.rename
-    calls = []
-
-    def failing(src, *args, **kwargs):
-        if Path(src).parent == directory:
-            calls.append(Path(src).name)
-            if len(calls) in (8, 9):
-                raise OSError(errno.EIO, "injected section I/O failure", src)
-        return original(src, *args, **kwargs)
-
+    contents = section_bytes(directory, series.name)
     with monkeypatch.context() as patch:
-        patch.setattr(os, "rename", failing)
-        with pytest.raises(OSError, match="injected section I/O failure") as info:
-            series.reorderSections()
+        fail_series_writes(patch, series, {1, 2})
+        series.reorderSections()
+        with pytest.raises(OSError, match="injected section I/O failure"):
+            series.save()
     assert section_bytes(directory, series.name) == contents
-    assert "could not put these section files back" in "".join(
-        getattr(info.value, "__notes__", [])
-    )
+    recovered = recover_copy(series_jser, series, tmp_path / "recovery")
+    try:
+        assert snapshot(recovered) == expected
+    finally:
+        recovered.close()
     if retry:
-        # a second try with nothing failing must refuse before it moves a
-        # file, not rename over the copy left under a temporary name
-        with pytest.raises(OSError, match="changed no files"):
-            series.reorderSections()
+        # a later Save with nothing failing writes the new numbering
+        series.save()
         assert section_bytes(directory, series.name) == contents
+        assert sorted(series.sections) == [0, 1, 2, 3]
+        again = recover_copy(series_jser, series, tmp_path / "again")
+        try:
+            assert sorted(again.sections) == [0, 1, 2, 3]
+            assert [again.loadSection(n).src for n in range(4)] == [expected[n] for n in sorted(expected)]
+        finally:
+            again.close()
 
 
-def test_reorder_refuses_a_leftover_temporary_file(small_series):
+def test_reorder_leaves_a_leftover_temporary_file_alone(small_series):
+    """A file an older build's reorder left under a temporary name is no
+    section and is never moved or removed."""
     series = small_series
     series.deleteSections([1])
     directory = Path(series.hidden_dir)
     leftover = directory / f"{series.name}.1.temp"
     leftover.write_bytes(b"only copy")
     before = section_bytes(directory, series.name)
-    with pytest.raises(FileExistsError, match="changed no files"):
-        series.reorderSections()
+    series.reorderSections()
+    assert leftover.read_bytes() == b"only copy"
     assert section_bytes(directory, series.name) == before
-    assert sorted(series.sections) == [0, 2, 3, 4]
+    assert sorted(series.sections) == [0, 1, 2, 3]

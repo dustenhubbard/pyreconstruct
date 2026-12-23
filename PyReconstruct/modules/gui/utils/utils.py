@@ -634,7 +634,10 @@ def notify(message, title="PyReconstruct"):
             QMessageBox.Ok
         )
 
-        mainwindow.activateWindow()  # focus on mainwindow
+        # focus on mainwindow; the first series opens before setMainWindow,
+        # and a notice then (a refused open) has no window to go back to
+        if mainwindow is not None:
+            mainwindow.activateWindow()
 
     else:
 
