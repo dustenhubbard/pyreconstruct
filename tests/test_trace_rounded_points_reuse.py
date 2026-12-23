@@ -12,7 +12,7 @@ import math
 import random
 
 import numpy as np
-import orjson
+import meteorjson
 import pytest
 
 from PyReconstruct.modules.constants.fast_json import fast_dumps
@@ -28,12 +28,12 @@ def _trace(rng, n=40):
 
 def _fresh(trace):
     x, y = roundedCoordinates(trace.points)
-    return orjson.dumps([x, y], option=orjson.OPT_SERIALIZE_NUMPY)
+    return meteorjson.dumps([x, y], option=meteorjson.OPT_SERIALIZE_NUMPY)
 
 
 def _written(trace):
     row = trace.getList(include_name=False)
-    return orjson.dumps(row[:2], option=orjson.OPT_SERIALIZE_NUMPY)
+    return meteorjson.dumps(row[:2], option=meteorjson.OPT_SERIALIZE_NUMPY)
 
 
 @pytest.fixture

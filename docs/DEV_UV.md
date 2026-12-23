@@ -175,7 +175,7 @@ QT_QPA_PLATFORM=offscreen uv run --no-default-groups --extra test pytest -ra
 
 `-ra` (what CI runs) surfaces xfail/xpass/skip reasons; `pytest.ini` already sets
 `addopts = -q`, so a quiet run needs no extra flag. The suite is expected to be
-green with a handful of documented `xfail`s (orjson NaN/Inf JSON divergence).
+green with a handful of documented `xfail`s (meteorjson handling of nonfinite numbers and large integers).
 
 > pytest lives in the `test` **extra**, not the default `dev` group, so a bare
 > `uv sync` does not install it. Always pass `--extra test` to run the suite.

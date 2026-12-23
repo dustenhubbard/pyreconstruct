@@ -48,13 +48,13 @@ dependencies = [
     "trimesh==3.18.1; python_version < '3.13'",
     "trimesh==4.4.9; python_version >= '3.13'",
     "zarr==2.18.2",
-    "numcodecs==0.15.0",
-    "cloud-volume==11.0.0",
+    "numcodecs==0.15.2",
+    "brotli==1.2.1",
     "lxml==6.1.0",
     "tifffile==2024.9.20",
     "qdarkstyle==3.2.3",
     "gitpython==3.2.1",
-    "orjson==3.11.8",   # fast JSON on the hot jser load/save paths (stdlib fallback)
+    "meteorjson==3.13.0",   # fast JSON on the hot jser load/save paths (stdlib fallback)
     "certifi",   # CA bundle for TLS verification in the frozen app (updater)
     "packaging",
     # SVG/PNG section export (`modules/backend/exports/svg_conversion.py`, reached
@@ -112,6 +112,7 @@ PyReconstruct = "PyReconstruct.cli:main"
 # `make test` and a bare `pytest` still run in one process.
 [project.optional-dependencies]
 test = [
+    "cryptography==50.0.0",  # test signer for updater checksums
     "pytest>=9,<10",
     "pytest-qt>=4",
     "pytest-xdist>=3",

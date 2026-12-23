@@ -59,6 +59,45 @@ if GL_SCENE:
 from vtkmodules.qt.QVTKRenderWindowInteractor import QVTKRenderWindowInteractor
 
 
+def inSeries(series : Series, obj_names : list, ztrace_names : list) -> list:
+    """Split requested names by whether a series has them.
+
+        Params:
+            series (Series): the series
+            obj_names (list): object names
+            ztrace_names (list): z-trace names
+        Returns:
+            (list): (kind, names it has, names it lacks) for objects, then z-traces
+    """
+    return [
+        (kind, [n for n in names if n in check_in], [n for n in names if n not in check_in])
+        for kind, names, check_in in (
+            ("object", obj_names, series.data["objects"]),
+            ("ztrace", ztrace_names, series.ztraces),
+        )
+    ]
+
+
+def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> bool:
+    """Whether VPlotter.addToScene reads the open series' sections for these names.
+
+    It stops before the mesh worker, reading nothing, when no name is asked
+    for or when a kind is asked for and the series has none of it.
+
+        Params:
+            series (Series): the open series
+            obj_names (list): object names
+            ztrace_names (list): z-trace names
+        Returns:
+            (bool): True if adding them reads the series' sections
+    """
+    found = inSeries(series, obj_names, ztrace_names)
+    return (
+        any(names for _, names, _ in found)
+        and not any(missing and not names for _, names, missing in found)
+    )
+
+
 class VPlotter(vedo.Plotter):
 
     def __init__(self, qt_parent, *args, **kwargs):
@@ -724,20 +763,7 @@ class VPlotter(vedo.Plotter):
         
         # check for objects/ztraces that don't exist in the current series
         if series == self.series:  # operating from opened series
-            # copy the lists
-            obj_names = obj_names.copy()
-            ztrace_names = ztrace_names.copy()
-
-            # run check on both objects and ztraces
-            for s, names, check_in in [
-                ("object", obj_names, series.data["objects"]), 
-                ("ztrace", ztrace_names, series.ztraces)
-            ]:
-                # check for objects that don't exist in the series (popping
-                # by position while enumerating a copy skipped the name after
-                # each removal, and raised once two were missing)
-                removed = [name for name in names if name not in check_in]
-                names[:] = [name for name in names if name in check_in]
+            for s, names, removed in inSeries(series, obj_names, ztrace_names):
                 if removed:
                     if not names:
                         notify(f"None of the requested {s}s exist in this series.")
@@ -1573,6 +1599,26 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 save_state=False
             )
             
+    def rebuildsFromOpenSeries(self, save_state : dict) -> bool:
+        """Whether loading a scene state builds a mesh from the open series.
+
+        loadState builds again every object or z-trace the state has and the
+        scene does not; for the open series that reads every section, unless
+        addToScene stops first because the series no longer has them.
+
+            Params:
+                save_state (dict): a state as exported by saveScene
+            Returns:
+                (bool): True if loading it reads the open series' sections
+        """
+        in_scene = set(self.plt.objs.keys())
+        oz_dict = save_state["series_fps"].get(self.series.jser_fp, {})
+        obj_names, ztrace_names = (
+            [d["name"] for d in oz_dict.get(kind, []) if d["id"] not in in_scene]
+            for kind in ("objects", "ztraces")
+        )
+        return buildsFromSeries(self.series, obj_names, ztrace_names)
+
     def undo(self, redo=False):
         """Undo or redo a state.
         
@@ -1583,7 +1629,19 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             return
         if not redo and not self.undo_states:
             return
-        
+
+        # a step that brings back an object of the open series builds its
+        # mesh from every section file: refused whole while the main window
+        # holds a section it could not read again, before either stack moves
+        state = (self.redo_states if redo else self.undo_states)[-1]
+        if self.rebuildsFromOpenSeries(state["scene_objects"]):
+            # imported here: the main window's modules import this package
+            from PyReconstruct.modules.gui.main.field_widget_3_object import (
+                refuseWhileHeld,
+            )
+            if refuseWhileHeld(self.mainwindow.field):
+                return
+
         current_state = self.saveScene(return_dict=True)
         if redo:
             state = self.redo_states.pop()

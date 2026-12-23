@@ -173,17 +173,37 @@ def boxSpots(x, y, w, h, obstacles, area, gap):
 
 def nearestClearSpot(x, y, w, h, obstacles, area, gap):
     """The spot nearest (x, y) where the box stays gap clear of every
-    obstacle, or None. A box that only touches the gap's edge is clear:
-    the half pixel absorbs rounding in the fractional positions."""
+    obstacle, or None: of the spots boxSpots lists, the first one at the
+    shortest distance. A box that only touches the gap's edge is clear:
+    the half pixel absorbs rounding in the fractional positions.
+
+    A layout can ask for hundreds of spots, so the obstacles' edges are read
+    from Qt once, and a spot no nearer than the best so far is not checked."""
     reach = gap - 0.5
-    rects = [(r.left() - reach - w, r.top() - reach - h, r.right() + reach, r.bottom() + reach)
-             for r in obstacles]
-    spots = boxSpots(x, y, w, h, obstacles, area, gap)
-    for cx, cy in sorted(spots, key=lambda p: (p[0] - x)**2 + (p[1] - y)**2):
-        if all(cx <= left or cx >= right or cy <= top or cy >= bottom
-               for left, top, right, bottom in rects):
-            return cx, cy
-    return None
+    left, top, right, bottom = area.getCoords()
+    right, bottom = right - w, bottom - h
+    xs, ys, rects = [x], [y], []
+    for rect in obstacles:
+        x1, y1, x2, y2 = rect.getCoords()
+        xs += (x1 - gap - w, x2 + gap)
+        ys += (y1 - gap - h, y2 + gap)
+        rects.append((x1 - reach - w, y1 - reach - h, x2 + reach, y2 + reach))
+    ys = [(cy, (cy - y)**2) for cy in dict.fromkeys(max(top, min(cy, bottom)) for cy in ys)]
+    best, nearest = None, math.inf
+    for cx in dict.fromkeys(max(left, min(cx, right)) for cx in xs):
+        across = (cx - x)**2
+        if across >= nearest:
+            continue
+        # only the obstacles this column runs into can block a spot in it
+        blocked = [(y1, y2) for x1, y1, x2, y2 in rects if x1 < cx < x2]
+        for cy, down in ys:
+            if across + down < nearest:
+                for y1, y2 in blocked:
+                    if y1 < cy < y2:
+                        break
+                else:
+                    best, nearest = (cx, cy), across + down
+    return best
 
 
 def clearSpot(x, y, w, h, obstacles, area):
@@ -941,26 +961,36 @@ class MousePalette():
         if self.sb.override_length:
             return None
         widest = self.groupSize("sb")[0]
-        fit = largestFit(1, widest - 1, lambda width: self.arrange(fractions, bar_width=width))
+        fixed = self.placeFixed(fractions)
+        fit = largestFit(1, widest - 1, lambda width: self.arrange(
+            fractions, bar_width=width, fixed=fixed))
         return None if fit is None else fit[1]
 
-    def barIsClear(self, width):
+    def barArrangements(self):
+        """The saved and the default fractions, each with the groups placed
+        before the bar (placeFixed): the two arrangements barIsClear tries."""
+        return [(fractions, self.placeFixed(fractions))
+                for fractions in (self.savedFractions(), DEFAULT_POSITIONS)]
+
+    def barIsClear(self, width, arrangements=None):
         """Whether a bar widget this wide leaves every group a clear spot in
-        the saved or the default arrangement, at the bar's height now."""
-        return any(self.arrange(fractions, bar_width=width) is not None
-                   for fractions in (self.savedFractions(), DEFAULT_POSITIONS))
+        the saved or the default arrangement, at the bar's height now. To try
+        many widths, pass barArrangements() so it is worked out once."""
+        return any(self.arrange(fractions, bar_width=width, fixed=fixed) is not None
+                   for fractions, fixed in arrangements or self.barArrangements())
 
     def sbTypedRoom(self):
         """The widest bar, in pixels, that leaves every group a clear spot
         (barIsClear): the room a length you type may fill. 0 if there is
         none. Each width is tried from the field's down, because a narrower
         bar is not always easier to place than a wider one: the groups are
-        placed again for each width."""
+        placed after it again for each width."""
         key = self.layoutKey()[:-2] + (self.sb.height(), self.labelSize().toTuple())
         if key != getattr(self, "_typed_room_key", None):
             self._typed_room_key = key
+            arrangements = self.barArrangements()
             self._typed_room = next((width for width in range(self.mainwindow.field.width(), 0, -1)
-                                     if self.barIsClear(width)), 0)
+                                     if self.barIsClear(width, arrangements)), 0)
         return self._typed_room
 
     def sbBarWidth(self, real_len):
@@ -1026,30 +1056,53 @@ class MousePalette():
             self._pinned_fit = fit
         return self._pinned_fit
 
-    def arrange(self, fractions, force=False, bar_width=None):
-        """Every group placed from these fractions clear of the ones before
-        it, the bar bar_width wide if given. None if a group has no clear
-        spot, unless forced: then it goes where it covers the least of
-        them."""
+    def placeGroup(self, group, w, h, fractions, boxes, field, force):
+        """One group's spot, clear of the boxes placed before it, and its own
+        box added to them. None if it has no clear spot, unless forced: then
+        it goes where it covers the least of them."""
+        # a bar wider than its room is drawn as far left as it must be
+        x, y = self.spotIn(fractions[group], spanOf(field, 0, 10 if group == "sb" else w, 0, h))
+        spot = clearSpot(x, y, w, h, boxes, field)
+        if spot is None:
+            if not force:
+                return None
+            spot = leastCoveringSpot(x, y, w, h, boxes, field)
+        boxes.append(QRectF(*spot, w, h))
+        return spot
+
+    def placeFixed(self, fractions, force=False):
+        """The groups placed before the scale bar, which its width does not
+        move: their spots and their boxes. None if one has no clear spot,
+        unless forced."""
         field = QRectF(self.mainwindow.field.geometry())
         w, h = self.groupSize("mode")
         placed = {"mode": self.spotIn(fractions["mode"], spanOf(field, 0, w, 0, h))}
         boxes = [QRectF(*placed["mode"], w, h)]
-        for group in ("inc", "bc", "sb"):
-            w, h = self.groupSize(group)
-            if group == "sb" and bar_width is not None:
-                w = bar_width
-            # a bar wider than its room is drawn as far left as it must be
-            x, y = self.spotIn(fractions[group], spanOf(field, 0, 10 if group == "sb" else w, 0, h))
-            spot = clearSpot(x, y, w, h, boxes, field)
+        for group in ("inc", "bc"):
+            spot = self.placeGroup(group, *self.groupSize(group), fractions, boxes, field, force)
             if spot is None:
-                if not force:
-                    return None
-                spot = leastCoveringSpot(x, y, w, h, boxes, field)
+                return None
             placed[group] = spot
-            if group == "sb":
-                placed["sb width"] = w
-            boxes.append(QRectF(*spot, w, h))
+        return placed, boxes
+
+    def arrange(self, fractions, force=False, bar_width=None, fixed=...):
+        """Every group placed from these fractions clear of the ones before
+        it, the bar bar_width wide if given. None if a group has no clear
+        spot, unless forced: then it goes where it covers the least of
+        them. `fixed` is placeFixed's answer, if it is already known."""
+        if fixed is ...:
+            fixed = self.placeFixed(fractions, force)
+        if fixed is None:
+            return None
+        placed, boxes = dict(fixed[0]), list(fixed[1])
+        field = QRectF(self.mainwindow.field.geometry())
+        w, h = self.groupSize("sb")
+        if bar_width is not None:
+            w = bar_width
+        placed["sb"] = self.placeGroup("sb", w, h, fractions, boxes, field, force)
+        if placed["sb"] is None:
+            return None
+        placed["sb width"] = w
         # the buttons are fitted with the label cut to its narrowest, then
         # the label is given as much more of the name as that grid leaves room for
         full = self.labelSize().width()

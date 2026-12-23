@@ -316,7 +316,7 @@ class FieldWidgetTrace(FieldWidgetBase):
         else:
             # the point becomes the only selection, if z-traces are shown
             self.section.deselectAllTraces()
-            if self.series.getOption("show_ztraces") and not self.hide_trace_layer:
+            if self.ztracePointDrawn(ztrace, index):
                 self.section.selected_ztraces = [(ztrace, index)]
 
         self.generateView()
@@ -488,14 +488,30 @@ class FieldWidgetTrace(FieldWidgetBase):
         # disbale if trace layer is hidden
         if self.hide_trace_layer:
             return
-        
+
         # check if ztrace point has been selected
         if ztrace_i in self.section.selected_ztraces:
             self.section.selected_ztraces.remove(ztrace_i)
-        else:
+        elif self.ztracePointDrawn(*ztrace_i):
+            # a point the field does not draw is not selected: an arrow key
+            # would move it unseen. The point comes from the press, so
+            # Show z-traces or the section may have changed before release
             self.section.selected_ztraces.append(ztrace_i)
-        
+
         self.generateView(generate_image=False)
+
+    def ztracePointDrawn(self, ztrace : Ztrace, index : int) -> bool:
+        """Whether the field draws point `index` of `ztrace`: the series
+        holds this z-trace, the point is on the displayed section, the trace
+        layer is shown, focus mode is off (it draws no z-traces) and
+        Show z-traces is on."""
+        return (
+            self.series.ztraces.get(ztrace.name) is ztrace
+            and 0 <= index < len(ztrace.points)
+            and ztrace.points[index][2] == self.section.n
+            and not self.hide_trace_layer and not self.focus_mode
+            and bool(self.series.getOption("show_ztraces"))
+        )
 
     def selectFlag(self, flag : Flag):
         """Select/deselect a single flag.
@@ -1297,7 +1313,8 @@ class FieldWidgetTrace(FieldWidgetBase):
         # The dialog opens on the release. A press on one section and a
         # release after a section change would edit a flag the field no
         # longer shows, and the deselect and undo below act on this section.
-        if not any(f is flag for f in self.section.flags):
+        # Nor a flag the field does not draw (focus mode): the user cannot see it.
+        if not any(f is flag for f in self.section.flags) or not self.flagDrawn(flag):
             return False
         response, confirmed = FlagDialog(self, flag).exec()
         if confirmed:
@@ -1438,7 +1455,14 @@ class FieldWidgetTrace(FieldWidgetBase):
                     selected_traces = list(restrict)
 
                 elif isinstance(data_table, TraceTableWidget):
-                    selected_traces = data_table.getTraces(data_table.getSelected() or [])
+                    items = data_table.getSelected() or []
+                    # a row names its trace by index, and an open Scissors
+                    # cut holds its trace outside the contour: put it back
+                    # first, or the row resolves to the next trace (the save
+                    # below would back the cut out anyway)
+                    if items:
+                        self.cancelOpenScissorsCut()
+                    selected_traces = data_table.getTraces(items)
 
                 else:
                     selected_traces = self.section.selected_traces.copy()

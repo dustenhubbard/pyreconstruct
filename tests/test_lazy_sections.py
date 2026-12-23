@@ -529,6 +529,12 @@ _OLD_BUILD_DRIVER = '''\
 """Take up a working folder as this build does, then Save its .jser."""
 import json, os, sys, traceback
 
+# v1.24.0 imports orjson. Without it, Save rewrites the .ser with stdlib
+# spacing before it encounters the stub. Supply the patched compact writer
+# under the old name only in this child process.
+import meteorjson
+sys.modules["orjson"] = meteorjson
+
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6 import QtCore
@@ -545,8 +551,10 @@ QtCore.QSettings = _NoSettings
 
 import PyReconstruct
 from PyReconstruct.modules.backend.settings_store import DictSettingsStore, set_default_settings_store
+from PyReconstruct.modules.constants import fast_json
 from PyReconstruct.modules.datatypes.series import Series
 
+assert fast_json.orjson is meteorjson
 set_default_settings_store(DictSettingsStore())
 jser_fp, result_fp = sys.argv[1], sys.argv[2]
 stem = os.path.splitext(os.path.basename(jser_fp))[0]

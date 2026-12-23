@@ -181,9 +181,9 @@ import secrets
 import sys
 
 try:
-    import orjson
+    import meteorjson as orjson
     _HAVE_ORJSON = True
-except ImportError:  # pragma: no cover - orjson is a listed dependency
+except ImportError:  # pragma: no cover - meteorjson is a listed dependency
     orjson = None
     _HAVE_ORJSON = False
 

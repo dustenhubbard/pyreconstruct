@@ -6,9 +6,8 @@ against the public keys compiled into PyReconstruct (``signing_keys``), so
 the checksums the updater trusts come from whoever holds the signing key and
 not from whoever can upload a file to the release.
 
-Stdlib only, on purpose. ``cryptography`` is in the lock file only because
-cloud-volume's Google dependencies pull it in, so it is not a promise the
-frozen builds keep, and the in-place helper (``apply.py``) is stdlib only
+Stdlib only, on purpose. ``cryptography`` is a test dependency. Frozen builds
+do not require it, and the in-place helper (``apply.py``) is stdlib only
 too. Verification needs no secret, so the Ed25519 code below does not try to
 run in constant time; it is plain RFC 8032 arithmetic on Python integers and
 takes a few milliseconds.

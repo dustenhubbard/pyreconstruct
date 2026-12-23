@@ -28,11 +28,11 @@ import argparse, json, os, sys, time
 
 
 def load_json(path):
-    """Load with orjson when available (much faster on multi-hundred-MB files)."""
+    """Load with meteorjson when available (much faster on multi-hundred-MB files)."""
     try:
-        import orjson
+        import meteorjson
         with open(path, "rb") as f:
-            return orjson.loads(f.read())
+            return meteorjson.loads(f.read())
     except ImportError:
         with open(path, "rb") as f:
             return json.loads(f.read())
@@ -40,9 +40,9 @@ def load_json(path):
 
 def dump_json(obj, path):
     try:
-        import orjson
+        import meteorjson
         with open(path, "wb") as f:
-            f.write(orjson.dumps(obj, option=orjson.OPT_NON_STR_KEYS))
+            f.write(meteorjson.dumps(obj, option=meteorjson.OPT_NON_STR_KEYS))
     except ImportError:
         with open(path, "w") as f:
             json.dump(obj, f)

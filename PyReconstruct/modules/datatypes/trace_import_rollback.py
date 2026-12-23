@@ -11,10 +11,40 @@ the next Save kept them (fork #1352).
 it back: a copy of each section file, made just before the import first
 changes the section, what the trace id issuer knew of that file, the object
 id of each name on it, and the series attributes and history the import adds
-to. The section files go to a temporary folder outside the working folder.
-Memory use depends on the series attributes and history, the undo
+to. Memory use depends on the series attributes and history, the undo
 checkpoint, and the paths, changed names, issuer record and object ids kept
 for each section.
+
+The copies of the section files go in a folder of their own beside the
+series' working folder: `.import-copies-<random>`, in the folder that holds
+the working folder (and the .jser), as the open's own `.opening-` folder
+does. That is the volume that holds the files it copies, so an import with
+room beside the series does not also need room in the system temporary
+folder, which may be small, full or read-only. It is not in the working
+folder: an open, a Save As and the heartbeat list that folder and take a
+file named by a number for a section or a heartbeat, and an open or a save
+that replaces the folder stops at a subfolder in it. When a copy cannot be
+made there (the volume full, the folder read-only), the import stops before
+it changes that section and puts back the sections before it, and the error
+names the folder; there is no second place to try. Putting a section back
+writes a new file beside it, which can fail on the same full volume: the
+error says how putting back ended only once it has. When PyReconstruct
+could not confirm a section is back, that is all the error's own text says:
+that it may still hold changes the import made (traces it added or
+removed), that saving may keep them, and the name of the folder its copy is
+in, with five sections named at most and the rest counted. Nothing in it
+grows with a path or another error, so the window shows all of it at its
+starting size before a Save can keep them. The report has the rest: the
+copy's own error, the folder's full path and every section. When the
+import's own error stopped it (a section or the series file that would not
+write), that error keeps its text, and its window says the same in its place.
+Each such error opens its own window, a second import's too. A section the
+import left as it was needs no write to be back. The folder is beside the
+working folder as it is on the disk: a path to it through a folder link and up (`link/..`)
+is followed, not shortened. Unlike the system temporary folder, nothing
+empties this one at a restart: copies an undo stopped part way keeps stay
+until the user deletes them, and so does a folder left by a crash during an
+import.
 
 Putting back is done in steps, and a step that fails does not stop the
 others or hide the import's error: the error gets a note for it. A copy is
@@ -38,6 +68,13 @@ import os
 import shutil
 import tempfile
 from copy import deepcopy
+
+## The start of the name of the folder of copies, beside the working folder
+COPIES_PREFIX = ".import-copies-"
+
+## How many sections a failed import's error names when PyReconstruct could
+## not confirm they are back; it counts the rest (_sayHowItEnded)
+NAMED_SECTIONS = 5
 
 
 ## The series attributes a trace import changes besides its sections, each
@@ -96,6 +133,11 @@ class TraceImportRollback():
         }
         self.series_states = series_states
         self.undo = None if series_states is None else series_states.checkpoint()
+        # the error keep() raised when a copy could not be made after the
+        # import changed a section: __exit__ adds how putting back ended
+        self.stopped = None
+        # the folder of copies _keepCopies kept, to name in that error
+        self.kept = None
 
     def __enter__(self):
         return self
@@ -110,9 +152,104 @@ class TraceImportRollback():
                 except BaseException as stopped:
                     exc.add_note(f"Undoing the import stopped: {stopped!r}")
                     self._keepCopies(exc)
+                if exc is self.stopped:
+                    self._sayHowItEnded(exc)
+                elif self.kept is not None:
+                    self._sayWhatMayBeLeft(exc)
         finally:
             self.close()
         return False
+
+    def _sayHowItEnded(self, exc : OSError):
+        """Add to keep()'s error how putting the sections back ended: back
+        as they were, or which PyReconstruct could not confirm are back and
+        where their copies are. The window shows the error's own text,
+        before the user can Save, in a summary with no scroll bar above the
+        report, which neither scrolls nor breaks a long run of characters.
+        For a section not confirmed back that text is bounded: what saving
+        may keep, the folder of copies by its own name, at most
+        NAMED_SECTIONS sections and a count of the rest, and a pointer to the
+        report. The copy's own error, which names the folder's full path,
+        becomes the report's first note, and _keepCopies' note lists every
+        section.
+
+        A section not confirmed back may hold anything from the import's
+        change, an added trace or a removed one (an import that checks the
+        history takes deletions too), to nothing at all (the error came
+        after its file was back, or its copy would not read to compare). An
+        error does not say which, so the text claims none of them."""
+        left = sorted(self.sections.keys() - self.back)
+        if not left:
+            ended = "The sections it had imported into are back as they were."
+            exc.args = (f"{exc.args[0]} {ended}",)
+            return
+        ended = self._notConfirmed(left)
+        # each failed import says this in its own window: the error hook
+        # takes a second error from the same line for a repeat, and logs
+        # it without one (gui/utils/errors.customExcepthook). A marker
+        # set on the instance: OSError declares no such attribute
+        setattr(exc, "report_each_time", True)
+        # the window's summary is the error's text, in a label that neither
+        # scrolls nor breaks a long run of characters: the copy's own error,
+        # which names a path of any length, goes to the report, first
+        exc.__notes__ = [exc.args[0], *getattr(exc, "__notes__", ())]
+        exc.args = (ended,)
+
+    def _sayWhatMayBeLeft(self, exc : BaseException):
+        """Have the window say what _sayHowItEnded says when the import's
+        own error stopped it (a section or the series file that would not
+        write, on a full disk) and a section then could not go back. The
+        error stays as raised, with its own text for the report: an
+        OSError's text comes from its errno and file, not from what
+        _sayHowItEnded sets. The window shows report_summary in its place
+        (gui/utils/errors.customExcepthook), as its own window each time."""
+        setattr(exc, "report_each_time", True)
+        setattr(exc, "report_summary", self._notConfirmed(sorted(self.sections.keys() - self.back)))
+
+    def _notConfirmed(self, left : list) -> str:
+        """What the window says of the sections PyReconstruct could not
+        confirm are back (see _sayHowItEnded)."""
+        one = len(left) == 1
+        words = [str(snum) for snum in left]
+        if one:
+            what = f"section {words[0]} is back as it was"
+        elif len(words) <= NAMED_SECTIONS:
+            what = f"sections {', '.join(words[:-1])} and {words[-1]} are back as they were"
+        else:
+            # the report lists them all: _keepCopies' note
+            listed = ", all listed in the report" if self.kept is not None else ""
+            what = (
+                f"{len(words)} sections are back as they were "
+                f"({', '.join(words[:NAMED_SECTIONS])} and "
+                f"{len(words) - NAMED_SECTIONS} more{listed})"
+            )
+        ended = (
+            f"PyReconstruct could not confirm that {what}. "
+            f"{'It' if one else 'They'} may still hold changes the import "
+            f"made, including traces it removed, and saving now may keep them."
+        )
+        if self.kept is not None:
+            # the folder by its own name, which is short whatever its path
+            ended += (
+                f" {'Its file' if one else 'Their files'} from before the "
+                f"import {'is' if one else 'are'} in the folder "
+                f"{os.path.basename(self.kept)}{self._besideTheSeriesFile()}. "
+                f"The report below gives that folder's full path and why the "
+                f"import stopped."
+            )
+        else:
+            ended += " The report below says why the import stopped."
+        return ended
+
+    def _besideTheSeriesFile(self) -> str:
+        """", beside the series file" when the folder of copies is in the
+        folder that holds the .jser, as it is for a series opened from one;
+        nothing for a series not yet saved to one."""
+        jser = getattr(self.series, "jser_fp", None)
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            if jser and os.path.samefile(os.path.dirname(jser), os.path.dirname(self.kept)):
+                return ", beside the series file"
+        return ""
 
     def keep(self, section):
         """Copy a section's file before the import changes the section.
@@ -124,11 +261,26 @@ class TraceImportRollback():
         if section.n in self.sections or not hasattr(section, "filepath"):
             return
         if self.folder is None:
-            self.folder = tempfile.mkdtemp(prefix="pyreconstruct-import-")
+            # beside the working folder, which holds the section files: the
+            # folder as it is on the disk, as a path through a link and up
+            # (`link/..`) shortened as written can lead elsewhere
+            parent = os.path.dirname(os.path.realpath(os.path.dirname(section.filepath)))
+            try:
+                self.folder = tempfile.mkdtemp(prefix=COPIES_PREFIX, dir=parent)
+            except OSError as error:
+                raise self._notKept(
+                    error, f"could not make a folder in {parent} to copy the sections into",
+                ) from error
         # the section is listed to put back only once all it had is kept: a
         # keep stopped part way leaves a section the import has not changed
         try:
-            shutil.copyfile(section.filepath, self._copy(section.n))
+            try:
+                shutil.copyfile(section.filepath, self._copy(section.n))
+            except OSError as error:
+                raise self._notKept(
+                    error, f"could not copy section {section.n} into {self.folder}",
+                    section.n,
+                ) from error
             issuer = getattr(self.series, "trace_id_issuer", None)
             ids = None if issuer is None else issuer.sectionRecord(section.n)
             data = getattr(self.series, "data", None)
@@ -164,6 +316,31 @@ class TraceImportRollback():
             with contextlib.suppress(OSError):
                 os.remove(self._copy(section.n))
             raise
+
+    def _notKept(self, error : OSError, what : str, snum : int | None = None) -> OSError:
+        """The error for a copy keep() could not make: a plain sentence that
+        says what the import changed, with the error's own errno.
+
+            Params:
+                error (OSError): why the copy or its folder could not be made
+                what (str): what PyReconstruct could not do, after its name
+                snum (int): the section the import stopped before, if any
+        """
+        # how putting back ends is not known yet: __exit__ adds it
+        if self.sections:
+            done = f"The import stopped before section {snum}"
+        else:
+            done = "The import changed nothing"
+        reason = error.strerror or str(error)
+        stopped = OSError(
+            f"{done}: PyReconstruct {what} ({reason}). It copies each section "
+            f"there before importing into it, so that a failed import can be "
+            f"undone."
+        )
+        stopped.errno = error.errno
+        if self.sections:
+            self.stopped = stopped
+        return stopped
 
     def changed(self, section):
         """Note the names the import changed on a section it was given."""
@@ -285,17 +462,29 @@ class TraceImportRollback():
             # what the import wrote, which a copy read since it holds: a save
             # of that copy, unchanged, then writes nothing and loses nothing
             # (Section._readBeforePutBack). Unknown if the file will not read
+            held : bytes | None = None
+            written : bytes | None = None
             try:
                 with open(self.paths[snum], "rb") as f:
-                    written = sectionFileDigest(f.read())
+                    held = f.read()
+                written = sectionFileDigest(held)
             except BaseException:
-                written = None
+                held = written = None
             try:
                 with open(self._copy(snum), "rb") as src:
-                    _atomicWrite(
-                        self.paths[snum],
-                        lambda dst: shutil.copyfileobj(src, dst),
-                    )
+                    # a file the import left as it was is back already, and
+                    # needs no write, which a full volume would refuse (the
+                    # import copies every section it reads, changed or not)
+                    if (
+                        held is None
+                        or os.fstat(src.fileno()).st_size != len(held)
+                        or src.read() != held
+                    ):
+                        src.seek(0)
+                        _atomicWrite(
+                            self.paths[snum],
+                            lambda dst: shutil.copyfileobj(src, dst),
+                        )
             except BaseException as error:
                 failed = failed or (snum, error)
                 continue
@@ -453,6 +642,7 @@ class TraceImportRollback():
         # keep() recorded only complete copies. A failed lookup can make
         # one look absent. Protect the folder before building the note.
         folder, self.folder = self.folder, None
+        self.kept = folder
         left = sorted(self.sections.keys() - self.back)
         exc.add_note(
             "The import could not put back these sections; their files "

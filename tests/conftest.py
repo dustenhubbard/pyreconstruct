@@ -156,6 +156,8 @@ SERIES_FIXTURE = (
 # already holding a reference -- each module has to be patched by name.
 _TABLE_MODULES = ("section", "trace", "ztrace", "flag", "object")
 
+from suite_parts import part_of, suite_part  # noqa: E402
+
 
 def pytest_addoption(parser):
     """Options for the screenshot tests. They have to be declared here, in the
@@ -166,6 +168,14 @@ def pytest_addoption(parser):
         default=False,
         help="rewrite the visual regression baselines for this platform "
         "instead of comparing against them (tests/visual_regression.py)",
+    )
+    parser.addoption(
+        "--part",
+        type=suite_part,
+        default=None,
+        metavar="K/N",
+        help="run only the K-th of N parts of the collected tests; CI runs "
+        "each part on its own machine (tests/suite_parts.py)",
     )
 
 
@@ -256,12 +266,18 @@ def pytest_collection_modifyitems(config, items):
     `items` has already had the mark expression applied, so a deliberate
     ``-m "not gui"`` has no gui items left and this guard stays quiet. Anything
     that would actually have tried to run a gui test raises.
+
+    `--part` is applied after that, to the tests every other option left.
     """
-    if _HAS_PYTEST_QT:
-        return
-    gui_items = [item for item in items if item.get_closest_marker("gui")]
-    if gui_items:
-        raise pytest.UsageError(_NO_PYTEST_QT.format(count=len(gui_items)))
+    if not _HAS_PYTEST_QT:
+        gui_items = [item for item in items if item.get_closest_marker("gui")]
+        if gui_items:
+            raise pytest.UsageError(_NO_PYTEST_QT.format(count=len(gui_items)))
+    if config.option.part:
+        part, parts = config.option.part
+        others = [item for item in items if part_of(item.nodeid, parts) != part]
+        items[:] = [item for item in items if part_of(item.nodeid, parts) == part]
+        config.hook.pytest_deselected(items=others)
 
 
 class DialogRecorder:

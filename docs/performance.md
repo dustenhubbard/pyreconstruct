@@ -5,11 +5,10 @@ paths that dominate day-to-day work on large series - **up to 4.19x faster** on
 the best-measured series (ZGBJY), with **exact geometry equivalence** (the
 speedup is not from skipped work).
 
-The wins are algorithmic and single-threaded (NumPy-vectorized trace geometry,
-deferred Feret-diameter computation, NumPy point mapping, orjson-backed `.jser`
-I/O, and scoped object operations), so they help every machine and
-disproportionately help the large autosegmented series that were previously near
-unusable.
+The measured builds used NumPy for trace geometry and point mapping,
+deferred the Feret diameter calculation, limited work to the affected objects
+and used `orjson` to read and write `.jser` files. Current builds use
+`meteorjson`. The timings below predate that change.
 
 ## Opening large series
 
