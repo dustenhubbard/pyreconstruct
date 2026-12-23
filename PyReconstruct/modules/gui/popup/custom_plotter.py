@@ -739,10 +739,7 @@ class VPlotter(vedo.Plotter):
         """
         if not (objs or ztraces):
             return
-        
-        if save_state:
-            self.saveState()
-                
+
         # names alone may be given: standardize the format
         objs, obj_names = sceneEntries(objs)
         ztraces, ztrace_names = sceneEntries(ztraces)
@@ -782,6 +779,11 @@ class VPlotter(vedo.Plotter):
                         )
                         if not confirm:
                             return
+
+        # the scene step, once the add goes ahead: an add that stops above
+        # leaves the scene and its Redo as they were
+        if save_state:
+            self.saveState()
 
         # create threadpool
         self.threadpool = ThreadPoolProgBar()

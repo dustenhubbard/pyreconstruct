@@ -1968,12 +1968,16 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         return context_menu_list
 
-    def ztrace_function(fn):
+    def ztrace_function(fn, reads_sections=False):
         """Property given to all ztrace actions that are accessible through a context menu.
-        
+
         Handles passing the correct ztraces into the functions.
 
         All functions must handle their own addition to series_states
+
+        A command that reads the section files (reads_sections: Add to scene
+        builds its meshes from them) is refused while the field holds a held
+        copy (refuseWhileHeld), before it saves anything.
         """
         def wrapper(self, *args, **kwargs):
             # get the selected names
@@ -1991,7 +1995,13 @@ class FieldWidgetTrace(FieldWidgetBase):
             # check that conditions are met
             if not selected_ztraces:
                 return
-            
+
+            if reads_sections:
+                # imported here: that module imports this one
+                from .field_widget_3_object import refuseWhileHeld
+                if refuseWhileHeld(self):
+                    return
+
             # save the data in the field
             self.mainwindow.saveAllData()
 
@@ -2068,13 +2078,15 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         return True
     
-    @ztrace_function
     def addZtraceTo3D(self, names : list):
         """Generate a 3D view of an object"""
         if names:
             self.mainwindow.addTo3D(names, ztraces=True)
         # return nothing -- no need to update anything
-    
+
+    # builds the meshes from every section file
+    addZtraceTo3D = ztrace_function(addZtraceTo3D, reads_sections=True)
+
     @ztrace_function
     def removeZtrace3D(self, names : list):
         """Remove object(s) from the scene."""

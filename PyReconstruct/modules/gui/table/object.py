@@ -920,9 +920,16 @@ class ObjectTableWidget(DataTable):
         # Remove from scene, for this row's object only. The box is not set
         # here; the scene refreshes the row once the object is in or out
         # (meshes are built on a thread, so an add lands a moment later).
+        # An add builds from every section file, so it is refused while a
+        # section is held, before anything is saved, as the menu's is.
         elif header == "3D":
             if state == Qt.CheckState.Checked:
-                self.mainwindow.addTo3D([name])
+                # imported here: the field's modules import this package
+                from PyReconstruct.modules.gui.main.field_widget_3_object import (
+                    refuseWhileHeld,
+                )
+                if not refuseWhileHeld(self.mainwindow.field):
+                    self.mainwindow.addTo3D([name])
             else:
                 self.mainwindow.removeFrom3D([name])
             self.model.refreshRow(row)
