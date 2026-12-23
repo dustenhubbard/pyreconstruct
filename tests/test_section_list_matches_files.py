@@ -369,9 +369,9 @@ def test_a_save_builds_the_trace_data_of_the_object_it_changes_alone(store, wind
     with Series.openJser(path, progress=NullProgressReporter) as series:
         objects = series.data["objects"]
         assert all(obj.columnRows() for obj in objects.values()), "fixture premise"
-        section = series.loadSection(30)
+        section = series.loadSection(41)
         assert len(section.contours) > 1, "fixture premise"
-        section.addTrace(series.loadSection(41).contours[OBJECT][0].copy())
+        section.addTrace(section.contours[OBJECT][0].copy())
         section.save()
         assert [n for n, obj in objects.items() if not obj.columnRows()] == [OBJECT]
         assert series.sectionsToRead([]) == set()
