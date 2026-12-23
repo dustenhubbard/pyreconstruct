@@ -2126,3 +2126,183 @@ def test_the_window_refuses_a_folder_whose_marker_it_cannot_read_before_it_asks(
         assert reopened.loadSection(2).thickness == 0.654
     finally:
         reopened.close()
+
+
+def _tree(root) -> dict:
+    """Every file under root, by its path from root: its bytes."""
+    root = Path(root)
+    if not root.exists():
+        return {}
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _modes(folder) -> dict:
+    return {p.name: stat.S_IMODE(os.lstat(p).st_mode) for p in Path(folder).iterdir()}
+
+
+def _readable_again(parent, modes):
+    """Each entry of every folder in parent, put back to its mode in modes
+    (a folder set aside included), read and write for the owner if new."""
+    for p in Path(parent).rglob("*"):
+        if not p.is_symlink():
+            os.chmod(p, modes.get(p.name, 0o755 if p.is_dir() else 0o644))
+
+
+def _unreadable_stub(folder) -> Path:
+    """The last section file in a folder that is a stub, made unreadable."""
+    stub = max(
+        (p for p in Path(folder).iterdir() if p.suffix[1:].isdigit() and lazy_sections.readStub(str(p))),
+        key=lambda p: int(p.suffix[1:]),
+    )
+    stub.chmod(0)
+    return stub
+
+
+@STORE_SWITCH
+@pytest.mark.parametrize(("folder_kind", "stub"), [
+    ("eager", "no_stub"), ("lazy", "stubs_readable"), ("lazy", "stub_unreadable"),
+], ids=["eager", "lazy", "lazy-stub_unreadable"])
+@pytest.mark.parametrize("failure", ["read_once", "read_always", "open_once", "open_always", "unreadable"])
+def test_an_open_refuses_a_folder_whose_marker_it_cannot_read_before_it_fills(failure, folder_kind, stub, switch, tmp_path, store_root, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with an edit, every section file
+    written or with stubs (one of them unreadable, or none), opened by
+    Series.openJser itself while the renumbering marker (the file with the
+    marker's number) fails its own read or open, the first time only or
+    every time, or cannot be opened at all. Whether it is the marker cannot
+    be told, so the open refuses with the map notice before it fills, moves
+    or replaces anything: the folder, both markers, every stub, the store
+    and the saved series stay as they were, and nothing is told or set
+    aside. Put right, an open resumes the folder with the edit; a second
+    edit, a Save, a close and an open of the saved series keep both."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    with pytest.MonkeyPatch.context() as m:
+        if folder_kind == "eager":
+            _eager(m)
+        folder, stubbed = _edited_and_left(src, renumber=True)
+    lazy = (folder / lazy_sections.MARKER).exists()
+    assert lazy == (folder_kind == "lazy") and bool(stubbed) == lazy
+    own = folder / f"{src.stem}.ser"
+    marker = folder / f"{src.stem}.{section_map.MARKER_NUMBER}"
+    assert section_map.findMarker(str(folder)) == str(marker)
+    stubs = {p.name: lazy_sections.readStub(str(p)) for p in folder.iterdir() if p.suffix[1:].isdigit()}
+    stubs = {name: s for name, s in stubs.items() if s}
+    before, modes = _entries(folder), _modes(folder)
+    markers = {marker.name: marker.read_bytes()}
+    if lazy:
+        markers[lazy_sections.MARKER] = (folder / lazy_sections.MARKER).read_bytes()
+    saved, stored = src.read_bytes(), _tree(store_root)
+    beside = sorted(os.listdir(folder.parent))
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    problem = section_map.MAP_UNREADABLE.format(ser=own.name)
+    asker, faults = _Quiet(), []
+    with pytest.MonkeyPatch.context() as m:
+        try:
+            if stub == "stub_unreadable":
+                bad = _unreadable_stub(folder)
+                if os.access(bad, os.R_OK):
+                    pytest.skip("a file with no permissions is still read here")
+            if failure == "unreadable":
+                marker.chmod(0)
+                if os.access(marker, os.R_OK):
+                    pytest.skip("a file with no permissions is still read here")
+            elif failure.startswith("read"):
+                real_read = os.read
+
+                def failing_read(fd, n):
+                    if os.path.samefile(fd, marker) and (failure == "read_always" or not faults):
+                        faults.append(fd)
+                        raise OSError(5, "injected: cannot read")
+                    return real_read(fd, n)
+
+                m.setattr(os, "read", failing_read)
+            else:
+                real_open = os.open
+
+                def failing_open(path, *a, **k):
+                    if str(path) == str(marker) and (failure == "open_always" or not faults):
+                        faults.append(path)
+                        raise PermissionError(13, "injected: cannot open")
+                    return real_open(path, *a, **k)
+
+                m.setattr(os, "open", failing_open)
+            tries = 1 if failure.endswith("once") else 2
+            for _ in range(tries):
+                with pytest.raises(SectionMapError) as refused:
+                    _open(src, notifier=asker)
+                assert refused.value.problem == problem
+                assert failure == "unreadable" or faults
+                assert asker.told == [] and sorted(os.listdir(folder.parent)) == beside
+                assert sorted(os.listdir(folder)) == sorted(before)
+            if failure.endswith("once"):
+                assert len(faults) == 1
+        finally:
+            _readable_again(folder.parent, modes)
+    assert _entries(folder) == before and _modes(folder) == modes
+    assert {name: (folder / name).read_bytes() for name in markers} == markers
+    assert (folder / lazy_sections.MARKER).exists() == lazy
+    assert section_map.findMarker(str(folder)) == str(marker)
+    assert src.read_bytes() == saved and _tree(store_root) == stored
+    assert sorted(os.listdir(folder.parent)) == beside
+    for s in stubs.values():
+        lazy_sections.sectionBytes(s, str(src))
+    resumed = _open(src, notifier=asker)
+    try:
+        assert resumed.filepath == str(own)
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+        section = resumed.loadSection(2)
+        section.thickness = 0.654
+        section.save()
+        _save_as_the_window(resumed, switch)
+    finally:
+        # a resume by openJser leaves its folder at close (leave_open)
+        resumed.close()
+    for last in ("folder", "saved"):
+        reopened = _open(src)
+        try:
+            assert {n: reopened.loadSection(n).src for n in sorted(reopened.sections)} == srcs
+            assert reopened.loadSection(0).thickness == 0.321
+            assert reopened.loadSection(2).thickness == 0.654
+            # then closed for good: the next open reads the saved series
+            reopened.leave_open = False
+        finally:
+            reopened.close()
+        assert not folder.exists() and _moved_aside(folder) == []
+
+
+@STORE_SWITCH
+def test_an_open_sets_aside_a_folder_with_an_unreadable_stub_and_a_readable_marker(switch, tmp_path, store_root, switch_on, monkeypatch):  # noqa: F811
+    """The control for the test above: a renumbered lazy folder left by a
+    crash with an edit, one stub unreadable and the marker readable. The
+    open fills what it can, sets the folder aside whole, says where, and
+    opens the saved series, as it did before the marker read refused."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert stubbed and (folder / lazy_sections.MARKER).exists()
+    marker = folder / f"{src.stem}.{section_map.MARKER_NUMBER}"
+    text = marker.read_bytes()
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    modes = _modes(folder)
+    bad = _unreadable_stub(folder)
+    try:
+        if os.access(bad, os.R_OK):
+            pytest.skip("a file with no permissions is still read here")
+        asker = _Quiet()
+        opened = _open(src, notifier=asker)
+    finally:
+        _readable_again(folder.parent, modes)
+    aside = _moved_aside(folder)
+    try:
+        assert len(aside) == 1
+        assert len(asker.told) == 1 and str(aside[0]) in asker.told[0]
+        assert (aside[0] / marker.name).read_bytes() == text
+        assert (aside[0] / lazy_sections.MARKER).exists()
+        assert opened.loadSection(0).thickness != 0.321
+    finally:
+        _crash(opened)

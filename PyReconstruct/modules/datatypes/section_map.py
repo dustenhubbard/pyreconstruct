@@ -430,11 +430,15 @@ def problemIn(ser_fp : str):
     (no map, a usable one, or a series file that cannot be read or is not
     there, which the open reports as it always has). For Series.openJser,
     before it fills anything, where the folder may not exist; the window,
-    which has listed the file, refuses a read that fails (sectionFiles)."""
+    which has listed the file, refuses a read that fails (sectionFiles).
+    A file with the marker's number that cannot be read is a problem too:
+    a fill or a later read that finds it readable would act on a folder
+    this check never cleared."""
     try:
         sectionFiles(ser_fp)
     except MapUnread as e:
-        return e.problem if e.refused else None
+        if e.refused or isinstance(e.__cause__, MarkerUnread):
+            return e.problem
     return None
 
 
