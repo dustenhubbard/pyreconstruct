@@ -1420,8 +1420,9 @@ def test_a_missing_saved_profile_falls_back_to_a_shared_drawable_pair(zero, othe
 ## either one, opened on either section: every case is generated. The window
 ## fits the profile to the section it opens on (Series.fitOpenedBCProfile), as
 ## paging, Undo and Redo do. Where that section has a pair the field can draw,
-## the palette and status bar name the profile drawn, through paging there and
-## back, Undo, Redo, Save, Close and reopen, and the stored pairs never change.
+## the status bar shows the name of the profile drawn and the palette shows its
+## values, through paging there and back, Undo, Redo, Save, Close and reopen,
+## and the stored pairs never change.
 ## A series whose shown section has no such pair opens as it did before.
 
 MATRIX_NAMES = ("default", "bright")

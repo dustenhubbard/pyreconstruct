@@ -576,13 +576,14 @@ removed. A section file can hold a profile with values outside -100 to 100,
 or with values that aren't two numbers. A section with a profile in range is
 shown with one of those. Otherwise PyReconstruct draws any two numbers as
 stored, and a slider past 100 sits at its end. If the section a series opens
-on lacks the saved profile, or holds it out of range beside one in range, the
-series opens on the profile that section is shown with, and the palette and
-status bar name it. You can't select a profile that isn't two numbers, or one
-out of range where the section has one in range: PyReconstruct says why and
-keeps the current profile. If it refuses the profile you selected in the
-profiles dialog, or can't check it in the section file, it leaves the other
-changes in the dialog unapplied.
+on lacks the saved profile, or holds it out of range beside one in range,
+PyReconstruct uses another profile on that section, if one has two finite
+numbers. It uses a profile in range whenever the section has one. The status
+bar shows the profile's name, and the palette shows its values. You can't
+select a profile that isn't two numbers, or one out of range where the section
+has one in range: PyReconstruct says why and keeps the current profile. If it
+refuses the profile you selected in the profiles dialog, or can't check it in
+the section file, it leaves the other changes in the dialog unapplied.
 
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as

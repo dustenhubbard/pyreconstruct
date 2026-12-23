@@ -9399,10 +9399,11 @@ class Series():
 
     def fitOpenedBCProfile(self, section):
         """Display the brightness/contrast profile the field draws the section
-        a window opens on with (fitBCProfile), so the palette and status bar
-        name it. Opening repoints the profile for every section
-        (_repointBCProfile), which can leave one this section lacks, or one
-        it has out of range beside a profile in range that the field draws.
+        a window opens on with (fitBCProfile), so the status bar shows its
+        name and the palette its values. Opening repoints the profile for
+        every section (_repointBCProfile), which can leave one this section
+        lacks, or one it has out of range beside a profile in range that the
+        field draws.
         A section with no pair the field can draw (drawableBCValue) keeps
         the profile as opening left it. Writes nothing.
 
