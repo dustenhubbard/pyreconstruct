@@ -12,9 +12,12 @@ the scene again, and once the section reads again each adds as before.
 Unticking the box only removes a mesh and still works on a held section.
 
 On any section, VPlotter.addToScene added its scene step before it checked
-that the series still had the names asked for. An add of names that are all
-gone, or one the user stopped when asked about the gone ones, added nothing
-and still cleared Redo. The step is now taken only when the add goes ahead.
+that the series still had the names asked for, and before the mesh worker
+ran. An add of names that are all gone, or one the user stopped when asked
+about the gone ones, added nothing and still cleared Redo; so did a saved
+scene whose other series no longer has its objects (no question is asked
+for another series), and a worker that failed. The step is now taken just
+before the first mesh goes into the scene, and only then.
 
 Driven through the real window, the real lists and the real scene history,
 under both store settings, with the 3D viewer built offscreen as the 3D
@@ -120,6 +123,16 @@ def _tick(table, name):
     _click(table, table.model.rowOf(name)[0])
 
 
+def _answers(table, monkeypatch):
+    """What the box's handler answers the model for each click: False for a
+    refused one, as the refused curation edits answer."""
+    answered = []
+    handle = table.onCheckStateChanged
+    monkeypatch.setattr(table, "onCheckStateChanged",
+                        lambda *a: answered.append(handle(*a)) or answered[-1])
+    return answered
+
+
 def _ticked(table, name):
     from PySide6.QtCore import Qt
 
@@ -147,6 +160,7 @@ def test_ticking_3d_is_refused_on_a_held_copy(
     assert not _ticked(table, MINE)
     notes, asked, saves = _watched(window, monkeypatch, viewer)
     pools = _pools(monkeypatch)
+    answered = _answers(table, monkeypatch)
     held_notices.clear()
     reads.clear()
     before = _everything(viewer)
@@ -160,6 +174,7 @@ def test_ticking_3d_is_refused_on_a_held_copy(
     assert notes == [] and asked == []
     assert _everything(viewer) == before
     assert window.series.modified == modified
+    assert answered == [False]
     assert not _ticked(table, MINE)
 
     viewer.undo(redo=True)
@@ -178,6 +193,7 @@ def test_ticking_3d_is_refused_on_a_held_copy(
     assert first in reads and saves
     assert _names(viewer) == sorted([MINE, OTHER])
     assert (len(viewer.undo_states), len(viewer.redo_states)) == (undos + 1, 0)
+    assert answered == [False, True]
     assert _ticked(table, MINE)
 
 
@@ -191,6 +207,7 @@ def test_ticking_3d_opens_no_window_on_a_held_copy(
     raised, unreadable, first = _held_as(window, monkeypatch, tmp_path, "shown")
     opened = _no_viewer(window, monkeypatch)
     saves = _saves(window, monkeypatch)
+    answered = _answers(table, monkeypatch)
     held_notices.clear()
 
     _tick(table, MINE)
@@ -198,6 +215,7 @@ def test_ticking_3d_opens_no_window_on_a_held_copy(
     assert raised[1:] == []
     assert held_notices == [_notice(first)]
     assert opened == [] and saves == [] and window.viewer is None
+    assert answered == [False]
     assert not _ticked(table, MINE)
 
     _read_again(window, unreadable)
@@ -416,20 +434,23 @@ def test_an_add_that_goes_on_without_the_gone_names_takes_one_step(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
         monkeypatch, tmp_path, kind):
     """The control: some names gone and the user going on with the others:
-    the add starts the worker on the others alone and takes one step in the
-    scene's history, which clears Redo, as before."""
+    the real worker builds the others (it leaves out the gone names itself),
+    they land in the scene as one step in its history, which clears Redo, as
+    before, and Undo takes them out again."""
     gone, kept = _gone_setup(window, kind)
     viewer, reads, errors = _scene(window, monkeypatch)
     _moved_and_undone(window, viewer, "keeps_redo_moved")
     notes, asked, saves = _watched(window, monkeypatch, viewer)
-    launched = _launches(monkeypatch)
     undos = len(viewer.undo_states)
 
     _add(viewer, kind, [gone, kept])
 
     assert errors == [] and notes == [] and len(asked) == 1
-    assert len(launched) == 1 and launched[0][0] is window.series
+    assert _names(viewer) == sorted(["keeps_redo_moved", kept])
     assert (len(viewer.undo_states), len(viewer.redo_states)) == (undos + 1, 0)
+
+    viewer.undo()
+    assert _names(viewer) == ["keeps_redo_moved"]
 
 
 def test_a_save_file_of_gone_objects_keeps_redo(
@@ -451,6 +472,162 @@ def test_a_save_file_of_gone_objects_keeps_redo(
     assert errors == [] and asked == []
     assert notes == ["None of the requested objects exist in this series."]
     assert _everything(viewer) == before
+
+    viewer.undo(redo=True)
+    assert obj.tform[0][3] == 3
+
+
+# --------------------------------------------------------------------------- #
+# Adds that reach the mesh worker and still build nothing                     #
+# --------------------------------------------------------------------------- #
+
+GONE_ELSEWHERE = "keeps_redo_gone_elsewhere"
+
+
+def _store_off_only(store):
+    """Another series that the mesh worker opened cannot yet be closed with
+    the store on: the close fails off the thread that opened it, on main
+    too, and its error report waits for an answer. Those cases run with the
+    store off until that is fixed."""
+    if store == "store on":
+        pytest.skip("another series opened by the mesh worker cannot be closed "
+                    "with the store on yet")
+
+
+def _a_file(tmp_path, viewer, groups):
+    """A scene file as File > Save scene... writes it, holding groups
+    ({series path: object names}) and the scene's camera."""
+    import json
+
+    d = viewer.saveScene(return_dict=True)
+    d["scene_objects"]["series_fps"] = {
+        fp: {"objects": list(names), "ztraces": []} for fp, names in groups.items()}
+    path = tmp_path / f"scene-{len(list(tmp_path.glob('scene-*')))}.json"
+    path.write_text(json.dumps(d))
+    return str(path)
+
+
+def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """The round trip: an object of another series in the scene, the scene
+    saved, that series replaced by one without the object, then Add to
+    scene > From save file... with that file. No question is asked about
+    another series; the worker builds nothing, the scene and its history
+    stay as they were, and Redo still brings back a move undone in the
+    scene."""
+    _store_off_only(store)
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    path = str(rollback._other_series(window, tmp_path))
+    viewer, reads, errors = _scene(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    viewer.plt.addToScene([rollback.IMPORTED], [], series=path)
+    assert _names(viewer) == [rollback.IMPORTED]
+    saved = str(tmp_path / "saved-scene.json")
+    monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: saved)
+    viewer.saveScene()
+    viewer.clearScene()
+    window.series.saveJser(path)
+    obj = _moved_and_undone(window, viewer, OTHER)
+    notes, asked, saves = _watched(window, monkeypatch, viewer)
+    before = _everything(viewer)
+
+    viewer.loadScene(saved, add_only=True)
+
+    assert errors == [] and notes == [] and asked == []
+    assert _everything(viewer) == before
+
+    viewer.undo(redo=True)
+    assert obj.tform[0][3] == 3
+
+
+def test_a_saved_scene_takes_one_step_per_group_that_adds(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """A scene file whose first group (this series) adds an object and whose
+    second (another series) asks only for an object that series lacks: one
+    step, for the group that added, and Undo takes the object out again.
+    The control: a file with two groups that both add takes two steps, as
+    before."""
+    _store_off_only(store)
+    path = str(rollback._other_series(window, tmp_path))
+    _with_both(window)
+    viewer, reads, errors = _scene(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    notes, asked, saves = _watched(window, monkeypatch, viewer)
+    one = _a_file(tmp_path, viewer, {
+        window.series.jser_fp: [OTHER], path: [GONE_ELSEWHERE]})
+    two = _a_file(tmp_path, viewer, {
+        window.series.jser_fp: [OTHER], path: [rollback.IMPORTED]})
+    undos = len(viewer.undo_states)
+
+    viewer.loadScene(one, add_only=True)
+
+    assert errors == [] and notes == [] and asked == []
+    assert _names(viewer) == [OTHER]
+    assert len(viewer.undo_states) == undos + 1
+
+    viewer.undo()
+    assert _names(viewer) == []
+
+    viewer.loadScene(two, add_only=True)
+
+    assert errors == [] and notes == [] and asked == []
+    assert _names(viewer) == sorted([OTHER, rollback.IMPORTED])
+    assert (len(viewer.undo_states), len(viewer.redo_states)) == (undos + 2, 0)
+
+
+def test_a_worker_that_fails_keeps_redo(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """The mesh worker raising after the add went ahead: the Task Error, and
+    the scene and its history as they were; Redo still brings back a move
+    undone in the scene."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    _with_both(window)
+    viewer, reads, errors = _scene(window, monkeypatch)
+    obj = _moved_and_undone(window, viewer, "keeps_redo_moved")
+    notes, asked, saves = _watched(window, monkeypatch, viewer)
+
+    def fail(*a, **k):
+        raise OSError("keeps redo")
+
+    monkeypatch.setattr(custom_plotter, "generateVolumes", fail)
+    before = _everything(viewer)
+
+    viewer.plt.addToScene([OTHER], [])
+
+    assert len(errors) == 1
+    assert _everything(viewer) == before
+
+    viewer.undo(redo=True)
+    assert obj.tform[0][3] == 3
+
+
+def test_a_worker_that_only_reports_failures_keeps_redo(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """The worker building no mesh and reporting the object it could not
+    build: it says so and marks the object, and the scene's history stays
+    as it was."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    _with_both(window)
+    viewer, reads, errors = _scene(window, monkeypatch)
+    obj = _moved_and_undone(window, viewer, "keeps_redo_moved")
+    notes, asked, saves = _watched(window, monkeypatch, viewer)
+    monkeypatch.setattr(
+        custom_plotter, "generateVolumes",
+        lambda series, objs, ztraces, **k: (
+            [], series, [{"name": OTHER, "type": "object", "error": "keeps redo"}]))
+    before = _everything(viewer)
+
+    viewer.plt.addToScene([OTHER], [])
+
+    assert errors == [] and len(notes) == 1 and "keeps redo" in notes[0]
+    assert _everything(viewer)[4:] == before[4:]
 
     viewer.undo(redo=True)
     assert obj.tform[0][3] == 3

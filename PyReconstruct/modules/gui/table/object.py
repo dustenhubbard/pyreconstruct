@@ -928,8 +928,10 @@ class ObjectTableWidget(DataTable):
                 from PyReconstruct.modules.gui.main.field_widget_3_object import (
                     refuseWhileHeld,
                 )
-                if not refuseWhileHeld(self.mainwindow.field):
-                    self.mainwindow.addTo3D([name])
+                if refuseWhileHeld(self.mainwindow.field):
+                    self.model.refreshRow(row)
+                    return False
+                self.mainwindow.addTo3D([name])
             else:
                 self.mainwindow.removeFrom3D([name])
             self.model.refreshRow(row)

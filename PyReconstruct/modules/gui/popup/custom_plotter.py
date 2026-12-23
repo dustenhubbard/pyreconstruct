@@ -690,8 +690,15 @@ class VPlotter(vedo.Plotter):
 
         return objs, ztraces
     
-    def placeInScene(self, result, remove_first=True):
-        """Called by addToScene after thread is completed"""
+    def placeInScene(self, result, remove_first=True, save_state=False):
+        """Called by addToScene after thread is completed.
+
+            Params:
+                result (tuple): the meshes, the series and the failures
+                remove_first (bool): True to replace existing meshes
+                save_state (bool): True to take the scene's undo step before
+                    the first mesh goes in; none is taken without a mesh
+        """
         # add objects and ztraces to scene
         mesh_data_list, series, failures = result
 
@@ -704,6 +711,11 @@ class VPlotter(vedo.Plotter):
         ## scene's attribute lookups; only the on-disk working copy goes.
         if series is not None and series is not self.series:
             series.close()
+
+        # the scene's step, as it is before the first mesh changes it: an
+        # add that builds nothing leaves the scene and its Redo as they were
+        if save_state and mesh_data_list:
+            self.saveState()
 
         placed = []
         for md in mesh_data_list:
@@ -780,11 +792,6 @@ class VPlotter(vedo.Plotter):
                         if not confirm:
                             return
 
-        # the scene step, once the add goes ahead: an add that stops above
-        # leaves the scene and its Redo as they were
-        if save_state:
-            self.saveState()
-
         # create threadpool
         self.threadpool = ThreadPoolProgBar()
         worker = self.threadpool.createWorker(
@@ -795,7 +802,8 @@ class VPlotter(vedo.Plotter):
             progress=True,
         )
         worker.signals.result.connect(
-            lambda result: self.placeInScene(result, remove_first=remove_first)
+            lambda result: self.placeInScene(
+                result, remove_first=remove_first, save_state=save_state)
         )
         self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
 
