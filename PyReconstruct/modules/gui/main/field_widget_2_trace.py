@@ -629,6 +629,18 @@ class FieldWidgetTrace(FieldWidgetBase):
                     name = self.section.selected_traces[-1].name
                 traces = self.focusEntryTraces(name)
                 if not traces:
+                    # What the switch left selected can be a trace the field
+                    # does not draw: a drawing merged into a hidden trace
+                    # keeps its hidden bit, and a box that follows the object
+                    # moves when the drawing ends. Keep only the traces the
+                    # next nudge would move in sight, without waiting for a
+                    # redraw (a field operation defers it).
+                    live = {id(t) for t in self.section.tracesAsList()}
+                    self.section.selected_traces = [
+                        t for t in self.drawnTraces(self.section.selected_traces)
+                        if id(t) in live and self.inRoiBox(t)
+                    ]
+                    self.generateView()
                     notify(FOCUS_NOTHING_SHOWN)
                     return
 
