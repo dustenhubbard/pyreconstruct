@@ -946,7 +946,11 @@ To work on one object, press `P`, then `Cmd+D` to clear the selection. Click
 one of the object's traces and press `X` for focus mode.
 PyReconstruct switches to the Pointer tool, shows that object in yellow and
 every other trace in green, and selects the object's traces on each section
-you go to. Press `X` again to leave.
+you go to. Only the traces that are shown are selected: a hidden trace, or one
+in a hidden group, is left out, unless **Toggle show all** (`A`) is on. Turning
+**Toggle show all** off deselects the hidden traces it was showing. If none of
+the object's traces are shown, for example with **Toggle hide all** (`H`) on,
+`X` doesn't turn focus mode on. Press `X` again to leave.
 
 In focus mode a plain click doesn't select or deselect a trace, and a
 `Cmd+click` changes which object a trace belongs to. Don't copy anything
