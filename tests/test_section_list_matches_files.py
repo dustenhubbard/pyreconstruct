@@ -204,6 +204,35 @@ def test_a_rename_on_some_sections_knows_where_the_object_is_left(store, window,
     assert OBJECT not in series.obj_attrs
 
 
+def test_a_save_after_a_reorder_deletes_no_object(store, window):
+    """The list still has an object under the number its section had. A save
+    of the section that has the number now must not take it for deleted, which
+    dropped its attributes and host links and logged the delete."""
+    series, only = window.series, "only_here"
+    section = series.loadSection(0)
+    trace = series.loadSection(41).contours[OBJECT][0].copy()
+    trace.name = only
+    section.addTrace(trace)
+    section.save()
+    series.setAttr(only, "comment", "kept")
+    series.host_tree.add(only, [OBJECT])
+    _swap(window, None)
+    assert _on_file(series, only) == {40}, "fixture premise"
+
+    section = series.loadSection(0)
+    section.addTrace(section.contours[OBJECT][0].copy())
+    section.save()
+
+    assert series.getAttr(only, "comment") == "kept"
+    assert series.host_tree.getHosts(only) == [OBJECT]
+    assert not [
+        entry for entry in series.log_set.all_logs
+        if entry.obj_name == only and entry.event == "Delete object"
+    ]
+    assert series.getObjectSections([only]) == {40}
+    assert series.getObjectSections([OBJECT]) == _on_file(series)
+
+
 def test_deleting_the_last_trace_again_after_a_failed_save(store, window, monkeypatch):
     series = window.series
     window.changeSection(3)
@@ -283,6 +312,8 @@ def test_a_section_that_cannot_be_read_again_stops_the_command(store, window, mo
     commands = [
         lambda: series.createZtrace(OBJECT),
         lambda: series.deleteObjects([OBJECT]),
+        lambda: series.copyObjects([OBJECT]),
+        lambda: series.smoothObject([OBJECT]),
         lambda: series.editObjectAttributes([OBJECT], color=(1, 2, 3)),
         lambda: generateVolumes(series, [{"name": OBJECT}], []),
         lambda: get_3D_meshes(series, [OBJECT]),

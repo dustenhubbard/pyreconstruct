@@ -1754,8 +1754,7 @@ class Section():
         try:
             # update the series data
             if update_series_data:
-                series_data.updateForSave(self, in_step)
-                in_step = True
+                series_data.updateForSave(self)
 
             d = self.getDict()
             # internal hidden working file -- write compact bytes to cut

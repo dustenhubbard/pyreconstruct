@@ -4623,6 +4623,10 @@ class Series():
         if self.lockedDestinations(copy_names):
             return []
 
+        # before the history says it was copied: a section that cannot be
+        # read stops it here
+        section_numbers = self.getObjectSections(obj_names)
+
         if log_event:
 
             for obj_name in obj_names:
@@ -4631,7 +4635,7 @@ class Series():
         for snum, section in self.enumerateSections(
                 message="Copying object(s)...",
                 series_states=series_states,
-                section_numbers=self.getObjectSections(obj_names),
+                section_numbers=section_numbers,
                 writes_after=True,
         ):
 
@@ -4960,6 +4964,7 @@ class Series():
         # each object smooths with its own window (getSmoothWindow), so two
         # objects in one call can use two values
         windows = {name: self.getSmoothWindow(name) for name in obj_names}
+        section_numbers = self.getObjectSections(obj_names)
 
         if log_event:
 
@@ -4972,7 +4977,7 @@ class Series():
         for snum, section in self.enumerateSections(
                 message="Smoothing traces...",
                 series_states=series_states,
-                section_numbers=self.getObjectSections(obj_names)
+                section_numbers=section_numbers,
         ):
 
             section_modified = False

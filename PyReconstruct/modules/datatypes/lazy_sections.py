@@ -490,9 +490,10 @@ def present(series, snum : int, fp : str):
             return
         # the bytes the stub names are the ones the series data was read from
         data = getattr(series, "data", None)
-        current = data is not None and data.sameFile(snum)
+        if data is not None and not data.sameFile(snum):
+            data = None
         fill(fp, series.jser_fp, getattr(series, "_jser_splice_index", None))
-        if current:
+        if data is not None:
             data.recordFiles([snum])
         series._lazy.discard(snum)
         # a stub Delete took out stays, and a series file may still name it

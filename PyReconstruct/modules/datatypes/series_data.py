@@ -595,23 +595,21 @@ class SeriesData():
         ]
         row.update(kept)
 
-    def updateForSave(self, section : Section, in_step : bool):
+    def updateForSave(self, section : Section):
         """updateSection for Section.save, before it writes the file.
 
         Until the file is written (fileWritten) the row may not match it, so
         a save that fails leaves the section to be read again.
 
-            Params:
-                in_step (bool): the row matched the file (matchesFile). One
-                    that did not takes every name, not just the edited ones
+        A row that did not match the file before takes the edit alone, and
+        still does not match. Clearing here the names only the row has would
+        log an object as deleted, and drop its attributes and host links,
+        while another section whose row is behind too still has it.
         """
         held = section.n in self.unsaved
         self.forgetFiles([section.n])
         try:
-            self.updateSection(
-                section, update_traces=True,
-                trace_names=None if in_step else self.allNames(section),
-            )
+            self.updateSection(section, update_traces=True)
         finally:
             # only an edit the window committed before is in its copy still
             if not held:
