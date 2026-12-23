@@ -33,7 +33,7 @@ from .default_settings import default_settings, default_series_settings
 from .host_tree import HostTree
 from .filters import passesFilters
 from .trace_import_rollback import TraceImportRollback
-from . import collector, lazy_sections, local_stores, store_open, store_recovery, store_save, working_baseline
+from . import collector, lazy_sections, local_stores, section_map, store_open, store_recovery, store_save, working_baseline
 
 from PyReconstruct.modules.calc import centroid, traceGeometry
 
@@ -69,6 +69,19 @@ from PyReconstruct.modules.constants.jser_scan import (
 
 class SeriesOpenError(Exception):
     """Raised when a file cannot be opened as a series (corrupt or not a jser)."""
+
+
+class SectionMapError(SeriesOpenError):
+    """A working folder's section map cannot be used (section_map.py).
+
+    Raised before anything is read or changed: the folder is as it was.
+    `problem` is the line that says why, `folder` the working folder.
+    """
+
+    def __init__(self, problem : str, folder : str):
+        super().__init__(f"{section_map.MAP_UNUSABLE}\n\n{problem}\n\n{folder}")
+        self.problem = problem
+        self.folder = folder
 
 
 class SeriesSaveError(Exception):
@@ -903,7 +916,10 @@ def renamedSeriesFile(filename : str, old_name : str, new_name : str) -> str:
     swapped, and only for section-number or .ser suffixes.
     """
     stem, sep, suffix = filename.rpartition(".")
-    if sep and stem == old_name and (suffix.isdigit() or suffix == "ser"):
+    # the marker keeps its name, which may not fit the new one; any prefix
+    # marks the folder (section_map.py)
+    marker = suffix == str(section_map.MARKER_NUMBER)
+    if sep and stem == old_name and (suffix.isdigit() or suffix == "ser") and not marker:
         return f"{new_name}.{suffix}"
     return filename
 
@@ -1136,8 +1152,13 @@ class Series():
 
     ## The section numbers whose working file is still a stub (lazy_sections.py)
     _lazy : "set | frozenset" = frozenset()
+    ## True once Delete took a stubbed section out: its stub stays in the
+    ## folder until Close, and so does the marker (lazy_sections.present)
+    _stub_left = False
     ## The mag a section whose working file has none takes, once read (missingMag)
     _missing_mag : Optional[float] = None
+    ## True once the series file names each section's file (section_map.py)
+    _mapped = False
 
     def __init__(self, filepath : str, sections : dict, get_series_data=True):
         """Load the series file.
@@ -1168,13 +1189,35 @@ class Series():
         self.trace_id_issuer = TraceIDIssuer()
 
         with open(filepath, "rb") as f:
-            series_data = fast_loads(f.read())
+            series_data = section_map.decode(f.read())
 
+        # A folder renumbered in place names each section's file in its
+        # series file (section_map.py); read through that, or refuse before
+        # anything is read or changed. The callers' listing is not used then.
+        # A folder with the marker is renumbered, map or not: this handle
+        # writes a map with every series file (save).
+        self.hidden_dir = os.path.dirname(self.filepath)
+        try:
+            marked = section_map.findMarker(self.hidden_dir) is not None
+        except (FileExistsError, section_map.MarkerUnread):
+            raise SectionMapError(section_map.MAP_UNREADABLE.format(ser=f"{self.name}.ser"), self.hidden_dir)
+        has_map = isinstance(series_data, dict) and section_map.KEY in series_data
+        self._mapped = has_map or marked
+        if has_map:
+            mapped, problem = section_map.resolve(
+                self.hidden_dir, self.name, series_data.pop(section_map.KEY)
+            )
+            if problem is not None:
+                raise SectionMapError(problem, self.hidden_dir)
+            self.sections = mapped
+        else:
+            self.sections = {
+                n: name for n, name in sections.items() if n != section_map.MARKER_NUMBER
+            }
         Series.updateJSON(series_data)
 
         self.jser_fp = ""
         self._recovered_jser = None
-        self.hidden_dir = os.path.dirname(self.filepath)
         self.modified = False
         ## True when the series' own data holds a change that is not a user
         ## edit (the series code set at open) and the .jser lacks it: the
@@ -1424,6 +1467,14 @@ class Series():
                 (Series): the series object created from the jser, or None if
                     the user declined the object merge
         """
+        # a working folder whose section map cannot be used is refused
+        # before anything is filled, moved or read (section_map.py)
+        stem = os.path.basename(fp)[:os.path.basename(fp).rfind(".")]
+        folder = os.path.join(os.path.dirname(fp), f".{stem}")
+        problem = section_map.problemIn(os.path.join(folder, f"{stem}.ser"))
+        if problem:
+            raise SectionMapError(problem, folder)
+
         use_store = store_open.enabled()
         if not use_store:
             # one look for this series' local store: work in it is named
@@ -1440,8 +1491,11 @@ class Series():
                 os.path.isdir(hidden_dir) and os.path.isfile(ser_filepath)
                 # a stub left in it is filled first; one that cannot be sets
                 # it aside, unless a series open in this process works in it
-                and lazy_sections.presentFolder(hidden_dir, fp, notifier)
+                and lazy_sections.presentFolder(hidden_dir, fp, notifier, ser_filepath)
             )
+        except section_map.MapUnread as e:
+            # the fill's own read of the map failed: nothing is filled or moved
+            raise SectionMapError(e.problem, hidden_dir) from e
         except lazy_sections.FolderHeld as e:
             if e.held == lazy_sections.HELD:
                 raise SeriesOpenError(
@@ -1707,6 +1761,8 @@ class Series():
 
             # extract JSON series data (LAST: the .ser is the completion sentinel)
             series_data = source.series
+            # a working folder's own map never comes in from a .jser or a store
+            series_data.pop(section_map.KEY, None)
             # add empty log_set for opening/saving purposes
             series_data["log_set"] = []
             Series.updateJSON(series_data)
@@ -1946,8 +2002,9 @@ class Series():
         not part of the series, and the writer used to put it back.
 
         Deleting a section made exactly that disagreement, through ordinary GUI
-        use and with no error anywhere. `deleteSections` removes the file and the
-        index entry, but the field is still holding the deleted `Section` object
+        use and with no error anywhere. `deleteSections` then removed the file
+        and the index entry (it now leaves the file until Close, section_map.py),
+        but the field is still holding the deleted `Section` object
         (`changeSection` parks it in `field.b_section` via `swapABsections`), and
         `MainWindow.saveAllData` writes `b_section`'s file back into the hidden
         dir on every save, `recreateTables` included, inside the delete action
@@ -2080,7 +2137,8 @@ class Series():
 
             def tail():
                 written["tail"] = self._jserTail(
-                    lambda step: reporter.set_progress((len(snums) + step)/final_value * 100)
+                    lambda step: reporter.set_progress((len(snums) + step)/final_value * 100),
+                    target=jser_fp,
                 )
                 return written["tail"]
 
@@ -2200,7 +2258,8 @@ class Series():
                         )
                     reporter.set_progress((i + 1)/final_value * 100)
                 tail = self._jserTail(
-                    lambda step: reporter.set_progress((len(snums) + step)/final_value * 100)
+                    lambda step: reporter.set_progress((len(snums) + step)/final_value * 100),
+                    target=self.jser_fp,
                 )
                 stored = store_save.saveToStore(self, keys, tail)
                 if stored:
@@ -2245,18 +2304,29 @@ class Series():
             )
         return snums
 
-    def _jserTail(self, progress=None) -> dict:
+    def _jserTail(self, progress=None, target : str = "") -> dict:
         """The .jser's series and log, as a save writes them after the sections.
 
             Params:
                 progress (callable): called with 1 once the series is read,
                     and 2 once the log is
+                target (str): the file the save writes, for a refusal
+            Raises:
+                SeriesSaveError: the series file holds another handle's
+                    section numbering (_refuseOtherNumbering)
         """
         if progress is None:
             progress = lambda step: None
         # the series file itself (self.filepath is the .ser in the hidden dir)
         with open(self.filepath, "rb") as f:
             filedata = fast_loads(f.read())
+        # The working folder's map stays out of the .jser. The save wrote this
+        # file a moment ago; another handle's numbering in it means a write
+        # came between, and its z-traces would not match these sections.
+        theirs = filedata.pop(section_map.KEY, None)
+        mine = section_map.entries(self.sections) if self._mapped else None
+        if theirs != mine:
+            self._refuseOtherNumbering(target)
         # `log_set` is the hidden dir's working accumulator, not part of the
         # .jser: its rows are flattened into the "log" text a few lines down
         # and `openJser` overwrites the key with [] on the way back in, so a
@@ -2319,6 +2389,21 @@ class Series():
         canon_keys_inplace(filedata, SERIES_KEYS)
 
         return {"series": filedata, "log": log}
+
+    def _refuseOtherNumbering(self, target : str):
+        """Refuse a save whose series file another handle renumbered.
+
+        Shows the notice and raises before anything is written to target:
+        the .jser would join this handle's sections to another numbering.
+        """
+        message = section_map.SAVE_OTHER_NUMBERING.format(path=target)
+        try:
+            shown = self._notifier().notify(message)
+        except Exception:
+            shown = False  # the notice must never stop the refusal
+        if not shown:
+            print(message)
+        raise SeriesSaveError(message)
 
     def _refuseSave(self, jser_fp : str, reason : str):
         """Tell the user why the save is not happening, then raise.
@@ -2824,7 +2909,7 @@ class Series():
             Returns:
                 (dict): all of the compiled section data
         """
-        d = {}
+        d : dict = {}
 
         d["schema_version"] = JSER_SCHEMA_VERSION
 
@@ -2872,6 +2957,9 @@ class Series():
         d["user_columns"] = self.user_columns
         d["host_tree"] = self.host_tree.getDict()
         d["tag_sets"] = self.tag_sets.getDict()
+        # the working folder's map, never written to a .jser (_jserTail)
+        if self._mapped:
+            d[section_map.KEY] = section_map.entries(self.sections)
 
         return d
     
@@ -3143,13 +3231,21 @@ class Series():
         if self.closed:
             self.refuseClosedWrite(self.filepath)
 
-        d = self.getDict()
         try:
-            # internal hidden working file -- write compact bytes atomically
-            _atomicWrite(self.filepath, fast_dumps(d))
+            # another handle renumbered this folder since it was opened here:
+            # this series file names each section's file too (section_map.py).
+            # Held through the replace, so no marker is written in between.
+            from PyReconstruct.modules.backend.func.atomic_io import holding
+            holding(section_map.PUBLISHING, self._writeSeriesFile)
         except OSError as e:
             self._saveFailed(self.filepath, e)
             raise
+
+    def _writeSeriesFile(self):
+        if not self._mapped and section_map.findMarker(self.getwdir()):
+            self._mapped = True
+        # internal hidden working file -- write compact bytes atomically
+        _atomicWrite(self.filepath, fast_dumps(self.getDict()))
 
     def getwdir(self) -> str:
         """Get the working directory of the series.
@@ -6610,14 +6706,23 @@ class Series():
         """
         self.object_groups.merge(other.object_groups, regex_filters, group_filters)
     
-    def importZtraceGroups(self, other, regex_filters=[]):
+    def importZtraceGroups(self, other, regex_filters=[], names=None):
         """Import the ztrace groups from another series.
         
             Params:
                 other (Series): the other series
                 regex_filters (list): the regex filters for the ztraces to include
+                names (dict): {name in other: name here} for the ztraces an
+                    import just made; when given, only these get groups, each
+                    under the name it came in as. Without it, groups go by name
+                    to the ztraces this series has.
         """
-        self.ztrace_groups.merge(other.ztrace_groups, regex_filters)
+        if names is None:
+            self.ztrace_groups.merge(other.ztrace_groups, regex_filters)
+            return
+        for o_zname, zname in names.items():
+            for group in other.ztrace_groups.getObjectGroups(o_zname):
+                self.ztrace_groups.add(group, zname)
     
     def importHostTree(self, other, regex_filters=[], restrict_to=[]):
         """Import the host tree from another series.
@@ -6901,6 +7006,10 @@ class Series():
                 cal_conversions[snum] = (o_mag, s_mag)
 
         
+        # {name in other: name here} of each ztrace imported, for the groups:
+        # a renamed copy takes its donor's groups, and the original of that
+        # name keeps its own
+        imported_as = {}
         for o_zname, o_ztrace in other.ztraces.items():
             if not passesFilters(o_zname, regex_filters):
                 continue
@@ -6922,6 +7031,7 @@ class Series():
             # do not replace existing ztraces
             if o_zname not in self.ztraces:
                 self.ztraces[o_zname] = o_ztrace.copy()
+                imported_as[o_zname] = o_zname
             # add a new ztrace if same name but dont overlap
             elif not self.ztraces[o_zname].overlaps(o_ztrace):
                 n = 1
@@ -6932,10 +7042,14 @@ class Series():
                 new_ztrace = o_ztrace.copy()
                 new_ztrace.name = f"{o_zname}-imported-{n}"
                 self.ztraces[new_ztrace.name] = new_ztrace
+                imported_as[o_zname] = new_ztrace.name
+            # the same points: the series' own ztrace stands for this one
+            else:
+                imported_as[o_zname] = o_zname
         
         # import the group data
         if import_attrs:
-            self.importZtraceGroups(other, regex_filters)
+            self.importZtraceGroups(other, regex_filters, names=imported_as)
         
         if log_event:
             # import the history
@@ -7242,125 +7356,56 @@ class Series():
     
     def reorderSections(self, d : dict = None, log_event=True, save=True):
         """Reorder the sections.
-        
+
+        No file moves. The sections take their new numbers in memory, and the
+        next write of the series file (save) names each number's file in one
+        replace (section_map.py), so the working folder holds the old
+        numbering or the new one, whole, whenever this stops.
+
             Params:
                 d (dict): old_snum : new_snum for every section
                 log_event (bool): True if event should be logged
                 save (bool): write the series file afterward. A caller with
                     more to update after the renumbering (Insert section, the
                     Section list's field) passes False and calls
-                    saveAfterRenumbering() once it is done, so an interrupt
-                    while saving cannot stop that update halfway.
+                    saveAfterRenumbering() once it is done.
             Returns:
                 (dict): the old_snum : new_snum map that was applied
         """
+        if self.closed:
+            self.refuseClosedWrite(self.filepath)
         if not d:
             d = dict(tuple((snum, i) for i, snum in enumerate(sorted(self.sections))))
 
-        # Check the whole map before any file moves. A map that skips a
-        # section would drop it from the index, and two sections sent to one
-        # number would rename one file over the other.
+        # A map that skips a section would drop it from the index, and two
+        # sections sent to one number would lose one of them.
         if set(d) != set(self.sections):
             raise ValueError(
                 f"reorder map must name every section: {sorted(self.sections)}"
             )
         if len(set(d.values())) != len(d):
             raise ValueError("reorder map sends two sections to one number")
+        for n in d.values():
+            if not section_map.isSectionNumber(n):
+                raise ValueError(f"reorder map sends a section to {n!r}, not a section number")
 
-        # Remap the z-trace points first, so nothing can raise once files
-        # move. A point on a section the series no longer has (an older
-        # release could save one after a failed delete) is dropped, as
-        # deleteSections drops the points on the sections it removes.
+        # A point on a section the series no longer has (an older release
+        # could save one after a failed delete) is dropped, as deleteSections
+        # drops the points on the sections it removes.
         ztrace_points = {
             name: [(pt[0], pt[1], d[pt[2]]) for pt in ztrace.points if pt[2] in d]
             for name, ztrace in self.ztraces.items()
         }
+        current = d[self.current_section]
+        sections = {d[snum]: name for snum, name in self.sections.items()}
 
-        # a stub names its section's number: filled before it is renamed
-        for old_snum, new_snum in d.items():
-            if old_snum != new_snum:
-                self.presentSection(old_snum)
-
-        from .section_read_ahead import READ_AHEAD
-        READ_AHEAD.stop()
-
-        # Rename the section files, each from the name the series has for it
-        # (after a Save As that could not move its folder all the way back,
-        # some files still carry the other series name), to a temporary name,
-        # then to its new number. If a rename fails, the ones already done are
-        # undone in reverse order, so every file is back under its old name and
-        # the index, z-traces and current section still match the files. An
-        # undo never renames over a file that is there: if an earlier undo
-        # failed, its file still holds that name, and renaming over it would
-        # destroy a section. Such files stay under the name they have, and the
-        # error says which.
-        staged = [
-            (
-                os.path.join(self.hidden_dir, self.sections[old_snum]),
-                os.path.join(self.hidden_dir, f"{self.name}.{new_snum}.temp"),
-            )
-            for old_snum, new_snum in d.items()
-        ]
-        moves = staged + [(temp, temp[:-len(".temp")]) for _, temp in staged]
-        # Nothing moves unless every file is where the index says and no
-        # temporary name is taken: a file under a temporary name can be the
-        # only copy of a section, left by a reorder that could not undo.
-        missing = [src for src, _ in staged if not os.path.lexists(src)]
-        if missing:
-            raise FileNotFoundError(
-                "Reorder sections changed no files; these section files are "
-                f"missing: {', '.join(os.path.basename(f) for f in missing)}"
-            )
-        taken = [temp for _, temp in staged if os.path.lexists(temp)]
-        if taken:
-            raise FileExistsError(
-                "Reorder sections changed no files; these names are already in "
-                f"the series folder: {', '.join(os.path.basename(f) for f in taken)}"
-            )
-        done = []
-        try:
-            for src, dst in moves:
-                # never rename over a file (a rename replaces it on macOS
-                # and Linux); the rollback below puts the done ones back
-                if os.path.lexists(dst):
-                    raise FileExistsError(
-                        f"Reorder sections stopped: {os.path.basename(dst)} "
-                        "is already in the series folder"
-                    )
-                os.rename(src, dst)
-                done.append((src, dst))
-        except BaseException as exc:
-            stranded = []
-            for src, dst in reversed(done):
-                if os.path.lexists(src):
-                    stranded.append(dst)
-                    continue
-                try:
-                    os.rename(dst, src)
-                except OSError:
-                    # keep undoing the rest; the first error is the one raised
-                    if os.path.lexists(dst):
-                        stranded.append(dst)
-            if stranded:
-                exc.add_note(
-                    "Reorder sections could not put these section files back: "
-                    + ", ".join(sorted(os.path.basename(f) for f in stranded))
-                )
-            raise
-
-        # update the ztraces
-        for name, pts in ztrace_points.items():
-            self.ztraces[name].points = pts
-
-        # create the new sections dict
-        self.sections = {}
-        for snum in sorted(d.values()):
-            self.sections[snum] = f"{self.name}.{snum}"
-
-        # each object's traces keep their id under the new numbers
-        self.data.object_ids.renumber(d)
-
-        self.current_section = d[self.current_section]
+        self._startRenumbering(d, sections)
+        self._switchNumbers(
+            sections,
+            ztrace_points,
+            lambda ids: ids.renumber(d),
+            current,
+        )
 
         if log_event:
             self.addLog(None, None, "Reorder sections")
@@ -7369,14 +7414,100 @@ class Series():
             self.saveAfterRenumbering()
         return d
 
-    def saveAfterRenumbering(self):
-        """Write the series file after the section files changed.
+    def _startRenumbering(self, d : dict, sections : dict):
+        """What a renumbering does before the numbers change: check that the
+        map it will write reads back (section_map.checkRenumbering), fill
+        each stub whose number changes (a stub names its section's number),
+        stop the read-ahead, and on the first renumbering in this folder
+        write the marker for older builds (section_map.py).
 
-        The working folder is what a crash leaves to recover: its section files
-        changed at once, so the series file is written now too, and its
-        z-traces match the sections that are there. A failure here does not
-        undo the change that succeeded: save() has already shown "Save failed",
-        and the next Save writes the series file again.
+            Params:
+                d (dict): old_snum : new_snum
+                sections (dict): the new {number: file name} of the sections
+                    already in the folder
+            Raises:
+                ValueError: that map would not read back; nothing has changed
+        """
+        section_map.checkRenumbering(self.getwdir(), self.name, sections)
+        for old_snum, new_snum in d.items():
+            if old_snum != new_snum:
+                self.presentSection(old_snum)
+
+        from .section_read_ahead import READ_AHEAD
+        READ_AHEAD.stop()
+
+        if not self._mapped:
+            section_map.writeMarker(self.getwdir(), self.name)
+
+    def _switchNumbers(self, sections : dict, ztrace_points : dict, ids, current : int):
+        """Put a renumbering into memory: the index, the z-traces, the object
+        ids and the current section.
+
+        The working folder is not touched; the next write of the series file
+        commits the new numbering. A stub keeps its number where its file
+        does (_startRenumbering filled the rest); one Delete takes out stays
+        in the folder (_stub_left). An interrupt among these statements puts
+        back every reference they replaced and the object id tables. It does
+        not put back the host tree's kept ids: an id whose last placement was
+        dropped before the interrupt stays in that set though it is placed
+        again. (One during the putting back can leave memory wrong, as any
+        second interrupt can; the folder is whole.)
+
+            Params:
+                sections (dict): the new {number: file name}
+                ztrace_points (dict): {z-trace name: its new points}
+                ids (callable): changes the object ids (ObjectIds) in place
+                current (int): the new current section
+        """
+        object_ids = self.data.object_ids
+        lazy = {n for n in self._lazy if sections.get(n) == self.sections[n]}
+        old = (
+            self.sections, self.current_section, self._mapped, self._lazy, object_ids.state(),
+            {name: ztrace.points for name, ztrace in self.ztraces.items()},
+        )
+        try:
+            for name, points in ztrace_points.items():
+                self.ztraces[name].points = points
+            ids(object_ids)
+            self._stub_left = self._stub_left or len(lazy) < len(self._lazy)
+            self.sections, self._lazy = sections, lazy
+            self.current_section = current
+            self._mapped = True
+        except BaseException:
+            self.sections, self.current_section, self._mapped, self._lazy, id_state, points = old
+            object_ids.restore(id_state)
+            for name, pts in points.items():
+                self.ztraces[name].points = pts
+            raise
+
+    def sectionOfFile(self, name : str, n=None):
+        """The number of the section whose working file is `name`, or has
+        its file number, or None if the series names no such file
+        (Section.save). Section n, the number the caller last knew, is tried
+        first. The name itself counts: a folder with no map, read by the
+        older listing, can hold a file whose number is not ASCII digits."""
+        number = section_map.fileNumber(name)
+
+        def holds(file_name):
+            return file_name == name or (
+                number is not None and section_map.fileNumber(file_name) == number
+            )
+
+        if n in self.sections and holds(self.sections[n]):
+            return n
+        for snum, file_name in self.sections.items():
+            if holds(file_name):
+                return snum
+        return None
+
+    def saveAfterRenumbering(self):
+        """Write the series file after the section numbers changed.
+
+        This write is the renumbering, in the working folder: the series file
+        names each section's file (section_map.py). A failure here does not
+        undo the change in memory: save() has already shown "Save failed", the
+        folder still holds the old numbering, whole, and the next Save writes
+        the new one.
 
         A delete can take the current section with it. The file then names the
         first section left, the one the Section list moves to next, while
@@ -7395,7 +7526,13 @@ class Series():
 
     def insertSection(self, index : int, src : str, mag : float, thickness : float, log_event=True, save=True):
         """Create a new section.
-        
+
+        The series file is written first, naming every section, so the new
+        file is no section until the renumbering is written. The new file
+        takes a file number no file in the folder has; nothing is renamed, and
+        a stop leaves the new file unnamed, for Close to remove with the
+        folder.
+
             Params:
                 index (int): the index of the new section
                 src (str): the path to the image for the new section
@@ -7408,67 +7545,54 @@ class Series():
                 (dict): the old_snum : new_snum map for the sections that were
                     already in the series
         """
-        if index < 0:
+        if type(index) is int and index < 0:
             raise ValueError(f"Section number cannot be negative: {index}")
+        if self.closed:
+            self.refuseClosedWrite(self.filepath)
 
-        # create the new section object
-        max_snum = max(self.sections.keys()) + 1
-        new_name = f"{self.name}.{max_snum}"
-        new_fp = os.path.join(self.hidden_dir, new_name)
-        if os.path.lexists(new_fp):
-            raise FileExistsError(
-                f"Insert section changed no files; {new_name} is already in "
-                "the series folder"
+        if index in self.sections:
+            reorder = dict(
+                (n, n + 1 if n >= index else n) for n in self.sections
             )
-        provisional = None
-        try:
-            Section.new(
-                self.name,
-                max_snum,
-                src,
-                mag,
-                thickness,
-                self.hidden_dir
-            )
-            with open(new_fp, "rb") as f:
-                provisional = f.read()
-            self.sections[max_snum] = new_name
-
-            # reorder the sections
-            if index in self.sections:
-                reorder = dict(
-                    (n, n + 1 if n >= index else n) for n in self.sections
+        else:
+            reorder = dict((n, n) for n in self.sections)
+        for n in (index, *reorder.values()):
+            if not section_map.isSectionNumber(n):
+                raise ValueError(
+                    f"Invalid section number {n!r}. Use a nonnegative integer"
+                    " with up to 10 digits."
                 )
-            else:
-                reorder = dict((n, n) for n in self.sections)
-            reorder[max_snum] = index
-            # saved below, once the insert is done: an interrupt while saving
-            # must not look like a failed reorder and undo the renumbering
-            self.reorderSections(reorder, log_event=False, save=False)
-        except BaseException:
-            # A failed reorder put the existing files back (or its error names
-            # the ones it could not). Take the new section out of the index and
-            # the folder, so a later Save does not keep it. The file is removed
-            # only if it still holds the new section: after an undo that failed,
-            # that name can hold one of the existing sections.
-            self.sections.pop(max_snum, None)
-            try:
-                with open(new_fp, "rb") as f:
-                    mine = provisional is None or f.read() == provisional
-                if mine:
-                    os.remove(new_fp)
-            except OSError:
-                pass
+        ztrace_points = {
+            name: [(pt[0], pt[1], reorder[pt[2]]) for pt in ztrace.points if pt[2] in reorder]
+            for name, ztrace in self.ztraces.items()
+        }
+        current = reorder[self.current_section]
+        sections = {reorder[snum]: name for snum, name in self.sections.items()}
+
+        self._startRenumbering(reorder, sections)
+        self._mapped = True
+        self.save()
+
+        wdir = self.getwdir()
+        number = section_map.nextFileNumber(wdir, self.sections)
+        new_name = f"{self.name}.{number}"
+        try:
+            Section.new(self.name, number, src, mag, thickness, wdir, exclusive=True)
+        except OSError as e:
+            e.add_note(section_map.INSERT_WRITE_FAILED.format(error=e))
             raise
+
+        sections[index] = new_name
+        self._switchNumbers(
+            sections, ztrace_points, lambda ids: ids.renumber(reorder), current
+        )
 
         if log_event:
             self.addLog(None, None, "Insert section")
 
         if save:
             self.saveAfterRenumbering()
-        del reorder[max_snum]
         return reorder
-    
     def getAttr(self, name : str, attr_name : str, ztrace=False):
         """Get the attributes for an object in the series.
         
@@ -8919,14 +9043,14 @@ class Series():
         """
         # Normalize and validate the whole request before deleting anything.
         #
-        # Every pass of the loop below removes a file and an index entry, and the
-        # z-trace repointing only runs once the loop has finished, so a raise
-        # part-way through leaves a series that is half deleted: section files
-        # gone, z-traces still carrying points on sections that no longer exist,
-        # and no route back, because the caller has already accepted the
-        # no-undo warning and saved. A repeated section number produced exactly
-        # that, since the second copy reached self.sections[snum] after the first
-        # had removed it. Measured on a 5-section series, deleteSections([2, 2]):
+        # Delete used to remove a file and an index entry per pass of a loop,
+        # with the z-trace repointing only after it, so a raise part-way left a
+        # series half deleted: section files gone, z-traces still carrying
+        # points on sections that no longer exist, and no route back, because
+        # the caller has already accepted the no-undo warning and saved. A
+        # repeated section number produced exactly that, since the second copy
+        # reached self.sections[snum] after the first had removed it. Measured
+        # on a 5-section series then, deleteSections([2, 2]):
         # KeyError, s.2 deleted, and all four z-traces left with a point on
         # section 2.
         #
@@ -8942,65 +9066,44 @@ class Series():
             raise KeyError(
                 f"cannot delete section(s) {missing}: not in this series"
             )
-        # A series with no sections cannot be saved or reopened, and the files
-        # are gone once the loop below runs, so refuse before touching any.
+        # A series with no sections cannot be saved or reopened, so refuse
+        # before anything changes.
         if snums and len(snums) == len(self.sections):
             raise ValueError("cannot delete every section in the series")
 
-        from .section_read_ahead import READ_AHEAD
-        READ_AHEAD.stop()
+        if self.closed:
+            self.refuseClosedWrite(self.filepath)
+        if not snums:
+            if save:
+                self.saveAfterRenumbering()
+            return
 
-        # Read every file first. If a removal fails, the files already removed
-        # are written back from these bytes (a stub's own bytes, for a stub),
-        # and the index, object ids, log and z-traces are not touched: they
-        # change only once every file is gone.
-        wdir = self.getwdir()
-        paths = {snum: os.path.join(wdir, self.sections[snum]) for snum in snums}
-        kept = {}
-        for snum, fp in paths.items():
-            with open(fp, "rb") as f:
-                kept[snum] = f.read()
-        tried = []
-        try:
-            for snum in snums:
-                # noted before the removal, so an interrupt right after it
-                # still puts the file back
-                tried.append(snum)
-                os.remove(paths[snum])
-        except BaseException as exc:
-            lost = []
-            for snum in tried:
-                if os.path.lexists(paths[snum]):
-                    continue  # never removed
-                try:
-                    _atomicWrite(paths[snum], kept[snum])
-                except OSError:
-                    lost.append(os.path.basename(paths[snum]))
-            if lost:
-                exc.add_note(
-                    "Delete sections could not put these section files back: "
-                    + ", ".join(lost)
-                )
-            raise
-
-        for snum in snums:
-            if snum in self._lazy:
-                lazy_sections.forget(self, snum)  # it was a stub
-            # delete link to file
-            del(self.sections[snum])
-            # and the object ids of its traces
-            self.data.object_ids.dropSection(snum)
-            if log_event:
-                self.addLog(None, snum, "Delete section")
-
-        # remove ztrace links to sections
+        # The sections leave the map: memory now, the series file at the next
+        # write of it. Their files stay until Close removes the folder, so a
+        # stop at any point leaves the folder whole, with or without them, and
+        # no file number is ever given out again (section_map.nextFileNumber).
         deleted = set(snums)
-        for ztrace in self.ztraces.values():
-            pts = []
-            for pt in ztrace.points:
-                if pt[2] not in deleted:
-                    pts.append(pt)
-            ztrace.points = pts
+        ztrace_points = {
+            name: [pt for pt in ztrace.points if pt[2] not in deleted]
+            for name, ztrace in self.ztraces.items()
+        }
+
+        def drop(ids):
+            for snum in snums:
+                ids.dropSection(snum)
+
+        sections = {n: name for n, name in self.sections.items() if n not in deleted}
+        self._startRenumbering({}, sections)
+        self._switchNumbers(
+            sections,
+            ztrace_points,
+            drop,
+            self.current_section,
+        )
+
+        if log_event:
+            for snum in snums:
+                self.addLog(None, snum, "Delete section")
 
         if save:
             self.saveAfterRenumbering()

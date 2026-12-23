@@ -815,14 +815,67 @@ def test_a_crashed_folder_by_another_path_no_source_matches_keeps_the_store_unus
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
 
 
-def test_deleting_the_last_stub_lets_cleanup_remove_the_store(tmp_path, switch_on):  # noqa: F811
+@pytest.mark.parametrize("short", ["first", "last"])
+def test_a_folder_by_another_path_whose_map_cannot_be_used_keeps_the_store_unused(short, tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder renumbered through a link, left by a crash with stubs, its
+    series file then naming the map twice, the shorter map first or last.
+    The open of that path refuses it (section_map.problemIn). An open of the
+    file itself fills nothing and removes nothing there: it does not take the
+    store, and its Save does not reach the rows the stubs name. With the
+    series file put back, the folder resumes with every section."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    alias = tmp_path / "alias.jser"
+    alias.symlink_to(src)
+    first = _open(alias)
+    first.reorderSections()
+    ser = Path(first.filepath)
+    folder = ser.parent
+    stubbed = _stubbed(first)
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    _crash(first)
+    assert stubbed and (folder / lazy_sections.MARKER).exists()
+    raw = ser.read_text()
+    second_map = '"section_files":{"0":0,"1":1}'
+    if short == "first":
+        ser.write_text("{" + second_map + "," + raw[raw.index("{") + 1:])
+    else:
+        ser.write_text(raw[:raw.rindex("}")] + "," + second_map + "}")
+    assert section_map.problemIn(str(ser)) == section_map.MAP_UNREADABLE.format(ser=ser.name)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+    second = _open(src)
+    try:
+        assert store_save.heldStore(second) is None
+        assert any(str(folder) in n for n in notes)
+        section = second.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        assert not second.saveToStore()
+        second.saveJser()
+    finally:
+        second.close()
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    ser.write_text(raw)
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
+def test_deleting_the_last_stub_keeps_the_store_until_close(tmp_path, switch_on):  # noqa: F811
+    """The deleted section's stub stays in the folder until Close, and so
+    does the marker that keeps its store; Close lets cleanup remove it."""
     fp = _kept(_copy(PARITY, tmp_path / "s"))
     series = _open(fp)
     for snum in sorted(series.sections)[:-1]:
         series.loadSection(snum)
     series.deleteSections([max(series.sections)])
     assert not series._lazy
-    _crash(series)
+    assert os.path.exists(os.path.join(series.getwdir(), lazy_sections.MARKER))
+    series.close()
     state, db_fp = _remove_if_clean(fp)
     assert state.clean and not os.path.exists(db_fp)
 
@@ -1192,3 +1245,1072 @@ def test_cleanup_keeps_the_store_of_a_folder_it_cannot_search(path_kind, tmp_pat
         assert resumed.loadSection(0).thickness == 0.321
     finally:
         resumed.close()
+
+
+# --- Delete of a stub, stopped anywhere: one numbering, whole ----------------
+
+@pytest.mark.parametrize("stubs_left", [1, 2])
+@pytest.mark.parametrize("stop", ["before_the_write", "in_the_write", "after_the_commit"])
+def test_delete_of_a_stub_reopens_one_numbering_whole(tmp_path, switch_on, monkeypatch, stubs_left, stop):  # noqa: F811
+    """Delete the last section while it is still a stub, with one or two
+    stubs left, and stop before the series file is written, during that
+    write, or after it. The reopen is the old numbering or the new one, and
+    every section in it reads."""
+    from PyReconstruct.modules.datatypes import series as series_module
+
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    series = _open(fp)
+    snums = sorted(series.sections)
+    for snum in snums[:-stubs_left]:
+        series.loadSection(snum)
+    assert len(series._lazy) == stubs_left
+    last = max(series.sections)
+    if stop == "before_the_write":
+        series.deleteSections([last], save=False)
+    elif stop == "in_the_write":
+        def interrupted(fp_, data):
+            raise KeyboardInterrupt
+        with monkeypatch.context() as m:
+            m.setattr(series_module, "_atomicWrite", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                series.deleteSections([last])
+    else:
+        series.deleteSections([last])
+    _crash(series)
+    reopened = _open(fp, notifier=_Quiet())
+    try:
+        expected = snums[:-1] if stop == "after_the_commit" else snums
+        assert sorted(reopened.sections) == expected
+        for snum in expected:
+            reopened.loadSection(snum)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("damage", ["unmapped_folder", "file_named_twice"])
+def test_a_map_that_cannot_be_used_refuses_the_open_before_any_stub_is_filled(tmp_path, switch_on, damage):  # noqa: F811
+    """openJser refuses a bad map before it fills a stub or moves anything:
+    every file in the working folder keeps its bytes."""
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    series = _open(fp)
+    if damage == "file_named_twice":
+        series.reorderSections()
+    ser = Path(series.filepath)
+    folder = ser.parent
+    data = json.loads(ser.read_bytes())
+    if damage == "unmapped_folder":
+        data["section_files"] = {"0": 777, "1": 1, "2": 2}
+    else:
+        data["section_files"]["2"] = data["section_files"]["1"]
+    ser.write_text(json.dumps(data))
+    _crash(series)
+    before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    assert lazy_sections.MARKER in before
+    with pytest.raises(SectionMapError):
+        _open(fp, notifier=_Quiet())
+    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before
+
+
+@pytest.mark.parametrize("publish", ["not_written", "write_failed"])
+def test_a_delete_whose_series_file_is_not_written_keeps_the_marker_for_its_stub(tmp_path, switch_on, monkeypatch, publish):  # noqa: F811
+    """Delete a stub, and the series file is not written (save=False) or its
+    write fails. Filling every other stub then leaves the marker, since the
+    series file still names the deleted stub: a crash and a fresh open give
+    the old numbering, and every section reads."""
+    from PyReconstruct.modules.datatypes import series as series_module
+
+    fp = _kept(_copy(PARITY, tmp_path / "s"))
+    series = _open(fp)
+    snums = sorted(series.sections)
+    series.loadSection(snums[0])
+    if publish == "not_written":
+        series.deleteSections([snums[-1]], save=False)
+    else:
+        with monkeypatch.context() as m:
+            m.setattr(series_module, "_atomicWrite", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+            m.setattr(series, "_saveFailed", lambda *a: None)
+            series.deleteSections([snums[-1]])
+    series.presentAllSections()
+    _crash(series)
+    reopened = _open(fp, notifier=_Quiet())
+    try:
+        assert sorted(reopened.sections) == snums
+        for snum in snums:
+            reopened.loadSection(snum)
+    finally:
+        reopened.close()
+
+
+class _StopIn:
+    """Raises KeyboardInterrupt at the at-th line run in Delete's own steps."""
+
+    NAMES = {"deleteSections", "_switchNumbers", "forget"}
+
+    def __init__(self, at=None):
+        self.at, self.count, self.fired = at, 0, False
+
+    def __call__(self, frame, event, arg):
+        return self.local if frame.f_code.co_name in self.NAMES else None
+
+    def local(self, frame, event, arg):
+        if event == "line" and not self.fired:
+            self.count += 1
+            if self.count == self.at:
+                self.fired = True
+                raise KeyboardInterrupt
+        return self.local
+
+
+def _delete_a_stub(fp, tracer):
+    series = _open(fp)
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        series.deleteSections([1])
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.settrace(previous)
+    return series
+
+
+def test_an_interrupted_delete_leaves_no_stub_number_the_series_lacks(tmp_path, switch_on):  # noqa: F811
+    """Stop Delete of a stubbed section at each of its lines. The stubs the
+    series counts are always sections it has, so filling every stub (as Save
+    As does) and Save As itself still work."""
+    fp = _kept(_copy(PARITY, tmp_path / "count"))
+    counter = _StopIn()
+    _delete_a_stub(fp, counter).close()
+    assert counter.count > 5
+    for at in range(1, counter.count + 1):
+        fp = _kept(_copy(PARITY, tmp_path / f"at{at}"))
+        stop = _StopIn(at)
+        series = _delete_a_stub(fp, stop)
+        try:
+            assert stop.fired
+            assert not series._lazy - set(series.sections), at
+            series.save()
+            series.saveAs(str(fp.parent / "moved.jser"))
+        finally:
+            series.close()
+
+
+# ---------------------------------------------------------------------------
+# the fill reads only the folder's own series file, once (section_map.sectionFiles)
+# ---------------------------------------------------------------------------
+
+def _edited_and_left(src, renumber=False):
+    """src opened, section 0 edited, renumbered or saved, left as a crash leaves it."""
+    first = _open(src)
+    section = first.loadSection(0)
+    section.thickness = 0.321
+    section.save()
+    if renumber:
+        first.reorderSections()
+    else:
+        first.save()
+    folder = Path(first.getwdir())
+    stubbed = _stubbed(first)
+    _crash(first)
+    return folder, stubbed
+
+
+def _moved_aside(folder) -> list:
+    return list(folder.parent.glob(f"{folder.name}.lazy-*"))
+
+
+@pytest.mark.parametrize("spare", ["bad_map", pytest.param("fifo", marks=needs_fifo)])
+def test_a_second_series_file_in_a_resumed_folder_leaves_the_resume_alone(spare, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A folder left by a crash with stubs and an edit in section 0, then a
+    second series file put beside its own: one whose map names a file the
+    folder lacks, or a named pipe. The resume reads only its own series
+    file: it resumes the folder in place, tells nothing and never waits on
+    the pipe. A store Save from it, and the next open, keep every section."""
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src)
+    assert stubbed
+    if spare == "fifo":
+        os.mkfifo(folder / "other.ser")
+    else:
+        (folder / "other.ser").write_text('{"section_files":{"0":77}}')
+    asker = _Quiet()
+    with _deadline() if spare == "fifo" else contextlib.nullcontext():
+        resumed = _open(src, notifier=asker)
+    try:
+        assert Path(resumed.getwdir()) == folder and asker.told == []
+        assert not _moved_aside(folder)
+        assert resumed.loadSection(0).thickness == 0.321
+        section = resumed.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        assert resumed.saveToStore()
+    finally:
+        _crash(resumed)
+    with _deadline() if spare == "fifo" else contextlib.nullcontext():
+        again = _open(src, notifier=_Quiet())
+    try:
+        assert Path(again.getwdir()) == folder and not _moved_aside(folder)
+        assert (again.loadSection(0).thickness, again.loadSection(2).thickness) == (0.321, 0.456)
+        for snum in sorted(again.sections):
+            again.loadSection(snum)
+    finally:
+        again.close()
+
+
+def test_a_resume_whose_fill_cannot_read_the_map_leaves_the_folder_in_place(tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with stubs and an edit. The open's
+    check of its map passes, then the fill's read of it fails (the folder
+    cannot be listed once). The open is refused and the folder stays where
+    it is, byte for byte. An open by another path then takes the store and
+    saves; the next open of the file resumes the folder with the edit."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SeriesOpenError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert 2 in stubbed
+    before = _entries(folder)
+    real, calls = section_map.listing, []
+
+    def fails_second(path):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError(5, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(section_map, "listing", fails_second)
+    asker = _Quiet()
+    with pytest.raises(SeriesOpenError):
+        _open(src, notifier=asker)
+    monkeypatch.setattr(section_map, "listing", real)
+    assert len(calls) == 2 and asker.told == []
+    assert _entries(folder) == before and not _moved_aside(folder)
+    alias = tmp_path / "alias.jser"
+    alias.symlink_to(src)
+    other = _open(alias)
+    try:
+        section = other.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        other.saveToStore()
+    finally:
+        other.close()
+    resumed = _open(src, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+        for snum in sorted(resumed.sections):
+            resumed.loadSection(snum)
+    finally:
+        resumed.close()
+
+
+unreadable_by_mode = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a file's mode does not stop its owner reading it here",
+)
+
+
+@pytest.mark.parametrize("failure", ["read_fails_once", pytest.param("unreadable", marks=unreadable_by_mode)])
+def test_a_folder_by_another_path_whose_series_file_cannot_be_read_keeps_the_store_unused(failure, tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder opened through a link, left by a crash with stubs, its map
+    naming one file for two sections. Its series file is read once and that
+    read fails, or it cannot be read at all: an open of the file itself
+    takes that for neither a missing map nor a usable one. It fills and
+    removes nothing there and does not take the store, so its Save does not
+    reach the rows the stubs name. With the series file readable again and
+    its own bytes back, the folder resumes with every section."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    alias, folder, stubbed = _left_by_a_link(src, tmp_path)
+    assert 2 in stubbed
+    ser = folder / f"{alias.stem}.ser"
+    raw = ser.read_bytes()
+    data = json.loads(raw)
+    data[section_map.KEY] = {"0": 0, "1": 1, "2": 1}
+    ser.write_text(json.dumps(data))
+    before = _entries(folder)
+    if failure == "read_fails_once":
+        real, calls = section_map.decode, []
+
+        def fails_once(payload):
+            if payload == before[ser.name]:
+                calls.append(payload)
+                if len(calls) == 1:
+                    raise OSError(5, "Input/output error")
+            return real(payload)
+
+        monkeypatch.setattr(section_map, "decode", fails_once)
+    else:
+        ser.chmod(0)
+    try:
+        second = _open(src)
+        try:
+            assert store_save.heldStore(second) is None
+            assert any(str(folder) in n for n in notes)
+            section = second.loadSection(2)
+            section.thickness = 0.456
+            section.save()
+            assert not second.saveToStore()
+        finally:
+            second.close()
+    finally:
+        ser.chmod(0o644)
+        if failure == "read_fails_once":
+            monkeypatch.setattr(section_map, "decode", real)
+    assert _entries(folder) == before
+    ser.write_bytes(raw)
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
+@needs_fifo
+def test_a_series_pipe_beside_a_folder_s_own_by_another_path_never_blocks_the_open(tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder opened through a link, left by a crash with stubs, with a
+    named pipe ending .ser put beside its series file. An open of the file
+    itself never waits on the pipe; with two series files there it cannot
+    tell which map the stubs follow, so it fills nothing there and does not
+    take the store. With the pipe gone the folder resumes with its edit."""
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    alias, folder, stubbed = _left_by_a_link(src, tmp_path)
+    assert stubbed
+    os.mkfifo(folder / "spare.ser")
+    before = _entries(folder)
+    with _deadline():
+        second = _open(src)
+    try:
+        assert store_save.heldStore(second) is None
+        assert second.loadSection(0).thickness == 0.05
+    finally:
+        second.close()
+    assert _entries(folder) == before
+    (folder / "spare.ser").unlink()
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+    finally:
+        resumed.close()
+
+
+# ---------------------------------------------------------------------------
+# the window resumes by the series' own file; a failed read or marker check
+# keeps the folder, its marker and the store's rows
+# ---------------------------------------------------------------------------
+
+def _listed(m, folder, name, first):
+    """os.listdir of folder gives `name` first or last; any other path as it is."""
+    real, where = os.listdir, os.path.realpath(folder)
+
+    def listing(path="."):
+        names = real(path)
+        if isinstance(path, (str, os.PathLike)) and os.path.realpath(path) == where and name in names:
+            names = [n for n in names if n != name]
+            names = [name, *names] if first else [*names, name]
+        return names
+
+    m.setattr(os, "listdir", listing)
+
+
+def _by_the_window(src, told, spare=None, first=False):
+    """The window's open of src (MainWindow._acquireSeries), answering yes to
+    the unsaved-work question and keeping each notice in `told`."""
+    from PyReconstruct.modules.gui.main import main_window as mw
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(mw, "unsavedNotify", lambda *a, **k: True)
+        m.setattr(mw, "notify", told.append)
+        if spare:
+            _listed(m, src.parent / f".{src.stem}", spare, first)
+        window = mw.MainWindow.__new__(mw.MainWindow)
+        window.series = object()  # not the first open: no exit
+        return window._acquireSeries(str(src)), mw._OPEN_ABORTED
+
+
+def _save(series, switch):
+    """Save as the window does: to the store when the series holds it, else the .jser."""
+    assert (store_save.heldStore(series) is not None) == (switch == "1")
+    if switch == "1":
+        assert series.saveToStore()
+    else:
+        series.saveJser()
+
+
+STORE_SWITCH = pytest.mark.parametrize("switch", ["0", "1"], ids=["store_off", "store_on"])
+
+
+@pytest.mark.gui
+@STORE_SWITCH
+@pytest.mark.parametrize("spare_listed", ["first", "last"])
+def test_the_window_resumes_by_the_series_own_file_with_a_spare_listed_either_way(spare_listed, switch, qapp, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A folder left by a crash with stubs and an edit in section 0, then a
+    spare series file beside its own, with a usable map that names only
+    files 0 and 1, listed before or after the series' own file. The window
+    resumes from the series' own file, never the spare: every section is
+    there and filled. A Save, a second stop and a second resume through the
+    window, the spare still there, keep both edits and every section."""
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    folder, stubbed = _edited_and_left(src)
+    assert 2 in stubbed
+    own = folder / f"{src.stem}.ser"
+    spare = {**json.loads(own.read_bytes()), "section_files": {"0": 0, "1": 1}}
+    (folder / "spare.ser").write_text(json.dumps(spare))
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    told = []
+    resumed, _ = _by_the_window(src, told, "spare.ser", spare_listed == "first")
+    try:
+        assert told == [] and os.path.samefile(resumed.filepath, own)
+        assert sorted(resumed.sections) == sorted(srcs)
+        assert _stubbed(resumed) == set() and not (folder / lazy_sections.MARKER).exists()
+        assert resumed.loadSection(0).thickness == 0.321
+        section = resumed.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        _save(resumed, switch)
+    finally:
+        _crash(resumed)
+    again, _ = _by_the_window(src, told, "spare.ser", spare_listed == "first")
+    try:
+        assert told == [] and os.path.samefile(again.filepath, own)
+        assert {n: again.loadSection(n).src for n in sorted(again.sections)} == srcs
+        assert (again.loadSection(0).thickness, again.loadSection(2).thickness) == (0.321, 0.456)
+    finally:
+        again.close()
+
+
+@pytest.mark.gui
+@STORE_SWITCH
+@pytest.mark.parametrize("failure", ["own_missing", "read_fails", "marker_unlisted"])
+def test_the_window_keeps_a_folder_whose_own_series_file_it_cannot_use(failure, switch, qapp, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with stubs and an edit, then: its
+    series file gone with a copy under another name beside it (which series
+    the folder holds cannot be told); a read of its series file that fails
+    once the file is open; or a failed check for a file with the marker's
+    number, one that is not the marker being there. The window refuses with
+    the map notice, opens nothing and leaves the folder, its marker and the
+    store's rows as they were. Put right, the next open through the window
+    resumes the folder with the edit and every section."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert 2 in stubbed and (folder / lazy_sections.MARKER).exists()
+    own = folder / f"{src.stem}.ser"
+    stubs = {p.name: lazy_sections.readStub(str(p)) for p in folder.iterdir() if p.suffix[1:].isdigit()}
+    stubs = {name: stub for name, stub in stubs.items() if stub}
+    assert stubs
+    collision = folder / f"bad.{section_map.MARKER_NUMBER}"
+    if failure == "own_missing":
+        own.rename(folder / "copy.ser")
+    elif failure == "marker_unlisted":
+        collision.write_bytes(b"{}")
+    before = _entries(folder)
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    told = []
+    with pytest.MonkeyPatch.context() as m:
+        if failure == "read_fails":
+            real_read = os.read
+
+            def gone_after_open(fd, n):
+                if os.path.samefile(fd, own):
+                    raise FileNotFoundError(2, "injected: gone after open")
+                return real_read(fd, n)
+
+            m.setattr(os, "read", gone_after_open)
+        elif failure == "marker_unlisted":
+            real_find = section_map.findMarker
+
+            def unlisted(path):
+                if os.path.realpath(path) == os.path.realpath(folder):
+                    raise OSError(5, "injected: cannot list")
+                return real_find(path)
+
+            m.setattr(section_map, "findMarker", unlisted)
+        result, aborted = _by_the_window(src, told)
+    hidden = os.path.join(os.path.dirname(str(src)), f".{src.stem}")
+    problem = section_map.MAP_UNREADABLE.format(ser=own.name)
+    assert result is aborted
+    assert told == [str(SectionMapError(problem, hidden))]
+    assert _entries(folder) == before and (folder / lazy_sections.MARKER).exists()
+    for stub in stubs.values():
+        lazy_sections.sectionBytes(stub, str(src))
+    if failure == "own_missing":
+        (folder / "copy.ser").rename(own)
+    elif failure == "marker_unlisted":
+        collision.unlink()
+    resumed, _ = _by_the_window(src, told)
+    try:
+        assert len(told) == 1 and os.path.samefile(resumed.filepath, own)
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
+@pytest.mark.parametrize("failure", ["dangling", "gone_after_open", "marker_unlisted"])
+def test_a_folder_by_another_path_whose_listed_series_file_fails_keeps_the_store_unused(failure, tmp_path, switch_on, notes, monkeypatch):  # noqa: F811
+    """A folder opened through a link, left by a crash with stubs. Its listed
+    series file is a link to nothing, or is gone once it is open; or a check
+    for a file with the marker's number fails, one that is not the marker
+    being there. An open of the file itself takes none of these for a
+    folder with no map: it fills and removes nothing there and does not take
+    the store, so its Save does not reach the rows the stubs name. Put
+    right, the folder resumes with its edit and every section."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    alias, folder, stubbed = _left_by_a_link(src, tmp_path)
+    assert 2 in stubbed
+    ser = folder / f"{alias.stem}.ser"
+    raw = ser.read_bytes()
+    stub = lazy_sections.readStub(str(folder / f"{alias.stem}.2"))
+    assert stub
+    collision = folder / f"bad.{section_map.MARKER_NUMBER}"
+    if failure == "dangling":
+        ser.unlink()
+        ser.symlink_to("missing.ser")
+    elif failure == "marker_unlisted":
+        collision.write_bytes(b"{}")
+    before = _entries(folder)
+    with pytest.MonkeyPatch.context() as m:
+        if failure == "gone_after_open":
+            real_read = os.read
+
+            def gone_after_open(fd, n):
+                if os.path.samefile(fd, ser):
+                    raise FileNotFoundError(2, "injected: gone after open")
+                return real_read(fd, n)
+
+            m.setattr(os, "read", gone_after_open)
+        elif failure == "marker_unlisted":
+            real_find = section_map.findMarker
+
+            def unlisted(path):
+                if os.path.realpath(path) == os.path.realpath(folder):
+                    raise OSError(5, "injected: cannot list")
+                return real_find(path)
+
+            m.setattr(section_map, "findMarker", unlisted)
+        second = _open(src)
+    try:
+        assert store_save.heldStore(second) is None
+        assert any(str(folder) in n for n in notes)
+        section = second.loadSection(2)
+        section.thickness = 0.456
+        section.save()
+        assert not second.saveToStore()
+    finally:
+        second.close()
+    assert _entries(folder) == before and (folder / lazy_sections.MARKER).exists()
+    lazy_sections.sectionBytes(stub, str(src))
+    if failure == "dangling":
+        ser.unlink()
+        ser.write_bytes(raw)
+    elif failure == "marker_unlisted":
+        collision.unlink()
+    resumed = _open(alias, notifier=_Quiet())
+    try:
+        assert Path(resumed.getwdir()) == folder
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
+# ---------------------------------------------------------------------------
+# the window keeps the series file's own path, whatever else names that file;
+# a listed series file it cannot read or check refuses before it asks
+# ---------------------------------------------------------------------------
+
+def _tells_case(folder) -> bool:
+    """True when the file system at folder keeps names that differ only in case apart."""
+    probe = Path(folder) / "case-probe"
+    probe.write_bytes(b"")
+    try:
+        return not (Path(folder) / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def _save_as_the_window(series, switch):
+    """Save as the window's Save does: to the store when the series holds it
+    and the store takes this Save, else the .jser."""
+    assert (store_save.heldStore(series) is not None) == (switch == "1")
+    if not series.saveToStore():
+        series.saveJser()
+
+
+def _operate(series, operation) -> dict:
+    """Insert a section at 1 or reverse the order; the {number: image} it leaves."""
+    if operation == "insert":
+        series.insertSection(1, "new.tif", 0.001, 0.28)
+    else:
+        order = sorted(series.sections)
+        series.reorderSections(dict(zip(order, reversed(order))))
+    return {n: series.loadSection(n).src for n in sorted(series.sections)}
+
+
+@pytest.mark.gui
+@STORE_SWITCH
+@pytest.mark.parametrize("listed", ["first", "last"])
+@pytest.mark.parametrize("link", ["hard", "symbolic"])
+@pytest.mark.parametrize("operation", ["insert", "reorder"])
+def test_the_window_keeps_the_series_own_path_beside_a_name_differing_in_case(operation, link, listed, switch, qapp, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with stubs and an edit, on a file
+    system that tells case apart, with a hard or symbolic link to its series
+    file under the same name in capitals, listed before or after it. The
+    window resumes from the series' own path, an Insert or a Reorder and a
+    Save write that path, and after a second stop the window resumes it
+    again with the new section list. A Save, a close and an open of the
+    saved series give that list too."""
+    if not _tells_case(tmp_path):
+        pytest.skip("needs a file system that tells case apart")
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert 2 in stubbed
+    own = folder / f"{src.stem}.ser"
+    alias = folder / f"{src.stem.upper()}.ser"
+    assert alias.name != own.name
+    if link == "hard":
+        os.link(own, alias)
+    else:
+        alias.symlink_to(own.name)
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    told = []
+    resumed, _ = _by_the_window(src, told, alias.name, listed == "first")
+    try:
+        assert told == [] and resumed.filepath == str(own)
+        expected = _operate(resumed, operation)
+        edited = next(n for n in sorted(resumed.sections) if resumed.loadSection(n).thickness == 0.321)
+        _save_as_the_window(resumed, switch)
+        assert {int(k) for k in json.loads(own.read_bytes())["section_files"]} == set(expected)
+    finally:
+        _crash(resumed)
+    again, _ = _by_the_window(src, told, alias.name, listed == "first")
+    try:
+        assert told == []
+        assert {n: again.loadSection(n).src for n in sorted(again.sections)} == expected
+        assert again.loadSection(edited).thickness == 0.321
+        assert again.filepath == str(own)
+        _save_as_the_window(again, switch)
+    finally:
+        again.close()
+    reopened = _open(src)
+    try:
+        assert {n: reopened.loadSection(n).src for n in sorted(reopened.sections)} == expected
+        assert reopened.loadSection(edited).thickness == 0.321
+    finally:
+        reopened.close()
+
+
+@pytest.mark.gui
+@STORE_SWITCH
+@pytest.mark.parametrize("operation", ["insert", "reorder"])
+def test_the_window_keeps_the_series_own_path_where_the_file_system_ignores_case(operation, switch, qapp, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash, on a file system that ignores
+    case, whose series file is listed in capitals. The window resumes from
+    the path it asked for, and an Insert or a Reorder, a Save, a second stop
+    and a second resume keep the new section list."""
+    if _tells_case(tmp_path):
+        pytest.skip("needs a file system that ignores case")
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert 2 in stubbed
+    own = folder / f"{src.stem}.ser"
+    own.rename(folder / f"{src.stem.upper()}.ser")
+    assert f"{src.stem.upper()}.ser" in os.listdir(folder)
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    told = []
+    resumed, _ = _by_the_window(src, told)
+    try:
+        assert told == [] and resumed.filepath == str(own)
+        expected = _operate(resumed, operation)
+        _save_as_the_window(resumed, switch)
+    finally:
+        _crash(resumed)
+    again, _ = _by_the_window(src, told)
+    try:
+        assert told == [] and again.filepath == str(own)
+        assert {n: again.loadSection(n).src for n in sorted(again.sections)} == expected
+    finally:
+        again.close()
+
+
+def _by_the_window_asking(src, told, asked):
+    """The window's open of src, keeping each notice in `told` and each
+    question it asks in `asked` (yes to the unsaved-work question, Cancel to
+    the map's)."""
+    from PyReconstruct.modules.gui.main import main_window as mw
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(mw, "unsavedNotify", lambda *a, **k: asked.append("unsaved") or True)
+        m.setattr(mw, "sectionMapNotify", lambda *a, **k: asked.append("map") or False)
+        m.setattr(mw, "notify", told.append)
+        window = mw.MainWindow.__new__(mw.MainWindow)
+        window.series = object()  # not the first open: no exit
+        return window._acquireSeries(str(src)), mw._OPEN_ABORTED
+
+
+@pytest.mark.gui
+@STORE_SWITCH
+@pytest.mark.parametrize("folder_kind", ["eager", "lazy"])
+@pytest.mark.parametrize("failure", ["read_once", "read_always", "marker_once", "marker_always", "dangling"])
+def test_the_window_refuses_a_listed_series_file_it_cannot_read_or_check_before_it_asks(failure, folder_kind, switch, qapp, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with an edit, every section file
+    written or with stubs, whose listed series file fails its read once or
+    every time, whose folder cannot be checked for a file with the marker's
+    number once or every time, or whose series file is a link to nothing.
+    The window shows the map notice, asks nothing, opens nothing and leaves
+    every entry of the folder, its marker and the store's rows as they were.
+    Put right, the next open through the window resumes the folder with the
+    edit and every section."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    with pytest.MonkeyPatch.context() as m:
+        if folder_kind == "eager":
+            _eager(m)
+        folder, stubbed = _edited_and_left(src, renumber=True)
+    lazy = (folder / lazy_sections.MARKER).exists()
+    assert lazy == (folder_kind == "lazy") and bool(stubbed) == lazy
+    own = folder / f"{src.stem}.ser"
+    raw = own.read_bytes()
+    assert "section_files" in json.loads(raw)
+    stubs = {p.name: lazy_sections.readStub(str(p)) for p in folder.iterdir() if p.suffix[1:].isdigit()}
+    stubs = {name: stub for name, stub in stubs.items() if stub}
+    if failure == "dangling":
+        own.unlink()
+        own.symlink_to("missing.ser")
+    before = _entries(folder)
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    told, asked, faults = [], [], []
+    with pytest.MonkeyPatch.context() as m:
+        if failure.startswith("read"):
+            real_read = os.read
+
+            def failing_read(fd, n):
+                if os.path.samefile(fd, own) and (failure == "read_always" or not faults):
+                    faults.append(fd)
+                    raise OSError(5, "injected: cannot read")
+                return real_read(fd, n)
+
+            m.setattr(os, "read", failing_read)
+        elif failure.startswith("marker"):
+            real_find = section_map.findMarker
+
+            def unchecked(path):
+                if os.path.realpath(path) == os.path.realpath(folder) and (failure == "marker_always" or not faults):
+                    faults.append(path)
+                    raise OSError(5, "injected: cannot list")
+                return real_find(path)
+
+            m.setattr(section_map, "findMarker", unchecked)
+        result, aborted = _by_the_window_asking(src, told, asked)
+    hidden = os.path.join(os.path.dirname(str(src)), f".{src.stem}")
+    problem = section_map.MAP_UNREADABLE.format(ser=own.name)
+    assert failure == "dangling" or faults
+    assert result is aborted and asked == []
+    assert told == [str(SectionMapError(problem, hidden))]
+    assert _entries(folder) == before and (folder / lazy_sections.MARKER).exists() == lazy
+    for stub in stubs.values():
+        lazy_sections.sectionBytes(stub, str(src))
+    if failure == "dangling":
+        own.unlink()
+        own.write_bytes(raw)
+    resumed, _ = _by_the_window_asking(src, told, asked)
+    try:
+        assert len(told) == 1 and asked == ["unsaved"] and resumed.filepath == str(own)
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+    finally:
+        resumed.close()
+
+
+@pytest.mark.gui
+@STORE_SWITCH
+@pytest.mark.parametrize("folder_kind", ["eager", "lazy"])
+@pytest.mark.parametrize("failure", ["once", "always", "unreadable"])
+def test_the_window_refuses_a_folder_whose_marker_it_cannot_read_before_it_asks(failure, folder_kind, switch, qapp, tmp_path, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with an edit, every section file
+    written or with stubs, whose marker (the file with the marker's number)
+    fails its own read once or every time, or cannot be opened. Whether it is
+    the marker cannot be told, so it is never taken for another file with
+    that number: the window shows the existing notice, asks nothing (no
+    Open last saved), moves nothing aside, and leaves every entry of the
+    folder, the marker and every stub's source as they were. A second open
+    while the fault lasts does the same. Put right, the window resumes the
+    folder, and an edit to a section that had a stub, a Save, a close and
+    an open of the saved series keep both edits and every section."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    with pytest.MonkeyPatch.context() as m:
+        if folder_kind == "eager":
+            _eager(m)
+        folder, stubbed = _edited_and_left(src, renumber=True)
+    lazy = (folder / lazy_sections.MARKER).exists()
+    assert lazy == (folder_kind == "lazy") and bool(stubbed) == lazy
+    own = folder / f"{src.stem}.ser"
+    marker = folder / f"{src.stem}.{section_map.MARKER_NUMBER}"
+    assert section_map.findMarker(str(folder)) == str(marker)
+    stubs = {p.name: lazy_sections.readStub(str(p)) for p in folder.iterdir() if p.suffix[1:].isdigit()}
+    stubs = {name: stub for name, stub in stubs.items() if stub}
+    before = _entries(folder)
+    mode = stat.S_IMODE(os.stat(marker).st_mode)
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    hidden = os.path.join(os.path.dirname(str(src)), f".{src.stem}")
+    notice = str(SectionMapError(section_map.MAP_UNREADABLE.format(ser=own.name), hidden))
+
+    def beside():
+        return sorted(p.name for p in folder.parent.iterdir() if p.name.startswith(f"{folder.name}."))
+
+    told, asked, faults = [], [], []
+    with pytest.MonkeyPatch.context() as m:
+        if failure == "unreadable":
+            marker.chmod(0)
+            if os.access(marker, os.R_OK):
+                marker.chmod(mode)
+                pytest.skip("a file with no permissions is still read here")
+        else:
+            real_read = os.read
+
+            def failing_read(fd, n):
+                if os.path.samefile(fd, marker) and (failure == "always" or not faults):
+                    faults.append(fd)
+                    raise OSError(5, "injected: cannot read")
+                return real_read(fd, n)
+
+            m.setattr(os, "read", failing_read)
+        try:
+            result, aborted = _by_the_window_asking(src, told, asked)
+            assert failure == "unreadable" or faults
+            assert result is aborted and asked == [] and told == [notice]
+            assert beside() == [] and sorted(os.listdir(folder)) == sorted(before)
+            if failure != "once":
+                # the fault lasts: a second open refuses the same way
+                again, _ = _by_the_window_asking(src, told, asked)
+                assert again is aborted and asked == [] and told == [notice, notice]
+                assert beside() == [] and sorted(os.listdir(folder)) == sorted(before)
+        finally:
+            marker.chmod(mode)
+    assert _entries(folder) == before and (folder / lazy_sections.MARKER).exists() == lazy
+    assert section_map.findMarker(str(folder)) == str(marker)
+    for stub in stubs.values():
+        lazy_sections.sectionBytes(stub, str(src))
+    told.clear()
+    resumed, _ = _by_the_window_asking(src, told, asked)
+    try:
+        assert told == [] and asked[-1:] == ["unsaved"] and resumed.filepath == str(own)
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+        section = resumed.loadSection(2)
+        section.thickness = 0.654
+        section.save()
+        _save_as_the_window(resumed, switch)
+    finally:
+        resumed.close()
+    assert not folder.exists() and beside() == []
+    reopened = _open(src)
+    try:
+        assert {n: reopened.loadSection(n).src for n in sorted(reopened.sections)} == srcs
+        assert reopened.loadSection(0).thickness == 0.321
+        assert reopened.loadSection(2).thickness == 0.654
+    finally:
+        reopened.close()
+
+
+def _tree(root) -> dict:
+    """Every file under root, by its path from root: its bytes."""
+    root = Path(root)
+    if not root.exists():
+        return {}
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _modes(folder) -> dict:
+    return {p.name: stat.S_IMODE(os.lstat(p).st_mode) for p in Path(folder).iterdir()}
+
+
+def _readable_again(parent, modes):
+    """Each entry of every folder in parent, put back to its mode in modes
+    (a folder set aside included), read and write for the owner if new."""
+    for p in Path(parent).rglob("*"):
+        if not p.is_symlink():
+            os.chmod(p, modes.get(p.name, 0o755 if p.is_dir() else 0o644))
+
+
+def _unreadable_stub(folder) -> Path:
+    """The last section file in a folder that is a stub, made unreadable."""
+    stub = max(
+        (p for p in Path(folder).iterdir() if p.suffix[1:].isdigit() and lazy_sections.readStub(str(p))),
+        key=lambda p: int(p.suffix[1:]),
+    )
+    stub.chmod(0)
+    return stub
+
+
+@STORE_SWITCH
+@pytest.mark.parametrize(("folder_kind", "stub"), [
+    ("eager", "no_stub"), ("lazy", "stubs_readable"), ("lazy", "stub_unreadable"),
+], ids=["eager", "lazy", "lazy-stub_unreadable"])
+@pytest.mark.parametrize("failure", ["read_once", "read_always", "open_once", "open_always", "unreadable"])
+def test_an_open_refuses_a_folder_whose_marker_it_cannot_read_before_it_fills(failure, folder_kind, stub, switch, tmp_path, store_root, switch_on, monkeypatch):  # noqa: F811
+    """A renumbered folder left by a crash with an edit, every section file
+    written or with stubs (one of them unreadable, or none), opened by
+    Series.openJser itself while the renumbering marker (the file with the
+    marker's number) fails its own read or open, the first time only or
+    every time, or cannot be opened at all. Whether it is the marker cannot
+    be told, so the open refuses with the map notice before it fills, moves
+    or replaces anything: the folder, both markers, every stub, the store
+    and the saved series stay as they were, and nothing is told or set
+    aside. Put right, an open resumes the folder with the edit; a second
+    edit, a Save, a close and an open of the saved series keep both."""
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.series import SectionMapError
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    srcs = {n: s["src"] for n, s in enumerate(json.loads(src.read_bytes())["sections"])}
+    with pytest.MonkeyPatch.context() as m:
+        if folder_kind == "eager":
+            _eager(m)
+        folder, stubbed = _edited_and_left(src, renumber=True)
+    lazy = (folder / lazy_sections.MARKER).exists()
+    assert lazy == (folder_kind == "lazy") and bool(stubbed) == lazy
+    own = folder / f"{src.stem}.ser"
+    marker = folder / f"{src.stem}.{section_map.MARKER_NUMBER}"
+    assert section_map.findMarker(str(folder)) == str(marker)
+    stubs = {p.name: lazy_sections.readStub(str(p)) for p in folder.iterdir() if p.suffix[1:].isdigit()}
+    stubs = {name: s for name, s in stubs.items() if s}
+    before, modes = _entries(folder), _modes(folder)
+    markers = {marker.name: marker.read_bytes()}
+    if lazy:
+        markers[lazy_sections.MARKER] = (folder / lazy_sections.MARKER).read_bytes()
+    saved, stored = src.read_bytes(), _tree(store_root)
+    beside = sorted(os.listdir(folder.parent))
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    problem = section_map.MAP_UNREADABLE.format(ser=own.name)
+    asker, faults = _Quiet(), []
+    with pytest.MonkeyPatch.context() as m:
+        try:
+            if stub == "stub_unreadable":
+                bad = _unreadable_stub(folder)
+                if os.access(bad, os.R_OK):
+                    pytest.skip("a file with no permissions is still read here")
+            if failure == "unreadable":
+                marker.chmod(0)
+                if os.access(marker, os.R_OK):
+                    pytest.skip("a file with no permissions is still read here")
+            elif failure.startswith("read"):
+                real_read = os.read
+
+                def failing_read(fd, n):
+                    if os.path.samefile(fd, marker) and (failure == "read_always" or not faults):
+                        faults.append(fd)
+                        raise OSError(5, "injected: cannot read")
+                    return real_read(fd, n)
+
+                m.setattr(os, "read", failing_read)
+            else:
+                real_open = os.open
+
+                def failing_open(path, *a, **k):
+                    if str(path) == str(marker) and (failure == "open_always" or not faults):
+                        faults.append(path)
+                        raise PermissionError(13, "injected: cannot open")
+                    return real_open(path, *a, **k)
+
+                m.setattr(os, "open", failing_open)
+            tries = 1 if failure.endswith("once") else 2
+            for _ in range(tries):
+                with pytest.raises(SectionMapError) as refused:
+                    _open(src, notifier=asker)
+                assert refused.value.problem == problem
+                assert failure == "unreadable" or faults
+                assert asker.told == [] and sorted(os.listdir(folder.parent)) == beside
+                assert sorted(os.listdir(folder)) == sorted(before)
+            if failure.endswith("once"):
+                assert len(faults) == 1
+        finally:
+            _readable_again(folder.parent, modes)
+    assert _entries(folder) == before and _modes(folder) == modes
+    assert {name: (folder / name).read_bytes() for name in markers} == markers
+    assert (folder / lazy_sections.MARKER).exists() == lazy
+    assert section_map.findMarker(str(folder)) == str(marker)
+    assert src.read_bytes() == saved and _tree(store_root) == stored
+    assert sorted(os.listdir(folder.parent)) == beside
+    for s in stubs.values():
+        lazy_sections.sectionBytes(s, str(src))
+    resumed = _open(src, notifier=asker)
+    try:
+        assert resumed.filepath == str(own)
+        assert resumed.loadSection(0).thickness == 0.321
+        assert {n: resumed.loadSection(n).src for n in sorted(resumed.sections)} == srcs
+        section = resumed.loadSection(2)
+        section.thickness = 0.654
+        section.save()
+        _save_as_the_window(resumed, switch)
+    finally:
+        # a resume by openJser leaves its folder at close (leave_open)
+        resumed.close()
+    for last in ("folder", "saved"):
+        reopened = _open(src)
+        try:
+            assert {n: reopened.loadSection(n).src for n in sorted(reopened.sections)} == srcs
+            assert reopened.loadSection(0).thickness == 0.321
+            assert reopened.loadSection(2).thickness == 0.654
+            # then closed for good: the next open reads the saved series
+            reopened.leave_open = False
+        finally:
+            reopened.close()
+        assert not folder.exists() and _moved_aside(folder) == []
+
+
+@STORE_SWITCH
+def test_an_open_sets_aside_a_folder_with_an_unreadable_stub_and_a_readable_marker(switch, tmp_path, store_root, switch_on, monkeypatch):  # noqa: F811
+    """The control for the test above: a renumbered lazy folder left by a
+    crash with an edit, one stub unreadable and the marker readable. The
+    open fills what it can, sets the folder aside whole, says where, and
+    opens the saved series, as it did before the marker read refused."""
+    from PyReconstruct.modules.datatypes import section_map
+
+    src = _kept(_copy(PARITY, tmp_path / "original"))
+    folder, stubbed = _edited_and_left(src, renumber=True)
+    assert stubbed and (folder / lazy_sections.MARKER).exists()
+    marker = folder / f"{src.stem}.{section_map.MARKER_NUMBER}"
+    text = marker.read_bytes()
+    monkeypatch.setenv(store_open.ENV_SWITCH, switch)
+    modes = _modes(folder)
+    bad = _unreadable_stub(folder)
+    try:
+        if os.access(bad, os.R_OK):
+            pytest.skip("a file with no permissions is still read here")
+        asker = _Quiet()
+        opened = _open(src, notifier=asker)
+    finally:
+        _readable_again(folder.parent, modes)
+    aside = _moved_aside(folder)
+    try:
+        assert len(aside) == 1
+        assert len(asker.told) == 1 and str(aside[0]) in asker.told[0]
+        assert (aside[0] / marker.name).read_bytes() == text
+        assert (aside[0] / lazy_sections.MARKER).exists()
+        assert opened.loadSection(0).thickness != 0.321
+    finally:
+        _crash(opened)

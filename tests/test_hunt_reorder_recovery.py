@@ -94,13 +94,22 @@ def test_interrupt_while_saving_after_an_insert_keeps_every_section(
     try:
         sources = sorted(series.data["sections"][n]["src"] for n in series.sections)
 
+        # Insert writes the series file before its new file exists, then
+        # again once the numbers changed: the second write is interrupted
+        real_save = series.save
+        saves = []
+
         def interrupted_save():
-            raise KeyboardInterrupt
+            saves.append(1)
+            if len(saves) == 2:
+                raise KeyboardInterrupt
+            real_save()
 
         monkeypatch.setattr(series, "save", interrupted_save)
         with pytest.raises(KeyboardInterrupt):
             series.insertSection(2, "new-image", 0.00254, 0.05)
         monkeypatch.undo()
+        assert len(saves) == 2
         assert sorted(series.sections) == [0, 1, 2, 3, 4, 5]
         series.saveJser()
     finally:

@@ -72,13 +72,30 @@ def series(tmp_path):
 
 
 def section_files(series):
-    """snum -> filename, for every numbered file actually in the hidden dir."""
+    """snum -> filename, for every section the working folder holds on disk.
+
+    Once a renumbering has run, the series file names each section's file
+    (section_map.py), and a deleted section's file stays until Close, so the
+    folder is read through that map. With no map, every numbered file is the
+    section of its number; the marker for older builds is no section.
+    """
+    import json
+
+    from PyReconstruct.modules.datatypes import section_map
+    from PyReconstruct.modules.datatypes.section_map import MARKER_NUMBER
+
+    with open(series.filepath, "rb") as f:
+        data = json.loads(f.read())
+    if section_map.KEY in data:
+        found, problem = section_map.resolve(series.hidden_dir, series.name, data[section_map.KEY])
+        assert problem is None, problem
+        return found
     found = {}
     for filename in os.listdir(series.hidden_dir):
         if "." not in filename:  # the timer file
             continue
         ext = filename[filename.rfind(".") + 1:]
-        if ext.isnumeric():
+        if ext.isnumeric() and int(ext) != MARKER_NUMBER:
             found[int(ext)] = filename
     return found
 

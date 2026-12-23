@@ -69,6 +69,10 @@ class SectionUnavailable(OSError):
     """No source holds the bytes a stub names."""
 
 
+class NotRegular(SectionUnavailable):
+    """What a path names is not a regular file (_readRegular)."""
+
+
 class FolderHeld(SectionUnavailable):
     """A stub in a working folder could not be filled, and a series open in
     this process works in that folder (`held` is HELD) or may (MAYBE: a
@@ -281,8 +285,8 @@ def _readRegular(fp : str, limit=None) -> bytes:
     itself, not what it points to.
 
         Raises:
-            SectionUnavailable: fp cannot be opened or read, or is not a
-                regular file
+            SectionUnavailable: fp cannot be opened or read; NotRegular
+                when it is not a regular file
     """
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
@@ -290,7 +294,7 @@ def _readRegular(fp : str, limit=None) -> bytes:
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
-                raise SectionUnavailable(f"{os.path.basename(fp)} is not a regular file")
+                raise NotRegular(f"{os.path.basename(fp)} is not a regular file")
             chunks, left = [], st.st_size + 1 if limit is None else limit
             while left > 0:
                 chunk = os.read(fd, left)
@@ -486,22 +490,11 @@ def present(series, snum : int, fp : str):
             return
         fill(fp, series.jser_fp, getattr(series, "_jser_splice_index", None))
         series._lazy.discard(snum)
-        if not series._lazy:
+        # a stub Delete took out stays, and a series file may still name it
+        if not series._lazy and not series._stub_left:
             # the folder holds no stub now: cleanup need not keep the store for it
             try:
                 os.remove(os.path.join(os.path.dirname(fp), MARKER))
-            except FileNotFoundError:
-                pass
-
-
-def forget(series, snum : int):
-    """Section snum's stub was removed with its section (Series.deleteSections)."""
-    with series._lazy_lock:
-        series._lazy.discard(snum)
-        if not series._lazy:
-            # that was the last stub: cleanup need not keep the store for it
-            try:
-                os.remove(os.path.join(series.getwdir(), MARKER))
             except FileNotFoundError:
                 pass
 
@@ -525,7 +518,7 @@ def workingSection(series, snum : int):
 ## a working folder found at open (resume)
 ## ---------------------------------------------------------------------------
 
-def presentFolder(folder : str, jser_fp : str, notifier=None) -> bool:
+def presentFolder(folder : str, jser_fp : str, notifier=None, ser_fp=None) -> bool:
     """Fill every stub in a working folder before a series is built from it.
 
     True when the folder holds no stub now. False when a stub could not be
@@ -534,11 +527,16 @@ def presentFolder(folder : str, jser_fp : str, notifier=None) -> bool:
     this process may work in (`heldOpen`) is never moved: FolderHeld is
     raised from the stub's SectionUnavailable, and the folder stays at its
     path, the stubs filled before it holding the bytes they named.
+
+    `ser_fp` is the series file the resume builds its series from: only
+    its map says which files are sections. When the folder or that file
+    cannot be read, or its map cannot be used, section_map.MapUnread is
+    raised as it is: nothing is filled, and the folder stays at its path.
     """
     if not _mayExist(os.path.join(folder, MARKER)):
         return True
     try:
-        _fillFolder(folder, jser_fp)
+        _fillFolder(folder, jser_fp, ser_fp)
     except SectionUnavailable as e:
         held = heldOpen(folder)
         if held:
@@ -554,21 +552,47 @@ def presentFolder(folder : str, jser_fp : str, notifier=None) -> bool:
     return True
 
 
-def _fillFolder(folder : str, jser_fp : str):
-    """Fill every stub in a folder, then remove its marker and any fill left over.
+def _fillFolder(folder : str, jser_fp : str, ser_fp=None):
+    """Fill the stub of every section in a folder, then remove its marker
+    and any fill left over.
+
+    With a section map, the sections are the files it names; with none,
+    every numbered file. The map is read once, from `ser_fp`; with none
+    given (a folder another path left, fillRecorded), from the folder's one
+    series file.
 
         Raises:
             SectionUnavailable: a stub no source holds; the folder is as it was,
                 less the stubs filled before it
+            section_map.MapUnread: the folder or the series file could not
+                be read, or its map cannot be used, which the open of that
+                folder refuses too; or no series file was given and the
+                folder holds more than one. Nothing is filled or removed
     """
+    from .section_map import MAP_UNREADABLE, MapUnread, sectionFiles
     try:
         names = sorted(os.listdir(folder))
     except OSError as e:
-        raise SectionUnavailable(f"{folder} could not be read ({e})") from e
-    for name in names:
-        stem, _, ext = name.rpartition(".")
-        if stem and ext.isnumeric():
-            fill(os.path.join(folder, name), jser_fp)
+        problem = MAP_UNREADABLE.format(ser=os.path.basename(ser_fp)) if ser_fp else f"{folder} could not be read"
+        raise MapUnread(problem, False, str(e)) from e
+    if ser_fp is None:
+        sers = [name for name in names if name.endswith(".ser")]
+        if len(sers) > 1:
+            # which map its stubs follow cannot be told: it is not guessed
+            raise MapUnread(f"{folder} holds more than one series file ({', '.join(sers)})", False)
+        ser_fp = os.path.join(folder, sers[0]) if sers else None
+    mapped = sectionFiles(ser_fp) if ser_fp else None
+    if mapped is not None:
+        sections = sorted(mapped.values())
+    else:
+        # no map: every numbered file is the section of its number
+        sections = []
+        for name in names:
+            stem, _, ext = name.rpartition(".")
+            if stem and ext.isnumeric():
+                sections.append(name)
+    for name in sections:
+        fill(os.path.join(folder, name), jser_fp)
     for name in os.listdir(folder):
         if FILL_TEMP.fullmatch(name) or name.endswith(OLD_FILL_SUFFIX) or name == MARKER:
             try:
@@ -587,8 +611,11 @@ def fillRecorded(held):
     using it.
 
         Raises:
-            StoreUnavailable: a stub no source holds; that folder is left as
-                it is, and the store is not used, so nothing replaces its rows
+            StoreUnavailable: a stub no source holds, or a series file
+                there that cannot be read, a section map that cannot be used
+                (the open of that folder refuses it), or more than one series
+                file; that folder is left as it is, and the store is not
+                used, so nothing replaces its rows
     """
     from . import store_open
 
