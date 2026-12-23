@@ -633,8 +633,8 @@ class FieldWidgetTrace(FieldWidgetBase):
                     # does not draw: a drawing merged into a hidden trace
                     # keeps its hidden bit, and a box that follows the object
                     # moves when the drawing ends. Keep only the traces the
-                    # next nudge would move in sight, without waiting for a
-                    # redraw (a field operation defers it).
+                    # next nudge would move in sight, box included: inside a
+                    # field operation the redraw leaves the box rule for later.
                     live = {id(t) for t in self.section.tracesAsList()}
                     self.section.selected_traces = [
                         t for t in self.drawnTraces(self.section.selected_traces)

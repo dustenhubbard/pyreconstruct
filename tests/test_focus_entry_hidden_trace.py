@@ -912,8 +912,8 @@ def test_x_after_a_drawing_moves_a_following_roi_box(
 def test_x_refused_inside_a_field_operation_keeps_the_box_rule(
     roi_mode_shown, main_window, local_series_settings, field_notices
 ):
-    # inside a field operation the redraws wait, so no redraw drops the
-    # trace drawn outside the box: the refusal has to
+    # inside a field operation a redraw still draws, but leaves dropping the
+    # traces outside the box until the operation ends: the refusal has to
     from test_roi_box import _turn_on
 
     window = main_window
@@ -950,3 +950,48 @@ def test_x_refused_inside_a_field_operation_keeps_the_box_rule(
     assert not field.inRoiBox(q)
     assert inside == (False, [id(prior)], donor, REFUSAL)
     assert section.selected_traces == [prior]
+
+
+def test_x_refused_after_a_drawing_drops_a_deleted_trace(
+    main_window, local_series_settings, field_notices, monkeypatch
+):
+    # Backspace while the Pointer button is down deletes the pressed trace,
+    # and the release selects it again although it is off the section
+    window = main_window
+    field = window.field
+    series = local_series_settings(window)
+    _show_all_setup(window, series)   # target at 5 is hidden, unselected
+    series.setOption("trace_mode", "poly")
+    series.setOption("auto_merge", True)
+    series.setOption("auto_merge_selected_only", False)
+    section = field.section
+    (gone,) = section.contours["prior"]
+    (other,) = section.contours["other"]
+    on_section = lambda trace: any(t is trace for t in section.tracesAsList())
+    # a release that counts as a click, however slow the run
+    monkeypatch.setattr(field, "max_click_time", 3600)
+
+    _click(window, 2)
+    assert [id(t) for t in section.selected_traces] == [id(gone)]
+    pos = field.section_layer.pointToPix((2, 3), qpoint=True)
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, pos)
+    _key(window, Qt.Key_Backspace)
+    assert not on_section(gone) and section.selected_traces == []
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, pos)
+    QApplication.processEvents()
+    _click(window, 8)
+
+    # over the hidden trace, left being drawn
+    _draw(window, "target", 5.5, finish=False, y=3)
+    window.checkActions()
+    assert field.is_line_tracing and window.focus_act.isEnabled()
+    assert not on_section(gone) and on_section(other)
+    assert [id(t) for t in section.selected_traces] == [id(gone), id(other)]
+    assert not field.focus_mode and field_notices == []
+
+    _key(window, Qt.Key_X)
+
+    assert not field.is_line_tracing and not field.focus_mode
+    assert field_notices == REFUSAL
+    assert not on_section(gone) and on_section(other)
+    assert [id(t) for t in section.selected_traces] == [id(other)]
