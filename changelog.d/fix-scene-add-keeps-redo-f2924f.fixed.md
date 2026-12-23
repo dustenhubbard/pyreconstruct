@@ -1,4 +1,3 @@
-- **The 3D scene keeps Redo when an add puts nothing in it.** This holds for
-  objects and z-traces that no longer exist, when you choose not to go on
-  without them, for a saved scene whose objects are gone from their series,
-  and when the meshes can't be built.
+- **The 3D scene keeps Redo when an add changes nothing.** This includes
+  missing objects or z-traces, a canceled add and meshes that couldn't be
+  built.

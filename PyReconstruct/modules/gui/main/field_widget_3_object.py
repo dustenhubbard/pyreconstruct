@@ -202,14 +202,13 @@ def refuseWhileHeld(field) -> bool:
     (Delete, Hide, Show all objects, Edit attributes and the rest) load
     those sections from their files and then read the field's two copies
     again (reload); Change object alignment rebuilds the lists from every
-    section file after its edit, and Add to scene builds its meshes from
-    every section file after a Save and a step in the 3D scene's history. A
-    held copy is one PyReconstruct could not read again after a failed
-    import (Section.predatesPutBack), so the command would stop at that
-    read part-way, with an undo step recorded and the read error shown as a
-    crash (Add to scene: a Task Error, and the scene's Redo gone). It is
-    refused whole, with the held-copy notice, before it saves the field or
-    changes any section.
+    section file after its edit, and Add to scene saves and then builds its
+    meshes from every section file. A held copy is one PyReconstruct could
+    not read again after a failed import (Section.predatesPutBack), so the
+    command would stop at that read part-way, with an undo step recorded
+    and the read error shown as a crash (Add to scene: a Save for nothing,
+    then a Task Error). It is refused whole, with the held-copy notice,
+    before it saves the field or changes any section.
 
     Both copies count, the one shown and the one kept for the section shown
     before it: reading the field again reads both.

@@ -609,13 +609,15 @@ def test_a_worker_that_fails_keeps_redo(
 def test_a_worker_that_only_reports_failures_keeps_redo(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
         monkeypatch, tmp_path):
-    """The worker building no mesh and reporting the object it could not
-    build: it says so and marks the object, and the scene's history stays
-    as it was."""
+    """OTHER's mesh in the scene and the worker building no new one,
+    reporting OTHER as one it could not build: it says so, the old mesh
+    stays in the scene marked stale, and the scene's history stays as it
+    was; Redo still brings back a move undone in the scene."""
     from PyReconstruct.modules.gui.popup import custom_plotter
 
     _with_both(window)
     viewer, reads, errors = _scene(window, monkeypatch)
+    old = _in_scene(window, viewer, OTHER)[0]
     obj = _moved_and_undone(window, viewer, "keeps_redo_moved")
     notes, asked, saves = _watched(window, monkeypatch, viewer)
     monkeypatch.setattr(
@@ -627,7 +629,129 @@ def test_a_worker_that_only_reports_failures_keeps_redo(
     viewer.plt.addToScene([OTHER], [])
 
     assert errors == [] and len(notes) == 1 and "keeps redo" in notes[0]
+    assert viewer.plt.objs.search(OTHER, "object", window.series.jser_fp) is old
+    assert old.id in viewer.plt.objs.stale_ids
     assert _everything(viewer)[4:] == before[4:]
 
     viewer.undo(redo=True)
     assert obj.tform[0][3] == 3
+
+
+# --------------------------------------------------------------------------- #
+# The 3D window closed while the meshes are built                             #
+# --------------------------------------------------------------------------- #
+
+def _closable(window, monkeypatch):
+    """The viewer of _scene with a real VTK render window, so that closing
+    it runs the real close and empties its renderer. Returns the viewer,
+    the error dialogs, and what reaches sys.excepthook."""
+    import sys
+
+    from PySide6.QtWidgets import QWidget
+    from vtkmodules.vtkRenderingOpenGL2 import vtkGenericOpenGLRenderWindow
+    from vtkmodules.vtkRenderingUI import vtkGenericRenderWindowInteractor
+
+    viewer, reads, errors = _scene(window, monkeypatch)
+    plt = viewer.plt
+    QWidget.__init__(viewer)
+    viewer._RenderWindow = plt.window = vtkGenericOpenGLRenderWindow()
+    plt.interactor = vtkGenericRenderWindowInteractor()
+    plt.interactor.SetRenderWindow(plt.window)
+    plt._interactive = False
+    plt.objects = []
+    del plt.add, plt.render
+    faults = []
+    monkeypatch.setattr(sys, "excepthook",
+                        lambda kind, value, tb: faults.append(f"{kind.__name__}: {value}"))
+    return viewer, errors, faults
+
+
+def _closed_during_the_build(viewer, monkeypatch):
+    """The 3D window closed from the window's own event loop while the
+    worker builds: the worker waits for the close, then builds. Returns the
+    list the close records itself in."""
+    import threading
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QWidget
+
+    from PyReconstruct.modules.backend.threading import ThreadPoolProgBar
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    done, closed = threading.Event(), []
+    build = custom_plotter.generateVolumes
+
+    def waiting(*a, **k):
+        assert done.wait(30)
+        return build(*a, **k)
+
+    monkeypatch.setattr(custom_plotter, "generateVolumes", waiting)
+
+    def close():
+        closed.append((ThreadPoolProgBar.waiting(), QWidget.close(viewer)))
+        done.set()
+
+    QTimer.singleShot(0, close)
+    return closed
+
+
+@pytest.mark.parametrize("save_state", [True, False])
+def test_closing_the_3d_window_during_an_add_places_nothing(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, save_state):
+    """The 3D window closed while an add builds, with or without a step in
+    the scene's history: the meshes that arrive afterwards are left out,
+    no step is taken, and no error is raised."""
+    _with_both(window)
+    viewer, errors, faults = _closable(window, monkeypatch)
+    closed = _closed_during_the_build(viewer, monkeypatch)
+    undos = len(viewer.undo_states)
+
+    viewer.plt.addToScene([OTHER], [], save_state=save_state)
+
+    assert closed == [(True, True)] and viewer.is_closed
+    assert faults == [] and errors == []
+    assert _names(viewer) == []
+    assert len(viewer.undo_states) == undos
+
+
+def test_closing_the_3d_window_during_an_add_from_another_series(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """The same from another series: that series is still closed and its
+    hidden folder removed, and nothing is placed."""
+    _store_off_only(store)
+    path = str(rollback._other_series(window, tmp_path))
+    viewer, errors, faults = _closable(window, monkeypatch)
+    closed = _closed_during_the_build(viewer, monkeypatch)
+
+    viewer.plt.addToScene([rollback.IMPORTED], [], series=path)
+
+    assert closed == [(True, True)] and viewer.is_closed
+    assert faults == [] and errors == []
+    assert _names(viewer) == []
+    assert not (tmp_path / ".other").exists()
+
+
+def test_closing_the_3d_window_during_a_scene_file_stops_the_load(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """File > Load scene... with two groups, the 3D window closed while the
+    first is built: the second group is not built, the camera is not set,
+    nothing is placed and no error is raised."""
+    _store_off_only(store)
+    path = str(rollback._other_series(window, tmp_path))
+    _with_both(window)
+    viewer, errors, faults = _closable(window, monkeypatch)
+    _loading(viewer, monkeypatch)
+    scene = _a_file(tmp_path, viewer, {
+        window.series.jser_fp: [OTHER], path: [rollback.IMPORTED]})
+    pools = _pools(monkeypatch)
+    closed = _closed_during_the_build(viewer, monkeypatch)
+
+    viewer.loadScene(scene)
+
+    assert closed == [(True, True)] and viewer.is_closed
+    assert faults == [] and errors == []
+    assert len(pools) == 1
+    assert _names(viewer) == []

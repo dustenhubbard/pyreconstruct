@@ -712,6 +712,11 @@ class VPlotter(vedo.Plotter):
         if series is not None and series is not self.series:
             series.close()
 
+        # the 3D window closed while the meshes were built: nothing to place
+        # them in, and no history to add to
+        if getattr(getattr(self, "qt_parent", None), "is_closed", False) is True:
+            return
+
         # the scene's step, as it is before the first mesh changes it: an
         # add that builds nothing leaves the scene and its Redo as they were
         if save_state and mesh_data_list:
@@ -1435,7 +1440,10 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             objs = scene_objs["objects"]
             ztraces = scene_objs["ztraces"]
             self.plt.addToScene(objs, ztraces, series=series)
-            
+            # the window closed while a group was built: the rest is not loaded
+            if self.is_closed:
+                return
+
         # add scale cube if making from new
         if not add_only:
             for sc_dict in d["scene_objects"]["scale_cubes"]:
