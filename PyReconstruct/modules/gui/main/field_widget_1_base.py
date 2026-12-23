@@ -236,7 +236,10 @@ class FieldWidgetBase:
 
         ## Load section
         self.section = self.series.loadSection(self.series.current_section)
-        
+        # name the profile the field draws this section with, before the
+        # palette and the section list read it (Series.fitOpenedBCProfile)
+        self.series.fitOpenedBCProfile(self.section)
+
         ## Load/clear series states
         self.clearStates()
         self.series_states[self.section]  # initialize the current section

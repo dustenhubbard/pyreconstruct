@@ -4538,11 +4538,10 @@ class MainWindow(QMainWindow):
                     on_file = Series._fileBCProfiles(self.series, section.n)
                 except (OSError, ValueError):
                     # the held values may not be the file's: check nothing
-                    name = bc_profile_label(profile_name, bc_profiles)
                     _notifyLiteral(
-                        f'Section {section.n} could not be read to check profile '
-                        f'"{name}", so it was not selected. Try again. '
-                        "The changes in the dialog were not applied."
+                        f"Section {section.n} could not be read to check the "
+                        "selected profile. The changes in the dialog were not "
+                        "applied. Try again."
                     )
                     return
                 refusal = bcProfileRefusal(

@@ -6,6 +6,7 @@ each section is drawn with that profile's values, the same pixels the field
 shows, band by band. It is off by default.
 """
 
+import itertools
 import runpy
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from PyReconstruct.modules.backend import autoseg, imports  # noqa: E402
 from PyReconstruct.modules.backend.autoseg import conversions  # noqa: E402
 from PyReconstruct.modules.backend.view import SectionLayer  # noqa: E402
 from PyReconstruct.modules.datatypes import Series, Transform  # noqa: E402
+from PyReconstruct.modules.datatypes.section import drawableBCValue, usableBCValue  # noqa: E402
+from PyReconstruct.modules.gui.utils.utils import bc_profile_label  # noqa: E402
 
 MAG = 0.01
 WINDOW = [0.0, 0.0, 3.0, 2.5]
@@ -1290,10 +1293,9 @@ def test_a_dialog_ok_that_cannot_read_the_section_file_applies_nothing(
     assert states is w.field.series_states
     assert states.undos == undos and states.redos == redos and w.redo_act.isEnabled()
     assert w.series.bc_profile == "default"
-    name = '"original"' if select == "default" else f'"{select}"'
     assert main_window_dialogs.notices == [
-        f"Section 0 could not be read to check profile {name}, so it was not "
-        "selected. Try again. The changes in the dialog were not applied."
+        "Section 0 could not be read to check the selected profile. "
+        "The changes in the dialog were not applied. Try again."
     ]
 
     # the same OK again, with the file read: checked against the file
@@ -1411,3 +1413,337 @@ def test_a_missing_saved_profile_falls_back_to_a_shared_drawable_pair(zero, othe
     series._repointBCProfile()
 
     assert series.bc_profile == shown
+
+
+## Opening names the profile the field draws. Two sections and two profiles,
+## each value missing, in range, out of range or not a pair, the saved profile
+## either one, opened on either section: every case is generated. The window
+## fits the profile to the section it opens on (Series.fitOpenedBCProfile), as
+## paging, Undo and Redo do. Where that section has a pair the field can draw,
+## the palette and status bar name the profile drawn, through paging there and
+## back, Undo, Redo, Save, Close and reopen, and the stored pairs never change.
+## A series whose shown section has no such pair opens as it did before.
+
+MATRIX_NAMES = ("default", "bright")
+MATRIX_STATES = ("missing", "in", "out", "bad")
+MATRIX_PAIRS = {
+    "in": {("default", 0): [-30, 25], ("default", 1): [20, -15],
+           ("bright", 0): [40, -35], ("bright", 1): [-45, 30]},
+    "out": {("default", 0): [130, 10], ("default", 1): [-120, 5],
+            ("bright", 0): [5, 140], ("bright", 1): [60, -160]},
+}
+MATRIX_MAG = 0.05
+MATRIX_DIM = (60, 50)  # WINDOW at MATRIX_MAG
+MATRIX_CELLS = [(name, snum) for name in MATRIX_NAMES for snum in (0, 1)]
+MATRIX = [
+    (states, saved, opened)
+    for states in itertools.product(MATRIX_STATES, repeat=len(MATRIX_CELLS))
+    for saved in MATRIX_NAMES
+    for opened in (0, 1)
+]
+
+
+def _matrix_id(case):
+    states, saved, opened = case
+    cells = "-".join(f"{name[0]}{snum}{state}" for (name, snum), state in zip(MATRIX_CELLS, states))
+    return f"{cells}-{saved}-on{opened}"
+
+
+def _matrix_profiles(states):
+    """Each section's profiles: a state per (name, section)."""
+    profiles = {0: {}, 1: {}}
+    for (name, snum), state in zip(MATRIX_CELLS, states):
+        if state == "bad":
+            profiles[snum][name] = [5]
+        elif state != "missing":
+            profiles[snum][name] = list(MATRIX_PAIRS[state][(name, snum)])
+    return profiles
+
+
+def _kind(profiles, name):
+    if name not in profiles:
+        return "missing"
+    if usableBCValue(profiles[name]):
+        return "in"
+    return "out" if drawableBCValue(profiles[name]) else "bad"
+
+
+def _has_pair(profiles):
+    return any(drawableBCValue(v) for v in profiles.values())
+
+
+def _matrix_outcome(case):
+    """What a case exercises, from the profile code opening and paging use:
+    the window opens one case of each."""
+    states, saved, opened = case
+    profiles = _matrix_profiles(states)
+    shown, other = profiles[opened], profiles[1 - opened]
+    series = Series.__new__(Series)
+    series.bc_profile = saved
+    series.current_section = opened
+    series.data = {"sections": {n: {"bc_profiles": p} for n, p in profiles.items()}}
+    series._repointBCProfile()
+    repointed = series.bc_profile
+    if not _has_pair(shown):
+        kinds = tuple(_kind(shown, name) for name in MATRIX_NAMES)
+        return ("no pair", _kind(shown, repointed), kinds, _has_pair(other))
+    fitted = series.shownBCProfile(shown)
+    paged = series.shownBCProfile(other, fitted)
+    return (
+        saved, repointed == saved, fitted == repointed, _kind(shown, repointed),
+        _kind(shown, fitted), _kind(other, fitted), paged == fitted, _has_pair(other),
+    )
+
+
+def _first_of_each_outcome():
+    seen = {}
+    for case in MATRIX:
+        seen.setdefault(_matrix_outcome(case), case)
+    return list(seen.values())
+
+
+MATRIX_WINDOW_CASES = _first_of_each_outcome()
+
+
+@pytest.fixture(scope="module")
+def matrix_jser(tmp_path_factory, qapp):
+    """A saved series of two sections."""
+    folder = tmp_path_factory.mktemp("matrix")
+    images = []
+    for i in (0, 1):
+        image = np.random.default_rng(10 + i).integers(20, 230, (50, 60), np.uint8)
+        image[:, :8] = 0
+        fp = folder / f"m{i}.png"
+        cv2.imwrite(str(fp), image)
+        images.append(str(fp))
+    series = Series.new(images, "matrix", MATRIX_MAG, 0.05)
+    path = folder / "base.jser"
+    series.saveJser(str(path), close=True)
+    return path
+
+
+def _matrix_jser(base, tmp_path, case):
+    """A copy of base with the case's profiles, saved profile and section."""
+    import json
+
+    states, saved, opened = case
+    profiles = _matrix_profiles(states)
+    data = json.loads(base.read_text())
+    for snum in (0, 1):
+        data["sections"][snum]["brightness_contrast_profiles"] = profiles[snum]
+    data["series"]["current_brightness_contrast_profile"] = saved
+    data["series"]["current_section"] = opened
+    path = tmp_path / "matrix.jser"
+    path.write_text(json.dumps(data))
+    return str(path), profiles
+
+
+def _matrix_stored(path):
+    import json
+
+    with open(path) as f:
+        sections = json.load(f)["sections"]
+    return {snum: sections[snum]["brightness_contrast_profiles"] for snum in (0, 1)}
+
+
+def _draws_the_named_profile(series, section, layer=None):
+    """The palette reads the named profile's pair, and the field's pixels
+    are an explicit render of it."""
+    name = series.bc_profile
+    pair = section.bc_profiles[name]
+    assert drawableBCValue(pair)
+    assert (section.brightness, section.contrast) == tuple(pair)
+    assert section.shownBC() == tuple(pair)
+    layer = layer or SectionLayer(section, series)
+    field = layer.generateImageArray(MATRIX_DIM, WINDOW, bc=True).copy()
+    named = layer.generateImageArray(MATRIX_DIM, WINDOW, bc=True, bc_profile=name).copy()
+    np.testing.assert_array_equal(field, named)
+
+
+def _matrix_export(series, tmp_path):
+    """Export both sections with the displayed profile: the named profile's
+    pixels, or a refusal before anything is written."""
+    fp = tmp_path / "matrix.zarr"
+    name = series.bc_profile
+    try:
+        conversions.seriesToZarr(
+            series, [0, 1], MATRIX_MAG, WINDOW, data_fp=str(fp), bc=True,
+        )
+    except ValueError:
+        assert not fp.exists()
+        return
+    raw = zarr.open(str(fp), "r")["raw"]
+    assert raw.attrs["bc_profile"] == name
+    for z in (0, 1):
+        section = series.loadSection(z)
+        assert series.bcProfileProblem(section.bc_profiles, name) is None
+        named = SectionLayer(section, series).generateImageArray(
+            MATRIX_DIM, WINDOW, bc=True, bc_profile=name,
+        )
+        inside, edge = _footprint(series, z, WINDOW, MATRIX_DIM)
+        np.testing.assert_array_equal(raw[z][inside & ~edge], named[inside & ~edge])
+
+
+@pytest.mark.parametrize("case", MATRIX, ids=_matrix_id)
+def test_opening_names_the_profile_the_field_draws(case, matrix_jser, tmp_path, monkeypatch):
+    from PyReconstruct.modules.backend.progress import NullProgressReporter
+
+    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
+    path, profiles = _matrix_jser(matrix_jser, tmp_path, case)
+    _, saved, opened = case
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        repointed = series.bc_profile
+        section = series.loadSection(opened)
+        series.fitOpenedBCProfile(section)  # as the window does on open
+        assert not series.modified
+        if not _has_pair(section.bc_profiles):
+            # no pair to draw: the series opens as it did
+            assert series.bc_profile == repointed
+            return
+        _draws_the_named_profile(series, section)
+        ## paging there and back (FieldWidget.changeSection)
+        for snum in (1 - opened, opened):
+            section = series.loadSection(snum)
+            series.fitBCProfile(section.bc_profiles)
+            if _has_pair(section.bc_profiles):
+                _draws_the_named_profile(series, section)
+        ## the end of a series Undo or Redo (SeriesStates.undoState)
+        series._repointBCProfile()
+        series.fitBCProfile()
+        _draws_the_named_profile(series, series.loadSection(opened))
+        named = series.bc_profile
+        ## Save, Close and reopen
+        series.saveJser(close=True)
+    finally:
+        if not series.closed:
+            series.close()
+    assert _matrix_stored(path) == profiles
+    series = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        section = series.loadSection(opened)
+        series.fitOpenedBCProfile(section)
+        assert series.bc_profile == named
+        _draws_the_named_profile(series, section)
+        _matrix_export(series, tmp_path)
+        assert not series.modified
+    finally:
+        series.close()
+    assert _matrix_stored(path) == profiles
+
+
+def _window_draws_the_named_profile(window):
+    w = window
+    name = w.series.bc_profile
+    section = w.field.section
+    pair = section.bc_profiles[name]
+    w.field.updateStatusBar()
+    assert w.field.status_list[2] == "B/C Profile: " + bc_profile_label(name, section.bc_profiles)
+    assert [b.text() for b, _ in w.mouse_palette.bc_widgets[:2]] == [str(v) for v in pair]
+    _draws_the_named_profile(w.series, section, w.field.section_layer)
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("case", MATRIX_WINDOW_CASES, ids=_matrix_id)
+def test_the_window_opens_on_the_profile_it_draws(
+    case, main_window, main_window_dialogs, matrix_jser, tmp_path, monkeypatch,
+):
+    w = main_window
+    path, profiles = _matrix_jser(matrix_jser, tmp_path, case)
+    _, saved, opened = case
+    errors = _errors(monkeypatch)
+    if not _has_pair(profiles[opened]):
+        ## no pair to draw: opening raises as it did, and nothing is written.
+        ## The field draws first, with a value [5] it cannot unpack if the
+        ## section has one; with none, the palette's lookup of the name.
+        with pytest.raises(ValueError if profiles[opened] else KeyError):
+            w.openSeries(jser_fp=path, query_prev=False)
+        assert _matrix_stored(path) == profiles
+        return
+
+    w.openSeries(jser_fp=path, query_prev=False)
+
+    assert errors == []
+    assert w.field.section.n == opened
+    assert not w.series.modified and not w.field.series_states.undos
+    _window_draws_the_named_profile(w)
+    ## paging there and back
+    if _has_pair(profiles[1 - opened]):
+        for snum in (1 - opened, opened):
+            w.changeSection(snum)
+            assert errors == []
+            _window_draws_the_named_profile(w)
+    ## a series step to undo and redo: a copy of the displayed profile
+    edit = {name: name for name in w.field.section.bc_profiles}
+    edit["spare"] = w.series.bc_profile
+    w.series.modifyBCProfiles(edit, series_states=w.field.series_states)
+    w.field.reload()
+    for act in (w.undo_act, w.redo_act, w.undo_act):
+        act.trigger()
+        assert errors == []
+        _window_draws_the_named_profile(w)
+    named = w.series.bc_profile
+    ## Save, Close and reopen
+    _reopen(w, path)
+    assert errors == []
+    assert _matrix_stored(path) == profiles
+    assert w.series.bc_profile == named and not w.series.modified
+    _window_draws_the_named_profile(w)
+
+
+## The pick is checked against the section file. A file that holds JSON but
+## not a section, or JSON nested too deep to read, cannot be checked: the OK
+## is refused with the notice, as for a file that cannot be read.
+@pytest.mark.parametrize(
+    "content", [b"[]", b"[" * 5000 + b"]" * 5000], ids=["array", "nested"],
+)
+def test_a_section_file_that_is_not_a_section_cannot_be_checked(content, split_series):
+    path = split_series.presentSection(0)
+    with open(path, "wb") as f:
+        f.write(content)
+    with pytest.raises(ValueError):
+        Series._fileBCProfiles(split_series, 0)
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize(
+    "content", [b"[]", b"[" * 5000 + b"]" * 5000], ids=["array", "nested"],
+)
+def test_a_dialog_ok_on_a_section_file_that_is_not_a_section_applies_nothing(
+    content, main_window, main_window_dialogs, bc_series, tmp_path, monkeypatch,
+):
+    from pathlib import Path
+
+    w = main_window
+    _open_with_bright(w, bc_series, tmp_path, {0: (5, 100)})
+    errors = _errors(monkeypatch)
+    # an edit to redo: added, undone and saved
+    _dialog_ok(monkeypatch, _add_spare, None)
+    w.changeBCProfiles()
+    w.undo_act.trigger()
+    w.saveToJser(notify=False)
+    states = w.field.series_states
+    undos, redos = list(states.undos), list(states.redos)
+    path = Path(w.series.presentSection(0))
+    good = path.read_bytes()
+    files = {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+
+    def edit(table):
+        table.addProfile("copy")
+        path.write_bytes(content)
+
+    _dialog_ok(monkeypatch, edit, "bright")
+    try:
+        w.changeBCProfiles()
+    finally:
+        path.write_bytes(good)
+
+    assert errors == []
+    assert main_window_dialogs.notices == [
+        "Section 0 could not be read to check the selected profile. "
+        "The changes in the dialog were not applied. Try again."
+    ]
+    assert files == {n: open(w.series.presentSection(n), "rb").read() for n in w.series.sections}
+    assert not w.series.modified
+    assert states.undos == undos and states.redos == redos and w.redo_act.isEnabled()
+    assert w.series.bc_profile == "default"

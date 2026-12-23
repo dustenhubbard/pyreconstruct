@@ -4176,6 +4176,9 @@ class Series():
     def _fileBCProfiles(series, snum : int) -> dict:
         """The brightness/contrast profiles a section file loads with.
 
+        Raises OSError if the file cannot be read, and ValueError if it does
+        not hold a section's JSON object.
+
         Reads the file without building the Section: its profiles as stored,
         and "default" where Section.updateJSON adds it to a file with no
         profiles, (0, 0), or with the brightness and contrast of an older
@@ -4187,7 +4190,14 @@ class Series():
         """
         # a stub is filled first, as loadSection does (lazy_sections.py)
         with open(series.presentSection(snum), "rb") as f:
-            data = fast_loads(f.read())
+            content = f.read()
+        try:
+            data = fast_loads(content)
+        except RecursionError as error:
+            # JSON nested deeper than the decoder reads is not a section
+            raise ValueError(f"section {snum} is nested too deeply to read") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"section {snum} does not hold a section")
         stored = data.get("brightness_contrast_profiles")
         profiles = dict(stored) if isinstance(stored, dict) else {}
         if "default" not in profiles:
@@ -9335,7 +9345,8 @@ class Series():
         first of those two finite numbers on every section (drawableBCValue):
         it opened on none, as the palette indexed the missing name. Sections
         that share no such profile are left as they are: no name fits them
-        all (fitBCProfile then fits the displayed section).
+        all (fitBCProfile then fits the displayed section; a window opening
+        the series fits the section it shows, fitOpenedBCProfile).
         Called once the series data holds every section (__init__, openJser),
         after a profile edit fails part way, and after each series Undo or
         Redo (SeriesStates.undoState), whose step can put back a profile that
@@ -9371,8 +9382,9 @@ class Series():
         section displays its default profile, or its first profile by name.
         Called after _repointBCProfile, which keeps a profile every section
         has, when a profile edit fails part way and after each series Undo or
-        Redo, and on each change of the displayed section
-        (FieldWidget.changeSection).
+        Redo, on each change of the displayed section
+        (FieldWidget.changeSection), and when a window opens the series
+        (fitOpenedBCProfile).
 
             Params:
                 names (iterable): the displayed section's profile names; by
@@ -9384,6 +9396,21 @@ class Series():
                 return
             names = data["bc_profiles"]
         self.bc_profile = self.shownBCProfile(names)
+
+    def fitOpenedBCProfile(self, section):
+        """Display the brightness/contrast profile the field draws the section
+        a window opens on with (fitBCProfile), so the palette and status bar
+        name it. Opening repoints the profile for every section
+        (_repointBCProfile), which can leave one this section lacks, or one
+        it has out of range beside a profile in range that the field draws.
+        A section with no pair the field can draw (drawableBCValue) keeps
+        the profile as opening left it. Writes nothing.
+
+            Params:
+                section (Section): the section the window shows first
+        """
+        if any(drawableBCValue(value) for value in section.bc_profiles.values()):
+            self.fitBCProfile(section.bc_profiles)
 
     def shownBCProfile(self, names, shown=None) -> str:
         """The brightness/contrast profile a section with these profile names
