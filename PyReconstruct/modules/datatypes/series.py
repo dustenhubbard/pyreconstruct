@@ -4181,6 +4181,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
+                    section_numbers=self.getObjectSections([obj_name]),
                 ):
 
                     if obj_name in section.contours:
@@ -4198,6 +4199,7 @@ class Series():
                 for snum, section in self.enumerateSections(
                     message="Creating ztrace...",
                     writes_after=True,
+                    section_numbers=self.getObjectSections([obj_name]),
                 ):
 
                     if obj_name in section.contours:

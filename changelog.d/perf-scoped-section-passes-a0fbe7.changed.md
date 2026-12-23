@@ -1,0 +1,1 @@
+- **3D scenes, z-traces from objects and flag edits read only the sections they need.** Objects on a few sections of a long series build much sooner.

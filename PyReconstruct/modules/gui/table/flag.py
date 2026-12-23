@@ -396,7 +396,8 @@ class FlagTableWidget(DataTable):
         # iterate through sections and resolve
         for snum, section in self.series.enumerateSections(
             message="Modifying flag(s)...",
-            series_states=self.series_states
+            series_states=self.series_states,
+            section_numbers=flags_dict,
         ):
             if snum in flags_dict:
                 for modify_flag in flags_dict[snum]:
@@ -431,7 +432,8 @@ class FlagTableWidget(DataTable):
         # iterate through sections and delete
         for snum, section in self.series.enumerateSections(
             message="Deleting flag(s)...",
-            series_states=self.series_states
+            series_states=self.series_states,
+            section_numbers=flags_dict,
         ):
             if snum in flags_dict:
                 for delete_flag in flags_dict[snum]:
@@ -455,10 +457,18 @@ class FlagTableWidget(DataTable):
             return
         names = set(f.name for f in flags)
 
-        # iterate through sections and delete
+        # the sections with a flag of that name, from the series data that
+        # saveAllData above brought up to date
+        holding = [
+            snum for snum, data in self.series.data["sections"].items()
+            if any(f.name in names for f in data["flags"])
+        ]
+
+        # iterate through those sections and delete
         for snum, section in self.series.enumerateSections(
             message="Deleting flag(s)...",
-            series_states=self.series_states
+            series_states=self.series_states,
+            section_numbers=holding,
         ):
             removed_any = False
             for section_flag in section.flags.copy():

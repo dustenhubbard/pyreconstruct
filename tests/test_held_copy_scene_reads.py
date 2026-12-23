@@ -430,7 +430,8 @@ def test_a_scene_file_of_names_loads_on_a_section_that_reads(
         monkeypatch, tmp_path, load, form):
     """A scene file listing the open series' objects or z-traces by name, or
     as dictionaries, added to the scene or loaded with every section
-    readable: it builds them from the section files, as before."""
+    readable: it builds the objects from the files of the sections they are
+    on, and the z-traces, whose points the series file has, from no section."""
     add_only = LOADS[load]
     first, second = sorted(window.series.sections)[:2]
     window.changeSection(second)
@@ -447,7 +448,8 @@ def test_a_scene_file_of_names_loads_on_a_section_that_reads(
     viewer.loadScene(path, add_only=add_only)
 
     assert held_notices == [] and errors == []
-    assert reads
+    # MINE is on the first section alone
+    assert sorted(set(reads)) == ([first] if MINE in names else [])
     assert _names(viewer) == sorted(names + [OTHER] if add_only else names)
 
 
