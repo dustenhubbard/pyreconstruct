@@ -101,6 +101,58 @@ def sectionMapNotify(parent, text : str) -> bool:
     return box.clickedButton() is open_saved
 
 
+def bcProfileRefusal(series, snum : int, profiles : dict, profile : str):
+    """Why a picked brightness/contrast profile is not displayed, or None.
+
+    A file can hold values the palette cannot set, and the field then draws
+    the section with another of its profiles, or cannot draw the value at all
+    (Series.bcProfileProblem). Displayed anyway, the status bar and palette
+    named it over the other profile's pixels, or the palette raised.
+
+        Params:
+            series (Series): the series
+            snum (int): the displayed section
+            profiles (dict): its profiles
+            profile (str): the profile picked
+    """
+    problem = series.bcProfileProblem(profiles, profile)
+    if problem is None:
+        return None
+    name = bc_profile_label(profile, profiles)
+    if problem == "outside":
+        reason = f'has brightness/contrast profile "{name}" with values outside -100 to 100'
+    else:
+        reason = f'has no usable brightness and contrast pair for profile "{name}"'
+    return f"Section {snum} {reason}, so it was not selected. Choose another profile."
+
+
+def _notifyLiteral(message):
+    """Show a message with the names in it as written (_notifyLabelProblem)."""
+    if "<" in message or "&" in message:
+        message = f'<p style="white-space: pre-wrap">{html.escape(message)}</p>'
+    notify(message)
+
+
+def chooseBCProfile(window, profile : str) -> bool:
+    """Display a brightness/contrast profile the user picked, if the field
+    draws the displayed section with it (bcProfileRefusal). Otherwise say why,
+    and nothing is switched or written.
+
+        Params:
+            window (MainWindow): the window
+            profile (str): the profile picked
+        Returns:
+            (bool): True if the profile is displayed
+    """
+    section = window.field.section
+    refusal = bcProfileRefusal(window.series, section.n, section.bc_profiles, profile)
+    if refusal:
+        _notifyLiteral(refusal)
+        return False
+    window.field.changeBCProfile(profile)
+    return True
+
+
 def _notifyLabelProblem(problem):
     """Show why a label group was refused, with its zarr and group names as written."""
     # Qt can read a < or & in a name as markup. Keep spaces and allow wrapping.
@@ -4422,7 +4474,7 @@ class MainWindow(QMainWindow):
 
     def switchBCProfileFromStatusBar(self, profile : str):
         """Switch brightness/contrast profile and repaint the readout."""
-        self.field.changeBCProfile(profile)
+        chooseBCProfile(self, profile)
         self.field.updateStatusBar()
 
     def refreshAlignmentActions(self, alignments_before):
@@ -4475,6 +4527,30 @@ class MainWindow(QMainWindow):
                 if k != v:
                     modified = True
                     break
+            if modified and profile_name is not None:
+                # The profile picked with the edit ("" is a name; None is no
+                # pick) is checked as the edit leaves the displayed section's
+                # file, which Series.modifyBCProfiles edits, before anything
+                # is written. The held section can differ from its file.
+                section = self.field.section
+                edit = Series.bcProfileEdit(profiles_dict, bc_profiles)
+                try:
+                    on_file = Series._fileBCProfiles(self.series, section.n)
+                except (OSError, ValueError):
+                    # the held values may not be the file's: check nothing
+                    _notifyLiteral(
+                        f"Section {section.n} could not be read to check the "
+                        "selected profile. The changes in the dialog were not "
+                        "applied. Try again."
+                    )
+                    return
+                refusal = bcProfileRefusal(
+                    self.series, section.n,
+                    Series.editedBCProfiles(on_file, edit), profile_name,
+                )
+                if refusal:
+                    _notifyLiteral(f"{refusal} The changes in the dialog were not applied.")
+                    return
             if modified:
                 # The dialog checked new names against this section only. A
                 # name another section already has, or shows ("original" is
@@ -4501,17 +4577,31 @@ class MainWindow(QMainWindow):
                         profiles_dict,
                         series_states=states,
                     )
-                except BaseException:
+                except BaseException as error:
                     # A partial edit skips the reload below. Enable Undo
-                    # and prompt to save the sections that did change.
+                    # and prompt to save the sections that did change,
+                    # before the view is drawn again: a failure there must
+                    # not leave the change unmarked, or replace this error.
                     # A failure before the first write leaves no new step.
                     if self.field.series_states is states:
-                        if self.series.bc_profile != shown:
-                            # the written sections lost the displayed
-                            # profile (Series.modifyBCProfiles)
-                            self.field.changeBCProfile(self.series.bc_profile)
-                        if len(states.undos) > undo_count:
+                        written = len(states.undos) > undo_count
+                        if written:
                             self.seriesModified()
+                        try:
+                            if self.series.bc_profile != shown:
+                                # the written sections lost the displayed
+                                # profile (Series.modifyBCProfiles)
+                                self.field.changeBCProfile(self.series.bc_profile)
+                            elif written:
+                                # the displayed section kept the profile
+                                # and the written ones lost it: blank
+                                # their cells in the section list
+                                self.field.table_manager.updateSectionBC()
+                        except Exception as redraw_error:
+                            error.add_note(
+                                "Drawing the view again also failed: "
+                                f"{redraw_error!r}"
+                            )
                     raise
                 # Assigned rather than switched through field.changeBCProfile:
                 # that also reads the brightness, and field.section is still the
@@ -4524,9 +4614,8 @@ class MainWindow(QMainWindow):
                     self.field.keepFileBCProfiles()
                     self.refuseBCProfileName(occupied[0], None)
         
-        if profile_name:
-            self.field.changeBCProfile(profile_name)
-        elif modified:
+        chosen = profile_name is not None and chooseBCProfile(self, profile_name)
+        if modified and not chosen:
             self.field.changeBCProfile(self.series.bc_profile)
             
     def refuseBCProfileName(self, snum : int, name):
