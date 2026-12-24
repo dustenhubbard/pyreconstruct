@@ -1829,6 +1829,12 @@ feature…** open the form there with your version and OS already filled in.
 If you report another way, choose **Help ▸ Diagnostics ▸ Copy diagnostic
 report…**, click **Copy report to clipboard** and paste the report in.
 
+If something goes wrong, a window shows an error report. **Report a bug on
+GitHub** and **Email developers** put it in the form or email for you, with your
+home folder shown as `~` and your user name taken out. Folder and file names
+below it can stay, so read the text before you send it. **Copy report to
+clipboard** copies the full report, with your user name in its file paths.
+
 To write by email, choose **Help ▸ Diagnostics ▸ Email developers ▸ Bug
 report…** or **Feature request…**. Your mail program opens a new email with a
 few questions and your PyReconstruct version, operating system and Python

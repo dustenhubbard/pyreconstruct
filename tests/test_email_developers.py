@@ -267,32 +267,36 @@ def test_only_the_system_and_its_numbers_reach_the_email(
     assert "casey" not in copied and "labhost" not in copied
 
 
-def _on_windows(monkeypatch, product_type, build):
+def _on_windows(monkeypatch, product_type, build, name="10"):
     # "10" is what Python 3.11 calls Windows 11 and new Servers. Given here, not
     # looked up: on a real Windows, Python answers with that computer's own build.
-    monkeypatch.setattr(platform, "win32_ver", lambda: ("10", build, "", ""))
+    monkeypatch.setattr(platform, "win32_ver", lambda: (name, build, "", ""))
+    monkeypatch.setattr(platform, "release", lambda: name)
     windows = SimpleNamespace(product_type=product_type)
     monkeypatch.setattr(sys, "getwindowsversion", lambda: windows, raising=False)
     monkeypatch.setattr(install_info, "os_key", lambda: "windows")
 
 
 @KINDS
-@pytest.mark.parametrize("build, product_type, shown", [
-    ("10.0.19045", 1, "10 (10.0.19045)"),
-    ("10.0.21999", 1, "10 (10.0.21999)"),
-    ("10.0.22000", 1, "11 (10.0.22000)"),
-    ("10.0.22631", 1, "11 (10.0.22631)"),
-    ("10.0.26200", 1, "11 (10.0.26200)"),
-    ("10.0.20348", 3, "10.0.20348"),  # Server 2022
-    ("10.0.26100", 3, "10.0.26100"),  # Server 2025
-    ("10.0.26100", 2, "10.0.26100"),  # a Server that is a domain controller
-    ("6.3.9600", 1, "6.3.9600"),
-    ("10.1.30000", 1, "10.1.30000"),
+@pytest.mark.parametrize("name, build, product_type, shown", [
+    ("10", "10.0.19045", 1, "10 (10.0.19045)"),
+    ("10", "10.0.21999", 1, "10 (10.0.21999)"),
+    ("10", "10.0.22000", 1, "11 (10.0.22000)"),
+    ("10", "10.0.22631", 1, "11 (10.0.22631)"),
+    ("10", "10.0.26200", 1, "11 (10.0.26200)"),
+    # Newer Pythons give a Server its own name. The email never does.
+    ("10", "10.0.20348", 3, "10.0.20348"),  # Server 2022
+    ("2022Server", "10.0.20348", 3, "10.0.20348"),
+    ("10", "10.0.26100", 3, "10.0.26100"),  # Server 2025
+    ("2025Server", "10.0.26100", 3, "10.0.26100"),
+    ("2025Server", "10.0.26100", 2, "10.0.26100"),  # a domain controller
+    ("8.1", "6.3.9600", 1, "6.3.9600"),
+    ("10", "10.1.30000", 1, "10.1.30000"),
 ])
 def test_windows_is_named_from_its_build(
-    monkeypatch, main_window, label, build, product_type, shown,
+    monkeypatch, main_window, label, name, build, product_type, shown,
 ):
-    _on_windows(monkeypatch, product_type, build)
+    _on_windows(monkeypatch, product_type, build, name)
     setup, _ = _drafts(monkeypatch, main_window, label)
     assert (setup["System"], setup["Release"]) == ("Windows", shown)
 

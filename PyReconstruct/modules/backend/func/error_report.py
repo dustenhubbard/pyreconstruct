@@ -5,6 +5,9 @@ Kept free of Qt so both the GUI error hook and the Qt-free data model
 copyable dialog. Every function here must never raise -- a report builder that
 throws while handling an error would mask the original problem.
 """
+import builtins
+import getpass
+import os
 import platform
 import re
 import sys
@@ -70,6 +73,110 @@ def build_error_report_from_exception(err: BaseException) -> str:
     return build_error_report(type(err), err, getattr(err, "__traceback__", None))
 
 
+# What a link may show of a path. A report in a link leaves the computer, and
+# the GitHub form is public. The error window, its copy button and the log keep
+# the full text.
+#
+# A path separator is either slash, doubled each time a message quotes a path.
+# Every repeat below has a limit where it could make a huge message slow.
+_SEP = r"[\\/]{1,8}"
+# A folder name: up to the next separator or closing quote, spaces and all, or
+# else a single word.
+_FOLDER = (
+    r"""(?:(?:[^\\/\r\n\t"'<>|:*?]|'(?=\w)){0,99}[^\\/\s"'<>|:*?](?=[\\/]|["'](?!\w))"""
+    r"""|[^\\/\s"'<>|:*?,;)\]}]+)"""
+)
+# Where a full path starts, with its Windows drive if it has one.
+_START = r"(?<![\w.~-])(?:[a-z]:)?"
+# Any account's home folder, on any system: a full path, or further down one
+# (a mounted disk, a server), where only the name goes.
+_ANY_HOME = re.compile(
+    rf"(?:(?P<start>{_START})|(?P<parent>))(?P<base>{_SEP}"
+    rf"(?:users|home|documents and settings){_SEP}){_FOLDER}",
+    re.IGNORECASE,
+)
+# A quoted file of PyReconstruct's own, up to its package folder.
+_OWN_FILE = re.compile(
+    r"""(["'])(?:(?!\1)[^\n])*[\\/]PyReconstruct[\\/]+"""
+    r"""(?=(?:modules|assets)[\\/]|\w+\.py\1)(?P<file>(?:(?!\1)[^\n])*)"""
+)
+# Text that ends inside a code file's path, below the folder that holds the code.
+_IN_CODE = re.compile(
+    r"""(?:PyReconstruct[\\/]+(?:modules|assets)|site-packages|python3\.\d+|\bLib)[\\/][^"'\s]*$"""
+    r"""|\bFile "\w[^":]*$"""
+)
+# Text that ends inside a full path.
+_IN_PATH = re.compile(r"""(?:^|[\s"'=(\[,])(?:[A-Za-z]:|~)?[\\/][^"'\s]*$""")
+
+
+def _own_homes_and_names() -> tuple:
+    """This account's home folder and name, each in every form we can look up."""
+    home = os.path.expanduser("~")
+    homes, names = {home, os.path.realpath(home)}, set()
+    names.update(os.environ.get(key, "") for key in ("USER", "LOGNAME", "USERNAME"))
+    try:
+        names.add(getpass.getuser())
+    except Exception:
+        pass  # an account with no name
+    homes = [[part for part in re.split(_SEP, path) if part] for path in homes]
+    homes = [parts for parts in homes if parts and not parts[-1].endswith(":")]
+    names.update(parts[-1] for parts in homes)
+    return homes, names - {""}
+
+
+def _without_names(text: str) -> str:
+    """``text`` with no home folder and no user name, for a link.
+
+    PyReconstruct's own files start at ``PyReconstruct/``, a home folder
+    becomes ``~``, and this account's name becomes ``USER``. A name that is
+    short, or also a word in the code ("list", "gui"), is replaced only where
+    it is a whole folder name outside the code. Never raises: "" when the text
+    can't be cleaned, so that the link goes out without it.
+    """
+    try:
+        homes, names = _own_homes_and_names()
+        text = _OWN_FILE.sub(
+            lambda m: f"{m[1]}PyReconstruct/" + re.sub(_SEP, "/", m["file"]), text
+        )
+        for parts in sorted(homes, key=len, reverse=True):
+            if parts[0].endswith(":"):
+                parts = parts[1:]
+            path = _SEP.join(map(re.escape, parts))
+            text = re.sub(
+                rf"{_START}{_SEP}{path}(?![\w-]|\.\w)", "~", text, flags=re.IGNORECASE
+            )
+        text = _ANY_HOME.sub(
+            lambda m: f"{m['base']}USER" if m["start"] is None else "~", text
+        )
+        if not names:
+            return text
+
+        words = {word.lower() for word in dir(builtins)}
+        words.update(re.findall(r"[a-z0-9]+", " ".join(sys.modules).lower()))
+        # Windows also has a short form of a long name: "zebrafinch" is ZEBRAF~1.
+        forms = [re.escape(name) for name in sorted(names, key=len, reverse=True)]
+        forms += [re.escape(re.sub(r"[ .]", "", name)[:6]) + r"~\d" for name in names]
+        pattern = re.compile(
+            rf"(?<![^\W_])(?:{'|'.join(forms)})(?![^\W_])", re.IGNORECASE
+        )
+
+        def hide(match):
+            before = text[max(0, match.start() - 500):match.start()]
+            after = text[match.end():match.end() + 2]
+            if _IN_CODE.search(before):
+                return match[0]
+            whole_folder = before.endswith(("/", "\\")) and (
+                after[:1] in ("/", "\\", '"', "'")
+                or bool(_IN_PATH.search(before) and not re.match(r"[-_]|\.\w", after))
+            )
+            ordinary = len(match[0]) < 4 or match[0].lower() in words
+            return match[0] if ordinary and not whole_folder else "USER"
+
+        return pattern.sub(hide, text)
+    except Exception:
+        return ""
+
+
 # The issue forms' prefillable field (.github/ISSUE_TEMPLATE/bug.yml and
 # feature.yml both declare a textarea with this id). GitHub fills a form
 # field from a query parameter of the same name.
@@ -85,11 +192,11 @@ def prefilled_issue_url(form_url: str) -> str:
     hand.
     """
     try:
-        lines = _context_lines()
-        if not lines:
+        setup = _without_names("\n".join(_context_lines()))
+        if not setup:
             return form_url
         joiner = "&" if "?" in form_url else "?"
-        return f"{form_url}{joiner}{ISSUE_FORM_SETUP_FIELD}={_quote(chr(10).join(lines), safe='')}"
+        return f"{form_url}{joiner}{ISSUE_FORM_SETUP_FIELD}={_quote(setup, safe='')}"
     except Exception:
         return form_url
 
@@ -131,12 +238,14 @@ def _fit_report(prefix: str, report: str, max_chars: int, encode) -> Optional[st
 def issue_url_for_report(form_url: str, report: str) -> str:
     """The bug form with the setup field prefilled and ``report`` in the error field.
 
+    The report goes in without home folders or user names (``_without_names``).
     Keeps the link under ``ISSUE_URL_MAX_CHARS`` by cutting the middle of the
     report (see ``_fit_report``). Never raises: on any failure the setup-only
     link comes back, and failing that the plain form.
     """
     try:
         base = prefilled_issue_url(form_url)
+        report = _without_names(report)
         if not report:
             return base
         joiner = "&" if "?" in base else "?"
@@ -167,13 +276,15 @@ def mailto_for_report(address: str, report: str) -> str:
     """A mailto link to ``address`` with ``report`` as the body.
 
     The subject is the report's first line ("PyReconstruct error report" or
-    "PyReconstruct diagnostic report"). The body is cut in the middle the same
-    way as the bug form's, to stay under ``MAILTO_MAX_CHARS``. Never raises: on
-    any failure, or with a report too long to cut down, the mail comes back
-    with the subject alone, and failing that the bare address.
+    "PyReconstruct diagnostic report"). Both go in without home folders or user
+    names (``_without_names``). The body is cut in the middle the same way as
+    the bug form's, to stay under ``MAILTO_MAX_CHARS``. Never raises: with a
+    report too long to cut down the mail comes back with the subject alone, and
+    on any failure it is the bare address.
     """
     base = f"mailto:{address}"
     try:
+        report = _without_names(report)
         if not report:
             return base
         subject = report.splitlines()[0].strip() or "PyReconstruct report"

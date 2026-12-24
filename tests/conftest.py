@@ -34,8 +34,8 @@ Four jobs, all deliberately small:
 5. Give each test its own empty local store folder in pytest's temp folder,
    and delete it after the test. See ``_local_store_folder``.
 
-6. Fail any test that hands a ``mailto:`` link to the operating system, and any
-   module that does it while pytest collects. See ``tests/mail_guard.py``.
+6. Fail any test that hands a ``mailto:`` or GitHub link to the operating system,
+   and any module that does it while pytest collects. See ``tests/mail_guard.py``.
 
 Note on (2): the ``needs_data``/``needs_pr2`` markers are **scaffolding, and
 nothing carries them yet**. That is intentional. The suite currently has no test
@@ -74,7 +74,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import qsettings_isolation  # noqa: E402
 from qsettings_isolation import isolated_qsettings  # noqa: E402,F401
 
-# Refuses every `mailto:` link in the session. Also imported before any test
+# Refuses every `mailto:` and GitHub link in the session. Also imported before any test
 # module, for the same reason: a test module can save a launcher as it loads.
 import mail_guard  # noqa: E402
 
@@ -152,7 +152,7 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
 
 
 def _fail_on_mail_links(report):
-    """Turn ``report`` to failed if a mail link was refused, and say so.
+    """Turn ``report`` to failed if a link was refused, and say so.
 
     Any failure text stays. "Or before": a shared fixture's teardown runs with
     the last test, which may not be the one that used the fixture.
