@@ -122,7 +122,10 @@ def test_each_row_opens_a_filled_in_email(main_window, opened, label):
     _asks_everything(label, body)
     setup = _setup(body)
     version = install_info.current_version_str()
-    assert setup["Version"] == (ASK if version in (None, "0.0.0+unknown") else version)
+    if version in (None, "0.0.0+unknown"):
+        assert setup["Version"] == ASK
+    else:  # a build made without tags says "unknown" before its commit
+        assert setup["Version"] == version.replace("+unknown.", "+")
     assert setup["System"] == {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
     assert setup["Python"] == ".".join(map(str, sys.version_info[:3]))
     assert re.match(r"\d+", setup["Release"])
@@ -215,6 +218,7 @@ DEV = "1.27.0.dev202612230558"
     ("1.27.0+casey.g50605f411.labhost", "1.27.0+g50605f411"),
     ("1.27.0+gcasey.dlabhost", "1.27.0"),
     ("0.0.0+unknown", ASK),
+    ("0.0.0+unknown.gb4f45cf44", "0.0.0+gb4f45cf44"),
     ("1.27.0+" + "casey" * 600, "1.27.0"),
     ("1.27.0+" + ".".join(["g50605f411"] * 300), ASK),
     ("1." + "7" * 3000, ASK),
@@ -523,9 +527,11 @@ def test_a_launcher_saved_early_or_used_while_collecting_fails(tmp_path, workers
     # What the exit code goes by. pytest leaves out a report it still calls xfail.
     assert (tmp_path / "counted.txt").read_text() == "10", out
     # The guard's text is added to a failure of its own, never in its place.
-    refusals = re.findall(r"^tests/mail_guard\.py refused \['mailto:.* phase$", out, re.M)
+    # The summary is left out: with CI set, pytest repeats some failures there in full.
+    failures = out.partition(" short test summary info ")[0]
+    refusals = re.findall(r"^tests/mail_guard\.py refused \['mailto:.* phase$", failures, re.M)
     assert len(refusals) == 10, out
-    assert out.count("ValueError: teardown marker") == 2, out
-    assert "ZeroDivisionError" in out, out
+    assert failures.count("ValueError: teardown marker") == 2, out
+    assert "ZeroDivisionError" in failures, out
     # Only the ordinary link got past the guard.
     assert (tmp_path / "reached.txt").read_text() == "('https://example.invalid/',) {}\n"
