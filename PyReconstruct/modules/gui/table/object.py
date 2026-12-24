@@ -920,8 +920,10 @@ class ObjectTableWidget(DataTable):
         # Remove from scene, for this row's object only. The box is not set
         # here; the scene refreshes the row once the object is in or out
         # (meshes are built on a thread, so an add lands a moment later).
-        # An add builds from every section file, so it is refused while a
-        # section is held, before anything is saved, as the menu's is.
+        # An add builds the mesh from the section files that can hold the
+        # object and any whose file may not match the series' list, which can
+        # include a held section; so, as the menu's add is, it is refused
+        # while a section is held, before anything is saved.
         elif header == "3D":
             if state == Qt.CheckState.Checked:
                 # imported here: the field's modules import this package

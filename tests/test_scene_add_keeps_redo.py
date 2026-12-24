@@ -1,15 +1,17 @@
 """An add to the 3D scene that cannot go ahead leaves the scene and its Redo
 alone.
 
-Two of the main window's ways to add to the scene had no check for a held
-section (a section a failed trace import left that PyReconstruct could not
-read again, test_trace_import_rollback_gui.py): the Object List's 3D box and
-the Z-trace List's 3D > Add to scene. Each saved, added a step to the scene's
-own history (so Redo was gone) and started the mesh worker, which stopped at
-the held read in a Task Error. Each is now refused with the held-section
-notice before it saves or touches the scene, the box shows the object out of
-the scene again, and once the section reads again each adds as before.
-Unticking the box only removes a mesh and still works on a held section.
+The Object List's 3D box had no check for a held section (a section a
+failed trace import left that PyReconstruct could not read again,
+test_trace_import_rollback_gui.py), unlike the object menu's add. It saved,
+added a step to the scene's own history (so Redo was gone) and started the
+mesh worker, which stopped at the held read in a Task Error. It is now
+refused with the held-section notice before it saves or touches the scene,
+the box shows the object out of the scene again, and once the section reads
+again it adds as before. Unticking the box only removes a mesh and still
+works on a held section. The Z-trace List's 3D > Add to scene reads no
+section (a z-trace is built from its own points), so it works on a held
+section, and that is checked here too.
 
 On any section, VPlotter.addToScene added its scene step before it checked
 that the series still had the names asked for, and before the mesh worker
@@ -253,7 +255,7 @@ def test_unticking_3d_works_on_a_held_copy(
 
 
 # --------------------------------------------------------------------------- #
-# The Z-trace List's 3D > Add to scene                                        #
+# The Z-trace List's 3D > Add to scene and Remove from scene               #
 # --------------------------------------------------------------------------- #
 
 def _ztrace_command(window, monkeypatch, act, name=AXIS):
@@ -271,79 +273,137 @@ def _ztrace_command(window, monkeypatch, act, name=AXIS):
         getattr(table, act).trigger()
 
 
-@pytest.mark.parametrize("held_as", ["shown", "kept"])
-def test_adding_a_ztrace_is_refused_on_a_held_copy(
+def _held_file(window, snum):
+    """What is on disk for a section: whether its file is there, its bytes
+    and the time it was last written."""
+    import os
+
+    path = os.path.join(window.series.getwdir(), window.series.sections[snum])
+    if not os.path.exists(path):
+        return (False, None, None)
+    with open(path, "rb") as f:
+        return (True, f.read(), os.stat(path).st_mtime_ns)
+
+
+def _live_copy(window, snum):
+    """The field's copy of a section, shown or kept, and what it holds: each
+    trace's name and points."""
+    field = window.field
+    copy = next(c for c in (field.section, field.b_section) if c and c.n == snum)
+    return copy, sorted(
+        (t.name, [tuple(p) for p in t.points]) for t in copy.tracesAsList())
+
+
+def _assert_the_ztrace_mesh(window, viewer, name):
+    """name's mesh in the scene is a tube along the z-trace's own points:
+    each point, mapped by its section's alignment and set at its section's
+    z, is inside the mesh's bounds, and no vertex is farther from the line
+    through them than the tube's radius."""
+    import numpy as np
+
+    from PyReconstruct.modules.datatypes.transform import alignment_tform
+
+    series = window.series
+    ztrace = series.ztraces[name]
+    zvals = series.getZValues()
+    alignment = series.getAttr(name, "alignment", ztrace=True)
+    pts = np.array([
+        (*alignment_tform(series, s, alignment).map(x, y), zvals[s])
+        for x, y, s in ztrace.points])
+    radius = ztrace.getDistance(series) / 1000
+
+    obj = viewer.plt.objs.search(name, "ztrace", series.jser_fp)
+    assert obj is not None
+    msh = obj.msh
+    verts = np.asarray(msh.vertices if hasattr(msh, "vertices") else msh.points())
+    lo, hi = verts.min(axis=0), verts.max(axis=0)
+    assert np.all(pts >= lo - 1e-6) and np.all(pts <= hi + 1e-6)
+
+    def distance(v):
+        best = np.inf
+        for a, b in zip(pts[:-1], pts[1:]):
+            ab = b - a
+            t = 0 if not ab.any() else np.clip(np.dot(v - a, ab) / np.dot(ab, ab), 0, 1)
+            best = min(best, np.linalg.norm(v - (a + t * ab)))
+        return best
+
+    assert max(distance(v) for v in verts) <= radius * 1.01 + 1e-6
+
+
+@pytest.mark.parametrize("held_as", ["shown", "kept", "none (control)"])
+def test_adding_a_ztrace_works_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
         monkeypatch, tmp_path, held_as):
     """With the 3D window open and a move undone in the scene, Add to scene
-    from the Z-trace List on a held copy, shown or kept: the held notice
-    once, before any save; no section read, no worker, no error; the scene,
-    its Undo and Redo and the series as they were. Redo still brings the
-    move back. Once the section reads again, the same command adds the
-    z-trace as one scene step."""
-    raised, unreadable, first = _held_as(
-        window, monkeypatch, tmp_path, held_as, prepare=_with_both)
+    from the Z-trace List on a held copy, shown or kept, or on a section
+    that reads (the control): a z-trace is built from its own points, so no
+    notice, no error and no section read; the held section's file is not
+    written and its copy in the field is the same, holding the same traces;
+    the scene gets the z-trace's mesh as one step, which clears Redo, and
+    Undo takes it out again."""
+    if held_as == "none (control)":
+        _with_both(window)
+        first = sorted(window.series.sections)[0]
+        raised = [None]
+    else:
+        raised, unreadable, first = _held_as(
+            window, monkeypatch, tmp_path, held_as, prepare=_with_both)
     viewer, reads, errors = _scene(window, monkeypatch)
     obj = _moved_and_undone(window, viewer, OTHER)
     notes, asked, saves = _watched(window, monkeypatch, viewer)
     pools = _pools(monkeypatch)
     held_notices.clear()
     reads.clear()
-    before = _everything(viewer)
-    modified = window.series.modified
-
-    _ztrace_command(window, monkeypatch, "addto3D_act")
-
-    assert raised[1:] == []
-    assert held_notices == [_notice(first)]
-    assert saves == [] and reads == [] and errors == [] and pools == []
-    assert notes == [] and asked == []
-    assert _everything(viewer) == before
-    assert window.series.modified == modified
-
-    viewer.undo(redo=True)
-    assert obj.tform[0][3] == 3
-    assert list(viewer.plt.objs.values()) == [obj]
-
-    _read_again(window, unreadable)
-    held_notices.clear()
-    reads.clear()
+    on_disk = _held_file(window, first)
+    copy, traces = _live_copy(window, first)
     undos = len(viewer.undo_states)
 
     _ztrace_command(window, monkeypatch, "addto3D_act")
 
     assert raised[1:] == []
-    assert held_notices == [] and errors == []
-    assert first in reads and saves
+    assert held_notices == [] and errors == [] and notes == [] and asked == []
+    assert reads == []
+    assert saves and len(pools) == 1
+    assert _held_file(window, first) == on_disk
+    assert _live_copy(window, first) == (copy, traces)
     assert _names(viewer) == sorted([AXIS, OTHER])
+    _assert_the_ztrace_mesh(window, viewer, AXIS)
     assert (len(viewer.undo_states), len(viewer.redo_states)) == (undos + 1, 0)
 
+    viewer.undo()
+    assert _names(viewer) == [OTHER]
+    assert obj.tform[0][3] == 0
+    assert len(viewer.undo_states) == undos
 
-def test_adding_a_ztrace_opens_no_window_on_a_held_copy(
+
+@pytest.mark.parametrize("held_as", ["shown", "kept", "none (control)"])
+def test_adding_a_ztrace_opens_the_3d_window_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, held_as):
     """With no 3D window open, Add to scene from the Z-trace List on a held
-    copy says why and opens no 3D window; once the section reads again it
-    opens one on the z-trace."""
-    raised, unreadable, first = _held_as(
-        window, monkeypatch, tmp_path, "shown", prepare=_with_both)
+    copy, shown or kept, or on a section that reads: no notice, and the 3D
+    window opens on the z-trace; the held section's file is not written and
+    its copy in the field is the same."""
+    if held_as == "none (control)":
+        _with_both(window)
+        first = sorted(window.series.sections)[0]
+        raised = [None]
+    else:
+        raised, unreadable, first = _held_as(
+            window, monkeypatch, tmp_path, held_as, prepare=_with_both)
     opened = _no_viewer(window, monkeypatch)
     saves = _saves(window, monkeypatch)
     held_notices.clear()
+    on_disk = _held_file(window, first)
+    copy, traces = _live_copy(window, first)
 
     _ztrace_command(window, monkeypatch, "addto3D_act")
 
     assert raised[1:] == []
-    assert held_notices == [_notice(first)]
-    assert opened == [] and saves == [] and window.viewer is None
-
-    _read_again(window, unreadable)
-    held_notices.clear()
-
-    _ztrace_command(window, monkeypatch, "addto3D_act")
-
     assert held_notices == []
-    assert opened == [([AXIS], True)]
+    assert saves and opened == [([AXIS], True)]
+    assert _held_file(window, first) == on_disk
+    assert _live_copy(window, first) == (copy, traces)
 
 
 @pytest.mark.parametrize("held_as", ["shown", "kept"])
