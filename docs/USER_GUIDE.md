@@ -572,7 +572,18 @@ and `-` raise and lower brightness, `]` and `[` contrast (also under **Edit ▸
 Brightness/contrast**). A series can keep several sets of these values,
 called profiles: see **Series ▸ Brightness/contrast profiles…**. The values
 a series starts with are the **original** profile, which can't be renamed or
-removed.
+removed. A section file can hold a profile with values outside -100 to 100,
+or with values that aren't two numbers. A section with a profile in range is
+shown with one of those. Otherwise PyReconstruct draws any two numbers as
+stored, and a slider past 100 sits at its end. If the section a series opens
+on lacks the saved profile, or holds it out of range beside one in range,
+PyReconstruct uses another profile on that section, if one has two finite
+numbers. It uses a profile in range whenever the section has one. The status
+bar shows the profile's name, and the palette shows its values. You can't
+select a profile that isn't two numbers, or one out of range where the section
+has one in range: PyReconstruct says why and keeps the current profile. If it
+refuses the profile you selected in the profiles dialog, or can't check it in
+the section file, it leaves the other changes in the dialog unapplied.
 
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
@@ -593,6 +604,10 @@ it again replaces the uniform values. **Edit ▸ Undo** takes back the whole run
 brightness or contrast. To write them as the field shows them in the current
 profile, for example to train or run a model on images that look alike, check
 **Apply brightness/contrast** in its dialog. The export saves the series first.
+If an exported section lacks the current profile, holds it as anything but
+two numbers, or holds it with values outside -100 to 100 while the field
+shows another profile there, the export stops before it writes or replaces
+the Zarr.
 
 ### Scale bar
 
@@ -931,7 +946,11 @@ To work on one object, press `P`, then `Cmd+D` to clear the selection. Click
 one of the object's traces and press `X` for focus mode.
 PyReconstruct switches to the Pointer tool, shows that object in yellow and
 every other trace in green, and selects the object's traces on each section
-you go to. Press `X` again to leave.
+you go to. Only the traces that are shown are selected: a hidden trace, or one
+in a hidden group, is left out, unless **Toggle show all** (`A`) is on. Turning
+**Toggle show all** off deselects the hidden traces it was showing. If none of
+the object's traces are shown, for example with **Toggle hide all** (`H`) on,
+`X` doesn't turn focus mode on. Press `X` again to leave.
 
 In focus mode a plain click doesn't select or deselect a trace, and a
 `Cmd+click` changes which object a trace belongs to. Don't copy anything

@@ -299,6 +299,9 @@ def test_a_scene_step_with_one_source_gone_is_refused_on_a_held_copy(
     assert raised[1:] == []
     assert held_notices == [] and errors == []
     assert len(asked) == 1 and MINE in asked[0]
-    assert first in reads
+    # OTHER is on the second section alone, so the build reads just that one
+    assert set(reads) == window.series.getObjectSections([OTHER]) == {
+        sorted(window.series.sections)[1]
+    }
     assert [o.name for o in viewer.plt.objs.values()] == [OTHER]
     assert (len(viewer.undo_states), len(viewer.redo_states)) == (0, 1)

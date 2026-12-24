@@ -70,8 +70,13 @@ def generateVolumes(series_like : Series_like_obj, objs : dict, ztraces : dict, 
     # iterate through all sections and gather points (and colors)
     report = progress if progress is not None else (lambda percent: None)
     report(0)
-    section_numbers = sorted(series.sections.keys())
-    for i, (snum, section) in enumerate(series.enumerateSections(show_progress=False)):
+    # load only the sections that can hold the objects, as get_3D_meshes does; a
+    # scene of z-traces alone loads none
+    section_numbers = sorted(series.sectionsToRead(obj_data) if obj_data else ())
+    for i, (snum, section) in enumerate(series.enumerateSections(
+        show_progress=False,
+        section_numbers=section_numbers,
+    )):
         report(80 * i / max(len(section_numbers), 1))
         for obj_name in obj_data.keys():
             if obj_name in section.contours:

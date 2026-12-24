@@ -36,6 +36,13 @@ from PyReconstruct.modules.gui.table import (
 from .field_widget_1_base import FieldWidgetBase
 
 
+# what X says when focus mode would start with nothing selected
+FOCUS_NOTHING_SHOWN = (
+    "None of this object's traces are shown, so focus mode has nothing to "
+    "select."
+)
+
+
 def heldSectionNotice(n : int) -> str:
     """What an edit refused on a held copy of section n says
     (refuseHeldSection)."""
@@ -568,7 +575,10 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.abandonTraceMove("Hiding all traces ends a drag.")
         self.hide_trace_layer = not self.hide_trace_layer
         if self.hide_trace_layer:
-            self.show_all_traces = False
+            if self.show_all_traces:
+                # Hide all ends Show all too
+                self.show_all_traces = False
+                self.deselectUnshownTraces()
             # remove hidden traces that were selected (iterate a snapshot so
             # removing one doesn't skip the next selected trace)
             for trace in self.section.selected_traces.copy():
@@ -589,6 +599,19 @@ class FieldWidgetTrace(FieldWidgetBase):
 
             if self.section.selected_traces:
 
+                # Focus mode needs one of the object's traces to edit. With
+                # none of them drawn (Hide all keeps a selection; Select all
+                # takes a hidden trace inside the ROI box whose shown
+                # siblings are outside it), it would start with nothing
+                # selected: the next arrow key would move the section, and a
+                # focus-mode click would give a trace the previous focused
+                # object's name. So it is refused before the tool, a drag,
+                # the selection, focus or the clipboard changes.
+                name = self.section.selected_traces[-1].name
+                if not self.focusEntryTraces(name):
+                    notify(FOCUS_NOTHING_SHOWN)
+                    return
+
                 # focus mode deselects the flags and z-trace points below: a
                 # drag carrying them goes back whole rather than moving only
                 # the focused traces
@@ -597,15 +620,38 @@ class FieldWidgetTrace(FieldWidgetBase):
                 ## Force switch to pointer mode
                 self.mainwindow.mouse_palette.activateModeButton("Pointer")
 
-                last_selected = self.section.selected_traces[-1] # last selected trace
-                self.focus_mode = last_selected.name
-                
-                obj_traces = [t for t in self.section.tracesAsList() if t.name == self.focus_mode]
-                self.section.selected_traces = obj_traces
-                # focus mode draws no flags or z-traces: a selected one
-                # would move unseen with the focused traces
-                self.section.selected_flags = []
+                # The switch finishes a trace being drawn. The new trace is
+                # selected last, and its automatic merge deletes the traces
+                # it joins, so the object and its traces are read again from
+                # the section as it is now: a deleted trace left selected
+                # would stop the next nudge partway.
+                if self.section.selected_traces:
+                    name = self.section.selected_traces[-1].name
+                traces = self.focusEntryTraces(name)
+                if not traces:
+                    # What the switch left selected can be a trace the field
+                    # does not draw: a drawing merged into a hidden trace
+                    # keeps its hidden bit, and a box that follows the object
+                    # moves when the drawing ends. Keep only the traces the
+                    # next nudge would move in sight, box included: inside a
+                    # field operation the redraw leaves the box rule for later.
+                    live = {id(t) for t in self.section.tracesAsList()}
+                    self.section.selected_traces = [
+                        t for t in self.drawnTraces(self.section.selected_traces)
+                        if id(t) in live and self.inRoiBox(t)
+                    ]
+                    self.generateView()
+                    notify(FOCUS_NOTHING_SHOWN)
+                    return
+
+                self.focus_mode = name
+
+                # the object's traces that focus mode draws, and nothing
+                # else: a hidden trace, flag or z-trace point would move
+                # unseen with the next nudge
+                self.section.selected_traces = traces
                 self.section.selected_ztraces = []
+                self.section.selected_flags = []
 
                 self.generateView()
                 self.copy()  # copy traces to paste attributes
@@ -636,12 +682,11 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.show_all_traces = not self.show_all_traces
         if self.show_all_traces:
             self.hide_trace_layer = False
-        # remove hidden traces that were selected (iterate a snapshot so
-        # removing one doesn't skip the next selected trace)
         else:
-            for trace in self.section.selected_traces.copy():
-                if trace.hidden:
-                    self.section.selected_traces.remove(trace)
+            # deselect the traces Show all was drawing, on both sections the
+            # field holds: hidden ones and those of an object in a hidden
+            # group, which the next nudge would move unseen
+            self.deselectUnshownTraces()
         self.generateView()
     
     def toggleHideImage(self):

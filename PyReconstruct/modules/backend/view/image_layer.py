@@ -28,6 +28,13 @@ from PyReconstruct.modules.datatypes import (
 from PyReconstruct.modules.calc import fieldPointToPixmap
 from .zarr_layer import _zarrIndex
 
+## The overlays a contrast the palette sets (at most 100) draws; past them,
+## the image is compared after each one. Each overlay moves every 8-bit
+## channel toward 0 or 255, and an image stops changing after about ten;
+## MAX_OVERLAYS bounds the work should one not.
+PALETTE_OVERLAYS = 5
+MAX_OVERLAYS = 1000
+
 class ImageLayer():
 
     def __init__(self, section : Section, series : Series):
@@ -165,44 +172,83 @@ class ImageLayer():
 
         return bl, tl, tr, br
     
-    def _drawBrightness(self, image_layer):
+    def _drawBrightness(self, image_layer, brightness):
         """Draw the brightness on the image field.
 
             Params:
                 image_layer (QImage): the image to draw brightness on
+                brightness (int): the brightness, -100 to 100; a file can
+                    hold any number, and past 100 either way it is drawn as
+                    100 (QPainter.setOpacity stops at 1)
         """
         # paint to image
         painter = QPainter(image_layer)
-        b = self.section.brightness / 100
         # different modes for high and low brightness
-        painter.setBrush(Qt.white if b >= 0 else Qt.black)
-        painter.setOpacity(abs(b))
+        painter.setBrush(Qt.white if brightness >= 0 else Qt.black)
+        # min first: an int too large for a float raised OverflowError
+        painter.setOpacity(min(abs(brightness), 100) / 100)
         painter.drawPolygon(self.bc_poly)
         painter.end()
     
-    def _drawContrast(self, image_layer):
+    def _drawBC(self, image_layer, bc_profile=None):
+        """Draw this section's brightness and contrast on the image field.
+
+        The view draws them from a profile the section has (Section.shownBC):
+        the B section of a blend may lack the displayed one. An export names
+        its profile, and a section without it raises KeyError rather than be
+        drawn with another one.
+
+            Params:
+                image_layer (QImage): the image to draw on
+                bc_profile (str): the profile to draw; None for the one the
+                    view shows
+        """
+        if bc_profile is None:
+            brightness, contrast = self.section.shownBC()
+        else:
+            brightness, contrast = self.section.bc_profiles[bc_profile]
+        self._drawBrightness(image_layer, brightness)
+        self._drawContrast(image_layer, contrast)
+
+    def _drawContrast(self, image_layer, contrast):
         """Draw the contrast on the image field.
 
             Params:
                 image_layer (QImage): the image to draw contrast on
+                contrast (int): the contrast, -100 to 100. A file can hold
+                    any number: below -100 it is drawn as -100, and above
+                    100 the overlays stop once one changes no pixel, as
+                    every later one would change none either
         """
         painter = QPainter(image_layer)
 
-        if self.section.contrast >= 0:
-            overlays = self.section.contrast / 20
+        if contrast >= 0:
+            try:
+                overlays = contrast / 20
+                passes, opacity = int(overlays), overlays % 1
+            except OverflowError:
+                # an int too large for a float
+                passes, rest = divmod(contrast, 20)
+                opacity = rest / 20
             # overlay image on itself for added contrast
             painter.setCompositionMode(QPainter.CompositionMode_Overlay)
             # draw the images n (int) times on itself
-            for _ in range(int(overlays)):
+            for i in range(min(passes, MAX_OVERLAYS)):
+                steady = i >= PALETTE_OVERLAYS
+                if steady:
+                    before = image_layer.copy()
                 painter.drawImage(0, 0, image_layer)
+                if steady and image_layer == before:
+                    break
             # draw another transparent image
-            opacity = overlays % 1
             if opacity > 0:
                 painter.setOpacity(opacity)
                 painter.drawImage(0, 0, image_layer)
         else:
-            # overlay gray on image for decreased contrast
-            opacity = abs(self.section.contrast) / 100
+            # overlay gray on image for decreased contrast; past -100 the
+            # opacity stops at 1, and min first: an int too large for a
+            # float raised OverflowError
+            opacity = min(abs(contrast), 100) / 100
             painter.setOpacity(opacity)
             gray = QColor(128, 128, 128)
             painter.setPen(QPen(gray, 0))
@@ -227,7 +273,7 @@ class ImageLayer():
             self._generateImage(pixmap_dim, window, get_crop_only, bc)
         )
 
-    def _generateImage(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc=True, rows=None) -> QImage:
+    def _generateImage(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc=True, rows=None, bc_profile=None) -> QImage:
         """Generate the image layer as a QImage.
 
         Unlike QPixmap, QImage is safe to create and paint on outside
@@ -240,6 +286,9 @@ class ImageLayer():
                 rows (tuple): draw only rows start to end (end exclusive) of
                     the pixmap_dim image, with the same pixels the whole
                     image has there, brightness and contrast included
+                bc_profile (str): draw this profile's brightness and contrast,
+                    which the section must have (_drawBC); None for the one
+                    the view shows
             Returns:
                 image_layer (QImage): the image layer
         """
@@ -295,7 +344,7 @@ class ImageLayer():
         # step 12: draw brightness and contrast
         # create the brightness/contrast polygon (draws as a polygon over the image)
         if bc and banded:
-            self._drawBandBC(image_layer)
+            self._drawBandBC(image_layer, bc_profile)
         elif bc:
             self.bc_poly = QPolygon()
             for x, y in self.base_corners:
@@ -303,12 +352,11 @@ class ImageLayer():
                 x, y = tform.map(x, y)
                 x, y = fieldPointToPixmap(x, y, self.series.window, self.pixmap_dim, self.section.mag)
                 self.bc_poly.append(QPoint(x, y))
-            self._drawBrightness(image_layer)
-            self._drawContrast(image_layer)
+            self._drawBC(image_layer, bc_profile)
 
         return image_layer
     
-    def _drawBandBC(self, image_layer : QImage):
+    def _drawBandBC(self, image_layer : QImage, bc_profile=None):
         """Draw brightness and contrast on a band of rows, over the image only.
 
         Qt fills the slanted edge of a polygon a pixel differently in a band
@@ -318,6 +366,7 @@ class ImageLayer():
 
             Params:
                 image_layer (QImage): the band _sampleWindow drew
+                bc_profile (str): the profile to draw (_drawBC)
         """
         if self.sampled is None:
             return
@@ -327,8 +376,7 @@ class ImageLayer():
         self.bc_poly = QPolygon(
             [QPoint(-1, -1), QPoint(w + 1, -1), QPoint(w + 1, h + 1), QPoint(-1, h + 1)]
         )
-        self._drawBrightness(image_layer)
-        self._drawContrast(image_layer)
+        self._drawBC(image_layer, bc_profile)
         drawn, kept = _words(image_layer), _words(plain)
         if isinstance(self.sampled, tuple):
             y0, y1, x0, x1 = self.sampled
@@ -517,7 +565,7 @@ class ImageLayer():
         cy1 = min(ih, math.ceil(fymax))
         return self.image.copy(QRect(cx0, ih - cy1, cx1 - cx0, cy1 - cy0))
 
-    def generateImageArray(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc : bool = True, rows : tuple = None):
+    def generateImageArray(self, pixmap_dim : tuple, window : list, get_crop_only=False, bc : bool = True, rows : tuple = None, bc_profile : str = None):
         """Generate the image layer.
 
             Params:
@@ -525,6 +573,9 @@ class ImageLayer():
                 window (list): the x, y, w, and h of the field window
                 rows (tuple): only rows start to end (end exclusive) of the
                     array, the same pixels as those rows of the whole array
+                bc_profile (str): draw this profile's brightness and contrast,
+                    which the section must have; None for the one the view
+                    shows (_drawBC)
             Returns:
                 (numpy.ndarray) the image as a numpy array
         """
@@ -534,7 +585,8 @@ class ImageLayer():
             window,
             get_crop_only,
             bc,
-            rows
+            rows,
+            bc_profile,
         )
         qimage = qimage.convertToFormat(QImage.Format.Format_RGBA8888)
 

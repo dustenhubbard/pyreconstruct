@@ -236,7 +236,10 @@ class FieldWidgetBase:
 
         ## Load section
         self.section = self.series.loadSection(self.series.current_section)
-        
+        # name the profile the field draws this section with, before the
+        # palette and the section list read it (Series.fitOpenedBCProfile)
+        self.series.fitOpenedBCProfile(self.section)
+
         ## Load/clear series states
         self.clearStates()
         self.series_states[self.section]  # initialize the current section
@@ -749,6 +752,70 @@ class FieldWidgetBase:
         self.roi_dropped = dropped
         return dropped
 
+    def drawnTraces(self, traces : list) -> list:
+        """The traces of `traces` on this section that the field draws.
+
+        The trace layer's rule (`TraceLayer.trace_visibile_p`): Hide all
+        draws none, Show all draws every one, and otherwise a hidden trace
+        or one whose object is in a hidden group is not drawn. The layer
+        hides both the traces listed when the section loaded and any later
+        additions whose object is now in a hidden group. A drag's own traces
+        are left out of the layer only while they move, so they count here.
+        """
+        if self.hide_trace_layer:
+            return []
+        if self.show_all_traces:
+            return list(traces)
+        return self.shownTraces(traces)
+
+    def shownTraces(self, traces : list, section : Section = None) -> list:
+        """The traces of `traces` that `section` (this one by default) shows
+        while Show all and Hide all are off: not hidden, and not of an object
+        in a hidden group. Each section has its own `traces_group_hide`."""
+        if section is None:
+            section = self.section
+        hidden_names = section.groupHiddenNames()
+        hidden_traces = set(section.traces_group_hide)
+        return [
+            t for t in traces
+            if not t.hidden
+            and t.name not in hidden_names and t not in hidden_traces
+        ]
+
+    def deselectUnshownTraces(self) -> None:
+        """Deselect the traces Show all was drawing, on both sections the
+        field holds.
+
+        Called when Show all ends, by its toggle or by Hide all. Paging in
+        focus mode under Show all selects hidden traces on the held (B)
+        section too, and going back to it outside focus mode swaps its
+        selection back in, so the next arrow key would move them unseen.
+        """
+        for section in (self.section, self.b_section):
+            if section is not None:
+                section.selected_traces = self.shownTraces(
+                    section.selected_traces, section
+                )
+
+    def focusedObjectTraces(self, name : str) -> list:
+        """The traces of object `name` on this section that the field draws."""
+        return self.drawnTraces(
+            [t for t in self.section.tracesAsList() if t.name == name]
+        )
+
+    def focusEntryTraces(self, name : str) -> list:
+        """The traces X selects to focus on object `name`: those the field
+        draws, inside the ROI box while it is on.
+
+        The box is placed and the objects it keeps whole are found first, as
+        the redraw after X does (dropSelectedOutsideRoiBox), so the list is
+        what that redraw keeps selected.
+        """
+        if not self.interaction_depth:
+            self.placeFollowedRoiBox()
+            self.updateRoiKeep()
+        return [t for t in self.focusedObjectTraces(name) if self.inRoiBox(t)]
+
     def selectFocusedObject(self) -> None:
         """Make the focused object's traces on this section the selection.
 
@@ -758,19 +825,11 @@ class FieldWidgetBase:
         that section had selected goes. Focus mode draws no z-traces or
         flags, and a trace of another object kept from before is not the one
         the user is editing, so the next nudge could move any of them unseen.
-        A trace nobody can see is not selected either, as Find trace does.
+        Only the traces the field draws are selected (drawnTraces): with Show
+        all on, that is every one of them, hidden ones too.
         The ROI box drops the traces outside it on the next redraw.
         """
-        # The layer hides both the traces listed when the section loaded
-        # and any later additions whose object is now in a hidden group.
-        hidden_names = self.section.groupHiddenNames()
-        hidden_traces = set(self.section.traces_group_hide)
-        self.section.selected_traces = [
-            t for t in self.section.tracesAsList()
-            if t.name == self.focus_mode
-            and not t.hidden and not self.hide_trace_layer
-            and t.name not in hidden_names and t not in hidden_traces
-        ]
+        self.section.selected_traces = self.focusedObjectTraces(self.focus_mode)
         self.section.selected_ztraces = []
         self.section.selected_flags = []
 
@@ -889,7 +948,16 @@ class FieldWidgetBase:
         groups_before = set(self.series.object_groups.getGroupList())
 
         series = self.series
-        self.series_states.undoState(redo)
+
+        def replayed():
+            # the step has rewritten the section files and moved the history:
+            # marked now, with Undo and Redo set, so a failure while the
+            # profile is picked or the palette or the view is drawn cannot let
+            # Close skip the save prompt
+            if self.series is series:
+                self.mainwindow.seriesModified(True)
+
+        self.series_states.undoState(redo, replayed=replayed)
         # another series can open at the undo's last progress update. The
         # undo still finished on the series it began on, and the field now
         # holds the new one, which a reload would mark modified
@@ -1003,6 +1071,14 @@ class FieldWidgetBase:
             else:
                 self.readAheadImage(new_section_num - self.b_section.n)
 
+        # sections a refused profile rename split may share no profile: show
+        # one this section has rather than raise KeyError (Series.fitBCProfile)
+        shown = self.series.bc_profile
+        self.series.fitBCProfile(self.section.bc_profiles)
+        if self.series.bc_profile != shown:
+            # the section list shows the displayed profile's values
+            self.table_manager.updateSectionBC()
+
         # in focus mode the focused object is the selection on every section,
         # the swapped-in B section too, which kept its selection from before
         if self.focus_mode:
@@ -1115,6 +1191,11 @@ class FieldWidgetBase:
         if self.b_section:
             self.b_section = self.series.loadSection(self.b_section.n)
             self.b_section_layer.section = self.b_section
+        # the files read may list other profiles than the series data (a
+        # write that could not be confirmed): display one this section has,
+        # and show the list what was read (Series.fitLoadedBCProfiles)
+        if self.series.fitLoadedBCProfiles(self.section, self.b_section):
+            self.table_manager.updateSectionBC()
         # clear all the section states
         if clear_states:
             self.clearStates()
