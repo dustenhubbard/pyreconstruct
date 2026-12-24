@@ -1,8 +1,10 @@
 """Collect data to pass to table manager."""
 
+import bisect
 import contextlib
 import csv
 import io
+import os
 from typing import Optional, Union
 
 from PyReconstruct.modules.calc import traceGeometry
@@ -280,6 +282,16 @@ class ObjectData():
         if self._rows is not None:
             return self._rows[1] == self._rows[2]
         return not bool(self._traces)
+
+    def isOn(self, snum : int) -> bool:
+        """Whether the object has traces on a section. Builds no TraceData."""
+        rows = self._rows
+        if rows is None:
+            return snum in self._traces
+        columns, start, stop = rows
+        snums = columns.column("snum")  # in section order (TraceColumns)
+        i = bisect.bisect_left(snums, snum, start, stop)
+        return i < stop and snums[i] == snum
     
     def addTrace(self, trace : Trace, section : Section, series, points=None):
         """Add a trace to the object data.
@@ -421,6 +433,10 @@ class SeriesData():
             "sections": {},
             "objects": {},
         }
+        ## section number -> the state (fileState) of its working file when
+        ## its row was known to name every object and flag in the file; see
+        ## uncertainSections
+        self.read_from = {}
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
         self.object_ids = ObjectIds(series)
@@ -447,6 +463,101 @@ class SeriesData():
 
         return trace_data
     
+    def fileState(self, snum : int) -> Optional[tuple]:
+        """What tells one version of a section's working file from another
+        (store_open.fileIdentity), or None if it cannot be told.
+
+        It cannot see a program that changes a file in place and puts its
+        size and times back (on Windows, its size and modification time).
+        PyReconstruct never does: each write puts a new file in place."""
+        from .store_open import fileIdentity
+        series = self.series
+        try:
+            return fileIdentity(os.stat(os.path.join(series.getwdir(), series.sections[snum])))
+        except (OSError, KeyError):
+            return None
+
+    def uncertainSections(self) -> set:
+        """The sections whose files may hold an object or a flag their rows
+        lack.
+
+        After a save that failed, a renumbering, or a write by something else
+        (another Series on the same folder), and while the window has a delete
+        it has not saved. A command that skips the sections without its
+        objects or flags reads these too (Series.sectionsToRead). Only the
+        states of the files are looked at, and nothing is changed: the build
+        of a 3D scene asks from its worker thread.
+        """
+        return {snum for snum in self.series.sections if not self.namesFile(snum)}
+
+    def namesFile(self, snum : int) -> bool:
+        """Whether a section's row is known to name every object and flag in
+        its file."""
+        recorded = self.read_from.get(snum)
+        return recorded is not None and self.fileState(snum) == recorded
+
+    def recordFiles(self):
+        """Note the files as they are now, before the rows of all sections
+        are read from them: one written during the read counts as changed."""
+        self.read_from = {snum: self.fileState(snum) for snum in self.series.sections}
+
+    def fileHolds(self, section : Section, state : Optional[tuple]):
+        """Note the file that holds what a section has, if the section's row
+        names all of it.
+
+            Params:
+                section (Section): the section, as it is in the file
+                state (tuple): the state of the file it was read from or
+                    written to; the file there now may be another
+        """
+        now = self.sameFile(section.n, state)
+        if now is None or self.read_from.get(section.n) != now:
+            self.read_from[section.n] = now if now and self._namesAll(section) else None
+
+    def fileFilled(self, snum : int, stub : Optional[tuple], written : tuple):
+        """Note the file put in place of a section's stub: it has the bytes
+        the stub names.
+
+            Params:
+                stub (tuple): the state of the stub
+                written (tuple): the state of the file written
+        """
+        if stub is not None and self.read_from.get(snum) == stub:
+            self.read_from[snum] = self.sameFile(snum, written)
+
+    def matchingFiles(self) -> dict:
+        """Section number -> recorded state, where namesFile is true."""
+        return {n: self.read_from[n] for n in self.series.sections if self.namesFile(n)}
+
+    def filesMoved(self, before : dict):
+        """The working folder moved, or was copied: a file with the size and
+        modification time it had is the same one, under another state.
+
+            Params:
+                before (dict): matchingFiles, from before the move
+        """
+        for snum, was in before.items():
+            now = self.fileState(snum)
+            self.read_from[snum] = now if now and now[:2] == was[:2] else None
+
+    def sameFile(self, snum : int, state : Optional[tuple]) -> Optional[tuple]:
+        """The state of a section's file now, if it is the file that had this
+        state. Putting a file in place changes only its change time, which is
+        the last item, where there is one."""
+        now = self.fileState(snum)
+        return now if now and state and now[:4] == state[:4] else None
+
+    def _namesAll(self, section : Section) -> bool:
+        """Whether a section's row names every object and flag it has."""
+        row = self.data["sections"].get(section.n)
+        if row is None or {f.name for f in section.flags} - {f.name for f in row["flags"]}:
+            return False
+        objects = self.data["objects"]
+        return all(
+            name in objects and objects[name].isOn(section.n)
+            for name, contour in section.contours.items() if not contour.isEmpty()
+        )
+
     def refresh(self, message="Loading series data...", show_progress=True, from_rows=False):
         """Completely refresh the series data.
 
@@ -467,13 +578,19 @@ class SeriesData():
         # No time estimate here: this is the pass behind the "Opening
         # <name>..." bar when a series opens, and an opening series must not
         # carry one (decided 2026-09-14). Every other operation bar does.
-        with contextlib.ExitStack() as stack:
-            load = stack.enter_context(openLoader(self.series)) if from_rows else None
-            for snum, section in self.series.enumerateSections(
-                show_progress=show_progress, message=message, eta=False, load=load,
-            ):
+        self.recordFiles()
+        try:
+            with contextlib.ExitStack() as stack:
+                load = stack.enter_context(openLoader(self.series)) if from_rows else None
+                for snum, section in self.series.enumerateSections(
+                    show_progress=show_progress, message=message, eta=False, load=load,
+                ):
 
-                self.addOpenedSection(section)
+                    self.addOpenedSection(section)
+        except BaseException:
+            # rows are missing, and the last one may be half there
+            self.read_from = {}
+            raise
 
         # the ids carry over: traces that are still there keep their ids
         # (a renumbering moved them already, Series.reorderSections)
@@ -551,6 +668,9 @@ class SeriesData():
             d["bc_profiles"] = section.bc_profiles.copy()
             d["src"] = section.src
             d["mag"] = section.mag
+            if {f.name for f in d["flags"]} - {f.name for f in section.flags}:
+                # its file may hold a flag the row lacks, until it is saved
+                self.read_from.pop(section.n, None)
             d["flags"] = [f.copy() for f in section.flags]
             d["tforms"] = section.tforms.copy()
             d["comment"] = section.comment
@@ -579,11 +699,19 @@ class SeriesData():
             ## pass after the clearing below (traceDataForRows)
             named_rows = self._storeRows(store, section, trace_names) if store is not None else None
 
+            ## The names the row lacks from here on. Until this has measured
+            ## them again, or if it stops first, the section's file may hold
+            ## an object the row does not name.
+            cleared = set()
+            named = self.read_from.pop(section.n, None)
+
             ## Clear existing trace data on this section
             for name in trace_names:
                 
                 ## Check if object is new
                 if name in self.data["objects"]:
+                    if section.n in self.data["objects"][name].traces:
+                        cleared.add(name)
                     self.data["objects"][name].clearSection(section.n)
                     
                 ## Add new trace data
@@ -624,6 +752,11 @@ class SeriesData():
                     ids.ensure(section.n, name)
                 else:
                     ids.drop(section.n, name, keep=keep)
+                    if name in cleared:
+                        ## its file may still hold it, until it is saved
+                        named = None
+            if named is not None:
+                self.read_from[section.n] = named
 
             ## Log newly created/destroyed objects
             if log_events and not self.supress_logging:

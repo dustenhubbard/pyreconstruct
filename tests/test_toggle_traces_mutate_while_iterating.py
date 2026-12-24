@@ -25,12 +25,23 @@ class _Trace:
 
 def _stub(selected, **flags):
     stub = types.SimpleNamespace(
-        section=types.SimpleNamespace(selected_traces=list(selected)),
+        section=types.SimpleNamespace(
+            selected_traces=list(selected),
+            # no object is in a hidden group
+            groupHiddenNames=lambda: set(),
+            traces_group_hide=[],
+        ),
         b_section=None,
         # no drag under way to put back
         abandonTraceMove=lambda reason: False,
         generateView=lambda *a, **k: None,
     )
+    # the field's rule for which traces a section shows, which ending Show
+    # all applies to both sections the field holds
+    stub.shownTraces = lambda traces, section=None: (
+        fwt.FieldWidgetTrace.shownTraces(stub, traces, section))
+    stub.deselectUnshownTraces = lambda: (
+        fwt.FieldWidgetTrace.deselectUnshownTraces(stub))
     for k, v in flags.items():
         setattr(stub, k, v)
     return stub
@@ -66,3 +77,30 @@ def test_toggle_hide_all_keeps_visible_selection_intact():
     fwt.FieldWidgetTrace.toggleHideAllTraces(stub)
 
     assert stub.section.selected_traces == [a, b]
+
+
+def test_ending_show_all_prunes_each_section_by_its_own_hidden_groups():
+    # Paging under Show all can leave hidden traces selected on the held (B)
+    # section. Ending Show all deselects them there too, by that section's
+    # own group-hidden traces and names, and keeps the shown ones.
+    shown, flagged = _Trace("s", False), _Trace("s", True)
+    listed, named = _Trace("t", False), _Trace("g", False)
+    here_listed, here_shown = _Trace("u", False), _Trace("u", False)
+    for start in ("show_all", "hide_all"):
+        stub = _stub([here_listed, here_shown], show_all_traces=True,
+                     hide_trace_layer=False)
+        stub.section.traces_group_hide = [here_listed]
+        stub.b_section = types.SimpleNamespace(
+            selected_traces=[shown, flagged, listed, named],
+            groupHiddenNames=lambda: {"g"},
+            traces_group_hide=[listed],
+        )
+
+        if start == "show_all":
+            fwt.FieldWidgetTrace.toggleShowAllTraces(stub)
+        else:
+            fwt.FieldWidgetTrace.toggleHideAllTraces(stub)
+
+        assert not stub.show_all_traces
+        assert stub.section.selected_traces == [here_shown]
+        assert stub.b_section.selected_traces == [shown]

@@ -118,7 +118,7 @@ def _readChunk(f, buf) -> int:
     return f.readinto(buf)
 
 
-def _fileIdentity(st) -> tuple:
+def fileIdentity(st) -> tuple:
     """What a write to a file changes, as far as stat can tell.
 
     Size, modification time, and which file it is (on Windows st_ino is the
@@ -193,7 +193,7 @@ def jserDigest(fp : str) -> str:
         now = os.stat(fp)
     except OSError as e:
         raise StoreUnavailable(str(e)) from e
-    if not (_fileIdentity(before) == _fileIdentity(after) == _fileIdentity(now)):
+    if not (fileIdentity(before) == fileIdentity(after) == fileIdentity(now)):
         raise FileChangedWhileHashed(f"{os.path.basename(fp)} changed while it was being hashed")
     return h.hexdigest()
 
