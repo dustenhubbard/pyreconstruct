@@ -6,10 +6,13 @@ window could not read again stays as a held copy that refuses every change
 read every section, or read the field's two copies again when they finish. On
 a held copy the cleanup scans and Hide all traces stopped at the read; Recolor
 all objects from palette and the two pixel size commands stopped there with an
-undo step left behind; and Undo of a series-wide change took the change back in memory,
-stopped at the reload and left nothing to save, so the Undo was lost. Each is
-now refused with the held-copy notice before it asks, saves or changes
-anything. Once the section reads again, each works as before.
+undo step left behind; and Undo of a series-wide change took the change back
+in memory, stopped at the read and left nothing to save, so the Undo was lost.
+Each is now refused with the held-copy notice before it saves or changes
+anything, an open scissors cut included, and before it asks anything. The one
+question that still comes first is how far a linked Undo or Redo reaches, when
+the held copy is the one kept: "Only this section" works there, and "All
+sections" is refused. Once the section reads again, each works as before.
 
 Driven from the real menu actions, under both store settings.
 """
@@ -18,6 +21,7 @@ import os
 import pytest
 from PySide6.QtWidgets import QInputDialog
 
+from PyReconstruct.modules.constants import fast_dumps
 from tests import test_trace_import_rollback_gui as rollback
 from tests.test_held_copy_followups import _menu_action, _select_in_field
 from tests.test_held_copy_object_commands import (
@@ -72,13 +76,25 @@ def _files(window):
 
 
 def _everything(window):
-    """What a refused command may not change: the section shown and the
-    series data, the undo and redo stacks, the section files, and whether
-    there is anything to save."""
+    """What a refused command may not change: the section shown, the one kept
+    and the series data, the undo and redo stacks, the section files, and
+    whether there is anything to save."""
     return (
-        _state(window), _undo_stacks(window), _files(window),
-        window.series.modified,
+        _state(window), fast_dumps(window.field.b_section.getDict()),
+        _undo_stacks(window), _files(window), window.series.modified,
     )
+
+
+def _spy_saves(window, monkeypatch):
+    """Whether a cut was open at each save the window makes from now on."""
+    field, save, saves = window.field, window.saveAllData, []
+
+    def spy():
+        saves.append(field.is_scissoring)
+        save()
+
+    monkeypatch.setattr(window, "saveAllData", spy)
+    return saves
 
 
 def _asked(dialogs):
@@ -405,3 +421,81 @@ def test_an_open_scissors_cut_beside_a_held_copy(
     if redo:
         field.cancelOpenScissorsCut()
     assert _saved(window, tmp_path, "cut")["traces"] == held["traces"]
+
+
+@pytest.mark.parametrize("answer", ["all", "section", "cancel"])
+@pytest.mark.parametrize("kept", ["held", "read again"])
+def test_a_linked_redo_with_a_cut_open_asks_before_it_changes_anything(
+        store, window, main_window_dialogs, notices, monkeypatch, tmp_path,
+        kept, answer):
+    """A partly edited cut open on the section shown, and a linked step to
+    redo. Cancel, and "All sections" with the held copy kept, leave the cut
+    as it was and save nothing. A Redo that is taken backs the cut out first,
+    and the trace is whole again."""
+    from PyReconstruct.modules.gui.main.field_widget_5_mouse import SCISSORS
+
+    first, second = sorted(window.series.sections)[:2]
+
+    def prepare(window):
+        _hide(window)
+        main_window_dialogs.linked_undo_responses = ["all"]
+        window.undo_act.trigger()
+
+    raised, unreadable, held = _hold(
+        window, monkeypatch, tmp_path, "kept", prepare)
+    if kept == "read again":
+        _read_again(window, unreadable)
+        window.changeSection(second)
+    field = window.field
+    assert field.series_states.canUndo(redo=True) == (True, True, True)
+    pix = field.section_layer.traceToPix(field.section.contours[OTHER][0])
+    _tool(window, SCISSORS, [pix[0]])
+    field.backspace()
+    points = list(field.current_trace)
+    assert field.is_scissoring and field.is_line_tracing and points
+    before, prompts = _everything(window), main_window_dialogs.linked_undo_prompts
+    saves = _spy_saves(window, monkeypatch)
+    main_window_dialogs.linked_undo_responses = [answer]
+
+    window.redo_act.trigger()
+
+    refused = answer == "all" and kept == "held"
+    assert raised[1:] == []
+    assert main_window_dialogs.linked_undo_prompts == prompts + 1
+    assert notices == ([_notice(first)] if refused else [])
+    if refused or answer == "cancel":
+        assert field.is_scissoring and field.is_line_tracing
+        assert field.current_trace == points
+        assert _everything(window) == before
+        assert saves == []
+        field.cancelOpenScissorsCut()
+    else:
+        assert not field.is_scissoring
+        assert saves and not any(saves)
+    saved = _saved(window, tmp_path, "cut")["traces"]
+    hidden = {name: [t[1] for t in saved[snum] if t[0] == name]
+              for snum, name in ((first, MINE), (second, OTHER))}
+    taken = not refused and answer != "cancel"
+    assert hidden == {OTHER: [taken], MINE: [taken and answer == "all"]}
+    assert ([t[2] for t in saved[second] if t[0] == OTHER]
+            == [t[2] for t in held["traces"][second] if t[0] == OTHER])
+
+
+def test_a_refused_linked_undo_writes_no_unsaved_edit(
+        store, window, main_window_dialogs, notices, monkeypatch, tmp_path):
+    """The held copy kept, and an edit with no undo step not yet written.
+    "All sections" is refused before the save."""
+    first = sorted(window.series.sections)[0]
+    raised, unreadable, held = _hold(window, monkeypatch, tmp_path, "kept", _hide)
+    window.field.section.brightness += 5
+    window.seriesModified(True)
+    before = _everything(window)
+    saves = _spy_saves(window, monkeypatch)
+    main_window_dialogs.linked_undo_responses = ["all"]
+
+    window.undo_act.trigger()
+
+    assert raised[1:] == []
+    assert notices == [_notice(first)]
+    assert _everything(window) == before
+    assert saves == []

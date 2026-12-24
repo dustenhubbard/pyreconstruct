@@ -5784,30 +5784,11 @@ class MainWindow(QMainWindow):
         # endPendingEvents, and the release would resize the box
         self.field.cancelRoiBoxDrag()
 
-        # A held copy takes no step, and a series-wide step reads the field's
-        # two copies again, so the one kept counts too (refuseWhileHeld). Said
-        # here, before a cut is backed out, anything is saved or the user is
-        # asked how far a linked step reaches. An Undo with a cut open takes
-        # back the cut, which is on the section shown and never on a held copy.
-        cut_open = self.field.is_scissoring and self.field.is_line_tracing
-        if redo or not cut_open:
-            states = self.field.series_states
-            can_3D, can_2D, _ = states.canUndo(redo=redo)
-            if can_3D and (not can_2D or states.favor3D(redo=redo)):
-                if refuseWhileHeld(self.field):
-                    return
-            elif can_2D and field_widget_2_trace.refuseHeldSection(self.field):
-                return
-
-        # An open scissors cut is settled before the save below, which would
-        # otherwise back it out with no undo state and leave this Undo to take
-        # the edit made before the cut. Undo finishes the cut, so the cut is
-        # what it takes back and Redo can bring it back. Redo backs the cut
-        # out instead: finishing it would be a new edit, and a new edit ends
-        # every redo, the one asked for included.
-        if redo:
-            self.field.cancelOpenScissorsCut()
-        elif self.field.hide_trace_layer:
+        # Undo finishes an open scissors cut, so the cut is what it takes back
+        # and Redo can bring it back. Left to the save below, the cut would be
+        # backed out with no undo state, and this Undo would take the edit
+        # made before it. First, because the finished cut is the newest step.
+        if not redo and self.field.hide_trace_layer:
             # With the trace layer hidden, newTrace refuses the finished cut,
             # so finishing would only put the trace back with a state that
             # changes nothing, end the redo, and leave undoState (which does
@@ -5816,48 +5797,46 @@ class MainWindow(QMainWindow):
             # finished cut is with traces shown.
             if self.field.cancelOpenScissorsCut():
                 return
-        else:
+        elif not redo:
             self.field.finishOpenScissorsCut()
+
+        # The step and how far it reaches are settled here, before a Redo
+        # backs a cut out, anything is saved or any step is taken: a refusal
+        # or a Cancel leaves an open cut open. A held copy takes no step, and
+        # a series-wide step reads the field's two copies again, so the one
+        # kept counts for it too (refuseWhileHeld).
+        states = self.field.series_states
+        can_3D, can_2D, linked = states.canUndo(redo=redo)
+        if not (can_3D or can_2D) or field_widget_2_trace.refuseHeldSection(self.field):
+            return
+        if can_3D and can_2D and linked:
+            scope = linkedUndoNotify(redo=redo)
+        elif can_3D and (not can_2D or states.favor3D(redo=redo)):
+            scope = "all"
+        else:
+            scope = "section"
+        if scope == "cancel" or (scope == "all" and refuseWhileHeld(self.field)):
+            return
+
+        # Redo backs an open cut out: finishing it would be a new edit, and a
+        # new edit ends every redo, the one asked for included.
+        if redo:
+            self.field.cancelOpenScissorsCut()
         self.saveAllData()
-        can_3D, can_2D, linked = self.field.series_states.canUndo(redo=redo)
-        def act2D():
-            self.field.undoState(redo)
-            # a 2D undo/redo changes data relative to the last save without
-            # passing through saveState() -- mark the series dirty so
-            # saveAllData() persists it and closing prompts to save
-            # (act3D covers this via field.reload())
-            self.seriesModified(True)
-        def act3D():
-            # "All sections" of a linked step, with the held copy kept
-            if refuseWhileHeld(self.field):
-                return
+        if scope == "all":
             # FieldWidget.seriesUndo() is this same sequence; it had no callers
             # and had already drifted from the copy here, which is how the
             # alignment submenu refresh came to be missing from the path the
             # user actually reaches
             self.field.seriesUndo(redo)
+        else:
+            self.field.undoState(redo)
+            # a 2D undo/redo changes data relative to the last save without
+            # passing through saveState() -- mark the series dirty so
+            # saveAllData() persists it and closing prompts to save
+            # (seriesUndo covers this via field.reload())
+            self.seriesModified(True)
 
-        # both 3D and 2D possible and they are linked
-        if can_3D and can_2D and linked:
-            scope = linkedUndoNotify(redo=redo)
-            if scope == "all":
-                act3D()
-            elif scope == "section":
-                act2D()
-        # both 3D and 2D possible but they are not linked
-        elif can_3D and can_2D and not linked:
-            favor_3D = self.field.series_states.favor3D(redo=redo)
-            if favor_3D:
-                act3D()
-            else:
-                act2D()
-        # only 3D possible
-        elif can_3D:
-            act3D()
-        # only 2D possible
-        elif can_2D:
-            act2D()
-        
     def pasteAttributesToPalette(self, use_shape=False):
         """Paste the attributes from the first clipboard trace to the selected palette button."""
         
