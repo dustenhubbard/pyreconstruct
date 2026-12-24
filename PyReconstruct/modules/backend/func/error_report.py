@@ -105,18 +105,14 @@ _OWN_IN_TEXT = re.compile(
 # built in ("<frozen runpy>").
 _LIBRARY_PATH = re.compile(r"(.*[\\/](?:Lib|python3\.\d+)[\\/]|<frozen |)((\w+)[\w\\/.]*>?)")
 # Any account's home folder, on any system: a full path, or further down one (a
-# mounted disk, a server), where only the name goes. A name with spaces ends at
-# the next separator, or at the closing quote of a path that is quoted whole.
+# mounted disk, a server), where only the name goes. In a message a name may
+# have three words if a separator follows, or else one, so the reason stays.
 _START = r"(?<![\w.~-])(?:[a-z]:)?"
-_FOLDER = r"""(?:[^\\/\r\n\t"'<>|:*?]|'(?=\w)){0,99}[^\\/\s"'<>|:*?]"""
-_HOMES = rf"{_SEP}(?:users|home|documents and settings){_SEP}"
-_QUOTED_HOME = re.compile(
-    rf"""(?<!\w)(?P<quote>["'])(?P<start>(?:\\{{2,4}}\?\\{{1,2}})?(?:[a-z]:)?)"""
-    rf"""(?P<parent>(?:{_SEP}{_FOLDER}){{0,20}})(?P<base>{_HOMES}){_FOLDER}(?=(?P=quote)(?!\w))""",
-    re.IGNORECASE,
-)
-_ANY_HOME = re.compile(
-    rf"""(?:(?P<start>{_START})|)(?P<base>{_HOMES})(?:{_FOLDER}(?=[\\/])|[^\\/\s"'<>|:*?,;)\]}}]+)""",
+_HOME = rf"(?:(?P<start>{_START})|)(?P<base>{_SEP}(?:users|home|documents and settings){_SEP})"
+_HOME_IN_PATH = re.compile(rf"{_HOME}[^\\/]+", re.IGNORECASE)
+_NAME_WORD = r"""(?:[^\\/\s"'<>|:*?]|'(?=\w))+"""
+_HOME_IN_TEXT = re.compile(
+    rf"""{_HOME}(?:{_NAME_WORD}(?:(?<![,;])[ ]{_NAME_WORD}){{0,2}}(?=[\\/])|[^\\/\s"'<>|:*?,;)\]}}]+)""",
     re.IGNORECASE,
 )
 # Account names that are also words of a report. In a message these stay,
@@ -170,13 +166,10 @@ def _text_cleaner():
         re.IGNORECASE,
     )
 
-    def clean(text):
+    def clean(text, any_home=_HOME_IN_TEXT):
         if homes:
             text = own_home.sub("~", text)
-        text = _QUOTED_HOME.sub(
-            lambda m: f"{m['quote']}{m['start']}{m['parent']}{m['base']}USER"
-            if m["parent"] else f"{m['quote']}~", text)
-        text = _ANY_HOME.sub(
+        text = any_home.sub(
             lambda m: f"{m['base']}USER" if m["start"] is None else "~", text)
         return own_name.sub("USER", text) if names else text
 
@@ -193,8 +186,8 @@ def _clean_path(path: str, clean) -> str:
         return _own_file(own[1])
     library = _LIBRARY_PATH.fullmatch(path)
     if library and library[3] in sys.stdlib_module_names:
-        return clean(library[1]) + library[2]
-    return clean(path)
+        return clean(library[1], _HOME_IN_PATH) + library[2]
+    return clean(path, _HOME_IN_PATH)
 
 
 def _clean_message(text: str, clean) -> str:

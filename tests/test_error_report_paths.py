@@ -171,8 +171,7 @@ def test_each_file_and_line_is_still_named(monkeypatch, home, own, folder, shown
     ("'/home/heron' -> '/home/egret/b'", "'~' -> '~/b'"),
     ("/home/heron:/home/egret", "~:~"),
     (r"'C:\Users\Blue Heron\a.jser'", r"'~\a.jser'"),
-    ("'/Users/Blue Heron'", "'~'"),
-    (r"'\\?\C:\Users\Blue Heron'", "'~'"),
+    ("'/Users/Blue Heron'", "'~ Heron'"),
     (r'"C:\\Users\\O' + r"'Heron\\a.jser" + '"', r'"~\\a.jser"'),
     ("/Volumes/Old Mac/Users/heron/a.jser", "/Volumes/Old Mac/Users/USER/a.jser"),
     (r"\\server\home\heron\a.jser", r"\\server\home\USER\a.jser"),
@@ -284,20 +283,27 @@ def test_an_accent_can_be_written_two_ways(monkeypatch, home, ours, theirs):
     ("cannot open /home/heron because the disk is full", "cannot open ~ because the disk is full"),
     ("/Users/zebrafinch is missing", "~ is missing"),
     ("/tmp/a is in /home/heron because it is new", "/tmp/a is in ~ because it is new"),
-    ("/Volumes/Old Mac/Users/Blue Heron", "/Volumes/Old Mac/Users/USER"),
+    ("/Volumes/Old Mac/Users/Blue Heron", "/Volumes/Old Mac/Users/USER Heron"),
     (r"C:\Users\Blue Heron\a.jser is locked", r"~\\a.jser is locked"),
-    ("/Users/Blue Heron", "~"),
+    ("/home/heron is missing", "~ is missing"),
+    ("/home/heron is not in repo/a", "~ is not in repo/a"),
+    ("/home/heron, see a/b", "~, see a/b"),
+    (r"C:\Users\Mary Ann Smith\a.jser is locked", r"~\\a.jser is locked"),
+    ("/Users/Blue Heron", "~ Heron"),
 ])
 def test_a_sentence_in_quotes_keeps_its_words(text, sent):
     error = _raise("/opt/a.py", "raise KeyError(text)", text=text)
     quote = '"' if "'" in text else "'"
     assert _sent(error).endswith(f"\nKeyError: {quote}{sent}{quote}")
+    assert _message_sent(text) == sent.replace(r"\\", "\\")
 
 
 @pytest.mark.parametrize("name, path, sent", [
     ("zebrafinch", r"D:\Lab\Lib\zebrafinch\a.py", r"D:\Lab\Lib\USER\a.py"),
     ("importlib", "<frozen importlib._bootstrap>", "<frozen importlib._bootstrap>"),
     ("previous", "/work/previous/a.py", "/work/USER/a.py"),
+    ("zebrafinch", "/Users/Mary Ann of the Lab/a.py", "~/a.py"),
+    ("zebrafinch", r"D:\Old\Users\Mary Ann of the Lab\a.py", r"D:\Old\Users\USER\a.py"),
 ])
 def test_other_files_and_a_line_repeated_many_times(monkeypatch, name, path, sent):
     use_account(monkeypatch, name, "/data/x")
