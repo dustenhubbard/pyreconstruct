@@ -7,7 +7,7 @@ when a held section is one of those. Every way into the scene asks the same
 question: the object menu, the Object List's menu and 3D box, a scene file,
 the scene's Undo and Redo, Reload selected and both refreshes.
 
-A refused scene file opened from File > Load 3D scene... left an empty 3D
+A refused scene file opened from Series > 3D > Load 3D scene... left an empty 3D
 window behind, and closing PyReconstruct while the first scene was built
 raised an error, as the 3D window was then shown after it had closed. Those
 tests build the real 3D window; only its drawing is off.
@@ -133,7 +133,7 @@ def _saved_scene(window, tmp_path, objects=(), ztraces=()):
 
 
 def _load_3d_scene(window, monkeypatch, path):
-    """File > Load 3D scene... with path chosen."""
+    """Series > 3D > Load 3D scene... with path chosen."""
     from PyReconstruct.modules.gui.main import main_window
 
     monkeypatch.setattr(main_window.FileDialog, "get", lambda *a, **k: path)
