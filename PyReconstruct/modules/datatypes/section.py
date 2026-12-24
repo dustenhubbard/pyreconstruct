@@ -2717,9 +2717,12 @@ class Section():
         whose count is already wrong is refused with every trace still on it,
         and when the outermost such edit ends. At each trace between, the
         store's own row count is checked against the count it started from,
-        and so is the row written or removed. A trace put on a contour from
-        outside this class during the edit is found at its end. A rebuild of
-        the store during the edit (an import) starts the count again. An edit
+        and so is the row written or removed. A rebuild of the store during
+        the edit (an import) starts the count again. The count at the end is
+        the net one since the last rebuild, and it is made only if the edit
+        added or removed a trace through this class after it. So a trace put
+        on a contour from outside this class is found there, unless another
+        was taken off the same way or the store was rebuilt after it. An edit
         that adds and removes no trace counts nothing. An edit that raises
         leaves with its own error.
 

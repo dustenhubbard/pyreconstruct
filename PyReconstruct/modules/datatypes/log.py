@@ -444,10 +444,6 @@ class LogSet():
                 snum (int): the section number associated with the log
                 event (str): the description of the event
         """
-        if snum is None and event == "Delete object":
-            self.addDeletedObjects(self.deletedObjectLogs(user, [obj_name]))
-            return
-
         # compare the user to the last log
         if self.all_logs and user != self.all_logs[-1].user:
             # clear dynamic log if so
@@ -468,7 +464,7 @@ class LogSet():
             d, t = getDateTime()
             log = Log(d, t, user, obj_name, snum, event)
 
-            # special case: creating an object
+            # special cases: creating or deleting an object
             if event == "Create object":
                 # check the previous log to see if traces were created
                 if (
@@ -479,49 +475,22 @@ class LogSet():
                     self.all_logs[-1].event = event.replace("trace(s)", "object")
                 else:
                     self.all_logs.append(log)
+            elif event == "Delete object":
+                # remove object from dynamic log
+                if obj_name in self.dyn_logs:
+                    del(self.dyn_logs[obj_name])
+                # remove all previous logs associated with the object in a
+                # single pass (the per-element list.remove() loop was O(n^2)
+                # per deleted object)
+                self.all_logs = [
+                    l for l in self.all_logs
+                    if not (l.obj_name == obj_name and "Create object" not in l.event)
+                ]
+                self.all_logs.append(log)
             # non-special cases
             else:
                 self.all_logs.append(log)
         
-    @staticmethod
-    def deletedObjectLogs(user : str, obj_names : list) -> list:
-        """Make the "Delete object" logs `addDeletedObjects` adds.
-
-            Params:
-                user (str): the user deleting the objects
-                obj_names (list): the names of the objects, each once
-        """
-        deleted = []
-        for obj_name in obj_names:
-            d, t = getDateTime()
-            deleted.append(Log(d, t, user, obj_name, None, "Delete object"))
-        return deleted
-
-    def addDeletedObjects(self, deleted : list):
-        """Add the "Delete object" logs of one or more objects.
-
-        Each object's earlier logs go, except the one of its creation. That
-        is one pass over the set for all the objects: a pass for each made
-        deleting thousands of objects at once grow with the square of their
-        number.
-
-            Params:
-                deleted (list): logs of one user (`deletedObjectLogs`)
-        """
-        if not deleted:
-            return
-        user = deleted[0].user
-        names = {log.obj_name for log in deleted}
-        kept = [
-            l for l in self.all_logs
-            if l.obj_name not in names or "Create object" in l.event
-        ]
-        if self.all_logs and user != self.all_logs[-1].user:
-            self.dyn_logs = {}
-        for obj_name in names:
-            self.dyn_logs.pop(obj_name, None)
-        self.all_logs = kept + deleted
-
     def addExistingLog(self, log : Log, track_dyn=False):
         """Add an existing log object to the set.
         

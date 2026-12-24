@@ -1,1 +1,1 @@
-- **Changing, pasting or deleting many traces or objects at once is much faster.**
+- **Recoloring many traces on a section at once is faster.** Deleting many objects at once can be faster too.
