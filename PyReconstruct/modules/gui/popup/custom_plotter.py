@@ -690,8 +690,15 @@ class VPlotter(vedo.Plotter):
 
         return objs, ztraces
     
-    def placeInScene(self, result, remove_first=True):
-        """Called by addToScene after thread is completed"""
+    def placeInScene(self, result, remove_first=True, save_state=False):
+        """Called by addToScene after thread is completed.
+
+            Params:
+                result (tuple): the meshes, the series and the failures
+                remove_first (bool): True to replace existing meshes
+                save_state (bool): True to take the scene's undo step before
+                    the first mesh goes in; none is taken without a mesh
+        """
         # add objects and ztraces to scene
         mesh_data_list, series, failures = result
 
@@ -704,6 +711,16 @@ class VPlotter(vedo.Plotter):
         ## scene's attribute lookups; only the on-disk working copy goes.
         if series is not None and series is not self.series:
             series.close()
+
+        # the 3D window closed while the meshes were built: nothing to place
+        # them in, and no history to add to
+        if getattr(getattr(self, "qt_parent", None), "is_closed", False) is True:
+            return
+
+        # the scene's step, as it is before the first mesh changes it: an
+        # add that builds nothing leaves the scene and its Redo as they were
+        if save_state and mesh_data_list:
+            self.saveState()
 
         placed = []
         for md in mesh_data_list:
@@ -739,10 +756,7 @@ class VPlotter(vedo.Plotter):
         """
         if not (objs or ztraces):
             return
-        
-        if save_state:
-            self.saveState()
-                
+
         # names alone may be given: standardize the format
         objs, obj_names = sceneEntries(objs)
         ztraces, ztrace_names = sceneEntries(ztraces)
@@ -793,7 +807,8 @@ class VPlotter(vedo.Plotter):
             progress=True,
         )
         worker.signals.result.connect(
-            lambda result: self.placeInScene(result, remove_first=remove_first)
+            lambda result: self.placeInScene(
+                result, remove_first=remove_first, save_state=save_state)
         )
         self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
 
@@ -1425,7 +1440,10 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             objs = scene_objs["objects"]
             ztraces = scene_objs["ztraces"]
             self.plt.addToScene(objs, ztraces, series=series)
-            
+            # the window closed while a group was built: the rest is not loaded
+            if self.is_closed:
+                return
+
         # add scale cube if making from new
         if not add_only:
             for sc_dict in d["scene_objects"]["scale_cubes"]:
