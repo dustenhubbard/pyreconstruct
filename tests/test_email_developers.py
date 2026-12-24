@@ -292,6 +292,7 @@ def _on_windows(monkeypatch, product_type, build, name="10"):
     ("10", "10.0.26100", 2, "10.0.26100"),  # a Server that is a domain controller
     ("2025Server", "10.0.26100", 2, "10.0.26100"),
     ("8.1", "6.3.9600", 1, "6.3.9600"),
+    ("10", "6.3.9600", 1, "6.3.9600"),
     ("10", "10.1.30000", 1, "10.1.30000"),
 ])
 def test_windows_is_named_from_its_build(

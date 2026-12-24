@@ -1,3 +1,2 @@
-- **Error reports sent by email or on GitHub hide your home folder and user
-  name.** Read the text before you send it, because a short or common user name
-  can still appear in a message.
+- **Error reports now shorten paths in emails and GitHub forms.** Check for names
+  and file paths before sharing.

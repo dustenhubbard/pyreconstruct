@@ -1,4 +1,6 @@
-"""An error report sent by email or on GitHub names no home folder and no user.
+"""What an error report sent by email or on GitHub shows of paths and names.
+
+Home folders and this account's name go. The rest of the report stays as it is.
 
 Each test raises a real exception and reads the links the error window opens.
 The account is "zebrafinch" unless a test says otherwise. ``_raise`` runs code
@@ -6,6 +8,7 @@ under a made-up file name, so its traceback has that platform's paths.
 """
 import os
 import sys
+import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -169,6 +172,7 @@ def test_each_file_and_line_is_still_named(monkeypatch, home, own, folder, shown
     ("/home/heron:/home/egret", "~:~"),
     (r"'C:\Users\Blue Heron\a.jser'", r"'~\a.jser'"),
     ("'/Users/Blue Heron'", "'~'"),
+    (r"'\\?\C:\Users\Blue Heron'", "'~'"),
     (r'"C:\\Users\\O' + r"'Heron\\a.jser" + '"', r'"~\\a.jser"'),
     ("/Volumes/Old Mac/Users/heron/a.jser", "/Volumes/Old Mac/Users/USER/a.jser"),
     (r"\\server\home\heron\a.jser", r"\\server\home\USER\a.jser"),
@@ -236,6 +240,72 @@ def test_the_same_report_gives_the_same_text_whatever_is_loaded(monkeypatch):
     assert _message_sent("/tmp/pytest-of-zebrafinch/a") == "/tmp/pytest-of-USER/a"
 
 
+@pytest.mark.parametrize("name", ["gui", "main", "main_window", "modules"])
+@pytest.mark.parametrize("path", [
+    r"PyReconstruct\modules\gui\main\main_window.py",
+    "PyReconstruct/modules/gui/main/main_window.py",
+    r"D:\my gui\PyReconstruct\modules\gui\main\main_window.py",
+])
+@pytest.mark.parametrize("code", ["raise KeyError(1)", "1 +"], ids=["raised", "syntax"])
+def test_a_file_of_our_own_is_named_whoever_the_account_is(monkeypatch, name, path, code):
+    use_account(monkeypatch, name, f"/srv/{name}")
+    assert '  File "PyReconstruct/modules/gui/main/main_window.py", line 1' in _sent(_raise(path, code))
+
+
+@pytest.mark.parametrize("name", ["oserror", "exceptiongroup", "group", "above", "platform", "recent"])
+def test_the_type_and_the_lines_around_a_traceback_stay(monkeypatch, name):
+    use_account(monkeypatch, name, f"/srv/{name}")
+    first = _raise("/opt/a.py", "raise OSError(text)", text=f"OSError by {name}\n{name}: b")
+    group = ExceptionGroup("two", [first, OSError(f"/srv/{name}/a"), ExceptionGroup("one", [first])])
+    error = _raise("/opt/b.py", "raise OSError from group", group=group)
+    report = error_report.build_error_report_from_exception(error)
+    form, mail = _links(report)
+    assert form.splitlines()[:4] == report.splitlines()[:4]
+    changed = ("/srv", " by ", ": b", __file__)
+    kept = [line for line in report.splitlines() if not any(part in line for part in changed)]
+    assert [line for line in kept if line not in form.splitlines()] == []
+    said = "USER by USER" if name == "oserror" else "OSError by USER"
+    assert form.count(f"| OSError: {said}") == 2 and form.count("| USER: b") == 2
+    assert "| OSError: ~/a" in form and form.endswith("\nOSError")
+
+
+@pytest.mark.parametrize("home", ["/srv/team/{}", "/Users/{}", "/srv/{}/disk"])
+@pytest.mark.parametrize("ours", ["NFC", "NFD"])
+@pytest.mark.parametrize("theirs", ["NFC", "NFD"])
+def test_an_accent_can_be_written_two_ways(monkeypatch, home, ours, theirs):
+    name = unicodedata.normalize(ours, "Ren\u00e9e")
+    use_account(monkeypatch, name, home.format(name))
+    name = unicodedata.normalize(theirs, "Ren\u00e9e")
+    text = f"{home.format(name)}/a in /Volumes/Lab/{name}/b by {name}"
+    assert _message_sent(text) == "~/a in /Volumes/Lab/USER/b by USER"
+
+
+@pytest.mark.parametrize("text, sent", [
+    ("cannot open /home/heron because the disk is full", "cannot open ~ because the disk is full"),
+    ("/Users/zebrafinch is missing", "~ is missing"),
+    ("/tmp/a is in /home/heron because it is new", "/tmp/a is in ~ because it is new"),
+    ("/Volumes/Old Mac/Users/Blue Heron", "/Volumes/Old Mac/Users/USER"),
+    (r"C:\Users\Blue Heron\a.jser is locked", r"~\\a.jser is locked"),
+    ("/Users/Blue Heron", "~"),
+])
+def test_a_sentence_in_quotes_keeps_its_words(text, sent):
+    error = _raise("/opt/a.py", "raise KeyError(text)", text=text)
+    quote = '"' if "'" in text else "'"
+    assert _sent(error).endswith(f"\nKeyError: {quote}{sent}{quote}")
+
+
+@pytest.mark.parametrize("name, path, sent", [
+    ("zebrafinch", r"D:\Lab\Lib\zebrafinch\a.py", r"D:\Lab\Lib\USER\a.py"),
+    ("importlib", "<frozen importlib._bootstrap>", "<frozen importlib._bootstrap>"),
+    ("previous", "/work/previous/a.py", "/work/USER/a.py"),
+])
+def test_other_files_and_a_line_repeated_many_times(monkeypatch, name, path, sent):
+    use_account(monkeypatch, name, "/data/x")
+    text = _sent(_raise(path, "def again(): again()\nagain()"))
+    assert f'  File "{sent}", line 1, in again' in text
+    assert "  [Previous line repeated " in text and " more times]\nRecursionError: " in text
+
+
 def test_every_part_of_a_chain_is_cleaned():
     first = _raise(f"{LINUX}/one.py", "raise KeyError(path)", path=f"{WINDOWS}\\a")
     second = _raise(f"{MAC}/two.py", "raise ValueError(path) from first", path=f"{MAC}/b", first=first)
@@ -258,6 +328,10 @@ def test_a_long_report_is_cleaned_before_it_is_cut():
 
 def test_the_setup_field_and_the_subject_are_cleaned_too(monkeypatch):
     monkeypatch.setattr(error_report, "_context_lines", lambda: ["Platform: Linux-6.8.0-zebrafinch"])
+    fields = parse_qs(urlsplit(error_report.prefilled_issue_url(gh_bug_form)).query)
+    assert fields["setup"] == ["Platform: Linux-6.8.0-USER"]
+    # The system is still named for an account called "linux".
+    monkeypatch.setenv("USER", "linux")
     fields = parse_qs(urlsplit(error_report.prefilled_issue_url(gh_bug_form)).query)
     assert fields["setup"] == ["Platform: Linux-6.8.0-USER"]
     # A failed save whose report could not be built shows its message instead.

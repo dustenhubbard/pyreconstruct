@@ -11,6 +11,7 @@ import platform
 import re
 import sys
 import traceback as _traceback
+import unicodedata
 from typing import Optional
 from urllib.parse import quote as _quote
 
@@ -76,51 +77,59 @@ def build_error_report_from_exception(err: BaseException) -> str:
 # the GitHub form is public. The error window, its copy button and the log keep
 # the full text.
 #
+# What each line of a report is. In a grouped exception a line starts with a
+# drawn "|" or "+". Headings stay as they are. Any line that fits nothing here is
+# part of a message.
+_LINE = re.compile(
+    r"""(?P<tree> *[|+] |)(?:"""
+    r"""(?P<heading>PyReconstruct (?:error|diagnostic) report"""
+    r"""|(?:Exception Group )?Traceback \(most recent call last\):"""
+    r"""|The above exception was the direct cause of the following exception:"""
+    r"""|During handling of the above exception, another exception occurred:"""
+    r"""| *[+-]+ [\d.]+ -+)$"""
+    r"""|(?P<label>Version|Platform|Python| {2}\[Previous line repeated \d+ more times?)(?=[:\]])"""
+    r"""| {2}File "(?P<path>.*)"(?P<where>, line \d+(?:, in \S+)?)$"""
+    r"""|(?P<within> {2}|$)|(?P<type>[\w.<>]+)(?=:|$))"""
+)
 # A path separator is either slash, doubled each time a message quotes a path.
 # Every repeat below has a limit where it could make a huge message slow.
 _SEP = r"[\\/]{1,8}"
-# A folder name: up to the next separator or closing quote, spaces and all, or
-# else a single word.
-_FOLDER = (
-    r"""(?:(?:[^\\/\r\n\t"'<>|:*?]|'(?=\w)){0,99}[^\\/\s"'<>|:*?](?=[\\/]|["'](?!\w))"""
-    r"""|[^\\/\s"'<>|:*?,;)\]}]+)"""
+# A file of PyReconstruct's own, from its package folder on. In a message the
+# path before it has no spaces, so the words around it stay.
+_OWN = r"""PyReconstruct[\\/]+((?:modules|assets)[\\/][^\s"']*|\w+\.py\b)"""
+_OWN_PATH = re.compile(rf"(?:.*[\\/])?{_OWN}", re.IGNORECASE)
+_OWN_IN_TEXT = re.compile(
+    rf"""(?<![^\s"'(=\[,])(?:(?:[a-z]:)?[\\/](?:[^\s"'(=\[,:]*[\\/])?)?{_OWN}""", re.IGNORECASE
 )
-# Where a full path starts, with its Windows drive if it has one.
+# A file of Python's library: below its folder, alone in a packaged build, or
+# built in ("<frozen runpy>").
+_LIBRARY_PATH = re.compile(r"(.*[\\/](?:Lib|python3\.\d+)[\\/]|<frozen |)((\w+)[\w\\/.]*>?)")
+# Any account's home folder, on any system: a full path, or further down one (a
+# mounted disk, a server), where only the name goes. A name with spaces ends at
+# the next separator, or at the closing quote of a path that is quoted whole.
 _START = r"(?<![\w.~-])(?:[a-z]:)?"
-# Any account's home folder, on any system: a full path, or further down one
-# (a mounted disk, a server), where only the name goes.
-_ANY_HOME = re.compile(
-    rf"(?:(?P<start>{_START})|(?P<parent>))(?P<base>{_SEP}"
-    rf"(?:users|home|documents and settings){_SEP}){_FOLDER}",
+_FOLDER = r"""(?:[^\\/\r\n\t"'<>|:*?]|'(?=\w)){0,99}[^\\/\s"'<>|:*?]"""
+_HOMES = rf"{_SEP}(?:users|home|documents and settings){_SEP}"
+_QUOTED_HOME = re.compile(
+    rf"""(?<!\w)(?P<quote>["'])(?P<start>(?:\\{{2,4}}\?\\{{1,2}})?(?:[a-z]:)?)"""
+    rf"""(?P<parent>(?:{_SEP}{_FOLDER}){{0,20}})(?P<base>{_HOMES}){_FOLDER}(?=(?P=quote)(?!\w))""",
     re.IGNORECASE,
 )
-# A traceback's line for a file starts with this.
-_FILE_LINE = r'^[ |+]*File "'
-# The start of a full path to a file of PyReconstruct's own, up to its package
-# folder. In a message the path has no spaces, so the words around it stay.
-_OWN_FILE = re.compile(
-    rf"""((?:{_FILE_LINE})[^"\n]*[\\/]|(?<![^\s"'(=\[,])(?:[a-z]:)?[\\/][^\s"'(=\[,:]*[\\/])"""
-    r"""PyReconstruct[\\/]+(?P<file>(?:(?:modules|assets)[\\/]|\w+\.py\b)[^\s"']*)""",
-    re.IGNORECASE | re.MULTILINE,
+_ANY_HOME = re.compile(
+    rf"""(?:(?P<start>{_START})|)(?P<base>{_HOMES})(?:{_FOLDER}(?=[\\/])|[^\\/\s"'<>|:*?,;)\]}}]+)""",
+    re.IGNORECASE,
 )
-# What stays when this account's name is taken out: a traceback's own words,
-# and in its paths PyReconstruct's own files and Python's library.
-_MODULE = rf"(?:{'|'.join(sorted(sys.stdlib_module_names))})(?=[\\/.])"
-_KEEP = re.compile(
-    rf"""({_FILE_LINE}{_MODULE}[\w\\/]{{0,200}}\.py(?=")|", line \d+(?:, in \S+)?$"""
-    rf"""|(?<=[\\/])(?:Lib|python3\.\d+)[\\/]{_MODULE}[\w\\/]{{0,200}}\.py(?=", line \d)"""
-    r"""|PyReconstruct/modules/[\w/]{1,200}\.py)""",
-    re.MULTILINE,
-)
-# Account names that are also words of a report. Alone in the text, these stay.
+# Account names that are also words of a report. In a message these stay,
+# because without them it no longer says what went wrong.
 _WORDS = frozenset(
-    "above admin another array assert break call called cause class code contour "
-    "data dict diagnostic direct during error exception false file float following "
-    "from group guest handling home image import index last line list lambda linux macos "
-    "module name none object occurred open pass platform print pyreconstruct python "
-    "raise range recent report return root section self series store string super "
-    "test trace traceback true tuple type user value version while windows with "
-    "yield".split()
+    # Python's messages: "'list' object has no attribute", "No such file"
+    "argument attribute bool bytes dict directory exception exceptions false file "
+    "float function index list module name none object range string true tuple type "
+    "value "
+    # PyReconstruct's messages
+    "contour image pyreconstruct section series trace "
+    # the line that names the system
+    "linux macos windows".split()
 )
 
 
@@ -133,10 +142,67 @@ def _own_homes_and_names() -> tuple:
         names.add(getpass.getuser())
     except Exception:
         pass  # an account with no name
-    homes = [[part for part in re.split(_SEP, path) if part] for path in homes]
-    homes = [parts for parts in homes if parts and not parts[-1].endswith(":")]
+    homes = [re.split(_SEP, unicodedata.normalize("NFC", path)) for path in homes]
+    homes = [[part for part in parts if part and not part.endswith(":")] for parts in homes]
+    homes = sorted(filter(None, homes), key=len, reverse=True)
+    names = {unicodedata.normalize("NFC", name) for name in names}
     names.update(parts[-1] for parts in homes)
-    return homes, names - {""}
+    return homes, sorted(names - {""}, key=len, reverse=True)
+
+
+def _text_cleaner():
+    """A function that takes home folders and this account's name out of a text."""
+    homes, names = _own_homes_and_names()
+    homes = "|".join(_SEP.join(map(re.escape, parts)) for parts in homes)
+    own_home = re.compile(rf"{_START}{_SEP}(?:{homes})(?![\w-]|\.\w)", re.IGNORECASE)
+    # Windows also has a short form of a long name: "zebrafinch" is ZEBRAF~1.
+    short = [re.escape(re.sub(r"[ .]", "", name)[:6]) + r"~\d+" for name in names]
+    # Counted in bytes: two or three letters of a script like Chinese are
+    # already a whole name, not a word.
+    alone = [
+        re.escape(name) for name in names
+        if len(name.encode("utf-8", "replace")) >= 4
+        and not name.isdigit() and name.lower() not in _WORDS
+    ]
+    own_name = re.compile(
+        rf"(?<=[\\/])(?:{'|'.join(map(re.escape, names))})(?![\w-]|\.\w)"
+        rf"|(?<![^\W_])(?:{'|'.join(alone + short)})(?![^\W_])",
+        re.IGNORECASE,
+    )
+
+    def clean(text):
+        if homes:
+            text = own_home.sub("~", text)
+        text = _QUOTED_HOME.sub(
+            lambda m: f"{m['quote']}{m['start']}{m['parent']}{m['base']}USER"
+            if m["parent"] else f"{m['quote']}~", text)
+        text = _ANY_HOME.sub(
+            lambda m: f"{m['base']}USER" if m["start"] is None else "~", text)
+        return own_name.sub("USER", text) if names else text
+
+    return clean
+
+
+def _own_file(path: str) -> str:
+    return "PyReconstruct/" + re.sub(_SEP, "/", path)
+
+
+def _clean_path(path: str, clean) -> str:
+    """The path of a traceback's file line. Our own files and Python's stay named."""
+    if own := _OWN_PATH.fullmatch(path):
+        return _own_file(own[1])
+    library = _LIBRARY_PATH.fullmatch(path)
+    if library and library[3] in sys.stdlib_module_names:
+        return clean(library[1]) + library[2]
+    return clean(path)
+
+
+def _clean_message(text: str, clean) -> str:
+    """Any other text. A path to a file of our own in it stays named."""
+    parts = _OWN_IN_TEXT.split(text)  # every second part is an own file
+    parts[::2] = map(clean, parts[::2])
+    parts[1::2] = map(_own_file, parts[1::2])
+    return "".join(parts)
 
 
 def _without_names(text: str) -> str:
@@ -145,49 +211,31 @@ def _without_names(text: str) -> str:
     PyReconstruct's own files start at ``PyReconstruct/``, a home folder
     becomes ``~``, and the name becomes ``USER``. The name goes wherever it is
     a whole folder name. Elsewhere it stays if it is only digits, shorter than
-    four letters or in ``_WORDS``. Never raises: "" when the text can't be
+    four bytes or in ``_WORDS``. A traceback's own words, its line numbers and
+    the type of each exception stay. Never raises: "" when the text can't be
     cleaned, so that the link goes out without it.
     """
     try:
-        homes, names = _own_homes_and_names()
-
-        def own_file(match):
-            start = re.match(rf"""(?:{_FILE_LINE})?""", match[1])[0]
-            return f"{start}PyReconstruct/" + re.sub(_SEP, "/", match["file"])
-
-        text = _OWN_FILE.sub(own_file, text)
-        for parts in sorted(homes, key=len, reverse=True):
-            if parts[0].endswith(":"):
-                parts = parts[1:]
-            path = _SEP.join(map(re.escape, parts))
-            text = re.sub(
-                rf"{_START}{_SEP}{path}(?![\w-]|\.\w)", "~", text, flags=re.IGNORECASE
-            )
-        text = _ANY_HOME.sub(
-            lambda m: f"{m['base']}USER" if m["start"] is None else "~", text
-        )
-        if not names:
-            return text
-
-        # Windows also has a short form of a long name: "zebrafinch" is ZEBRAF~1.
-        short = [re.escape(re.sub(r"[ .]", "", name)[:6]) + r"~\d+" for name in names]
-        names = sorted(names, key=len, reverse=True)
-        folder = "|".join(map(re.escape, names))
-        # Counted in bytes: two or three letters of a script like Chinese are
-        # already a whole name, not a word.
-        alone = "|".join([
-            re.escape(name) for name in names
-            if len(name.encode("utf-8", "replace")) >= 4
-            and not name.isdigit() and name.lower() not in _WORDS
-        ] + short)
-        name = re.compile(
-            rf"(?<=[\\/])(?:{folder})(?![\w-]|\.\w)|(?<![^\W_])(?:{alone})(?![^\W_])",
-            re.IGNORECASE,
-        )
-        # Split on what stays: every second part is that, as it is.
-        parts = _KEEP.split(text)
-        parts[::2] = [name.sub("USER", part) for part in parts[::2]]
-        return "".join(parts)
+        clean = _text_cleaner()
+        # An accented letter can be one character or two. Compare one spelling.
+        text = unicodedata.normalize("NFC", text)
+        done, at, start = [], 0, 0
+        type_next = False  # the next line that is not indented names an exception
+        for line in text.split("\n"):
+            match = _LINE.match(line)
+            kind = match and match.lastgroup
+            if kind == "where":
+                kept = f'{match["tree"]}  File "{_clean_path(match["path"], clean)}"{match["where"]}'
+            elif kind in ("heading", "label") or kind == "type" and type_next:
+                kept = match[0]
+            else:
+                kept = None
+            if kept is not None:
+                done += [_clean_message(text[at:start], clean), kept]
+                at = start + match.end()
+            type_next = kind == "heading" or type_next and kind in ("label", "where", "within")
+            start += len(line) + 1
+        return "".join(done) + _clean_message(text[at:], clean)
     except Exception:
         return ""
 
