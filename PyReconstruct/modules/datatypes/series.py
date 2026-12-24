@@ -7338,16 +7338,31 @@ class Series():
             self.setAttr(obj_name, "last_user", user)
             self.editors.add(user)
 
-    def logDeletedObjects(self, obj_names : list):
-        """Log the deletion of objects that have no trace left, as an addLog
-        of "Delete object" for each does, in one pass over the log set."""
+    def forgetDeletedObjects(self, obj_names : list):
+        """Log the deletion of objects that have no trace left, and remove
+        their attributes.
+
+        The same as an addLog of "Delete object" and a removeObjAttrs for each
+        in turn, with one pass over the log set. If one of them fails, the
+        objects after it keep their history and attributes. The logs are made
+        first, so an error there changes nothing.
+
+            Params:
+                obj_names (list): the names of the objects, each once
+        """
         if not obj_names:
             return
         user = self.user
-        self.log_set.addDeletedObjects(user, obj_names)
-        for obj_name in obj_names:
-            self.setAttr(obj_name, "last_user", user)
-        self.editors.add(user)
+        logs = self.log_set.deletedObjectLogs(user, obj_names)
+        reached = 0
+        try:
+            for obj_name in obj_names:
+                reached += 1
+                self.setAttr(obj_name, "last_user", user)
+                self.editors.add(user)
+                self.removeObjAttrs(obj_name)
+        finally:
+            self.log_set.addDeletedObjects(logs[:reached])
     
     def getFullHistory(self, skip_corrupt : bool = False) -> LogSet:
         """Get all the logs for the series.
@@ -7748,10 +7763,9 @@ class Series():
         # The invariant that made the del safe is still an invariant, and
         # tests/test_remove_obj_attrs_guard.py pins it rather than leaving it to
         # an incidental KeyError. The caller for an object with traces,
-        # SeriesData.updateSection, calls logDeletedObjects with every name it
-        # is about to pass here, and that writes setAttr(obj_name, "last_user",
-        # self.user), which creates obj_attrs[obj_name]. That holds only while
-        # series.user is not None, which is not checked at the call site.
+        # forgetDeletedObjects, writes setAttr(obj_name, "last_user",
+        # self.user) just before, which creates obj_attrs[obj_name]. That holds
+        # only while series.user is not None, which is not checked there.
         self.obj_attrs.pop(name, None)
 
         # object host

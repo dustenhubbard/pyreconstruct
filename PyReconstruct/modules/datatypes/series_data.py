@@ -769,11 +769,8 @@ class SeriesData():
                     if self.series.getAttr(obj_name, "alignment") is None:
                         self.series.setAttr(obj_name, "alignment", self.series.alignment)
 
-                self.series.logDeletedObjects(list(removed_objects))
-                for obj_name in removed_objects:
-
-                    ## Remove object from object attributes dicts
-                    self.series.removeObjAttrs(obj_name)
+                ## Log the deletions and remove the objects' attributes
+                self.series.forgetDeletedObjects(list(removed_objects))
     
     def addOpenedSection(self, section):
         """Add a section an open loaded (`loadForOpen`): a `Section`, or the

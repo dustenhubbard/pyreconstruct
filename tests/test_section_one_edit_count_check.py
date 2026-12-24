@@ -225,6 +225,50 @@ def test_edits_inside_an_edit_join_the_outer_one(section, checks):
     assert checks[1:] == ["outer"]
 
 
+@pytest.mark.parametrize("imported", [0, 2])
+def test_an_import_inside_an_edit_starts_the_count_again(
+        real_series, section, checks, imported):
+    other = real_series.loadSection(sorted(real_series.sections)[1])
+    for i in range(imported):
+        other.addTrace(_trace(f"foreign_{i}", 20 + i), log_event=False)
+    traces = _mine(section)
+    held = len(section.tracesAsList())
+    checks.clear()
+    with section.oneEdit("outer"):
+        section.removeTrace(traces[0])
+        section.importTraces(
+            other, regex_filters=["^foreign_[0-9]$"], flag_conflicts=False)
+        section.addTrace(_trace("one_edit_end"))
+        section.removeTrace(traces[1])
+    assert len(section.tracesAsList()) == held - 1 + imported
+    assert checks == [
+        "an edit made before this removeTrace",
+        "an edit made before this addTrace",
+        "outer",
+    ]
+    section._assertColumnsMatchObjectModel("outer")
+
+
+def test_a_rebuild_inside_an_edit_does_not_hide_a_wrong_count(section):
+    traces = _mine(section)
+    with pytest.raises(ColumnarDualWriteMismatch, match="live row"):
+        with section.oneEdit("outer"):
+            section.removeTrace(traces[0])
+            section.resyncColumnarStore()
+            section.contours[traces[1].name].traces.append(_trace(traces[1].name))
+            section.removeTrace(traces[1])
+    assert traces[1] in section.contours[traces[1].name].traces
+
+
+def test_an_edit_that_ends_without_a_store_counts_nothing(section, checks):
+    with section.oneEdit("outer"):
+        section.removeTrace(_mine(section)[0])
+        section._columns = None
+    assert checks == ["an edit made before this removeTrace"]
+    section.resyncColumnarStore()
+    section._assertColumnsMatchObjectModel("outer")
+
+
 def test_a_section_without_a_store_edits_as_before():
     section = Section.__new__(Section)
     trace = _trace("bare")

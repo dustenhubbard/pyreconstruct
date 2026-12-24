@@ -445,7 +445,7 @@ class LogSet():
                 event (str): the description of the event
         """
         if snum is None and event == "Delete object":
-            self.addDeletedObjects(user, [obj_name])
+            self.addDeletedObjects(self.deletedObjectLogs(user, [obj_name]))
             return
 
         # compare the user to the last log
@@ -483,26 +483,35 @@ class LogSet():
             else:
                 self.all_logs.append(log)
         
-    def addDeletedObjects(self, user : str, obj_names : list):
-        """Add a "Delete object" log for each of these objects.
-
-        Each object's earlier logs go, except the one of its creation. That
-        is one pass over the set for all the objects: a pass for each made
-        deleting thousands of objects at once grow with the square of their
-        number. The new logs are made before anything is dropped, so an error
-        there leaves the history as it was.
+    @staticmethod
+    def deletedObjectLogs(user : str, obj_names : list) -> list:
+        """Make the "Delete object" logs `addDeletedObjects` adds.
 
             Params:
                 user (str): the user deleting the objects
                 obj_names (list): the names of the objects, each once
         """
-        names = set(obj_names)
-        if not names:
-            return
         deleted = []
         for obj_name in obj_names:
             d, t = getDateTime()
             deleted.append(Log(d, t, user, obj_name, None, "Delete object"))
+        return deleted
+
+    def addDeletedObjects(self, deleted : list):
+        """Add the "Delete object" logs of one or more objects.
+
+        Each object's earlier logs go, except the one of its creation. That
+        is one pass over the set for all the objects: a pass for each made
+        deleting thousands of objects at once grow with the square of their
+        number.
+
+            Params:
+                deleted (list): logs of one user (`deletedObjectLogs`)
+        """
+        if not deleted:
+            return
+        user = deleted[0].user
+        names = {log.obj_name for log in deleted}
         kept = [
             l for l in self.all_logs
             if l.obj_name not in names or "Create object" in l.event

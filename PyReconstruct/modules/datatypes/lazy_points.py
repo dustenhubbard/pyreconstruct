@@ -20,17 +20,7 @@ kept until the first change to the points, and `loadedArray` hands it to the
 store's rebuild while it is kept. With no dtype asked for, `np.array` infers
 one from the points as it did before, so a trace of integers still gives an
 integer array.
-
-`markRounded` finds, for a whole section at once, the points a save would
-write just as they were loaded, and `loadedAxes` gives their x and y lists
-without rounding them again. Both read only the row's own lists, and only
-until the tuples are built. The array is never what a save writes from: a
-caller holds it too, and can change its dtype or shape. After the tuples are
-built, the list itself can change without a method of this class running
-(`list.reverse(points)`), so a save rounds the points it then holds.
 """
-
-from itertools import chain
 
 import numpy as np
 
@@ -43,7 +33,7 @@ class LazyPoints(list):
     points are kept beside is.
     """
 
-    __slots__ = ("_x", "_y", "_array", "_rounded")
+    __slots__ = ("_x", "_y", "_array")
 
     def __init__(self, x: list, y: list, array=None):
         list.__init__(self)
@@ -54,8 +44,6 @@ class LazyPoints(list):
         if array is not None:
             array.flags.writeable = False
         self._array = array
-        # None until markRounded has looked at the points
-        self._rounded = None
 
     @classmethod
     def fromRow(cls, x, y, array=None):
@@ -76,14 +64,6 @@ class LazyPoints(list):
         the points are unchanged; None after a change or when the load read
         none."""
         return self._array
-
-    def loadedAxes(self):
-        """New x and y lists of the points as loaded, when markRounded found
-        that rounding leaves every value as it is; else None. Always None once
-        the points have been built, or added to past this class."""
-        if self._x is None or not self._rounded or list.__len__(self):
-            return None
-        return self._x.copy(), self._y.copy()
 
     def _fill(self):
         if self._x is not None:
@@ -250,41 +230,3 @@ class LazyPoints(list):
     def sort(self, *, key=None, reverse=False):
         self._change()
         list.sort(self, key=key, reverse=reverse)
-
-
-def markRounded(point_lists):
-    """Find the loaded points that rounding to 7 places leaves as they are.
-
-    A save rounds every point to 7 places, and a file a save wrote holds
-    values that are rounded already. The values of all the points are checked
-    in one numpy pass, which costs far less than rounding trace by trace.
-    `loadedAxes` then answers for the ones found. Points that were looked at
-    before, or built as tuples since they were loaded, are passed over. The
-    values come from the row's lists, not from the array, which a caller may
-    have changed the dtype or shape of.
-
-    A value counts only when it is a float and equals the nearest float to its
-    own 7-place rounding, which is what `round(v, 7)` gives. Values too large
-    for that arithmetic, or not finite, are left to the save's own rounding.
-
-        Params:
-            point_lists (iterable): traces' points; only LazyPoints are read
-    """
-    fresh = []
-    for points in point_lists:
-        if type(points) is LazyPoints and points._rounded is None and points._x:
-            points._rounded = False
-            if set(map(type, chain(points._x, points._y))) == {float}:
-                fresh.append(points)
-    if not fresh:
-        return
-    values = np.fromiter(chain.from_iterable(
-        chain(points._x, points._y) for points in fresh
-    ), dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore"):
-        scaled = values * 1e7
-        same = (np.abs(scaled) < 2.0 ** 52) & (np.rint(scaled) / 1e7 == values)
-    starts = np.cumsum([0] + [2 * len(points._x) for points in fresh[:-1]])
-    whole = np.logical_and.reduceat(same, starts).tolist()
-    for points, unchanged in zip(fresh, whole):
-        points._rounded = unchanged

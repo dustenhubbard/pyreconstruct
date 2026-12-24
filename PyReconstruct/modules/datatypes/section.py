@@ -14,7 +14,6 @@ from zarr.util import normalize_storage_path
 
 from .contour import Contour
 from .filters import passesFilters
-from .lazy_points import markRounded
 from .trace import Trace, normalizeObjectName
 from .flag import Flag, LegacyFlagIDs
 from .transform import Transform
@@ -1623,8 +1622,6 @@ class Section():
         # that rebuilt the fields itself would be a second encoder to keep in
         # step with the first.
         trace_ids = self._persistedTraceIDs() if keyed_rows else None
-        # points unchanged since the load are not rounded again
-        markRounded(trace.points for trace in self.tracesAsList())
         d["contours"] = {}
         for contour_name in sorted(self.contours, key=str):
             if not self.contours[contour_name].isEmpty():
@@ -2349,6 +2346,9 @@ class Section():
             ),
         )
         self._column_rows = {}
+        ## An edit under way (`oneEdit`) counts again before its next change:
+        ## the new store holds what is on the section now.
+        self._edit_rows = None
 
         ## `fromSection` walks `sorted(contours, key=str)` and each contour's
         ## traces in list order, so the rows it appended for a contour line up
@@ -2717,8 +2717,11 @@ class Section():
         whose count is already wrong is refused with every trace still on it,
         and when the outermost such edit ends. At each trace between, the
         store's own row count is checked against the count it started from,
-        and so is the row written or removed. An edit that adds and removes no
-        trace counts nothing. An edit that raises leaves with its own error.
+        and so is the row written or removed. A trace put on a contour from
+        outside this class during the edit is found at its end. A rebuild of
+        the store during the edit (an import) starts the count again. An edit
+        that adds and removes no trace counts nothing. An edit that raises
+        leaves with its own error.
 
             Params:
                 operation (str): what is being done, for the message
@@ -2729,7 +2732,7 @@ class Section():
         self._in_one_edit = True
         try:
             yield
-            if self._edit_rows is not None:
+            if self._edit_rows is not None and self._columns is not None:
                 self._assertLiveCountMatches(operation)
         finally:
             self._in_one_edit = False
