@@ -1,1 +1,1 @@
-- **Recoloring many traces on a section at once is faster.** Deleting many objects at once can be faster too.
+- **Recoloring many traces on a section at once is faster.**
