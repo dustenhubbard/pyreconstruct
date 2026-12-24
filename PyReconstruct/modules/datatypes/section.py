@@ -2740,7 +2740,7 @@ class Section():
         if (self._in_one_edit and self._edit_rows is None
                 and self._columns is not None):
             self._assertLiveCountMatches(f"an edit made before this {operation}")
-            self._edit_rows = len(self._columns)
+            self._edit_rows = len(self._column_rows)
 
     def _assertRowCountAfter(self, operation : str, change : int):
         """Check the row count after one trace was added (1) or removed (-1).
@@ -2752,11 +2752,12 @@ class Section():
             self._assertLiveCountMatches(operation)
             return
         self._edit_rows += change
-        if not (len(self._columns) == len(self._column_rows) == self._edit_rows):
+        store : Any = self._columns
+        if not (len(store) == len(self._column_rows) == self._edit_rows):
             raise ColumnarDualWriteMismatch(
                 f"the columnar store diverged from the object model after "
                 f"{operation} on section {self.n}:\n  the store holds "
-                f"{len(self._columns)} live row(s) and the row map holds "
+                f"{len(store)} live row(s) and the row map holds "
                 f"{len(self._column_rows)}, where this edit should have left "
                 f"{self._edit_rows}"
             )
