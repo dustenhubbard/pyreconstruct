@@ -11,7 +11,6 @@ from PyReconstruct.modules.constants import (
     gh_issues,
     gh_bug_form,
     gh_feature_form,
-    developers_mailto_str,
     repo_string
 )
 
@@ -548,7 +547,14 @@ def return_help_menu(self):
                 "text": "Diagnostics",
                 "opts": [
                     ("copydiag_act", "Copy diagnostic report...", "", self.copyDiagnosticReport),
-                    ("emailteam_act", "Email developers", "", lambda : self.openWebsite(developers_mailto_str)),
+                    {
+                        "attr_name": "emailmenu",
+                        "text": "Email developers",
+                        "opts": [
+                            ("emailteam_act", "Bug report...", "", lambda : self.emailDevelopers("bug")),
+                            ("emailfeature_act", "Feature request...", "", lambda : self.emailDevelopers("feature")),
+                        ],
+                    },
                     ("submitissue_act", "Report a bug...", "", lambda : self.openIssueForm(gh_bug_form)),
                     ("requestfeature_act", "Request a feature...", "", lambda : self.openIssueForm(gh_feature_form)),
                     ("seeissues_act", "See unresolved issues", "", lambda : self.openWebsite(gh_issues)),

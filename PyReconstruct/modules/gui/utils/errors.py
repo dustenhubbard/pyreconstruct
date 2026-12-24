@@ -27,6 +27,7 @@ from .utils import is_unattended
 from PyReconstruct.modules.backend.func.error_report import (
     build_error_report,
     build_diagnostic_report,
+    developer_email,
     issue_url_for_report,
     mailto_for_report,
     prefilled_issue_url,
@@ -345,6 +346,38 @@ def show_diagnostic_report(parent=None):
         title="Diagnostic report",
         issue_url=prefilled_issue_url(gh_bug_form),
     )
+
+
+def open_developer_email(kind: str, parent=None):
+    """Help-menu action: open a filled-in email for the user to edit and send.
+
+    ``kind`` is "bug" or "feature". When the computer reports that it could not
+    open the link, a message shows the address and offers the same email as
+    text. A computer can also take the link and then show nothing, and
+    PyReconstruct is not told about that.
+    """
+    link, text = developer_email(kind)
+    if _open_url(link):
+        return
+    if is_unattended():
+        print(f"Could not open an email to {developers_email}")
+        return
+    box = QMessageBox(
+        QMessageBox.Information,
+        "Could not open email",
+        "PyReconstruct could not open your email program. Click "
+        "<b>Copy email text</b>, then paste it into an email to "
+        f"{html.escape(developers_email)}.",
+        parent=parent,
+    )
+    box.setTextInteractionFlags(Qt.TextBrowserInteraction)
+    copy_btn = box.addButton("Copy email text", QMessageBox.AcceptRole)
+    box.addButton("Close", QMessageBox.RejectRole)
+    box.setDefaultButton(copy_btn)
+    box.exec()
+    clipboard = QApplication.clipboard()
+    if box.clickedButton() is copy_btn and clipboard is not None:
+        clipboard.setText(text)
 
 
 # Faults already reported in this session, by _error_signature. See

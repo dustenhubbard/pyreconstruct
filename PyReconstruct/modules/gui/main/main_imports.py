@@ -186,7 +186,6 @@ from PyReconstruct.modules.constants import (
     gh_issues,
     gh_bug_form,
     gh_feature_form,
-    developers_mailto_str,
     repo_info,
     repo_string,
     kharris2015,
