@@ -529,6 +529,14 @@ MENUBAR_EXPECTED[_diag_at:_diag_at + 7] = [
     (1, "menu", "diagnosticsmenu"),
     *((2, "act", attr) for attr in _DIAGNOSTICS_ACTIONS),
 ]
+# Email developers holds one email per kind of report. The bug report keeps the
+# old row's action name; the feature request is the only added action.
+_email_at = MENUBAR_EXPECTED.index((2, "act", "emailteam_act"))
+MENUBAR_EXPECTED[_email_at:_email_at + 1] = [
+    (2, "menu", "emailmenu"),
+    (3, "act", "emailteam_act"),
+    (3, "act", "emailfeature_act"),
+]
 # Public lab reference links follow the website guide.
 _lab_links_at = MENUBAR_EXPECTED.index((2, "act", "openwiki_act")) + 1
 MENUBAR_EXPECTED[_lab_links_at:_lab_links_at] = [
@@ -596,8 +604,8 @@ def test_menubar_action_and_submenu_counts():
     personal choices and the series defaults.
     """
     rows = _rows()
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 130
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 32
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 131
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 33
 
 
 def test_recolor_all_objects_sits_in_view_beside_fill_opacity():

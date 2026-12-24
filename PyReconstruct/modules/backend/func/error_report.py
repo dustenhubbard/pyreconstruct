@@ -6,9 +6,13 @@ copyable dialog. Every function here must never raise -- a report builder that
 throws while handling an error would mask the original problem.
 """
 import platform
+import re
+import sys
 import traceback as _traceback
 from typing import Optional
 from urllib.parse import quote as _quote
+
+from PyReconstruct.modules.constants.developers import developers_email
 
 
 def _context_lines() -> list:
@@ -180,3 +184,114 @@ def mailto_for_report(address: str, report: str) -> str:
         return with_subject if url is None else url
     except Exception:
         return base
+
+
+# Subject and questions of the two Help > Diagnostics > Email developers rows.
+_RECORDING_NOTE = (
+    "If you record your screen, check it for anything private before you attach it. "
+    "On macOS press Cmd+Shift+5 and pick a microphone under Options. "
+    "On Windows 11 use Snipping Tool with the microphone on."
+)
+DEVELOPER_EMAILS = {
+    "bug": (
+        "PyReconstruct bug report",
+        "What happened?\n\n\n"
+        "What did you expect?\n\n\n"
+        "How can we make it happen again? Write the steps, or attach a short "
+        "screen recording and say what you're doing as you record.\n\n\n"
+        + _RECORDING_NOTE,
+    ),
+    "feature": (
+        "PyReconstruct feature request",
+        "What are you trying to do, and how do you do it now?\n\n\n"
+        "What would help? If it's easier to show, attach a short screen "
+        "recording and say what you're doing as you record.\n\n\n"
+        + _RECORDING_NOTE,
+    ),
+}
+
+
+# What an email may say about the computer: numbers, and the commit and build
+# date our own builds add to a version. Anyone can put their own words in a
+# version label or a Linux kernel name, so nothing else is copied.
+_NUMBER = re.compile(r"[0-9]{1,5}(\.[0-9]{1,6}){0,3}(?!\.?[0-9])")
+_BUILD_LABEL = re.compile(r"g[0-9a-f]{7,40}|d[0-9]{8}")
+
+
+def _email_version() -> str:
+    from packaging.version import Version
+
+    from PyReconstruct.modules.backend.updater import install_info
+
+    version = Version(install_info.current_version_str())
+    if str(version) == "0.0.0+unknown":  # built with no version to be found
+        raise ValueError("no version")
+    label = ".".join(filter(_BUILD_LABEL.fullmatch, (version.local or "").split(".")))
+    text = f"{version.public}+{label}" if label else version.public
+    if len(text) > 80:
+        raise ValueError("not one of our versions")
+    return text
+
+
+def _email_system() -> str:
+    from PyReconstruct.modules.backend.updater import install_info
+
+    return {"windows": "Windows", "macos": "macOS", "linux": "Linux"}[install_info.os_key()]
+
+
+def _email_release() -> str:
+    system = _email_system()
+    if system == "Linux":
+        return _NUMBER.match(platform.release())[0]  # drops a kernel's own name
+    if system == "macOS":
+        return _NUMBER.fullmatch(platform.mac_ver()[0])[0]
+    build = _NUMBER.fullmatch(platform.win32_ver()[1])[0]
+    major, minor, number = map(int, build.split("."))
+    # Python 3.11 calls Windows 11 and new Windows Servers "10", so go by the
+    # build. A product type of 1 is an ordinary Windows, not a Server.
+    if (major, minor) == (10, 0) and sys.getwindowsversion().product_type == 1:
+        return f"{11 if number >= 22000 else 10} ({build})"
+    return build
+
+
+def _email_machine() -> str:
+    from PyReconstruct.modules.backend.updater import install_info
+
+    machine = install_info.arch_key()
+    if machine not in ("x86_64", "arm64"):
+        raise ValueError("not a machine we build for")
+    return machine
+
+
+def _email_setup() -> str:
+    """The setup lines of an email. Each value that can't be read is asked for."""
+    lines = []
+    for name, look_up in (
+        ("Version", _email_version),
+        ("System", _email_system),
+        ("Release", _email_release),
+        ("Machine", _email_machine),
+        ("Python", lambda: ".".join(map(str, sys.version_info[:3]))),
+    ):
+        try:
+            value = look_up()
+        except Exception:
+            value = "unknown, please add it"
+        lines.append(f"{name}: {value}")
+    return "\n".join(lines)
+
+
+def developer_email(kind: str) -> tuple:
+    """A new email to the developers, as ``(mailto link, the same email as text)``.
+
+    ``kind`` is "bug" or "feature". The body is that email's questions, then the
+    setup lines, which are short enough that the link always stays under
+    ``MAILTO_MAX_CHARS``.
+    """
+    subject, questions = DEVELOPER_EMAILS[kind]
+    body = f"{questions}\n\nAbout your setup\n{_email_setup()}"
+    link = (
+        f"mailto:{developers_email}?subject={_mailto_quote(subject)}"
+        f"&body={_mailto_quote(body)}"
+    )
+    return link, f"To: {developers_email}\nSubject: {subject}\n\n{body}"
