@@ -39,8 +39,7 @@ from .websites import (
 )
 
 from .developers import (
-    developers_email,
-    developers_mailto_str
+    developers_email
 )
 
 from .repo_info import (

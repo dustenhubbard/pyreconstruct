@@ -17,8 +17,9 @@ fills in your version and OS for you.
 
 Tell me what you did, what you expected, and what happened instead. The log from
 **View log file** usually saves a round trip. If you would rather write than file an
-issue, **Help ▸ Email developers** reaches me too, and **Copy diagnostic report**
-gives me your version and OS in one paste.
+issue, **Help ▸ Diagnostics ▸ Email developers** reaches me too, for a bug report or
+a feature request, and fills in your version and OS. Anywhere else, **Copy
+diagnostic report** gives me both in one paste.
 
 If you can share the `.jser`, that helps most of all.
 

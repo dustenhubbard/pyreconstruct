@@ -82,11 +82,14 @@ def test_source_code_link_points_at_fork():
 
 
 def test_email_developers_writes_to_the_fork_address():
-    # "Email developers" opens developers_mailto_str; one shared fork address,
-    # no personal addresses (fork #458).
+    # Both "Email developers" emails go to developers_email; one shared fork
+    # address, no personal addresses (fork #458).
     assert developers.developers_email == "issues@pyreconstruct.org"
-    assert developers.developers_mailto_str == "mailto:issues@pyreconstruct.org"
-    assert "utexas.edu" not in developers.developers_mailto_str
+    for kind in ("bug", "feature"):
+        link, text = error_report.developer_email(kind)
+        assert link.startswith("mailto:issues@pyreconstruct.org?subject=")
+        assert text.startswith("To: issues@pyreconstruct.org\n")
+        assert "utexas.edu" not in link + text
 
 
 def test_issue_url_for_report_fills_both_fields(monkeypatch):

@@ -34,6 +34,9 @@ Four jobs, all deliberately small:
 5. Give each test its own empty local store folder in pytest's temp folder,
    and delete it after the test. See ``_local_store_folder``.
 
+6. Fail any test that hands a ``mailto:`` link to the operating system, and any
+   module that does it while pytest collects. See ``tests/mail_guard.py``.
+
 Note on (2): the ``needs_data``/``needs_pr2`` markers are **scaffolding, and
 nothing carries them yet**. That is intentional. The suite currently has no test
 that depends on an external dataset or on a second interpreter, so there is
@@ -70,6 +73,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # two Qt-sanctioned alternatives that were measured and do not work on macOS.
 import qsettings_isolation  # noqa: E402
 from qsettings_isolation import isolated_qsettings  # noqa: E402,F401
+
+# Refuses every `mailto:` link in the session. Also imported before any test
+# module, for the same reason: a test module can save a launcher as it loads.
+import mail_guard  # noqa: E402
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -142,6 +149,36 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
     # Windows refuses to delete a store a leaked series still holds open; the
     # folder then goes with pytest's temp folder.
     shutil.rmtree(folder, ignore_errors=True)
+
+
+def _fail_on_mail_links(report):
+    """Turn ``report`` to failed if a mail link was refused, and say so.
+
+    Any failure text stays. "Or before": a shared fixture's teardown runs with
+    the last test, which may not be the one that used the fixture.
+    """
+    links = mail_guard.take_attempts()
+    if links:
+        report.outcome = "failed"
+        report.__dict__.pop("wasxfail", None)  # pytest would not count it
+        report.longrepr = (
+            f"{report.longrepr or ''}\ntests/mail_guard.py refused {links} "
+            f"during or before this {report.when} phase"
+        ).lstrip()
+    return report
+
+
+# Both outermost, so that the report is final: pytest has handled xfail by then.
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(call):
+    report = yield
+    return _fail_on_mail_links(report) if call.when == "teardown" else report
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_make_collect_report():
+    return _fail_on_mail_links((yield))
+
 
 # A small, real, multi-section series that ships with the repo (198 sections,
 # used by the checker's own tests). Real enough to exercise loadSection/save

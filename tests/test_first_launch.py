@@ -558,7 +558,8 @@ def test_help_menu_offers_whats_new_reopen():
 
     # The diagnostic report is the first command in Help > Diagnostics.
     diagnostics = next(o for o in opts if isinstance(o, dict) and o["text"] == "Diagnostics")
-    copydiag = [o for o in diagnostics["opts"] if o[0] == "copydiag_act"]
+    copydiag = [o for o in diagnostics["opts"]
+                if isinstance(o, tuple) and o[0] == "copydiag_act"]
     assert copydiag == [("copydiag_act", "Copy diagnostic report...", "", diag_sentinel)]
 
 
