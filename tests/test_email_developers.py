@@ -10,8 +10,8 @@ import platform
 import re
 import subprocess
 import sys
-from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import mail_guard
@@ -155,7 +155,7 @@ def test_no_path_or_name_reaches_the_email(
     for name in ("USER", "LOGNAME", "USERNAME"):
         monkeypatch.setenv(name, "zebrafinch")
     monkeypatch.setattr(platform, "node", lambda: "zebrafinch-host")
-    monkeypatch.setattr(platform, "python_version", lambda: "3.11.15+zebrafinch")
+    monkeypatch.setattr(platform, "python_version", lambda: "9.8.7+zebrafinch")
     monkeypatch.chdir(home)
     series = main_window.series
     monkeypatch.setattr(series, "name", "zebrafinch-series")
@@ -267,10 +267,11 @@ def test_only_the_system_and_its_numbers_reach_the_email(
     assert "casey" not in copied and "labhost" not in copied
 
 
-def _on_windows(monkeypatch, product_type, *numbers):
-    windows = namedtuple(
-        "Windows", "major minor build service_pack_major product_type platform_version",
-    )(*numbers, 0, product_type, numbers)
+def _on_windows(monkeypatch, product_type, build):
+    # "10" is what Python 3.11 calls Windows 11 and new Servers. Given here, not
+    # looked up: on a real Windows, Python answers with that computer's own build.
+    monkeypatch.setattr(platform, "win32_ver", lambda: ("10", build, "", ""))
+    windows = SimpleNamespace(product_type=product_type)
     monkeypatch.setattr(sys, "getwindowsversion", lambda: windows, raising=False)
     monkeypatch.setattr(install_info, "os_key", lambda: "windows")
 
@@ -291,10 +292,7 @@ def _on_windows(monkeypatch, product_type, *numbers):
 def test_windows_is_named_from_its_build(
     monkeypatch, main_window, label, build, product_type, shown,
 ):
-    """Through this Python's own ``platform.win32_ver``: the release it gives
-    for one Windows changed between Python 3.11 and 3.12."""
-    _on_windows(monkeypatch, product_type, *map(int, build.split(".")))
-    assert platform.win32_ver()[1] == build
+    _on_windows(monkeypatch, product_type, build)
     setup, _ = _drafts(monkeypatch, main_window, label)
     assert (setup["System"], setup["Release"]) == ("Windows", shown)
 
@@ -305,8 +303,7 @@ def test_windows_is_named_from_its_build(
     "casey", "",
 ])
 def test_an_odd_windows_build_is_asked_for(monkeypatch, main_window, label, build):
-    _on_windows(monkeypatch, 1, 10, 0, 26100)
-    monkeypatch.setattr(platform, "win32_ver", lambda: ("11", build, "", ""))
+    _on_windows(monkeypatch, 1, build)
     setup, copied = _drafts(monkeypatch, main_window, label)
     assert (setup["System"], setup["Release"]) == ("Windows", ASK)
     assert "casey" not in copied
