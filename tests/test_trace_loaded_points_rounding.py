@@ -9,6 +9,7 @@ What is written must stay byte for byte what rounding every point gives.
 import math
 import random
 
+import numpy as np
 import pytest
 
 from PyReconstruct.modules.constants.fast_json import fast_dumps
@@ -56,11 +57,12 @@ def test_rounded_points_are_written_without_rounding_or_reading_them(rounds):
     assert trace.points.pending
     assert rounds == []
     assert written == _rounding_every_point(trace)
-    # and again once something has read the points
+    # once something has read the points they are rounded, the first time only
     assert not trace.points.pending
     rounds.clear()
     assert _written(trace) == written
-    assert rounds == []
+    assert _written(trace) == written
+    assert rounds == [50]
 
 
 @pytest.mark.parametrize("value", [
@@ -94,11 +96,13 @@ def test_one_trace_that_needs_rounding_does_not_change_its_neighbors(rounds):
 def test_the_lists_written_are_not_the_traces_own():
     trace = _loaded([0.5, 1.5], [2.5, 3.5])
     markRounded([trace.points])
-    for _ in range(2):  # before and after the points are read
+    for _ in range(3):
         x, y = trace.getList(include_name=False)[:2]
+        assert (x, y) == ([0.5, 1.5], [2.5, 3.5])
         x[0] = 99.0
         y.append(99.0)
-        assert trace.points == [(0.5, 2.5), (1.5, 3.5)]
+    assert trace.points.pending
+    assert trace.points == [(0.5, 2.5), (1.5, 3.5)]
 
 
 @pytest.mark.parametrize("change", [
@@ -154,3 +158,76 @@ def test_a_loaded_section_saves_the_bytes_rounding_every_point_gives(
                 lambda t: roundedCoordinates(list(t.points)),
             )
             assert fast_dumps(section.getDict()) == saved
+
+
+def _retype(points):
+    np.asarray(points, dtype=float).dtype = np.int64
+
+
+def _reshape(points):
+    np.asarray(points, dtype=float).shape = (2, len(points))
+
+
+def _write(points):
+    array = np.asarray(points, dtype=float)
+    array.setflags(write=True)
+    array[:] = 1 / 3
+
+
+# what a script can do to the points without a method of LazyPoints running
+PAST_THE_CLASS = {
+    "retype": _retype,
+    "reshape": _reshape,
+    "write": _write,
+    "list.reverse": list.reverse,
+    "list.append": lambda points: list.append(points, (0.25, 1 / 3)),
+    "reverse": lambda points: points.reverse(),
+}
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("saved_before", [False, True])
+@pytest.mark.parametrize("change", PAST_THE_CLASS)
+def test_a_save_writes_the_points_the_trace_holds(change, saved_before, read):
+    rng = random.Random(5)
+    trace = _loaded(_axis(rng, 6), _axis(rng, 6))
+    if saved_before:
+        _written(trace)
+    if read:
+        list(trace.points)
+    PAST_THE_CLASS[change](trace.points)
+    first, second = _written(trace), _written(trace)
+    assert first == second == _rounding_every_point(trace)
+
+
+def test_a_changed_array_does_not_pass_points_off_as_rounded():
+    trace = _loaded([1 / 3, 0.5], [2 / 3, 1.5])
+    array = np.asarray(trace.points, dtype=float)
+    array.setflags(write=True)
+    array[:] = 0.5  # rounded, unlike the points
+    assert trace.points.pending
+    assert _written(trace) == fast_dumps([[0.3333333, 0.5], [0.6666667, 1.5]])
+
+
+@pytest.mark.parametrize("change", PAST_THE_CLASS)
+def test_the_points_the_trace_holds_are_there_after_reopening(real_series, change):
+    n = sorted(real_series.sections)[0]
+    section = real_series.loadSection(n)
+    trace = Trace("reopened", (255, 0, 0))
+    trace.points = [(1.0, 4.0), (2.0, 5.0), (3.0, 6.5)]
+    section.addTrace(trace)
+    section.save()
+
+    section = real_series.loadSection(n)
+    section.save()
+    points = section.contours["reopened"][0].points
+    list(points)
+    PAST_THE_CLASS[change](points)
+    held = list(points)
+    try:
+        section.save()
+    except ValueError:
+        # the array was reshaped: the file is written, the store is not rebuilt
+        assert change == "reshape"
+    reopened = list(real_series.loadSection(n).contours["reopened"][0].points)
+    assert reopened == [(round(x, 7), round(y, 7)) for x, y in held]

@@ -522,8 +522,9 @@ class Trace():
         as arrays of doubles, which hold the same floats in a third of the
         memory of lists (about 15 MB for a DW09 section of 560,000 points).
 
-        Points unchanged since the load that a save found to be rounded
-        already (`lazy_points.markRounded`) come from the file's own lists.
+        Points not read as tuples since the load that a save found to be
+        rounded already (`lazy_points.markRounded`) come from the file's own
+        lists.
 
             Returns:
                 (tuple): new lists of the rounded x and y values

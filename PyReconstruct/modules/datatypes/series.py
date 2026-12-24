@@ -7748,11 +7748,10 @@ class Series():
         # The invariant that made the del safe is still an invariant, and
         # tests/test_remove_obj_attrs_guard.py pins it rather than leaving it to
         # an incidental KeyError. The caller for an object with traces,
-        # SeriesData.updateSection, calls addLog(obj_name, None, "Delete
-        # object") on the line above, and
-        # addLog writes setAttr(obj_name, "last_user", self.user), which creates
-        # obj_attrs[obj_name]. That holds only while obj_name is truthy and
-        # series.user is not None; neither is checked at the call site.
+        # SeriesData.updateSection, calls logDeletedObjects with every name it
+        # is about to pass here, and that writes setAttr(obj_name, "last_user",
+        # self.user), which creates obj_attrs[obj_name]. That holds only while
+        # series.user is not None, which is not checked at the call site.
         self.obj_attrs.pop(name, None)
 
         # object host

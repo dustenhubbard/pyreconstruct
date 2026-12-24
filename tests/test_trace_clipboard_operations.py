@@ -2,7 +2,7 @@
 
 import pytest
 
-from PyReconstruct.modules.datatypes import Flag, Trace, Transform
+from PyReconstruct.modules.datatypes import Flag, Section, Trace, Transform
 
 
 pytestmark = pytest.mark.gui
@@ -109,6 +109,35 @@ def test_repeated_paste_preserves_geometry_and_owns_each_copy(field, closed):
         assert trace.tags == {"reviewed"}
         assert trace.color == [20, 40, 60]
         assert trace.fill_mode == ["solid", "selected"]
+
+
+def test_a_paste_of_many_traces_is_one_edit_and_one_undo_step(field, monkeypatch):
+    sources = [add_trace(field, f"paste_many_{i // 2}") for i in range(6)]
+    for i, source in enumerate(sources):
+        source.points = [(x + i / 100, y) for x, y in TRIANGLE]
+    field.section.resyncColumnarStore()
+    field.saveState()
+    field.section.selected_traces = list(sources)
+    field.copy()
+
+    def held():
+        return sorted((t.name, t.points) for t in field.section.tracesAsList())
+    before = held()
+    checks = []
+    real = Section._assertLiveCountMatches
+
+    def counted(self, operation):
+        checks.append(operation)
+        return real(self, operation)
+    with monkeypatch.context() as patch:
+        patch.setattr(Section, "_assertLiveCountMatches", counted)
+        assert field.paste() is True
+    # before the first trace and after the last, not at each of the six
+    assert len(checks) == 2
+    assert len(held()) == len(before) + 6
+
+    field.undoState()
+    assert held() == before
 
 
 def test_empty_selection_keeps_the_previous_clipboard(field):
