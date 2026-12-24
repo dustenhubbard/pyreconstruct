@@ -202,15 +202,12 @@ def refuseWhileHeld(field) -> bool:
     (Delete, Hide, Show all objects, Edit attributes and the rest) load
     those sections from their files and then read the field's two copies
     again (reload); Change object alignment rebuilds the lists from every
-    section file after its edit, and an object's Add to scene saves and then
-    builds its mesh from the section files that can hold it and any whose
-    file may not match the series' list (a z-trace's reads no section). A
-    held copy is one PyReconstruct could not read again after a failed
-    import (Section.predatesPutBack), so the command would stop at that
-    read part-way, with an undo step recorded and the read error shown as a
-    crash (Add to scene: a Save for nothing, then a Task Error). It is
-    refused whole, with the held-copy notice, before it saves the field or
-    changes any section.
+    section file after its edit. A held copy is one PyReconstruct could not
+    read again after a failed import (Section.predatesPutBack), so the
+    command would stop at that read part-way, with an undo step recorded and
+    the read error shown as a crash. It is refused whole, with the held-copy
+    notice, before it saves the field or changes any section. A 3D build
+    reads fewer sections and has its own check (refuseMeshesWhileHeld).
 
     Both copies count, the one shown and the one kept for the section shown
     before it: reading the field again reads both.
@@ -228,6 +225,43 @@ def refuseWhileHeld(field) -> bool:
         return False
     notify(heldSectionNotice(other.n))
     return True
+
+
+def heldSections(field) -> list:
+    """The numbers of the sections the field holds a held copy of, the one
+    shown first (refuseWhileHeld)."""
+    return [
+        section.n
+        for section in (getattr(field, "section", None),
+                        getattr(field, "b_section", None))
+        if getattr(section, "predatesPutBack", lambda: False)() is True
+    ]
+
+
+def refuseMeshesWhileHeld(field, obj_names, quiet=False) -> bool:
+    """Refuse to build the 3D meshes of objects if that reads a section the
+    field holds a held copy of.
+
+    A build reads the sections that can hold the objects
+    (Series.sectionsToRead). It would stop at a held one in a Task Error,
+    after a Save, so the build is refused whole, for all of the objects,
+    before anything is saved or changed. A z-trace's mesh reads no section.
+
+        Params:
+            field: the main window's field
+            obj_names (iterable): the objects to build, all in the series
+            quiet (bool): True to refuse without the held-section notice
+        Returns:
+            (bool): True if the build was refused
+    """
+    held = heldSections(field)
+    if not held or not obj_names:
+        return False
+    to_read = field.series.sectionsToRead(obj_names)
+    unreadable = [snum for snum in held if snum in to_read]
+    if unreadable and not quiet:
+        notify(heldSectionNotice(unreadable[0]))
+    return bool(unreadable)
 
 
 class FieldWidgetObject(FieldWidgetTrace):
@@ -257,7 +291,7 @@ class FieldWidgetObject(FieldWidgetTrace):
     #  - updating any other related objects that are not selected
     #  - refreshing the entire table
     def object_function(update_objects: bool, reload_field: bool, roi_box_ok: bool = False,
-                        reads_sections: bool = False):
+                        reads_sections: bool = False, builds_meshes: bool = False):
         """Wrapper for functions on objects that are accessible through both the field and the object list.
         
         Handles determining the object names to pass to its functions and saving the mainwindow data.
@@ -275,7 +309,9 @@ class FieldWidgetObject(FieldWidgetTrace):
         holds a held copy (refuseWhileHeld), before anything changes. That is
         every command that reloads the field (reload_field), and any other
         that reads the section files itself (reads_sections), such as
-        rebuilding the lists from them or building 3D meshes from them.
+        rebuilding the lists from them. One that builds 3D meshes
+        (builds_meshes) is refused only if a held section is one the build
+        reads (refuseMeshesWhileHeld).
         """
         def decorator(fn):
             def wrapper(self, *args, **kwargs):
@@ -306,6 +342,9 @@ class FieldWidgetObject(FieldWidgetTrace):
                     return
 
                 if (reload_field or reads_sections) and refuseWhileHeld(self):
+                    return
+
+                if builds_meshes and refuseMeshesWhileHeld(self, selected_names):
                     return
 
                 ## Check for locked objects
@@ -1099,10 +1138,10 @@ class FieldWidgetObject(FieldWidgetTrace):
         self.mainwindow.seriesModified(True)
         self.reload()
 
-    # builds the meshes from every section file, after a Save and a step in
-    # the scene's own undo history
+    # builds the meshes from the files of the sections that can hold the
+    # objects, after a Save
     @object_function(update_objects=False, reload_field=False, roi_box_ok=True,
-                     reads_sections=True)
+                     builds_meshes=True)
     def addTo3D(self, obj_names : list):
         """Generate a 3D view of an object"""
         self.mainwindow.addTo3D(obj_names)

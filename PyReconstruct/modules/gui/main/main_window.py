@@ -5630,6 +5630,9 @@ class MainWindow(QMainWindow):
             else:
                 self.viewer.addToScene(names, [])
         
+        # closed while the meshes were built
+        if self.viewer.is_closed:
+            return
         self.viewer.activateWindow()
         
     def removeFrom3D(self, obj_names: list, ztraces: Union[List, None]=None):
@@ -6678,6 +6681,9 @@ class MainWindow(QMainWindow):
         else:
             self.viewer.loadScene(load_fp)
         
+        # refused with no 3D window open, or closed during the build
+        if self.viewer.is_closed:
+            return
         self.viewer.setFocus()
     
     def setTheme(self, new_theme=None):

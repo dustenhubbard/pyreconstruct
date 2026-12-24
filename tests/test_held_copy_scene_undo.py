@@ -4,7 +4,7 @@ A trace import that fails part-way puts the section files back; a section the
 window could not read again stays as a held copy (test_trace_import_rollback_gui.py).
 An Undo or Redo in the 3D scene that brings back an object the scene no
 longer has (Undo of a removal, Redo of an addition) builds its mesh again
-from every section file. With a held copy that cannot be read, the step moved
+from the files of the sections it is on. With a held copy that cannot be read, the step moved
 between the scene's Undo and Redo first and then stopped at the read in a
 Task Error: the object did not come back and the step was gone. Such a step
 is now refused whole, with the held-copy notice, before the scene or its
@@ -174,6 +174,12 @@ def _sources(window, deleted):
     the Z-trace List."""
     _with_other(window)
     _with_axis(window)
+    if OTHER in deleted:
+        first, second = sorted(window.series.sections)[:2]
+        window.changeSection(second)
+        _delete(window, _traces(window, OTHER))
+        window.changeSection(first)
+        assert OTHER not in window.series.data["objects"]
     if MINE in deleted:
         _delete(window, _traces(window, MINE))
         assert MINE not in window.series.data["objects"]
@@ -268,13 +274,13 @@ def test_a_scene_step_with_one_source_gone_is_refused_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
         monkeypatch, tmp_path, held_as):
     """Undo of a removal of two objects, one gone from the series and one
-    still there, on a held copy shown or kept: the step would go on to build
+    still on the held section, on a held copy shown or kept: the step would go on to build
     the other one, so it is refused before it asks about the gone one, and
     the scene and its history stay as they were. Once the section reads
     again, the step asks, and builds the other one."""
     raised, unreadable, first = _held_as(
         window, monkeypatch, tmp_path, held_as,
-        prepare=lambda w: _sources(w, [MINE]))
+        prepare=lambda w: _sources(w, [OTHER]))
     viewer, reads, errors = _scene(window, monkeypatch)
     notes, asked = _scene_notices(monkeypatch)
     viewer.plt.selected = _in_scene(window, viewer, MINE, OTHER)
@@ -298,10 +304,8 @@ def test_a_scene_step_with_one_source_gone_is_refused_on_a_held_copy(
 
     assert raised[1:] == []
     assert held_notices == [] and errors == []
-    assert len(asked) == 1 and MINE in asked[0]
-    # OTHER is on the second section alone, so the build reads just that one
-    assert set(reads) == window.series.getObjectSections([OTHER]) == {
-        sorted(window.series.sections)[1]
-    }
-    assert [o.name for o in viewer.plt.objs.values()] == [OTHER]
+    assert len(asked) == 1 and OTHER in asked[0]
+    # MINE is on the first section alone, so the build reads just that one
+    assert set(reads) == window.series.getObjectSections([MINE]) == {first}
+    assert [o.name for o in viewer.plt.objs.values()] == [MINE]
     assert (len(viewer.undo_states), len(viewer.redo_states)) == (0, 1)
