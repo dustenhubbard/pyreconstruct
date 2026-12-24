@@ -5,7 +5,6 @@ Kept free of Qt so both the GUI error hook and the Qt-free data model
 copyable dialog. Every function here must never raise -- a report builder that
 throws while handling an error would mask the original problem.
 """
-import builtins
 import getpass
 import os
 import platform
@@ -95,18 +94,34 @@ _ANY_HOME = re.compile(
     rf"(?:users|home|documents and settings){_SEP}){_FOLDER}",
     re.IGNORECASE,
 )
-# A quoted file of PyReconstruct's own, up to its package folder.
+# A traceback's line for a file starts with this.
+_FILE_LINE = r'^[ |+]*File "'
+# The start of a full path to a file of PyReconstruct's own, up to its package
+# folder. In a message the path has no spaces, so the words around it stay.
 _OWN_FILE = re.compile(
-    r"""(["'])(?:(?!\1)[^\n])*[\\/]PyReconstruct[\\/]+"""
-    r"""(?=(?:modules|assets)[\\/]|\w+\.py\1)(?P<file>(?:(?!\1)[^\n])*)"""
+    rf"""((?:{_FILE_LINE})[^"\n]*[\\/]|(?<![^\s"'(=\[,])(?:[a-z]:)?[\\/][^\s"'(=\[,:]*[\\/])"""
+    r"""PyReconstruct[\\/]+(?P<file>(?:(?:modules|assets)[\\/]|\w+\.py\b)[^\s"']*)""",
+    re.IGNORECASE | re.MULTILINE,
 )
-# Text that ends inside a code file's path, below the folder that holds the code.
-_IN_CODE = re.compile(
-    r"""(?:PyReconstruct[\\/]+(?:modules|assets)|site-packages|python3\.\d+|\bLib)[\\/][^"'\s]*$"""
-    r"""|\bFile "\w[^":]*$"""
+# What stays when this account's name is taken out: a traceback's own words,
+# and in its paths PyReconstruct's own files and Python's library.
+_MODULE = rf"(?:{'|'.join(sorted(sys.stdlib_module_names))})(?=[\\/.])"
+_KEEP = re.compile(
+    rf"""({_FILE_LINE}{_MODULE}[\w\\/]{{0,200}}\.py(?=")|", line \d+(?:, in \S+)?$"""
+    rf"""|(?<=[\\/])(?:Lib|python3\.\d+)[\\/]{_MODULE}[\w\\/]{{0,200}}\.py(?=", line \d)"""
+    r"""|PyReconstruct/modules/[\w/]{1,200}\.py)""",
+    re.MULTILINE,
 )
-# Text that ends inside a full path.
-_IN_PATH = re.compile(r"""(?:^|[\s"'=(\[,])(?:[A-Za-z]:|~)?[\\/][^"'\s]*$""")
+# Account names that are also words of a report. Alone in the text, these stay.
+_WORDS = frozenset(
+    "above admin another array assert break call called cause class code contour "
+    "data dict diagnostic direct during error exception false file float following "
+    "from group guest handling home image import index last line list lambda linux macos "
+    "module name none object occurred open pass platform print pyreconstruct python "
+    "raise range recent report return root section self series store string super "
+    "test trace traceback true tuple type user value version while windows with "
+    "yield".split()
+)
 
 
 def _own_homes_and_names() -> tuple:
@@ -125,19 +140,22 @@ def _own_homes_and_names() -> tuple:
 
 
 def _without_names(text: str) -> str:
-    """``text`` with no home folder and no user name, for a link.
+    """``text`` with no home folder and without this account's name, for a link.
 
     PyReconstruct's own files start at ``PyReconstruct/``, a home folder
-    becomes ``~``, and this account's name becomes ``USER``. A name that is
-    short, or also a word in the code ("list", "gui"), is replaced only where
-    it is a whole folder name outside the code. Never raises: "" when the text
-    can't be cleaned, so that the link goes out without it.
+    becomes ``~``, and the name becomes ``USER``. The name goes wherever it is
+    a whole folder name. Elsewhere it stays if it is only digits, shorter than
+    four letters or in ``_WORDS``. Never raises: "" when the text can't be
+    cleaned, so that the link goes out without it.
     """
     try:
         homes, names = _own_homes_and_names()
-        text = _OWN_FILE.sub(
-            lambda m: f"{m[1]}PyReconstruct/" + re.sub(_SEP, "/", m["file"]), text
-        )
+
+        def own_file(match):
+            start = re.match(rf"""(?:{_FILE_LINE})?""", match[1])[0]
+            return f"{start}PyReconstruct/" + re.sub(_SEP, "/", match["file"])
+
+        text = _OWN_FILE.sub(own_file, text)
         for parts in sorted(homes, key=len, reverse=True):
             if parts[0].endswith(":"):
                 parts = parts[1:]
@@ -151,28 +169,25 @@ def _without_names(text: str) -> str:
         if not names:
             return text
 
-        words = {word.lower() for word in dir(builtins)}
-        words.update(re.findall(r"[a-z0-9]+", " ".join(sys.modules).lower()))
         # Windows also has a short form of a long name: "zebrafinch" is ZEBRAF~1.
-        forms = [re.escape(name) for name in sorted(names, key=len, reverse=True)]
-        forms += [re.escape(re.sub(r"[ .]", "", name)[:6]) + r"~\d" for name in names]
-        pattern = re.compile(
-            rf"(?<![^\W_])(?:{'|'.join(forms)})(?![^\W_])", re.IGNORECASE
+        short = [re.escape(re.sub(r"[ .]", "", name)[:6]) + r"~\d+" for name in names]
+        names = sorted(names, key=len, reverse=True)
+        folder = "|".join(map(re.escape, names))
+        # Counted in bytes: two or three letters of a script like Chinese are
+        # already a whole name, not a word.
+        alone = "|".join([
+            re.escape(name) for name in names
+            if len(name.encode("utf-8", "replace")) >= 4
+            and not name.isdigit() and name.lower() not in _WORDS
+        ] + short)
+        name = re.compile(
+            rf"(?<=[\\/])(?:{folder})(?![\w-]|\.\w)|(?<![^\W_])(?:{alone})(?![^\W_])",
+            re.IGNORECASE,
         )
-
-        def hide(match):
-            before = text[max(0, match.start() - 500):match.start()]
-            after = text[match.end():match.end() + 2]
-            if _IN_CODE.search(before):
-                return match[0]
-            whole_folder = before.endswith(("/", "\\")) and (
-                after[:1] in ("/", "\\", '"', "'")
-                or bool(_IN_PATH.search(before) and not re.match(r"[-_]|\.\w", after))
-            )
-            ordinary = len(match[0]) < 4 or match[0].lower() in words
-            return match[0] if ordinary and not whole_folder else "USER"
-
-        return pattern.sub(hide, text)
+        # Split on what stays: every second part is that, as it is.
+        parts = _KEEP.split(text)
+        parts[::2] = [name.sub("USER", part) for part in parts[::2]]
+        return "".join(parts)
     except Exception:
         return ""
 

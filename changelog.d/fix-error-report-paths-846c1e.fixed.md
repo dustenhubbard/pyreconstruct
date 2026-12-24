@@ -1,2 +1,3 @@
-- **Error reports sent by email or on GitHub no longer show your user name.** Your
-  home folder appears as ~, and the error window still shows the full report.
+- **Error reports sent by email or on GitHub hide your home folder and user
+  name.** Read the text before you send it, because a short or common user name
+  can still appear in a message.

@@ -1,15 +1,15 @@
 """An error report sent by email or on GitHub names no home folder and no user.
 
 Each test raises a real exception and reads the links the error window opens.
-The person is "zebrafinch" unless a test says otherwise. ``_raise`` runs code
+The account is "zebrafinch" unless a test says otherwise. ``_raise`` runs code
 under a made-up file name, so its traceback has that platform's paths.
 """
-import getpass
 import os
 import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from conftest import use_account
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
@@ -19,22 +19,9 @@ from PyReconstruct.modules.backend.func import error_report, logging_setup
 from PyReconstruct.modules.constants import developers_email, gh_bug_form
 from PyReconstruct.modules.gui.utils import errors
 
-pytestmark = pytest.mark.gui
+pytestmark = [pytest.mark.gui, pytest.mark.usefixtures("zebrafinch")]
 
 MAC, LINUX, WINDOWS = "/Users/zebrafinch", "/home/zebrafinch", r"C:\Users\zebrafinch"
-
-
-def _person(monkeypatch, name, home):
-    for variable in ("HOME", "USERPROFILE"):
-        monkeypatch.setenv(variable, home)
-    for variable in ("USER", "LOGNAME", "USERNAME", "LNAME"):
-        monkeypatch.setenv(variable, name)
-    assert getpass.getuser() == name
-
-
-@pytest.fixture(autouse=True)
-def zebrafinch(monkeypatch):
-    _person(monkeypatch, "zebrafinch", MAC)
 
 
 def _raise(filename, code, **names):
@@ -105,6 +92,34 @@ def test_the_buttons_send_no_name_and_the_window_and_log_keep_it_all(
     assert log.read_text(encoding="utf-8") == f"\n{full}\n"
 
 
+@pytest.mark.parametrize("button", ["_report_btn", "_email_btn"])
+def test_the_buttons_keep_the_words_before_a_path(qtbot, monkeypatch, button):
+    links = []
+    monkeypatch.setattr(errors, "_open_url", lambda url: links.append(url) or True)
+    error = _raise(f"{MAC}/a.py", "raise OSError(text)",
+                   text="""'one.jser' failed to open "/opt/PyReconstruct/modules/gui/a.py\"""")
+    report = error_report.build_error_report_from_exception(error)
+    dialog = errors.ErrorReportDialog("", report)
+    qtbot.addWidget(dialog)
+    qtbot.mouseClick(getattr(dialog, button), Qt.LeftButton)
+    fields = parse_qs(urlsplit(links[0]).query)
+    [text] = fields["error" if button == "_report_btn" else "body"]
+    assert text.endswith("""OSError: 'one.jser' failed to open "PyReconstruct/modules/gui/a.py\"""")
+
+
+@pytest.mark.parametrize("text, sent", [
+    ("""couldn't open "/opt/PyReconstruct/modules/a.py\"""", """couldn't open "PyReconstruct/modules/a.py\""""),
+    ("'missing file /usr/PyReconstruct/modules/a.py'", "'missing file PyReconstruct/modules/a.py'"),
+    ("'/tmp/b is not in /usr/PyReconstruct/modules/a.py'", "'/tmp/b is not in PyReconstruct/modules/a.py'"),
+    ("'/tmp/b is not in repo/PyReconstruct/modules/a.py'", "'/tmp/b is not in repo/PyReconstruct/modules/a.py'"),
+    ("'/tmp/a','/usr/PyReconstruct/modules/a.py'", "'/tmp/a','PyReconstruct/modules/a.py'"),
+    ("""it's "/a" and '/b', isn't "/x/PyReconstruct/run.py\"""", """it's "/a" and '/b', isn't "PyReconstruct/run.py\""""),
+    ("https://a.example/PyReconstruct/modules/a.py", "https://a.example/PyReconstruct/modules/a.py"),
+])
+def test_the_words_around_a_path_stay(text, sent):
+    assert _message_sent(text) == sent
+
+
 @pytest.mark.parametrize("home", [MAC, LINUX, WINDOWS])
 @pytest.mark.parametrize("own", [True, False], ids=["this-computer", "another"])
 @pytest.mark.parametrize("folder, shown", [
@@ -119,7 +134,7 @@ def test_each_file_and_line_is_still_named(monkeypatch, home, own, folder, shown
         monkeypatch.setenv("HOME", home)
         monkeypatch.setenv("USERPROFILE", home)
     else:
-        _person(monkeypatch, "casey", "/data/casey")
+        use_account(monkeypatch, "casey", "/data/casey")
     if home == WINDOWS:
         folder = folder.replace("/", "\\")
         if shown.startswith("~"):
@@ -145,6 +160,10 @@ def test_each_file_and_line_is_still_named(monkeypatch, home, own, folder, shown
     ("/private/var/folders/q1/x_0/T/tmp1", "/private/var/folders/q1/x_0/T/tmp1"),
     ("/tmp/pytest-of-zebrafinch/a", "/tmp/pytest-of-USER/a"),
     ("/scratch/zebrafinch/a.jser", "/scratch/USER/a.jser"),
+    (r"D:\Lab\Lib\zebrafinch\a.jser", r"D:\Lab\Lib\USER\a.jser"),
+    ("/usr/lib/python3.11/zebrafinch/a.jser", "/usr/lib/python3.11/USER/a.jser"),
+    ("/opt/site-packages/zebrafinch/a.py", "/opt/site-packages/USER/a.py"),
+    (r"D:\Profiles\ZEBRAF~12\t", r"D:\Profiles\USER\t"),
     ("zebrafinch_axon.jser is open by Zebrafinch", "USER_axon.jser is open by USER"),
     ("'/home/heron' -> '/home/egret/b'", "'~' -> '~/b'"),
     ("/home/heron:/home/egret", "~:~"),
@@ -164,7 +183,7 @@ def test_a_home_folder_somewhere_else_and_one_that_is_a_link(monkeypatch, tmp_pa
     real.mkdir(parents=True)
     link = tmp_path / "link"
     link.symlink_to(real)
-    _person(monkeypatch, "zebrafinch", str(link))
+    use_account(monkeypatch, "zebrafinch", str(link))
     assert _message_sent(f"no {link}/a.jser or '{os.path.realpath(real)}/b.jser'") == (
         "no ~/a.jser or '~/b.jser'")
     assert _message_sent(f"no {link}s/a.jser").endswith("links/a.jser")
@@ -177,13 +196,44 @@ def test_a_home_folder_somewhere_else_and_one_that_is_a_link(monkeypatch, tmp_pa
     ("section", "section 4 is locked", "section 4 is locked"),
 ])
 def test_a_name_that_is_also_a_word_is_only_taken_from_paths(monkeypatch, name, message, sent):
-    _person(monkeypatch, name, f"/Users/{name}")
+    use_account(monkeypatch, name, f"/Users/{name}")
     error = _raise(
         f"/Users/{name}/Code/PyReconstruct/modules/{name}/{name}.py",
         "raise OSError(text)", text=message)
     text = _sent(error)
     assert f'File "PyReconstruct/modules/{name}/{name}.py", line 1' in text
     assert text.endswith(f"\nOSError: {sent}")
+
+
+@pytest.mark.parametrize("name", ["1532", "line", "File", "error", "raise", "json", "modules", "openJser"])
+@pytest.mark.parametrize("path, sent", [
+    ("/opt/PyReconstruct/modules/json/line.py", "PyReconstruct/modules/json/line.py"),
+    ("/usr/lib/python3.11/json/decoder.py", "/usr/lib/python3.11/json/decoder.py"),
+    (r"C:\Python311\Lib\json\decoder.py", r"C:\Python311\Lib\json\decoder.py"),
+    (r"json\decoder.py", r"json\decoder.py"),
+])
+def test_the_tracebacks_own_words_stay(monkeypatch, name, path, sent):
+    use_account(monkeypatch, name, "/data/home folder")
+    code = "\n" * 1530 + "def openJser(): raise OSError\nopenJser()"
+    lines = _sent(_raise(path, code)).splitlines()
+    assert lines[0] == "PyReconstruct error report"
+    assert "Traceback (most recent call last):" in lines
+    assert f'  File "{sent}", line 1532, in <module>' in lines
+    assert f'  File "{sent}", line 1531, in openJser' in lines
+
+
+@pytest.mark.parametrize("name, text, sent", [
+    ("1532", "section 1532 in /work/1532/a", "section 1532 in /work/USER/a"),
+    ("张三", "张三: /work/张三/a", "USER: /work/USER/a"),
+])
+def test_a_name_of_digits_or_in_another_script(monkeypatch, name, text, sent):
+    use_account(monkeypatch, name, "/data/x")
+    assert _message_sent(text) == sent
+
+
+def test_the_same_report_gives_the_same_text_whatever_is_loaded(monkeypatch):
+    monkeypatch.setitem(sys.modules, "demo.zebrafinch", None)
+    assert _message_sent("/tmp/pytest-of-zebrafinch/a") == "/tmp/pytest-of-USER/a"
 
 
 def test_every_part_of_a_chain_is_cleaned():

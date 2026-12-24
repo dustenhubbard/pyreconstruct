@@ -1831,9 +1831,11 @@ report…**, click **Copy report to clipboard** and paste the report in.
 
 If something goes wrong, a window shows an error report. **Report a bug on
 GitHub** and **Email developers** put it in the form or email for you, with your
-home folder shown as `~` and your user name taken out. Folder and file names
-below it can stay, so read the text before you send it. **Copy report to
-clipboard** copies the full report, with your user name in its file paths.
+home folder shown as `~` and your user name as `USER`. A short name, a name that
+is also a common word, and other people's names can still appear, and so can
+folder and file names, so read the text before you send it. An email leaves out
+the middle of a long report. **Copy report to clipboard** copies the full
+report, with your user name in its file paths.
 
 To write by email, choose **Help ▸ Diagnostics ▸ Email developers ▸ Bug
 report…** or **Feature request…**. Your mail program opens a new email with a

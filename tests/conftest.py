@@ -151,6 +151,21 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
     shutil.rmtree(folder, ignore_errors=True)
 
 
+def use_account(monkeypatch, name, home):
+    """Make this process's account ``name``, with ``home`` as its home folder."""
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, home)
+    for variable in ("USER", "LOGNAME", "USERNAME", "LNAME"):
+        monkeypatch.setenv(variable, name)
+
+
+@pytest.fixture
+def zebrafinch(monkeypatch):
+    """A made-up account, for tests that read a link with a report in it. The
+    link leaves out the account's name, whoever runs the tests."""
+    use_account(monkeypatch, "zebrafinch", "/Users/zebrafinch")
+
+
 def _fail_on_mail_links(report):
     """Turn ``report`` to failed if a link was refused, and say so.
 

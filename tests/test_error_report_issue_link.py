@@ -21,7 +21,7 @@ from PySide6.QtCore import Qt
 from PyReconstruct.modules.backend.func import error_report
 from PyReconstruct.modules.gui.utils import errors
 
-pytestmark = pytest.mark.gui
+pytestmark = [pytest.mark.gui, pytest.mark.usefixtures("zebrafinch")]
 
 REPORT = "PyReconstruct error report\nVersion:  1.24.0\n\nValueError: boom"
 
