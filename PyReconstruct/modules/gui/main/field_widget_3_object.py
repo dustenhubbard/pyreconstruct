@@ -242,10 +242,12 @@ def refuseMeshesWhileHeld(field, obj_names, quiet=False) -> bool:
     """Refuse to build the 3D meshes of objects if that reads a section the
     field holds a held copy of.
 
-    A build reads the sections that can hold the objects
-    (Series.sectionsToRead). It would stop at a held one in a Task Error,
-    after a Save, so the build is refused whole, for all of the objects,
-    before anything is saved or changed. A z-trace's mesh reads no section.
+    A build reads the sections that can hold the objects: those the series
+    lists them on, and any whose file may hold more than the series lists
+    (Series.sectionsToRead). It would stop at a held one in a Task Error, so
+    it is refused whole. That can change while a question is open or the
+    series is saved, so the last check comes after both. A z-trace's mesh
+    reads no section.
 
         Params:
             field: the main window's field

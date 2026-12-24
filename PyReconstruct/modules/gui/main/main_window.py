@@ -47,7 +47,7 @@ from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
 from . import field_widget_2_trace
-from .field_widget_3_object import refuseWhileHeld
+from .field_widget_3_object import refuseMeshesWhileHeld, refuseWhileHeld
 from PyReconstruct.modules.constants import removeSeriesFiles
 from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 from PyReconstruct.modules.constants.settings_domain import (
@@ -5618,6 +5618,10 @@ class MainWindow(QMainWindow):
                 obj_names (list): a list of object names
         """
         self.saveAllData()
+        # checked before the save too, by the commands: a held section's file
+        # may have changed during it
+        if not ztraces and refuseMeshesWhileHeld(self.field, names):
+            return
 
         if not self.viewer or self.viewer.is_closed:
 
