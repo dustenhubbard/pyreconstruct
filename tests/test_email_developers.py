@@ -10,6 +10,7 @@ import platform
 import re
 import subprocess
 import sys
+from collections import namedtuple
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -64,10 +65,15 @@ def opened(monkeypatch):
     """
     links, shown = [], []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
-    monkeypatch.setattr(
-        QDesktopServices, "openUrl",
-        staticmethod(lambda url: links.append(url.toString(QUrl.FullyEncoded)) or True),
-    )
+
+    def accept(url):
+        links.append(url.toString(QUrl.FullyEncoded))
+        # Someone is there from here on, as in _refuse_links: with nobody
+        # there, a wrong message would only be printed.
+        monkeypatch.delenv("PYRECON_UNATTENDED")
+        return True
+
+    monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(accept))
     yield links
     assert shown == []
 
@@ -115,6 +121,8 @@ def test_each_row_opens_a_filled_in_email(main_window, opened, label):
     assert "\n" not in body.replace("\r\n", "")
     _asks_everything(label, body)
     setup = _setup(body)
+    version = install_info.current_version_str()
+    assert setup["Version"] == (ASK if version in (None, "0.0.0+unknown") else version)
     assert setup["System"] == {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
     assert setup["Python"] == ".".join(map(str, sys.version_info[:3]))
     assert re.match(r"\d+", setup["Release"])
@@ -144,6 +152,7 @@ def test_no_path_or_name_reaches_the_email(
     for name in ("USER", "LOGNAME", "USERNAME"):
         monkeypatch.setenv(name, "zebrafinch")
     monkeypatch.setattr(platform, "node", lambda: "zebrafinch-host")
+    monkeypatch.setattr(platform, "python_version", lambda: "3.11.15+zebrafinch")
     monkeypatch.chdir(home)
     series = main_window.series
     monkeypatch.setattr(series, "name", "zebrafinch-series")
@@ -152,6 +161,7 @@ def test_no_path_or_name_reaches_the_email(
 
     _trigger(main_window, label)
     subject, body = _read(opened[0])
+    assert _setup(body)["Python"] == ".".join(map(str, sys.version_info[:3]))
     text = subject + body
     assert "zebrafinch" not in text.lower()
     assert "/" not in text and "\\" not in text
@@ -200,10 +210,11 @@ DEV = "1.27.0.dev202612230558"
     ("1.25.0rc2", "1.25.0rc2"),
     (DEV, DEV),
     (f"{DEV}+g50605f411.d20261223", f"{DEV}+g50605f411.d20261223"),
+    (f"{DEV}+g50605f411", f"{DEV}+g50605f411"),
     ("1.27.0+casey.labhost", "1.27.0"),
     ("1.27.0+casey.g50605f411.labhost", "1.27.0+g50605f411"),
     ("1.27.0+gcasey.dlabhost", "1.27.0"),
-    ("0.0.0+unknown", "0.0.0"),
+    ("0.0.0+unknown", ASK),
     ("1.27.0+" + "casey" * 600, "1.27.0"),
     ("1.27.0+" + ".".join(["g50605f411"] * 300), ASK),
     ("1." + "7" * 3000, ASK),
@@ -233,23 +244,68 @@ def test_only_our_own_version_parts_reach_the_email(
     ("linux", "casey-labhost", ASK),
     ("linux", "/home/casey", ASK),
     ("linux", "9" * 3000, ASK),
+    ("linux", "6.8.1234567-generic", ASK),
+    ("linux", "6.1.2.3.4-generic", ASK),
     ("darwin", ("27.4", ("", "", ""), "arm64"), "27.4"),
+    ("darwin", ("27.4 casey", ("", "", ""), "arm64"), ASK),
     ("darwin", ("", ("", "", ""), ""), ASK),
-    ("win32", ("11", "10.0.22631", "SP0", "Multiprocessor Free"), "11 (10.0.22631)"),
-    ("win32", ("2022Server", "10.0.20348", "SP0", ""), "2022 (10.0.20348)"),
-    ("win32", ("casey", "10.0.22631", "", ""), ASK),
 ])
 def test_only_the_system_and_its_numbers_reach_the_email(
     monkeypatch, main_window, label, system, release, shown,
 ):
-    name = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}[system]
-    look_up = {"linux": "release", "darwin": "mac_ver", "win32": "win32_ver"}[system]
+    name = {"linux": "Linux", "darwin": "macOS"}[system]
+    look_up = {"linux": "release", "darwin": "mac_ver"}[system]
     monkeypatch.setattr(install_info, "os_key", lambda: name.lower())
     monkeypatch.setattr(platform, look_up, lambda: release)
     monkeypatch.setattr(platform, "node", lambda: "labhost")
     setup, copied = _drafts(monkeypatch, main_window, label)
     assert (setup["System"], setup["Release"]) == (name, shown)
     assert "casey" not in copied and "labhost" not in copied
+
+
+def _on_windows(monkeypatch, product_type, *numbers):
+    windows = namedtuple(
+        "Windows", "major minor build service_pack_major product_type platform_version",
+    )(*numbers, 0, product_type, numbers)
+    monkeypatch.setattr(sys, "getwindowsversion", lambda: windows, raising=False)
+    monkeypatch.setattr(install_info, "os_key", lambda: "windows")
+
+
+@KINDS
+@pytest.mark.parametrize("build, product_type, shown", [
+    ("10.0.19045", 1, "10 (10.0.19045)"),
+    ("10.0.21999", 1, "10 (10.0.21999)"),
+    ("10.0.22000", 1, "11 (10.0.22000)"),
+    ("10.0.22631", 1, "11 (10.0.22631)"),
+    ("10.0.26200", 1, "11 (10.0.26200)"),
+    ("10.0.20348", 3, "10.0.20348"),  # Server 2022
+    ("10.0.26100", 3, "10.0.26100"),  # Server 2025
+    ("10.0.26100", 2, "10.0.26100"),  # a Server that is a domain controller
+    ("6.3.9600", 1, "6.3.9600"),
+    ("10.1.30000", 1, "10.1.30000"),
+])
+def test_windows_is_named_from_its_build(
+    monkeypatch, main_window, label, build, product_type, shown,
+):
+    """Through this Python's own ``platform.win32_ver``: the release it gives
+    for one Windows changed between Python 3.11 and 3.12."""
+    _on_windows(monkeypatch, product_type, *map(int, build.split(".")))
+    assert platform.win32_ver()[1] == build
+    setup, _ = _drafts(monkeypatch, main_window, label)
+    assert (setup["System"], setup["Release"]) == ("Windows", shown)
+
+
+@KINDS
+@pytest.mark.parametrize("build", [
+    "10.0.1234567", "10.0.26100.lab", "10.0.26100.2.4", "10.0.26100.2", "10.0", "10.y",
+    "casey", "",
+])
+def test_an_odd_windows_build_is_asked_for(monkeypatch, main_window, label, build):
+    _on_windows(monkeypatch, 1, 10, 0, 26100)
+    monkeypatch.setattr(platform, "win32_ver", lambda: ("11", build, "", ""))
+    setup, copied = _drafts(monkeypatch, main_window, label)
+    assert (setup["System"], setup["Release"]) == ("Windows", ASK)
+    assert "casey" not in copied
 
 
 def _boom(*_args):
@@ -264,10 +320,7 @@ def _boom(*_args):
     (["Release"], [(platform, name, _boom) for name in ("release", "mac_ver", "win32_ver")]),
     (["Machine"], [(install_info, "arch_key", _boom)]),
     (["Machine"], [(install_info, "arch_key", lambda: "casey-labhost")]),
-    (["Python"], [(platform, "python_version", _boom)]),
-    (["Python"], [(platform, "python_version", lambda: "casey-labhost")]),
-], ids=["version", "system", "release", "release-calls", "machine", "machine-odd",
-        "python", "python-odd"])
+], ids=["version", "system", "release", "release-calls", "machine", "machine-odd"])
 def test_a_failed_lookup_asks_for_that_value_and_keeps_the_others(
     main_window, monkeypatch, label, failed, breaks,
 ):
@@ -352,7 +405,7 @@ def test_the_mail_guard_passes_other_calls_on_unchanged(args, kwargs):
     launcher = mail_guard.guarded(lambda *a, **k: calls.append((a, k)) or result)
     assert launcher(*args, **kwargs) is result
     assert calls == [(args, kwargs)]
-    assert mail_guard.take_attempts() == ""
+    assert mail_guard.take_attempts() == []
 
 
 @pytest.mark.parametrize("args, kwargs", [
@@ -363,8 +416,9 @@ def test_the_mail_guard_passes_other_calls_on_unchanged(args, kwargs):
 def test_the_mail_guard_records_a_mail_link(args, kwargs):
     launcher = mail_guard.guarded(_boom)
     assert launcher(*args, **kwargs) is True
-    assert ADDRESS in mail_guard.take_attempts()
-    assert mail_guard.take_attempts() == ""
+    [link] = mail_guard.take_attempts()
+    assert ADDRESS in link
+    assert mail_guard.take_attempts() == []
 
 
 # Stand-ins that go under both launchers before the guard, so that a broken
@@ -372,12 +426,19 @@ def test_the_mail_guard_records_a_mail_link(args, kwargs):
 SINKS = """
 import webbrowser
 from PySide6.QtGui import QDesktopServices
-reached = []
-QDesktopServices.openUrl = staticmethod(lambda *a, **k: reached.append(a) or True)
-webbrowser.open = lambda *a, **k: reached.append(a) or True
 
-def pytest_unconfigure():
-    print(f"reached {reached}")
+def reach(*args, **kwargs):
+    with open("reached.txt", "a") as file:
+        print(args, kwargs, file=file)
+    return True
+
+QDesktopServices.openUrl = staticmethod(reach)
+webbrowser.open = reach
+
+def pytest_sessionfinish(session):
+    if not hasattr(session.config, "workerinput"):
+        with open("counted.txt", "w") as file:
+            file.write(str(session.testsfailed))
 """
 SAVED_EARLY = f"""
 import webbrowser
@@ -396,31 +457,55 @@ def test_default_argument_webbrowser(launch=webbrowser.open):
 def test_parametrized(launch):
     assert launch(LINK)
 
+def test_opens_nothing():
+    webbrowser.open("https://example.invalid/")
+
+@pytest.mark.xfail(reason="another defect")
+def test_expected_failure():
+    webbrowser.open(LINK)
+    assert False
+
+@pytest.fixture
+def fails_on_teardown():
+    yield
+    webbrowser.open(LINK)
+    raise ValueError("teardown marker")
+
+def test_own_failure(fails_on_teardown):
+    pass
+
+@pytest.mark.xfail(reason="another defect")
+def test_expected_failure_on_teardown(fails_on_teardown):
+    pass
+
 @pytest.fixture(scope="module")
 def opens_on_teardown():
     yield
     webbrowser.open(LINK)
 
-def test_opens_nothing():
-    webbrowser.open("https://example.invalid/")
-
 def test_fixture(opens_on_teardown):
+    pass
+
+def test_last():  # the module's fixtures end here
     pass
 """
 
 
-def test_a_launcher_saved_early_or_used_while_collecting_fails(tmp_path):
+@pytest.mark.parametrize("workers", [[], ["-n", "1"]], ids=["one-process", "a-worker"])
+def test_a_launcher_saved_early_or_used_while_collecting_fails(tmp_path, workers):
     (tmp_path / "sinks.py").write_text(SINKS)
     (tmp_path / "test_saved_early.py").write_text(SAVED_EARLY)
     (tmp_path / "test_while_collecting.py").write_text(
         f"import webbrowser\nwebbrowser.open('mailto:{ADDRESS}')\ndef test_x(): pass\n")
+    (tmp_path / "test_while_failing.py").write_text(
+        f"import webbrowser\nwebbrowser.open('mailto:{ADDRESS}')\n1 / 0  # import marker\n")
     (tmp_path / "pytest.ini").write_text("[pytest]\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_"))}
     env["PYTHONPATH"] = os.pathsep.join(
         [str(tmp_path), str(Path(__file__).parent), str(Path(__file__).parents[1])])
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "sinks", "-p", "conftest", "-rA",
-         "--continue-on-collection-errors", "--basetemp", str(tmp_path / "base"),
+         "--color=no", *workers, "--continue-on-collection-errors", "--basetemp", str(tmp_path / "base"),
          str(tmp_path)],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120,
     )
@@ -429,9 +514,18 @@ def test_a_launcher_saved_early_or_used_while_collecting_fails(tmp_path):
     failed = set(re.findall(r"^ERROR test_saved_early\.py::(\w+)", out, re.M))
     assert failed == {
         "test_default_argument_qt", "test_default_argument_webbrowser",
-        "test_parametrized", "test_fixture",
+        "test_parametrized", "test_last", "test_expected_failure",
+        "test_own_failure", "test_expected_failure_on_teardown",
     }, out
-    assert re.search(r"^ERROR test_while_collecting\.py", out, re.M), out
-    assert "6 errors" in out, out
+    for module in ("test_while_collecting", "test_while_failing"):
+        assert re.search(rf"^ERROR {module}\.py", out, re.M), out
+    assert "10 errors" in out, out
+    # What the exit code goes by. pytest leaves out a report it still calls xfail.
+    assert (tmp_path / "counted.txt").read_text() == "10", out
+    # The guard's text is added to a failure of its own, never in its place.
+    refusals = re.findall(r"^tests/mail_guard\.py refused \['mailto:.* phase$", out, re.M)
+    assert len(refusals) == 10, out
+    assert out.count("ValueError: teardown marker") == 2, out
+    assert "ZeroDivisionError" in out, out
     # Only the ordinary link got past the guard.
-    assert "reached [('https://example.invalid/',)]" in out, out
+    assert (tmp_path / "reached.txt").read_text() == "('https://example.invalid/',) {}\n"

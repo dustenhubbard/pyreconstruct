@@ -151,29 +151,33 @@ def _local_store_folder(_local_store_base, _session_local_store_folder):
     shutil.rmtree(folder, ignore_errors=True)
 
 
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_teardown():
-    """Fail a test that tried to open a real mail program.
+def _fail_on_mail_links(report):
+    """Turn ``report`` to failed if a mail link was refused, and say so.
 
-    Checked after the teardown, so it covers the fixtures too.
+    Any failure text stays. "Or before": a shared fixture's teardown runs with
+    the last test, which may not be the one that used the fixture.
     """
-    try:
-        return (yield)
-    finally:
-        attempts = mail_guard.take_attempts()
-        if attempts:
-            pytest.fail(f"this test {attempts}")
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_make_collect_report(collector):
-    """The same for a module that tried it while pytest was importing it."""
-    report = yield
-    attempts = mail_guard.take_attempts()
-    if attempts:
+    links = mail_guard.take_attempts()
+    if links:
         report.outcome = "failed"
-        report.longrepr = f"{collector.nodeid} {attempts}"
+        report.__dict__.pop("wasxfail", None)  # pytest would not count it
+        report.longrepr = (
+            f"{report.longrepr or ''}\ntests/mail_guard.py refused {links} "
+            f"during or before this {report.when} phase"
+        ).lstrip()
     return report
+
+
+# Both outermost, so that the report is final: pytest has handled xfail by then.
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(call):
+    report = yield
+    return _fail_on_mail_links(report) if call.when == "teardown" else report
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_make_collect_report():
+    return _fail_on_mail_links((yield))
 
 
 # A small, real, multi-section series that ships with the repo (198 sections,

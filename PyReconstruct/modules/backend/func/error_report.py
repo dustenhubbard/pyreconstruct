@@ -7,6 +7,7 @@ throws while handling an error would mask the original problem.
 """
 import platform
 import re
+import sys
 import traceback as _traceback
 from typing import Optional
 from urllib.parse import quote as _quote
@@ -21,7 +22,7 @@ def _context_lines() -> list:
         from PyReconstruct.modules.backend.updater.install_info import (
             current_version_str,
         )
-        lines.append(f"Version:  {current_version_str() or 'unknown'}")
+        lines.append(f"Version:  {current_version_str()}")
     except Exception:
         pass
     try:
@@ -213,12 +214,8 @@ DEVELOPER_EMAILS = {
 # What an email may say about the computer: numbers, and the commit and build
 # date our own builds add to a version. Anyone can put their own words in a
 # version label or a Linux kernel name, so nothing else is copied.
-_NUMBER = re.compile(r"[0-9]{1,5}(\.[0-9]{1,6}){0,3}(?![0-9])")
+_NUMBER = re.compile(r"[0-9]{1,5}(\.[0-9]{1,6}){0,3}(?!\.?[0-9])")
 _BUILD_LABEL = re.compile(r"g[0-9a-f]{7,40}|d[0-9]{8}")
-
-
-def _number(text: str) -> str:
-    return _NUMBER.match(text)[0]
 
 
 def _email_version() -> str:
@@ -227,6 +224,8 @@ def _email_version() -> str:
     from PyReconstruct.modules.backend.updater import install_info
 
     version = Version(install_info.current_version_str())
+    if str(version) == "0.0.0+unknown":  # built with no version to be found
+        raise ValueError("no version")
     label = ".".join(filter(_BUILD_LABEL.fullmatch, (version.local or "").split(".")))
     text = f"{version.public}+{label}" if label else version.public
     if len(text) > 80:
@@ -242,10 +241,17 @@ def _email_system() -> str:
 
 def _email_release() -> str:
     system = _email_system()
-    if system == "Windows":
-        release, build = platform.win32_ver()[:2]
-        return f"{_number(release)} ({_number(build)})"
-    return _number(platform.mac_ver()[0] if system == "macOS" else platform.release())
+    if system == "Linux":
+        return _NUMBER.match(platform.release())[0]  # drops a kernel's own name
+    if system == "macOS":
+        return _NUMBER.fullmatch(platform.mac_ver()[0])[0]
+    build = _NUMBER.fullmatch(platform.win32_ver()[1])[0]
+    major, minor, number = map(int, build.split("."))
+    # Python 3.11 calls Windows 11 and new Windows Servers "10", so go by the
+    # build. A product type of 1 is an ordinary Windows, not a Server.
+    if (major, minor) == (10, 0) and sys.getwindowsversion().product_type == 1:
+        return f"{11 if number >= 22000 else 10} ({build})"
+    return build
 
 
 def _email_machine() -> str:
@@ -265,7 +271,7 @@ def _email_setup() -> str:
         ("System", _email_system),
         ("Release", _email_release),
         ("Machine", _email_machine),
-        ("Python", lambda: _number(platform.python_version())),
+        ("Python", lambda: ".".join(map(str, sys.version_info[:3]))),
     ):
         try:
             value = look_up()
