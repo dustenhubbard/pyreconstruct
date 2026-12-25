@@ -141,26 +141,179 @@ def test_open_url_hands_qt_the_link_unchanged(monkeypatch):
         assert got[-1].toString(QUrl.FullyEncoded) == url
 
 
-@pytest.mark.parametrize(
-    "label, program",
-    [("Email developers", "email program"), ("Report a bug on GitHub", "web browser")],
-)
-def test_a_link_the_os_cannot_open_says_so_and_names_the_address(
-    qtbot, monkeypatch, label, program
-):
-    # With no mail program set up, openUrl returns False. The click must not
-    # do nothing: a message names the copy button and the address (#470).
+# A link that cannot open (no mail program or browser set up). The click must not
+# do nothing: a message names the address and offers the report as text, with the
+# home folder and user name taken out as they are in the link (#470).
+HOME_PATH = "/Users/zebrafinch/Series/dendrite.jser"
+FULL = f"{REPORT}\nOSError: no space left: '{HOME_PATH}'"
+CLEAN = f"{REPORT}\nOSError: no space left: '~/Series/dendrite.jser'"
+ADDRESS = "issues@pyreconstruct.org"
+LINKS = pytest.mark.parametrize("label, program", [
+    ("Email developers", "email program"),
+    ("Report a bug on GitHub", "web browser"),
+])
+
+
+@pytest.fixture
+def refused(monkeypatch):
+    """No link opens, and the clipboard starts with other text in it."""
     from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QApplication
     monkeypatch.setattr(QDesktopServices, "openUrl", staticmethod(lambda url: False))
-    shown = []
-    monkeypatch.setattr(
-        errors.QMessageBox, "information", staticmethod(lambda *args: shown.append(args))
-    )
-    dialog = _dialog(qtbot, "<b>An error occurred</b>", REPORT)
-    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
-    assert len(shown) == 1
-    title, text = shown[0][1], shown[0][2]
-    assert title == "Could not open link"
+    monkeypatch.setattr(errors, "burst_confetti", lambda *args: None)
+    QApplication.clipboard().setText("untouched")
+    return QApplication.clipboard()
+
+
+@pytest.fixture
+def messages(monkeypatch):
+    """Each message shown, as (text, button names). ``messages.press`` names the
+    button to click in it."""
+    class Messages(list):
+        press = "Close"
+
+    shown = Messages()
+
+    def answer(box):
+        buttons = {button.text(): button for button in box.buttons()}
+        shown.append((box.text(), set(buttons)))
+        buttons[shown.press].click()
+
+    monkeypatch.setattr(errors.QMessageBox, "exec", answer)
+    # The ready-made boxes would wait for a click.
+    monkeypatch.setattr(errors.QMessageBox, "information", staticmethod(
+        lambda parent, title, text, *buttons: shown.append((text, {"OK"}))))
+    return shown
+
+
+def _show_crash():
+    errors.show_error_report("<b>An error occurred</b>", FULL)
+
+
+def _show_failed_save():
+    errors.show_save_error("The series was not saved.", FULL)
+
+
+@LINKS
+@pytest.mark.parametrize("show, clean", [
+    (_show_crash, CLEAN),
+    (_show_failed_save, CLEAN),
+    (errors.show_diagnostic_report,
+     "PyReconstruct diagnostic report\nVersion:  1.24.0\nPlatform: Linux-6.8.0-USER"),
+], ids=["crash", "failed-save", "diagnostic"])
+@pytest.mark.parametrize("press", ["Copy email text", "Close"])
+def test_a_link_that_cannot_open_offers_the_report_without_names(
+    qtbot, monkeypatch, refused, messages, label, program, show, clean, press,
+):
+    monkeypatch.setattr(error_report, "_context_lines", lambda: [
+        "Version:  1.24.0", "Platform: Linux-6.8.0-zebrafinch"])
+    messages.press = press
+
+    def click(dialog):
+        qtbot.addWidget(dialog)
+        qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+        return 0
+
+    monkeypatch.setattr(errors.ErrorReportDialog, "exec", click)
+    show()
+    [(text, buttons)] = messages
+    assert buttons == {"Copy email text", "Close"}
     assert f"could not open your {program}" in text
-    assert "Copy report to clipboard" in text
-    assert "issues@pyreconstruct.org" in text
+    assert "Copy email text" in text and ADDRESS in text
+    assert refused.text() == (clean if press == "Copy email text" else "untouched")
+
+
+@LINKS
+def test_the_offered_text_is_the_whole_report(qtbot, refused, messages, label, program):
+    # Many times what either link can hold.
+    lines = [f"  line {n} of '{HOME_PATH}'" for n in range(2000)]
+    messages.press = "Copy email text"
+    dialog = _dialog(qtbot, "", "\n".join([REPORT, *lines]))
+    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+    copied = refused.text()
+    assert copied.splitlines() == [
+        *REPORT.splitlines(), *(line.replace("/Users/zebrafinch", "~") for line in lines)]
+
+
+@LINKS
+def test_the_window_still_copies_the_full_report(qtbot, refused, messages, label, program):
+    messages.press = "Copy email text"
+    dialog = _dialog(qtbot, "", FULL)
+    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+    assert refused.text() == CLEAN
+    qtbot.mouseClick(_buttons(dialog)["Copy report to clipboard"], Qt.LeftButton)
+    assert refused.text() == FULL
+
+
+@LINKS
+@pytest.mark.parametrize("missing", ["clipboard", "clean text"])
+def test_with_nothing_to_copy_the_message_only_names_the_address(
+    qtbot, monkeypatch, refused, messages, label, program, missing,
+):
+    dialog = _dialog(qtbot, "", FULL)
+    if missing == "clipboard":
+        monkeypatch.setattr(errors.QApplication, "clipboard", staticmethod(lambda: None))
+    else:
+        monkeypatch.setattr(error_report, "_text_cleaner", lambda: 1 / 0)
+    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+    [(text, buttons)] = messages
+    assert buttons == {"Close"}
+    assert ADDRESS in text and "Copy" not in text
+    assert refused.text() == "untouched"
+
+
+@LINKS
+@pytest.mark.parametrize("broken", ["message", "clipboard"])
+def test_a_failure_while_offering_the_text_goes_no_further(
+    qtbot, monkeypatch, refused, messages, label, program, broken,
+):
+    # An error that leaves a clicked button fails the test (pytest-qt).
+    tried = []
+
+    def fail(*args):
+        tried.append(args)
+        raise RuntimeError("broken")
+
+    dialog = _dialog(qtbot, "", FULL)
+    messages.press = "Copy email text"
+    if broken == "message":
+        monkeypatch.setattr(errors.QMessageBox, "exec", fail)
+    else:
+        class Clipboard:
+            setText = fail
+        monkeypatch.setattr(errors.QApplication, "clipboard", staticmethod(Clipboard))
+    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+    assert len(tried) == 1
+    assert refused.text() == "untouched"
+
+
+@LINKS
+def test_nothing_waits_for_a_click_when_nobody_is_there(
+    qtbot, monkeypatch, refused, messages, label, program,
+):
+    monkeypatch.setenv("PYRECON_UNATTENDED", "1")
+    dialog = _dialog(qtbot, "", FULL)
+    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+    assert messages == []
+    assert refused.text() == "untouched"
+
+
+@LINKS
+@pytest.mark.parametrize("key, copied", [(Qt.Key_Return, CLEAN), (Qt.Key_Escape, "untouched")])
+def test_the_keys_in_the_message(qtbot, monkeypatch, refused, label, program, key, copied):
+    # The message runs its own loop here, as it does for a person.
+    from PySide6.QtCore import QTimer
+    dialog = _dialog(qtbot, "", FULL)
+    seen = []
+
+    def press():
+        [box] = [b for b in dialog.findChildren(errors.QMessageBox) if b.isVisible()]
+        # A message that stays open fails here instead of waiting for a click.
+        QTimer.singleShot(5000, box, lambda: seen.append("stuck") or box.reject())
+        seen.append(box.defaultButton().text())
+        qtbot.keyClick(box.defaultButton(), key)  # once: macOS animates Escape
+
+    QTimer.singleShot(0, dialog, press)
+    qtbot.mouseClick(_buttons(dialog)[label], Qt.LeftButton)
+    assert seen == ["Copy email text"]
+    assert refused.text() == copied

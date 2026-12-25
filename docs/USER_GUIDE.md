@@ -1836,6 +1836,11 @@ where it can. Names and paths can still appear, so check the text before you
 send it. Either link can leave out the middle of a long report. **Copy report to
 clipboard** keeps the full text, including file paths.
 
+If PyReconstruct says it could not open your email program or web browser from
+that window, click **Copy email text** and paste it into an email to
+`issues@pyreconstruct.org`. It has every line of the report, with home folders
+and your user name replaced the same way.
+
 To write by email, choose **Help ▸ Diagnostics ▸ Email developers ▸ Bug
 report…** or **Feature request…**. Your mail program opens a new email with a
 few questions and your PyReconstruct version, operating system and Python
