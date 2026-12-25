@@ -71,7 +71,7 @@ def test_a_step_below_zero_is_refused():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("tags", [
-    set(), {"axon"}, {"axon", "spine"}, {"a,b", "c"}, {" padded"}, {"[x"}, {'say "hi"'},
+    set(), {"axon"}, {"axon", "spine"}, {"a,b", "c"}, {" padded"}, {"[x"}, {'say "hi"'}, {"[" * 2000},
 ])
 def test_tags_survive_their_text(tags):
     text = cellText(_button(tags=tags), TAGS)
@@ -279,12 +279,27 @@ def test_one_copied_color_fills_the_selected_cells(real_series, edit_palettes):
 
 def test_names_from_a_spreadsheet(real_series, edit_palettes):
     def steps(dialog):
-        QGuiApplication.clipboard().setText("d1\tbad\r\nd2\tbad\r\n".replace("\tbad", ""))
+        QGuiApplication.clipboard().setText("d1\r\nd2\r\n")
         _select(dialog, 0, NAME)
         dialog.paste_act.trigger()
 
     assert edit_palettes(steps)
     assert _names(real_series)[:2] == ["d1", "d2"]
+
+
+@pytest.mark.parametrize("text", ["axon\r\n\r\nspine\r\n", "axon\n\nspine"])
+def test_a_spreadsheet_column_with_an_empty_cell(real_series, edit_palettes, text):
+    """The empty cell is a blank line there."""
+    name = real_series.palette_index[0]
+    real_series.palette_traces[name][1].tags = {"old"}
+
+    def steps(dialog):
+        QGuiApplication.clipboard().setText(text)
+        _select(dialog, 0, TAGS)
+        dialog.paste_act.trigger()
+
+    assert edit_palettes(steps)
+    assert [t.tags for t in real_series.palette_traces[name][:3]] == [{"axon"}, set(), {"spine"}]
 
 
 @pytest.mark.parametrize("text, row, column, why", [
@@ -408,6 +423,94 @@ def test_a_click_on_ok_stops_at_a_refused_cell_once(real_series, edit_palettes):
     palettes = real_series.palette_traces
     assert edit_palettes(steps)
     assert real_series.palette_traces is palettes
+
+
+def test_a_cell_refused_by_a_click_on_another_tab_says_why(
+    real_series, edit_palettes, monkeypatch
+):
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("second", True))
+
+    def steps(dialog):
+        dialog.addPalette()
+        dialog.tab_widget.setCurrentIndex(0)
+        _type(dialog, 0, RADIUS, "-1", key=None)
+        bar = dialog.tab_widget.tabBar()
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
+        QApplication.processEvents()
+        assert dialog.currentPalette().name == "second"
+        assert "positive number" in dialog.message.text()
+
+    # and the first click on OK closes
+    assert edit_palettes(steps)
+
+
+def _type_open(dialog):
+    """Type a name in row 1 and leave its cell open."""
+    _type(dialog, 0, NAME, "open_01", key=None)
+    assert dialog.currentTable().delegate.open_editor is not None
+
+
+@pytest.mark.parametrize("command, landed", [
+    # undo takes back the open text itself, so it must have landed
+    ("undo", ["first_01"]),
+    ("copy", ["open_01"]),
+    ("paste", ["pasted"]),
+    ("fill", ["open_01"]),
+    ("rename", ["open_01"]),
+    ("add", ["open_01"]),
+    ("remove", ["open_01"]),
+])
+def test_a_command_takes_the_text_in_an_open_cell_first(
+    real_series, edit_palettes, monkeypatch, command, landed
+):
+    name = real_series.palette_index[0]
+    real_series.palette_traces["other"] = Series.getDefaultPaletteTraces()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("new", True))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
+    steps_taken = []
+
+    def steps(dialog):
+        first = next(p.key for p in dialog.palettes if p.name == name)
+        other = next(i for i, p in enumerate(dialog.palettes) if p.name == "other")
+        _type(dialog, 0, NAME, "first_01")
+        QGuiApplication.clipboard().setText("pasted")
+        _type_open(dialog)
+        {
+            "undo": dialog.undo_act.trigger,
+            "copy": dialog.copy_act.trigger,
+            "paste": dialog.paste_act.trigger,
+            "fill": dialog.fill_act.trigger,
+            "rename": lambda: dialog.renamePalette(dialog.tab_widget.currentIndex()),
+            "add": dialog.addPalette,
+            "remove": lambda: dialog.removePalette(other),
+        }[command]()
+        # read here: OK takes an open cell too
+        steps_taken.append(dialog.undo_stack.count())
+        if command == "add":
+            # the cell's own step comes before it, not after
+            assert dialog.undo_stack.undoText() == "Add palette"
+        steps_taken.extend(p.rows[0].name for p in dialog.palettes if p.key == first)
+
+    edit_palettes(steps)
+    # first_01 and open_01 are a step each, and four commands add one
+    count = 3 if command in ("paste", "rename", "add", "remove") else 2
+    assert steps_taken == [count, *landed]
+    if command == "copy":
+        assert QGuiApplication.clipboard().text() == "open_01\n"
+
+
+def test_redo_with_an_open_cell_keeps_the_typed_text(real_series, edit_palettes):
+    """The text is a new change, so there is nothing left to redo."""
+    def steps(dialog):
+        _type(dialog, 0, NAME, "first_01")
+        dialog.undo_act.trigger()
+        _type_open(dialog)
+        dialog.redo()
+        assert dialog.currentPalette().rows[0].name == "open_01"
+        assert not dialog.redo_act.isEnabled()
+
+    edit_palettes(steps)
+    assert _names(real_series)[0] == "open_01"
 
 
 def test_a_refused_cell_left_with_enter_does_not_hold_ok(real_series, edit_palettes):

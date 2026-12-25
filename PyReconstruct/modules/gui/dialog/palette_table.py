@@ -63,7 +63,7 @@ def parseTags(text : str):
     if text.lstrip().startswith("["):
         try:
             tags = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             tags = None
         if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags):
             return [tag for tag in tags if tag]
@@ -276,7 +276,9 @@ def pasted(rows : tuple, selected : list, columns : list, text : str) -> tuple:
     # a shape with thousands of points is longer than csv's default limit
     limit = csv.field_size_limit(max(csv.field_size_limit(), len(text)))
     try:
-        block = list(csv.reader(io.StringIO(text), "excel-tab"))
+        # an empty cell in one copied column is an empty line, which csv reads
+        # as a row with no cells
+        block = [line or [""] for line in csv.reader(io.StringIO(text), "excel-tab")]
     except csv.Error:
         raise ValueError("The copied text is not a table. Nothing was pasted.") from None
     finally:

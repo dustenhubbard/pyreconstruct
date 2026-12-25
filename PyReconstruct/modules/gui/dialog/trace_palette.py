@@ -114,7 +114,7 @@ class TracePaletteDialog(QDialog):
         for index, palette in enumerate(self.palettes):
             if palette.name == series.palette_index[0]:
                 self.tab_widget.setCurrentIndex(index)
-        self.tab_widget.currentChanged.connect(lambda _: self.say(""))
+        self.tab_widget.currentChanged.connect(self.tabChanged)
         room = self.screen().availableGeometry()
         self.resize(min(860, room.width() * 9 // 10), min(760, room.height() * 4 // 5))
         table = self.currentTable()
@@ -143,6 +143,7 @@ class TracePaletteDialog(QDialog):
             signal.connect(act.setEnabled)
         self.copy_act = action("Copy", QKeySequence.StandardKey.Copy, self.copyCells)
         self.paste_act = action("Paste", QKeySequence.StandardKey.Paste, self.pasteCells)
+        # the key spreadsheets use; it does not reach the main window from here
         self.fill_act = action("Fill down", "Ctrl+D", self.fillDown)
         self.table_actions = [self.copy_act, self.paste_act, self.fill_act]
 
@@ -219,6 +220,14 @@ class TracePaletteDialog(QDialog):
         # the click that left the cell may be on OK: do not close over it
         self.refusal = table.delegate.isLeaving()
         self.say(reason)
+
+    def tabChanged(self, _):
+        # a cell refused as this tab was clicked: keep the reason on show, and
+        # let the next click on OK through
+        if self.refusal:
+            self.refusal = False
+        else:
+            self.say("")
 
     def forgetRefusal(self, *_):
         self.refusal = False
