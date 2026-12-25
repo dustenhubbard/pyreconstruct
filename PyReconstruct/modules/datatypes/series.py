@@ -3591,7 +3591,8 @@ class Series():
     def _objectsAstray(self, names) -> set:
         """The objects a section file has, or may have, where the list lacks
         them. All of them if one of the files to look in cannot be read."""
-        objects, found = self.data["objects"], set()
+        objects = self.data["objects"]
+        found : set[str] = set()
         for snum in self.data.uncertainSections():
             unlisted = [n for n in names if n not in objects or not objects[n].isOn(snum)]
             try:
