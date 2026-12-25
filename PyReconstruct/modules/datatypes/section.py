@@ -3,7 +3,9 @@ import sys
 import json
 import math
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import wraps
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Union
 
@@ -214,11 +216,13 @@ def seriesMag(mags) -> float:
 ##
 ##   * **Per mutation, targeted**: the row the mutation just wrote is compared
 ##     against the trace it mirrors, plus the store's live row count against the
-##     section's trace count. O(1) in the section for the single-row paths,
-##     O(section) only where the mutation itself already is. This catches every
-##     routing bug -- a dropped write, a write that landed on the wrong value, a
-##     write that carried seven of the eight columns -- at the mutation that
-##     caused it, which is what the harness existed to do.
+##     section's trace count. An edit of many traces counts the section's traces
+##     before its first change and at its end, and checks the store's row count
+##     at each trace between (`oneEdit`). O(1) in the section for the single-row
+##     paths, O(section) only where the mutation itself already is. This catches
+##     every routing bug -- a dropped write, a write that landed on the wrong
+##     value, a write that carried seven of the eight columns -- at the mutation
+##     that caused it, which is what the harness existed to do.
 ##   * **Whole section**: run at `save()`, which is already O(section) and is
 ##     not a per-frame path. That is where drift no per-row check can see is
 ##     dealt with: drift caused by something mutating a section's traces or
@@ -530,6 +534,15 @@ def _rowsAgree(before, before_rows, after, after_rows) -> bool:
     return True
 
 
+def _oneEdit(method):
+    """Make a Section method that edits many traces one edit (`oneEdit`)."""
+    @wraps(method)
+    def edit(self, *args, **kwargs):
+        with self.oneEdit(method.__name__):
+            return method(self, *args, **kwargs)
+    return edit
+
+
 def _storeDrift(before, before_map, after, after_map) -> list:
     """Everything a save-time rebuild changed, as human-readable complaints.
 
@@ -746,6 +759,11 @@ class Section():
     ## first.
     _columns = None
     _column_rows : dict = {}
+    ## True while a method that edits many traces runs (`oneEdit`), and the
+    ## rows the store must hold at that point of it (None until the edit adds
+    ## or removes its first trace)
+    _in_one_edit = False
+    _edit_rows : Optional[int] = None
     ## `{Trace: id}` for traces just built from the section file, alive only
     ## between the derivation in `__init__` and the first store build, which
     ## consumes it as `carried_ids`. `None` at every other moment, and `None`
@@ -2328,6 +2346,9 @@ class Section():
             ),
         )
         self._column_rows = {}
+        ## An edit under way (`oneEdit`) counts again before its next change:
+        ## the new store holds what is on the section now.
+        self._edit_rows = None
 
         ## `fromSection` walks `sorted(contours, key=str)` and each contour's
         ## traces in list order, so the rows it appended for a contour line up
@@ -2585,7 +2606,7 @@ class Section():
             tags=trace.tags,
         )
         self._assertRowMatchesTrace(trace, "addTrace")
-        self._assertLiveCountMatches("addTrace")
+        self._assertRowCountAfter("addTrace", 1)
 
     def _dualWriteRemove(self, trace : Trace):
         """Mirror a `removeTrace` into the store, then check the row it retired."""
@@ -2605,7 +2626,7 @@ class Section():
                 f"in the store, holding {self._columns.getName(row)!r}, after "
                 f"the trace it mirrors left the section"
             )
-        self._assertLiveCountMatches("removeTrace")
+        self._assertRowCountAfter("removeTrace", -1)
 
     def _dualWriteAttribute(self, trace : Trace, attribute : str, value):
         """Mirror an in-place scalar attribute write into the store."""
@@ -2684,6 +2705,69 @@ class Section():
                 + "\n  ".join(differences)
             )
 
+    @contextmanager
+    def oneEdit(self, operation : str):
+        """Make the traces added and removed inside one edit to the row count
+        check.
+
+        `_assertLiveCountMatches` counts the section's traces over every
+        contour. Run after each trace added or removed, it made recoloring,
+        moving or deleting k traces cost k walks of the section. Here it runs
+        twice: before the first trace the edit adds or removes, so a section
+        whose count is already wrong is refused with every trace still on it,
+        and when the outermost such edit ends. At each trace between, the
+        store's own row count is checked against the count it started from,
+        and so is the row written or removed. A rebuild of the store during
+        the edit (an import) starts the count again. The count at the end is
+        the net one since the last rebuild, and it is made only if the edit
+        added or removed a trace through this class after it. So a trace put
+        on a contour from outside this class is found there, unless another
+        was taken off the same way or the store was rebuilt after it. An edit
+        that adds and removes no trace counts nothing. An edit that raises
+        leaves with its own error.
+
+            Params:
+                operation (str): what is being done, for the message
+        """
+        if self._in_one_edit:
+            yield
+            return
+        self._in_one_edit = True
+        try:
+            yield
+            if self._edit_rows is not None and self._columns is not None:
+                self._assertLiveCountMatches(operation)
+        finally:
+            self._in_one_edit = False
+            self._edit_rows = None
+
+    def _checkCountBeforeEdit(self, operation : str):
+        """Check the row count before the first trace a `oneEdit` changes."""
+        if (self._in_one_edit and self._edit_rows is None
+                and self._columns is not None):
+            self._assertLiveCountMatches(f"an edit made before this {operation}")
+            self._edit_rows = len(self._column_rows)
+
+    def _assertRowCountAfter(self, operation : str, change : int):
+        """Check the row count after one trace was added (1) or removed (-1).
+
+        O(contours) on its own; inside a `oneEdit`, O(1): the store's rows and
+        the row map must both have moved by `change`.
+        """
+        if self._edit_rows is None:
+            self._assertLiveCountMatches(operation)
+            return
+        self._edit_rows += change
+        store : Any = self._columns
+        if not (len(store) == len(self._column_rows) == self._edit_rows):
+            raise ColumnarDualWriteMismatch(
+                f"the columnar store diverged from the object model after "
+                f"{operation} on section {self.n}:\n  the store holds "
+                f"{len(store)} live row(s) and the row map holds "
+                f"{len(self._column_rows)}, where this edit should have left "
+                f"{self._edit_rows}"
+            )
+
     def _assertLiveCountMatches(self, operation : str):
         """The store holds one live row per trace on the section, and no more.
 
@@ -2692,8 +2776,10 @@ class Section():
         *replacement* -- an undo restore swaps every trace for an equal-valued
         copy and the count is unchanged -- which is the case
         `_assertColumnsMatchObjectModel`'s identity comparison exists for.
+        A method that edits many traces runs it before its first change and at
+        its end (`oneEdit`).
         """
-        traces = sum(len(contour) for contour in self.contours.values())
+        traces = sum([len(contour.traces) for contour in self.contours.values()])
         if len(self._columns) != traces or len(self._column_rows) != traces:
             raise ColumnarDualWriteMismatch(
                 f"the columnar store diverged from the object model after "
@@ -2740,7 +2826,9 @@ class Section():
         which needs no `materializeTrace` per row and is where the cost went.
 
         The per-mutation net is unchanged: `_assertRowMatchesTrace` and
-        `_assertLiveCountMatches` still raise, still on every hooked mutation.
+        `_assertLiveCountMatches` still raise, on every hooked mutation; inside
+        a `oneEdit` the section's traces are counted before the first change
+        and at the end, and the store's rows at every one.
 
         **Empty contours are skipped on the object side.** `Section.contours`
         keeps a key whose `Contour` has been emptied -- `removeTrace` never
@@ -2863,8 +2951,9 @@ class Section():
         # do not add trace if less than two points
         if len(trace.points) < 2:
             return
+        self._checkCountBeforeEdit("addTrace")
         # force trace to be open if only two points
-        elif len(trace.points) == 2:
+        if len(trace.points) == 2:
             trace.closed = False
         # add to log
         if log_event:
@@ -2907,6 +2996,7 @@ class Section():
                 log_event (bool): true if the event should be logged
         """
         if trace.name in self.contours:
+            self._checkCountBeforeEdit("removeTrace")
             self.contours[trace.name].remove(trace)
             self.removed_traces.append(trace)
             self._dualWriteRemove(trace)  # test-only; see the harness block above
@@ -2938,6 +3028,7 @@ class Section():
             if log_event:
                 self._addLog(None, "Delete flag(s)")
 
+    @_oneEdit
     def editTraceAttributes(self, traces : list[Trace], name : str, color : tuple, tags : set, mode : tuple, add_tags=False, log_event=True, tag_choices : dict = None):
         """Change the name and/or color of a trace or set of traces.
 
@@ -2960,6 +3051,10 @@ class Section():
                     selection disagreed on leaves every trace's value alone.
         """
         for trace in traces.copy():
+            # remove the trace before its highlight: a removal that is refused
+            # leaves the selection as it was
+            self.removeTrace(trace, log_event=False)
+
             # check if trace was highlighted
             if trace in self.selected_traces:
                 self.selected_traces.remove(trace)
@@ -2967,8 +3062,7 @@ class Section():
             else:
                 selected = False
             
-            # remove the trace and modify
-            self.removeTrace(trace, log_event=False)
+            # modify a copy
             new_trace = trace.copy()
             if name is not None:
                 new_trace.name = name
@@ -3024,6 +3118,7 @@ class Section():
         if not a: a = self.series.alignment
         return self.tforms[a]
 
+    @_oneEdit
     def editTraceRadius(self, traces : list[Trace], new_rad : float, log_event=True):
         """Change the radius of a trace or set of traces.
         
@@ -3045,6 +3140,7 @@ class Section():
             if log_event:
                 self._addLog(trace.name, "Modify radius")
     
+    @_oneEdit
     def editTraceShape(self, traces : list[Trace], new_shape : list, log_event=True):
         """Change the shape of a trace or set of traces.
         
@@ -3451,6 +3547,7 @@ class Section():
         
         return modified
     
+    @_oneEdit
     def makeNegative(self, traces : list = None, negative=True, log_event=True):
         """Make a set of traces negative.
 
@@ -3475,6 +3572,7 @@ class Section():
         
         return modified
         
+    @_oneEdit
     def deleteTraces(self, traces : Union[List, None] = None, flags : Union[List, None] = None, log_event=True):
         """Delete selected traces and flags.
         
@@ -3511,6 +3609,7 @@ class Section():
 
         return modified
     
+    @_oneEdit
     def translateTraces(self, dx : float, dy : float, log_event=True):
         """Translate the selected traces.
         

@@ -1,0 +1,1 @@
+- **Recoloring many traces on a section at once is faster.**

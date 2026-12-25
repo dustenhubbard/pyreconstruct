@@ -4491,22 +4491,23 @@ class Series():
 
         def edit(section):
             modified = False
-            for obj_name in obj_names:
-                if obj_name in section.contours:
-                    # Iterate a COPY: removeTrace removes from the very list
-                    # being walked, and walking it live skips every other
-                    # trace. The skipped ones died anyway (the del below), but
-                    # the columnar store never heard, and the end-of-section
-                    # resync that repaired it came too late for a multi-object
-                    # delete: the guard fired on the NEXT object's first
-                    # removal, mid-edit, on the same section (a user's
-                    # report, 2026-08-28, deleting every object on beta-3).
-                    # With every trace routed through removeTrace the store
-                    # keeps step by itself and no resync is needed at all.
-                    for trace in list(section.contours[obj_name]):
-                        section.removeTrace(trace)
-                    del(section.contours[obj_name])
-                    modified = True
+            with section.oneEdit("deleteObjects"):
+                for obj_name in obj_names:
+                    if obj_name in section.contours:
+                        # Iterate a COPY: removeTrace removes from the very list
+                        # being walked, and walking it live skips every other
+                        # trace. The skipped ones died anyway (the del below), but
+                        # the columnar store never heard, and the end-of-section
+                        # resync that repaired it came too late for a multi-object
+                        # delete: the guard fired on the NEXT object's first
+                        # removal, mid-edit, on the same section (a user's
+                        # report, 2026-08-28, deleting every object on beta-3).
+                        # With every trace routed through removeTrace the store
+                        # keeps step by itself and no resync is needed at all.
+                        for trace in list(section.contours[obj_name]):
+                            section.removeTrace(trace)
+                        del(section.contours[obj_name])
+                        modified = True
             return modified  # deleting object will automatically be logged
 
         self._forEachObjectSection(
@@ -4630,20 +4631,21 @@ class Series():
 
             modified = False
 
-            for obj_name in obj_names:
+            with section.oneEdit("copyObjects"):
+                for obj_name in obj_names:
 
-                if obj_name in section.contours:
+                    if obj_name in section.contours:
 
-                    traces = section.contours[obj_name].getTraces()
-                    copy_name = f"{obj_name}_copy"
+                        traces = section.contours[obj_name].getTraces()
+                        copy_name = f"{obj_name}_copy"
                     
-                    for trace in traces:
+                        for trace in traces:
 
-                        copy_trace = trace.copy()
-                        copy_trace.name = copy_name
-                        section.addTrace(copy_trace, log_event=False)
+                            copy_trace = trace.copy()
+                            copy_trace.name = copy_name
+                            section.addTrace(copy_trace, log_event=False)
 
-                    modified = True
+                        modified = True
 
             if modified:
                 section.save()
@@ -4698,12 +4700,13 @@ class Series():
                 skipped.append(snum)
                 continue
 
-            for trace in traces:
-                new_trace = trace.copy()
-                # re-project the shared field coordinates through this section's
-                # own inverse transform so the trace occupies the same field x-y
-                new_trace.points = [inv_tform.map(*p) for p in trace.points]
-                section.addTrace(new_trace, log_event=log_event)
+            with section.oneEdit("copyTracesToSections"):
+                for trace in traces:
+                    new_trace = trace.copy()
+                    # re-project the shared field coordinates through this section's
+                    # own inverse transform so the trace occupies the same field x-y
+                    new_trace.points = [inv_tform.map(*p) for p in trace.points]
+                    section.addTrace(new_trace, log_event=log_event)
 
             section.save()
             copied_to.append(snum)
@@ -4744,14 +4747,15 @@ class Series():
             section_numbers=sorted(holding)
         ):
             modified = False
-            for name in names:
-                if name in section.contours:
-                    # a copy of the list: removeTrace edits the list being walked
-                    # (see deleteObjects)
-                    for trace in list(section.contours[name]):
-                        section.removeTrace(trace)
-                    del(section.contours[name])
-                    modified = True
+            with section.oneEdit("deleteTracesFromSections"):
+                for name in names:
+                    if name in section.contours:
+                        # a copy of the list: removeTrace edits the list being walked
+                        # (see deleteObjects)
+                        for trace in list(section.contours[name]):
+                            section.removeTrace(trace)
+                        del(section.contours[name])
+                        modified = True
             if modified:
                 section.save()
                 deleted_from.append(snum)
@@ -4779,8 +4783,9 @@ class Series():
                     (tags is None)
                 ):
                     to_del.append(trace)
-            for trace in to_del:
-                section.removeTrace(trace)
+            with section.oneEdit("deleteAllTraces"):
+                for trace in to_del:
+                    section.removeTrace(trace)
             return bool(to_del)
 
         self._forEachObjectSection(

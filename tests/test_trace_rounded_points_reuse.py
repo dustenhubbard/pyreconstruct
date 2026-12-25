@@ -177,3 +177,31 @@ def test_points_held_in_lists_are_never_reused():
     trace.points[0][0] = 9.0
     assert _written(trace) == _fresh(trace)
     assert _written(trace).startswith(b"[[9.0")
+
+
+@pytest.mark.parametrize("change", [
+    lambda p: list.append(p, (7.0, 8.0)),
+    lambda p: list.extend(p, [(7.0, 8.0), (9.0, 1 / 3)]),
+    lambda p: list.reverse(p),
+    lambda p: list.clear(p),
+])
+def test_points_changed_through_list_after_a_save_are_written_as_changed(
+        real_series, change):
+    # a script can call list's own methods on loaded points, past the class
+    # that builds them on first use; a save leaves the list built
+    points = [(0.0, 0.0), (1.0, 4.0), (5.0, 2.0)]
+    n = sorted(real_series.sections)[0]
+    section = real_series.loadSection(n)
+    trace = Trace("changed", (0, 0, 255), closed=False)
+    trace.points = list(points)
+    section.addTrace(trace)
+    section.save()
+
+    section = real_series.loadSection(n)
+    section.save()
+    change(section.contours["changed"][0].points)
+    section.save()
+    change(points)
+    x, y = section.getDict()["contours"]["changed"][0][:2]
+    assert (list(x), list(y)) == (
+        [round(p[0], 7) for p in points], [round(p[1], 7) for p in points])
