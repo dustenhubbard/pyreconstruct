@@ -453,7 +453,8 @@ def test_a_scene_file_of_names_loads_on_a_section_that_reads(
     assert _names(viewer) == sorted(names + [OTHER] if add_only else names)
 
 
-@pytest.mark.parametrize("form", list(FORMS))
+# z-traces alone read no section and load: test_held_section_3d_window.py
+@pytest.mark.parametrize("form", ["object names", "dictionaries"])
 @pytest.mark.parametrize("load", list(LOADS))
 def test_a_scene_file_of_names_is_refused_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)

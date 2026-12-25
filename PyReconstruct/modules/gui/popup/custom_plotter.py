@@ -92,11 +92,44 @@ def sceneEntries(entries : list) -> tuple:
     return entries, [e["name"] for e in entries]
 
 
+def askMissing(series : Series, objs : list, ztraces : list) -> Union[tuple, None]:
+    """Leave out what a series lacks of what is asked for, asking first
+    whether to go on without it.
+
+        Params:
+            series (Series): the series
+            objs (list): objects, as VPlotter.addToScene takes them
+            ztraces (list): z-traces, as VPlotter.addToScene takes them
+        Returns:
+            (tuple): the objects and the z-traces to add, both empty if the
+                series has none of a kind asked for; None if the answer is no
+    """
+    objs, obj_names = sceneEntries(objs)
+    ztraces, ztrace_names = sceneEntries(ztraces)
+    for s, names, removed in inSeries(series, obj_names, ztrace_names):
+        if not removed:
+            continue
+        if not names:
+            notify(f"None of the requested {s}s exist in this series.")
+            return [], []
+        if not notifyConfirm(
+            f"The {s}(s) {', '.join(removed)} do not exist in this series.\n" +
+            f"Would you like to continue with the other {s}s?",
+            yn=True
+        ):
+            return None
+    return (
+        [d for d in objs if d["name"] in series.data["objects"]],
+        [d for d in ztraces if d["name"] in series.ztraces],
+    )
+
+
 def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> bool:
     """Whether VPlotter.addToScene reads the open series' sections for these names.
 
-    It stops before the mesh worker, reading nothing, when no name is asked
-    for or when a kind is asked for and the series has none of it.
+    A z-trace is built from its own points and reads none. The add stops
+    before the mesh worker when a kind is asked for and the series has none
+    of it.
 
         Params:
             series (Series): the open series
@@ -107,7 +140,7 @@ def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> 
     """
     found = inSeries(series, obj_names, ztrace_names)
     return (
-        any(names for _, names, _ in found)
+        bool(found[0][1])
         and not any(missing and not names for _, names, missing in found)
     )
 
@@ -758,8 +791,8 @@ class VPlotter(vedo.Plotter):
             return
 
         # names alone may be given: standardize the format
-        objs, obj_names = sceneEntries(objs)
-        ztraces, ztrace_names = sceneEntries(ztraces)
+        objs, _ = sceneEntries(objs)
+        ztraces, _ = sceneEntries(ztraces)
         
         # parse through the provided series
         if series is None:
@@ -783,19 +816,9 @@ class VPlotter(vedo.Plotter):
         
         # check for objects/ztraces that don't exist in the current series
         if series == self.series:  # operating from opened series
-            for s, names, removed in inSeries(series, obj_names, ztrace_names):
-                if removed:
-                    if not names:
-                        notify(f"None of the requested {s}s exist in this series.")
-                        return
-                    else:
-                        confirm = notifyConfirm(
-                            f"The {s}(s) {', '.join(removed)} do not exist in this series.\n" +
-                            f"Would you like to continue with the other {s}s?",
-                            yn=True
-                        )
-                        if not confirm:
-                            return
+            objs, ztraces = askMissing(series, objs, ztraces) or ([], [])
+            if not (objs or ztraces):
+                return
 
         # create threadpool
         self.threadpool = ThreadPoolProgBar()
@@ -1269,13 +1292,25 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
 
         # gerenate objects and display
         if load_fp:
-            self.loadScene(load_fp)
+            if not self.loadScene(load_fp) and not self.is_closed:
+                self.close()
         elif names:
+            # imported here: the main window's modules import this package
+            from PyReconstruct.modules.gui.main.field_widget_3_object import (
+                refuseMeshesWhileHeld,
+            )
             if ztraces:
                 self.addToScene([], names, remove_first=False, save_state=False)
+            elif refuseMeshesWhileHeld(self.mainwindow.field, names):
+                self.close()
             else:
                 self.addToScene(names, [], remove_first=False, save_state=False)
-                
+
+        # nothing was loaded, the add was refused, or the window was closed
+        # during the build: it is not shown
+        if self.is_closed:
+            return
+
         self.plt.show(*self.plt.actors, resetcam=(False if load_fp else None))
         self.show()
         self.container.show()
@@ -1396,11 +1431,13 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             with open(save_fp, "w") as f:
                 json.dump(d, f)
                 
-    def loadScene(self, load_fp : str = None, add_only=False):
+    def loadScene(self, load_fp : str = None, add_only=False) -> bool:
         """Load a scene.
         
             Params:
                 load_fp (str): the filepath to the saved scene.
+            Returns:
+                (bool): True if it was loaded and the window is still open
         """
         if not load_fp:
             load_fp = FileDialog.get(
@@ -1410,25 +1447,19 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 "JSON file (*.json)"
             )
             if not load_fp:
-                return
+                return False
             
         # load the JSON file
         with open(load_fp, "r") as f:
             d = json.load(f)
 
-        # objects of the open series are built from every section file:
-        # refused while a section is held, before the scene or its history
-        # changes. Its group is looked into only then, and a group that asks
-        # for nothing is skipped, as VPlotter.addToScene skips it.
+        # settled before the scene or its history changes
         opened = d["scene_objects"]["series_fps"].get(self.series.jser_fp)
-        if opened and self.refusedWhileHeld(quiet=True) and (
-            opened["objects"] or opened["ztraces"]
-        ) and buildsFromSeries(
-            self.series,
-            sceneEntries(opened["objects"])[1],
-            sceneEntries(opened["ztraces"])[1],
-        ) and self.refusedWhileHeld():
-            return
+        if opened:
+            settled = self.settleAdd(opened["objects"], opened["ztraces"])
+            if settled is None:
+                return False
+            opened["objects"], opened["ztraces"] = settled
 
         # clear the plot if not adding to the scene
         if not add_only:
@@ -1442,7 +1473,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             self.plt.addToScene(objs, ztraces, series=series)
             # the window closed while a group was built: the rest is not loaded
             if self.is_closed:
-                return
+                return False
 
         # add scale cube if making from new
         if not add_only:
@@ -1462,7 +1493,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             if "parallel_scale" in d["camera"]:
                 self.plt.camera.SetParallelScale(d["camera"]["parallel_scale"])
             self.plt.show(resetcam=False)
-            
+        return True
+
     def addFromOtherSeries(self):
         """Add objects or ztrace from another series."""
         ## Query user for the series
@@ -1583,11 +1615,13 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         self.undo_states.append(self.saveScene(return_dict=True))
         self.redo_states = []
         
-    def loadState(self, save_state : dict):
+    def loadState(self, save_state : dict, opened : tuple):
         """Load a previous scene state.
         
             Params:
                 save_state (dict): the state to load--exactly what is exported by saveScene
+                opened (tuple): the objects and z-traces to add from the open
+                    series (broughtBack, settled by settleAdd)
         """
         ## Track IDs found in file
         checked_ids = set()
@@ -1628,6 +1662,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 sc_obj.setAttrs(sc_dict, self.series)
                 
         ## Add removed objects back to scene
+        objs, ztraces = opened
+        series_objs_to_add[self.series.jser_fp] = {"objects": objs, "ztraces": ztraces}
         for series_fp, to_add in series_objs_to_add.items():
             series = self.series if series_fp == self.series.jser_fp else series_fp
             self.plt.addToScene(
@@ -1637,25 +1673,22 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 save_state=False
             )
             
-    def rebuildsFromOpenSeries(self, save_state : dict) -> bool:
-        """Whether loading a scene state builds a mesh from the open series.
-
-        loadState builds again every object or z-trace the state has and the
-        scene does not; for the open series that reads every section, unless
-        addToScene stops first because the series no longer has them.
+    def broughtBack(self, save_state : dict) -> list:
+        """What loading a scene state adds to the scene from the open series:
+        every object and z-trace the state has and the scene does not
+        (loadState).
 
             Params:
                 save_state (dict): a state as exported by saveScene
             Returns:
-                (bool): True if loading it reads the open series' sections
+                (list): the objects, then the z-traces, as in the state
         """
         in_scene = set(self.plt.objs.keys())
         oz_dict = save_state["series_fps"].get(self.series.jser_fp, {})
-        obj_names, ztrace_names = (
-            [d["name"] for d in oz_dict.get(kind, []) if d["id"] not in in_scene]
+        return [
+            [d.copy() for d in oz_dict.get(kind, []) if d["id"] not in in_scene]
             for kind in ("objects", "ztraces")
-        )
-        return buildsFromSeries(self.series, obj_names, ztrace_names)
+        ]
 
     def refusedWhileHeld(self, quiet=False) -> bool:
         """Refuse a build from the open series' sections while the main
@@ -1679,6 +1712,27 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         )
         return refuseWhileHeld(field)
 
+    def settleAdd(self, objs : list, ztraces : list) -> Union[tuple, None]:
+        """Settle an add from the open series before the scene changes for it:
+        refuse it while a section is held if it builds an object, whichever
+        section that is on, or else ask about what the series lacks.
+
+            Params:
+                objs (list): objects, as VPlotter.addToScene takes them
+                ztraces (list): z-traces, as VPlotter.addToScene takes them
+            Returns:
+                (tuple): the objects and the z-traces to add; None if the
+                    add was refused or the answer was no
+        """
+        if not (objs or ztraces):
+            return [], []
+        # what is asked for is looked into only while a section is held
+        if self.refusedWhileHeld(quiet=True) and buildsFromSeries(
+            self.series, sceneEntries(objs)[1], sceneEntries(ztraces)[1],
+        ) and self.refusedWhileHeld():
+            return None
+        return askMissing(self.series, objs, ztraces)
+
     def undo(self, redo=False):
         """Undo or redo a state.
         
@@ -1690,17 +1744,11 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         if not redo and not self.undo_states:
             return
 
-        # a step that brings back an object of the open series builds its
-        # mesh from every section file: refused whole while the main window
-        # holds a section it could not read again, before either stack moves
+        # settled before the scene or either stack changes
         state = (self.redo_states if redo else self.undo_states)[-1]
-        if self.rebuildsFromOpenSeries(state["scene_objects"]):
-            # imported here: the main window's modules import this package
-            from PyReconstruct.modules.gui.main.field_widget_3_object import (
-                refuseWhileHeld,
-            )
-            if refuseWhileHeld(self.mainwindow.field):
-                return
+        settled = self.settleAdd(*self.broughtBack(state["scene_objects"]))
+        if settled is None:
+            return
 
         current_state = self.saveScene(return_dict=True)
         if redo:
@@ -1710,7 +1758,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             state = self.undo_states.pop()
             self.redo_states.append(current_state)
             
-        self.loadState(state["scene_objects"])
+        self.loadState(state["scene_objects"], settled)
         self.plt.render()
         
     def setStep(self):
@@ -1824,10 +1872,10 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             (objects if obj.type == "object" else ztraces).append(obj.name)
         if not by_series:
             return
-        # the open series' objects it still has are built from every section
-        # file: refused while a section is held, before anything is saved
+        # an object the open series still has is not built again while a
+        # section is held: refused before anything is saved
         opened = by_series.get(self.series.jser_fp)
-        if opened and any(partitionExisting(*opened, self.series)[:2]) and (
+        if opened and partitionExisting(*opened, self.series)[0] and (
                 self.refusedWhileHeld()):
             return
         self.mainwindow.saveAllData()
@@ -1876,8 +1924,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         longer exist in the series (deleted or renamed) are removed from the
         scene.
 
-        While a section is held it builds nothing and the objects keep their
-        marks, for a refresh once the section reads again.
+        While a section is held, a refresh that would build an object builds
+        nothing and every mark stays, for one once the section reads again.
 
             Params:
                 quiet (bool): True to say nothing about a held section, for
@@ -1888,17 +1936,23 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # names alone cannot be checked against a series that is not open:
         # after a series switch, a stale object from the first series keeps
         # its mark until that series is open again
-        obj_names, ztrace_names = self.plt.objs.popStale(self.series.jser_fp)
+        series_fp = self.series.jser_fp
+        obj_names, ztrace_names = self.plt.objs.popStale(series_fp)
         if not (obj_names or ztrace_names):
             return
-        if any(partitionExisting(obj_names, ztrace_names, self.series)[:2]) and (
+        if partitionExisting(obj_names, ztrace_names, self.series)[0] and (
                 self.refusedWhileHeld(quiet)):
             self.plt.objs.markStale(obj_names, ztrace_names, self.series.jser_fp)
             return
 
         # write in-memory field edits to the hidden series files: mesh
         # generation reads section data from disk
-        self.mainwindow.saveAllData()
+        try:
+            self.mainwindow.saveAllData()
+        except BaseException:
+            # failed or interrupted, still stale: the next refresh finds them
+            self.plt.objs.markStale(obj_names, ztrace_names, series_fp)
+            raise
 
         obj_names, ztrace_names, gone_objs, gone_ztraces = partitionExisting(
             obj_names, ztrace_names, self.series

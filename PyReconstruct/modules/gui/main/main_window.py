@@ -47,7 +47,7 @@ from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
 from . import field_widget_2_trace
-from .field_widget_3_object import refuseWhileHeld
+from .field_widget_3_object import refuseMeshesWhileHeld, refuseWhileHeld
 from PyReconstruct.modules.constants import removeSeriesFiles
 from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 from PyReconstruct.modules.constants.settings_domain import (
@@ -5628,9 +5628,15 @@ class MainWindow(QMainWindow):
             
             if ztraces:
                 self.viewer.addToScene([], names)
+            elif refuseMeshesWhileHeld(self.field, names):
+                return
             else:
                 self.viewer.addToScene(names, [])
         
+        # the add was refused with no 3D window open, or the window was
+        # closed while the meshes were built
+        if self.viewer.is_closed:
+            return
         self.viewer.activateWindow()
         
     def removeFrom3D(self, obj_names: list, ztraces: Union[List, None]=None):
@@ -6678,6 +6684,9 @@ class MainWindow(QMainWindow):
         else:
             self.viewer.loadScene(load_fp)
         
+        # refused with no 3D window open, or closed during the build
+        if self.viewer.is_closed:
+            return
         self.viewer.setFocus()
     
     def setTheme(self, new_theme=None):

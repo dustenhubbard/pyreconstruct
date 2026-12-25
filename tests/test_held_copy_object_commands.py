@@ -9,9 +9,9 @@ copy that cannot be read, each one stopped at the read part-way and the error
 reached the exception hook; most also left an undo step behind. Change object
 alignment reads every section too, after its edit (it rebuilds the lists from
 the section files), so it stopped with the new alignment already set and the
-object gone from the lists. Add to scene builds its meshes from every
-section file after a Save and a step in the 3D scene's own history, so it
-ended in a Task Error with the scene's Redo gone. Each is now refused whole
+object gone from the lists. Add to scene of an object on the held section
+builds its mesh from that file after a Save and a step in the 3D scene's own
+history, so it ended in a Task Error with the scene's Redo gone. Each is now refused whole
 with the held-copy notice, from the field and from the Object List, before
 it changes anything; saved and opened on its own, the series is as a Save
 just before it left it.
@@ -426,7 +426,23 @@ def test_once_the_section_reads_again_change_object_alignment_applies(
 
 
 # Object > 3D > Add to scene: a Save, a step in the scene's own undo history
-# (which drops the scene's Redo), then a mesh built from every section file.
+# (which drops the scene's Redo), then a mesh built from the section files.
+
+def _section_reads(window, monkeypatch):
+    """The sections the open series reads from now on."""
+    from PyReconstruct.modules.datatypes import Series
+
+    reads = []
+    load = Series.loadSection
+
+    def read(series, snum, *a, **k):
+        if series is window.series:
+            reads.append(snum)
+        return load(series, snum, *a, **k)
+
+    monkeypatch.setattr(Series, "loadSection", read)
+    return reads
+
 
 def _scene(window, monkeypatch):
     """The 3D viewer open on the window, built offscreen the way the 3D
@@ -436,7 +452,6 @@ def _scene(window, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
     from vtkmodules.vtkRenderingCore import vtkRenderer
 
-    from PyReconstruct.modules.datatypes import Series
     from PyReconstruct.modules.gui.popup import custom_plotter
     from tests.test_3d_scene_follows_open_series import _viewer
 
@@ -449,16 +464,7 @@ def _scene(window, monkeypatch):
     errors = []
     monkeypatch.setattr(QMessageBox, "critical", lambda parent, title, text, *a, **k:
                         errors.append((title, text.splitlines()[-1])))
-    reads = []
-    load = Series.loadSection
-
-    def read(series, snum, *a, **k):
-        if series is window.series:
-            reads.append(snum)
-        return load(series, snum, *a, **k)
-
-    monkeypatch.setattr(Series, "loadSection", read)
-    return viewer, reads, errors
+    return viewer, _section_reads(window, monkeypatch), errors
 
 
 def _moved_and_undone(window, viewer, name):
@@ -489,15 +495,21 @@ def test_add_to_scene_is_refused_on_a_held_copy(
     first, second = sorted(window.series.sections)[:2]
     if where == "list":
         window.field.openList("object")
-    raised, unreadable, held = _held_copy(
-        window, monkeypatch, tmp_path, prepare=_with_other)
     name = MINE
+
+    def on_both_sections(window):
+        """MINE on the second section too, to choose it in the field there."""
+        _with_other(window)
+        window.changeSection(second)
+        _draw(window, MINE)
+        window.changeSection(first)
+
+    raised, unreadable, held = _held_copy(
+        window, monkeypatch, tmp_path, prepare=on_both_sections)
     if held_as == "kept":
         window.changeSection(second)
         assert window.field.b_section.n == first
         assert window.field.b_section.predatesPutBack()
-        if where == "field":
-            name = OTHER
     viewer, reads, errors = _scene(window, monkeypatch)
     obj = _moved_and_undone(window, viewer, name)
     # a scene undo or redo writes the scene object's opacity to the series
