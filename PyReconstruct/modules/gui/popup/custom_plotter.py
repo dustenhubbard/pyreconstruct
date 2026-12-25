@@ -1936,7 +1936,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # names alone cannot be checked against a series that is not open:
         # after a series switch, a stale object from the first series keeps
         # its mark until that series is open again
-        obj_names, ztrace_names = self.plt.objs.popStale(self.series.jser_fp)
+        series_fp = self.series.jser_fp
+        obj_names, ztrace_names = self.plt.objs.popStale(series_fp)
         if not (obj_names or ztrace_names):
             return
         if partitionExisting(obj_names, ztrace_names, self.series)[0] and (
@@ -1946,7 +1947,12 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
 
         # write in-memory field edits to the hidden series files: mesh
         # generation reads section data from disk
-        self.mainwindow.saveAllData()
+        try:
+            self.mainwindow.saveAllData()
+        except Exception:
+            # still stale: the next refresh finds them again
+            self.plt.objs.markStale(obj_names, ztrace_names, series_fp)
+            raise
 
         obj_names, ztrace_names, gone_objs, gone_ztraces = partitionExisting(
             obj_names, ztrace_names, self.series

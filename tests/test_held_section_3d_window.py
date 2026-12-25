@@ -720,6 +720,88 @@ def test_a_refresh_is_refused_before_a_save_that_would_fail(
     assert old not in viewer.plt.objs.values() and _names(viewer) == [OTHER]
 
 
+@pytest.mark.parametrize("retry", ["while held", "once it reads"])
+@pytest.mark.parametrize("refresh", list(REFRESHES))
+def test_a_moved_ztrace_is_refreshed_after_a_save_that_failed(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path, refresh, retry):
+    """A z-trace point moved while a section is held, and a refresh whose
+    save fails: the error comes through, the old mesh stays and so does its
+    mark, and the next refresh, while the section is held or once it reads
+    again, builds the z-trace."""
+    raised, unreadable, first = _held_as(
+        window, monkeypatch, tmp_path, "kept", prepare=_with_both)
+    viewer, reads, errors = _scene(window, monkeypatch)
+    old, = _in_scene(window, viewer, AXIS)
+    axis = window.series.ztraces[AXIS]
+    before = axis.points[1]
+    assert before[2] == window.field.section.n
+    window.field.section.selected_ztraces = [(axis, 1)]
+    rollback._move(window, "keyboard")
+    assert axis.points[1] != before
+    assert viewer.plt.objs.stale_ids == {old.id}
+    take, _ = REFRESHES[refresh]
+    held_notices.clear()
+
+    def full(*a, **k):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(window.field.section, "save", full)
+        for _ in range(2):
+            with pytest.raises(OSError, match="disk full"):
+                take(viewer, monkeypatch)
+            assert viewer.plt.objs.stale_ids == {old.id}
+            assert list(viewer.plt.objs.values()) == [old]
+
+    if retry == "once it reads":
+        _read_again(window, unreadable)
+    reads.clear()
+    take(viewer, monkeypatch)
+
+    assert raised[1:] == [] and errors == [] and held_notices == []
+    assert reads == []
+    assert viewer.plt.objs.stale_ids == set()
+    assert old not in viewer.plt.objs.values() and _names(viewer) == [AXIS]
+
+
+def test_a_failed_save_puts_the_marks_back_where_they_were(
+        store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
+        monkeypatch, tmp_path):
+    """A refresh of a z-trace and of an object gone from the series while a
+    section is held, and a save that fails after another object is marked
+    and another series is opened: the marks go back to the scene objects
+    they were on, not to the other series' z-trace of the same name, and
+    the new mark stays."""
+    import types
+
+    _held_as(window, monkeypatch, tmp_path, "kept",
+             prepare=lambda w: _sources(w, [MINE]))
+    viewer, reads, errors = _scene(window, monkeypatch)
+    gone, axis, edited, theirs = _in_scene(window, viewer, MINE, AXIS, OTHER, AXIS)
+    theirs.series_fp = str(tmp_path / "away.jser")
+    viewer.markStale([MINE], [AXIS])
+    marked = {gone.id, axis.id}
+    assert viewer.plt.objs.stale_ids == marked
+    held_notices.clear()
+
+    with monkeypatch.context() as failing:
+        def full():
+            assert viewer.plt.objs.stale_ids == set()
+            viewer.markStale([OTHER])
+            failing.setattr(
+                window, "series", types.SimpleNamespace(jser_fp=theirs.series_fp))
+            raise OSError("disk full")
+
+        failing.setattr(window, "saveAllData", full)
+        with pytest.raises(OSError, match="disk full"):
+            viewer.refreshStale()
+
+    assert held_notices == [] and errors == [] and reads == []
+    assert viewer.plt.objs.stale_ids == marked | {edited.id}
+    assert list(viewer.plt.objs.values()) == [gone, axis, edited, theirs]
+
+
 # --------------------------------------------------------------------------- #
 # The order two series are built in                                           #
 # --------------------------------------------------------------------------- #
