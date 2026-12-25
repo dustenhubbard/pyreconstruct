@@ -3,9 +3,9 @@
 They load the sections the series data lists for the object or flag, and used
 to load every section. The list can lack sections: after a save that failed, a
 refresh that stopped part way, a reorder or insert from a script, and a write
-by another Series on the same folder. They read each section whose file may
-hold what the list lacks too (SeriesData.uncertainSections), and leave the
-list as it is.
+by another Series or program in the same folder, also while the series opens.
+They read each section whose file may hold what the list lacks too
+(SeriesData.uncertainSections), and leave the list as it is.
 
 Each command runs first, with nothing asked of the list before it, and is
 checked against the section files, with the local store off and on.
@@ -13,13 +13,15 @@ checked against the section files, with the local store off and on.
 import copy
 import os
 import shutil
+import sys
 
 import pytest
 
 from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.backend.volume.generate_volumes import generateVolumes
-from PyReconstruct.modules.datatypes import Flag, Section, Series
+from PyReconstruct.modules.constants import fast_dumps
+from PyReconstruct.modules.datatypes import Flag, Section, Series, section_rows
 from PyReconstruct.modules.datatypes.contour import Contour
 from PyReconstruct.modules.datatypes.series import SeriesSaveError
 from PyReconstruct.modules.datatypes.series_data import SeriesData
@@ -308,7 +310,6 @@ def test_a_file_whose_state_cannot_be_told_is_read(shared, window, monkeypatch):
 
 def _writtenByAnother(series, snum):
     """Another program puts a flag in a section's file."""
-    from PyReconstruct.modules.constants import fast_dumps
     section = series.loadSection(snum)
     section.addFlag(Flag("mine", 1, 1, snum, (255, 0, 0)))
     Section._writeFile(section, fast_dumps(section.getDict()))
@@ -329,6 +330,103 @@ def test_a_file_written_during_a_refresh_is_read(store, window, monkeypatch):
         m.setattr(SeriesData, "addOpenedSection", addThenWritten)
         series.data.refresh(show_progress=False)
     assert late and series.flagSectionsToRead(["mine"]) == _flagged(series) == {60}
+
+
+@pytest.mark.parametrize("snum", [0, 100])
+def test_a_refresh_stopped_while_it_notes_the_files(store, window, monkeypatch, snum):
+    series = window.series
+    state = SeriesData.fileState
+
+    def stop(data, n):
+        if n == snum:
+            raise KeyboardInterrupt
+        return state(data, n)
+
+    with monkeypatch.context() as m:
+        m.setattr(SeriesData, "fileState", stop)
+        with pytest.raises(KeyboardInterrupt):
+            series.data.refresh(show_progress=False)
+    assert _ztrace(series, True) == HOLDING
+
+
+def test_a_section_cleared_from_the_list_is_read(store, window):
+    series = window.series
+    series.data.clearSection(40)
+    assert series.getObjectSections([OBJECT]) == HOLDING - {40}, "fixture premise"
+    assert _ztrace(series, True) == HOLDING
+
+
+@pytest.fixture(params=["small", "large"])
+def saved(request, store, window, monkeypatch, tmp_path):
+    """(path, file) of a .jser with the flag "mine" on section 8, to open, and
+    what another program writes for section 55: OBJECT and the flag on it.
+
+    A large series reads its rows in worker processes, from the bytes the
+    open unpacked. With the store on they come from the store.
+    """
+    if request.param == "large":
+        if store == "store on":
+            pytest.skip("only an open from the .jser starts the workers")
+        monkeypatch.setattr(section_rows, "PARALLEL_MIN_BYTES", 0)
+        monkeypatch.setattr(section_rows, "MAIN_GUARDED", True)
+        monkeypatch.setattr(section_rows, "PARALLEL_MAX_WORKERS", 2)
+        monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    path = str(tmp_path / "again.jser")
+    shutil.copyfile(window.series.jser_fp, path)
+    with Series.openJser(path, progress=NullProgressReporter) as series:
+        _addFlags(series, (8,))
+        series.saveJser()
+        section = series.loadSection(55)
+        section.addTrace(series.loadSection(41).contours[OBJECT][0].copy())
+        section.addFlag(Flag("mine", 1, 1, 55, (255, 0, 0)))
+        return path, fast_dumps(section.getDict())
+
+
+def _openThenWritten(saved):
+    """Open the series. Section 55's file is replaced once the files are in
+    the working folder, before the series is built."""
+    path, data = saved
+    folder = os.path.join(os.path.dirname(path), ".again")
+    late = []
+
+    class AnotherProgram(NullProgressReporter):
+        def set_progress(self, percent):
+            if late or not os.path.exists(os.path.join(folder, "again.ser")):
+                return
+            late.append(55)
+            another = os.path.join(os.path.dirname(path), "another")
+            with open(another, "wb") as f:
+                f.write(data)
+            os.replace(another, os.path.join(folder, "again.55"))
+
+    series = Series.openJser(path, progress=AnotherProgram)
+    series.setProgressReporter(NullProgressReporter)
+    assert late, "fixture premise"
+    return series
+
+
+@command
+def test_a_file_written_while_the_series_opens_is_read(saved, command):
+    with _openThenWritten(saved) as series:
+        assert series.data.uncertainSections() == {55}
+        assert command(series, HOLDING | {55})
+        assert _on_file(series) == HOLDING | {55}, "fixture premise"
+
+
+def test_a_flag_written_while_the_series_opens_is_deleted_by_name(saved, window, qapp):
+    window.openSeries(_openThenWritten(saved), query_prev=False)
+    series = window.series
+    assert series.jser_fp == saved[0], "fixture premise"
+    table, select = _flagList(window, qapp, 8)
+    select()
+    table.deleteFlagName()
+    assert _flagged(series) == set()
+
+
+def test_an_open_leaves_no_file_to_read_again(saved):
+    with Series.openJser(saved[0], progress=NullProgressReporter) as series:
+        assert series.sectionsToRead([OBJECT]) == HOLDING
+        assert series.flagSectionsToRead(["mine"]) == {8}
 
 
 def _thenWritten(monkeypatch, fp):
@@ -417,8 +515,47 @@ def test_a_save_after_a_failed_one_ends_the_extra_reads(store, window, monkeypat
     series = window.series
     _failedDelete(window, monkeypatch)
     assert series.sectionsToRead([]) == {40}
-    series.deleteTracesFromSections([OBJECT], [40, 41])
+    section = series.loadSection(40)
+    for trace in list(section.contours[OBJECT]):
+        section.removeTrace(trace)
+    section.save()
+    assert series.sectionsToRead([]) == set()
+    assert series.sectionsToRead([OBJECT]) == _on_file(series) == HOLDING - {40}
+
+
+def test_a_refresh_after_a_failed_save_ends_the_extra_reads(store, window, monkeypatch):
+    series = window.series
+    _failedDelete(window, monkeypatch)
+    assert series.sectionsToRead([]) == {40}
     series.data.refresh(show_progress=False)
+    assert series.sectionsToRead([]) == set()
+    assert series.sectionsToRead([OBJECT]) == _on_file(series) == HOLDING
+
+
+def test_a_failed_import_ends_with_no_extra_reads(store, window, monkeypatch, tmp_path):
+    """It wrote the first section, which is put back and measured again."""
+    series = window.series
+    first, second = sorted(series.sections)[:2]
+    source = rollback._other_series(window, tmp_path)
+    assert series.sectionsToRead([]) == set(), "fixture premise"
+    load, write, wrote, raised = Series.loadSection, Section._writeFile, [], []
+
+    def unreadable(s, snum):
+        if s is not series and snum == second:
+            raise OSError("read error")
+        return load(s, snum)
+
+    def written(section, data):
+        wrote.append(section.n)
+        return write(section, data)
+
+    monkeypatch.setattr(sys, "excepthook", lambda *exc: raised.append(str(exc[1])))
+    rollback._choose(monkeypatch, source)
+    with monkeypatch.context() as m:
+        m.setattr(Series, "loadSection", unreadable)
+        m.setattr(Section, "_writeFile", written)
+        window.importfromseries_act.trigger()
+    assert raised == ["read error"] and first in wrote, "fixture premise"
     assert series.sectionsToRead([]) == set()
 
 
