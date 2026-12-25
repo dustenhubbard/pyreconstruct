@@ -7,15 +7,16 @@ Add to scene went into a window nobody could see. A scene file with a part
 missing raised after the open scene was cleared or half loaded.
 
 A scene file is now read and checked first. One that can't be used gives one
-notice with its name and changes nothing. A window that would open with
-nothing it was opened for closes, whatever failed, and the error is reported
-as before.
+notice with its name and changes nothing. A new window closes when its build
+failed and left it nothing to show, and the error is reported as before. A
+file that can be used opens one, even if nothing it names is there anymore.
 
 Driven through the real menus and the real 3D window, with only its drawing
 off, under both store settings.
 """
 import json
 import os
+import shutil
 import sys
 
 import pytest
@@ -39,6 +40,7 @@ from tests.test_held_section_3d_window import (
 )
 from tests.test_scene_add_keeps_redo import _with_both
 from tests.test_trace_import_rollback_gui import AXIS, MINE
+from tests.test_undo_object_followups import _delete, _traces
 
 # the rollback tests' fixtures: the window, both store settings, and the
 # notices a held copy gives (answers uses them)
@@ -89,6 +91,15 @@ def _group(kind, value):
     return damage
 
 
+def _emptied(kind, value):
+    """The scene with value for one list of its open series and [] for the
+    other."""
+    def damage(scene):
+        group, = scene["scene_objects"]["series_fps"].values()
+        group.update({"objects": [], "ztraces": [], kind: value})
+    return damage
+
+
 def _ungrouped(scene):
     """The scene with an object and no list of z-traces."""
     group, = scene["scene_objects"]["series_fps"].values()
@@ -121,6 +132,8 @@ CHANGED = {
     "a camera at a word": _with([0, "up", 0], "camera", "view_up"),
     "a zoom that is a word": _with("near", "camera", "parallel_scale"),
     "a projection that is a word": _with("flat", "camera", "parallel_projection"),
+    "a projection with a decimal point": _with(1.0, "camera", "parallel_projection"),
+    "a projection out of range": _with(2 ** 70, "camera", "parallel_projection"),
     "a group without z-traces": _ungrouped,
     "an object beside null z-traces": _group("ztraces", None),
     "a group of numbers": _group("objects", 5),
@@ -131,6 +144,16 @@ CHANGED = {
     "an object with a word for opacity": _group("objects", [{"name": MINE, "alpha": "half"}]),
     "an object with an uneven transform": _group(
         "objects", [{"name": MINE, "tform": [[1, 0], [0]]}]),
+    "an object with four color numbers": _group(
+        "objects", [{"name": MINE, "color": [3, 4, 5, 255]}]),
+    "an object with a broken color code": _group("objects", [{"name": MINE, "color": "#zz"}]),
+    "an object with opacity in quotes": _group("objects", [{"name": MINE, "alpha": "0.5"}]),
+    # neither a list nor null, in a series nothing is asked of
+    **{
+        f"{word} for {kind}": _emptied(kind, value)
+        for kind in ("objects", "ztraces")
+        for word, value in (("a mapping", {}), ("zero", 0), ("false", False), ("no text", ""))
+    },
 }
 DAMAGED = [*WRITTEN, *CHANGED, "gone", "a folder"]
 
@@ -304,6 +327,99 @@ def test_a_scene_file_without_objects_still_opens(
     assert len(_3d_windows()) == 1 and _names(drawn.viewer) == []
 
 
+# parts PyReconstruct doesn't write this way, and draws
+ACCEPTED = {
+    "projection 0": _with(0, "camera", "parallel_projection"),
+    "projection 1": _with(1, "camera", "parallel_projection"),
+    "opacity true": _group("objects", [{"name": MINE, "alpha": True}]),
+    "opacity false": _group("objects", [{"name": MINE, "alpha": False}]),
+    "a named color": _group("objects", [{"name": MINE, "color": "red"}]),
+    "a word that is no color": _group("objects", [{"name": MINE, "color": "nothing"}]),
+    "a color code": _group("objects", [{"name": MINE, "color": "#ff0000"}]),
+    "an empty transform": _group("objects", [{"name": MINE, "tform": []}]),
+    "a scale cube with a named color": _with(
+        "red", "scene_objects", "scale_cubes", 0, "color"),
+}
+
+
+@pytest.mark.parametrize("form", list(ACCEPTED))
+def test_a_file_written_another_way_opens_and_so_does_its_saved_copy(
+        drawn, monkeypatch, tmp_path, real_3d, form):  # noqa: F811  (fixture)
+    """Loaded, saved with Save scene... and loaded again: all of it is there
+    each time, without a notice."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    notes, asked = _scene_notices(monkeypatch)
+    errors = _errors(monkeypatch)
+    scene = _whole(drawn, tmp_path)
+    ACCEPTED[form](scene)
+    path = tmp_path / "scene.json"
+    path.write_text(json.dumps(scene))
+    monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: str(path))
+
+    for _ in range(2):
+        _load_3d_scene(drawn, monkeypatch, str(path))
+
+        shown, = _3d_windows()
+        assert _names(drawn.viewer) == ["Scale Cube", AXIS, MINE]
+        assert drawn.viewer.plt.camera.GetParallelProjection() == (form != "projection 0")
+        drawn.viewer.savescene_act.trigger()
+        shown.close()
+
+    assert real_3d == [] and errors == [] and notes == [] and asked == []
+
+
+# store off alone: with it on, a mesh from another series fails, since that
+# series' store is opened on the worker's thread and closed on this one
+@pytest.mark.parametrize("store", ["store off"], indirect=True)
+@pytest.mark.parametrize("cube", [True, False], ids=["scale cube", "no scale cube"])
+@pytest.mark.parametrize("deleted", [True, False], ids=["deleted", "still there"])
+def test_a_saved_scene_opens_from_another_series(
+        drawn, monkeypatch, tmp_path, real_3d, deleted, cube):  # noqa: F811  (fixture)
+    """A scene saved from one series and loaded with another open. It opens
+    a 3D window even if its object was deleted since: with the scale cube
+    alone, or with nothing."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    notes, asked = _scene_notices(monkeypatch)
+    errors = _errors(monkeypatch)
+    other, path = str(tmp_path / "other.jser"), str(tmp_path / "saved.json")
+    shutil.copyfile(drawn.series.jser_fp, other)
+    _choose(drawn, "field", MINE, "addobjto3D_act")
+    if cube:
+        drawn.viewer.togglesc_act.trigger()
+    monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: path)
+    drawn.viewer.savescene_act.trigger()
+    drawn.viewer.container.close()
+    if deleted:
+        _delete(drawn, _traces(drawn, MINE))
+        assert MINE not in drawn.series.data["objects"]
+    drawn.saveAllData()
+    drawn.series.saveJser()
+    drawn.openSeries(jser_fp=other, query_prev=False)
+    assert drawn.series.jser_fp == other
+
+    _load_3d_scene(drawn, monkeypatch, path)
+
+    assert len(_3d_windows()) == 1
+    assert _names(drawn.viewer) == ["Scale Cube"] * cube + [MINE] * (not deleted)
+    assert real_3d == [] and errors == [] and notes == [] and asked == []
+
+
+@pytest.mark.parametrize("kind", ["object", "z-trace"])
+def test_an_add_of_names_that_are_gone_says_so_and_opens_a_window(
+        drawn, monkeypatch, real_3d, kind):  # noqa: F811  (fixture)
+    """Nothing failed to build: the notice, and an empty 3D window."""
+    notes, asked = _scene_notices(monkeypatch)
+    errors = _errors(monkeypatch)
+
+    drawn.addTo3D(["gone"], ztraces=kind == "z-trace")
+
+    assert len(notes) == 1 and "None of the requested" in notes[0]
+    assert len(_3d_windows()) == 1 and _names(drawn.viewer) == []
+    assert real_3d == [] and errors == [] and asked == []
+
+
 # --------------------------------------------------------------------------- #
 # A first build that fails                                                    #
 # --------------------------------------------------------------------------- #
@@ -434,23 +550,28 @@ def test_an_edited_object_is_refreshed_after_a_save_that_failed(
     assert len(new.msh.vertices) > len(old.msh.vertices)
 
 
+@pytest.mark.parametrize("cube", [True, False], ids=["scale cube", "no scale cube"])
 def test_a_scene_file_of_a_series_that_is_gone(
-        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
-    """A file with a scale cube and an object of a series that is no longer at
-    its path: the failed build is reported, no 3D window is left, and a good
-    file opens one."""
+        drawn, monkeypatch, tmp_path, real_3d, cube):  # noqa: F811  (fixture)
+    """A file with an object of a series that is no longer at its path: the
+    failed build is reported. A scale cube in the file is shown; without one
+    no 3D window is left. A good file then opens."""
     notes, asked = _scene_notices(monkeypatch)
     errors = _errors(monkeypatch)
     scene = _whole(drawn, tmp_path)
     group, = scene["scene_objects"]["series_fps"].values()
     scene["scene_objects"]["series_fps"] = {str(tmp_path / "away.jser"): group}
+    if not cube:
+        scene["scene_objects"]["scale_cubes"] = []
     path = tmp_path / "away.json"
     path.write_text(json.dumps(scene))
 
     _load_3d_scene(drawn, monkeypatch, str(path))
 
     assert len(errors) == 1 and "away.jser" in errors[0][1]
-    assert _3d_windows() == [] and drawn.viewer.is_closed
+    assert len(_3d_windows()) == cube and drawn.viewer.is_closed == (not cube)
+    if cube:
+        assert _names(drawn.viewer) == ["Scale Cube"]
 
     _load_3d_scene(drawn, monkeypatch, _saved_scene(drawn, tmp_path, [MINE]))
 

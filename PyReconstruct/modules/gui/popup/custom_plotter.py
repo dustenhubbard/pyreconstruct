@@ -147,6 +147,7 @@ def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> 
 
 def areNumbers(value, *shape) -> bool:
     """Whether a value read from JSON is a number, or lists of numbers of a shape.
+    True and False count: VTK takes them as 1 and 0.
 
         Params:
             value: the value
@@ -158,7 +159,7 @@ def areNumbers(value, *shape) -> bool:
         found = np.array(value)
     except ValueError:  # lists of uneven lengths
         return False
-    return found.shape == shape and found.dtype.kind in "iuf"
+    return found.shape == shape and found.dtype.kind in "biuf"
 
 
 def isScene(d) -> bool:
@@ -174,27 +175,29 @@ def isScene(d) -> bool:
         return (
             isinstance(entry["name"], str)
             and all(k in entry for k in needed)
-            and (color is None or areNumbers(color, 3))
+            # a word or a number names a color too
+            and areNumbers(vedo.get_color(color), 3)
             and (alpha is None or areNumbers(alpha))
-            and (tform is None or areNumbers(tform, 4, 4))
+            and (not tform or areNumbers(tform, 4, 4))
         )
 
     try:
         camera = d["camera"]
+        parallel = camera.get("parallel_projection", False)
         cubes = d["scene_objects"]["scale_cubes"]
-        # a group that asks for nothing, null lists included, is skipped
+        # null is a list too in a group that asks for nothing
         lists = [
-            group[kind]
+            entries
             for group in d["scene_objects"]["series_fps"].values()
-            if group["objects"] or group["ztraces"]
-            for kind in ("objects", "ztraces")
+            for entries in (group["objects"], group["ztraces"])
+            if entries is not None or group["objects"] or group["ztraces"]
         ]
         return (
             all(areNumbers(camera[k], 3) for k in ("position", "focal_point", "view_up"))
             and areNumbers(camera["distance"])
             # missing from the files of older versions
             and areNumbers(camera.get("parallel_scale", 1))
-            and isinstance(camera.get("parallel_projection", False), bool)
+            and isinstance(parallel, int) and parallel in (0, 1)
             and all(isinstance(entries, list) for entries in (cubes, *lists))
             and all(usable(cube, "color", "alpha", "tform") for cube in cubes)
             # names alone, or dictionaries (sceneEntries)
@@ -204,7 +207,8 @@ def isScene(d) -> bool:
                 for entries in lists
             )
         )
-    except (AttributeError, LookupError, TypeError):  # a part missing or misshapen
+    except (AttributeError, LookupError, TypeError, ValueError):
+        # a part missing or misshapen
         return False
 
 
@@ -236,6 +240,7 @@ class VPlotter(vedo.Plotter):
         super().__init__(*args, **kwargs)
 
         self.objs = SceneObjectList()
+        self.build_failed = False  # a mesh asked for was not built, and it was reported
 
         self.text_color = "black"
         
@@ -853,6 +858,7 @@ class VPlotter(vedo.Plotter):
         if placed:
             self.qt_parent.updateObjectList(placed)
         if failures:
+            self.build_failed = True
             for failure in failures:
                 names = ([failure["name"]], []) if failure["type"] == "object" else ([], [failure["name"]])
                 self.objs.markStale(*names, series.jser_fp)
@@ -916,7 +922,8 @@ class VPlotter(vedo.Plotter):
             lambda result: self.placeInScene(
                 result, remove_first=remove_first, save_state=save_state)
         )
-        self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
+        if not self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar):
+            self.build_failed = True
 
     def showHelp(self):
         """Show the keyboard shortcuts available to the user."""
@@ -1382,7 +1389,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
 
     def showFirst(self, names : list, ztraces : bool, load_fp : str):
         """Build what the window was opened for and show the window, or close
-        it if there is nothing to show.
+        it if the build failed and left nothing to show.
 
             Params:
                 names (list): the objects or z-traces to add
@@ -1404,9 +1411,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 self.close()
             else:
                 self.addToScene(names, [], remove_first=False, save_state=False)
-            # none of them could be built, which was reported
-            if not self.is_closed and not self.plt.objs.values():
-                self.close()
+        if self.plt.build_failed and not self.plt.objs.values() and not self.is_closed:
+            self.close()
 
         # nothing was loaded or built, the add was refused, or the window was
         # closed during the build: it is not shown
@@ -1539,8 +1545,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             Params:
                 load_fp (str): the filepath to the saved scene.
             Returns:
-                (bool): True if it was loaded and the window is still open;
-                    False too if nothing the file names could be built
+                (bool): True if it was loaded and the window is still open
         """
         if not load_fp:
             load_fp = FileDialog.get(
@@ -1564,8 +1569,6 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             if settled is None:
                 return False
             opened["objects"], opened["ztraces"] = settled
-        groups = d["scene_objects"]["series_fps"].values()
-        asked = any(group["objects"] or group["ztraces"] for group in groups)
 
         # clear the plot if not adding to the scene
         if not add_only:
@@ -1599,9 +1602,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             if "parallel_scale" in d["camera"]:
                 self.plt.camera.SetParallelScale(d["camera"]["parallel_scale"])
             self.plt.show(resetcam=False)
-        return not asked or any(
-            o.type != "scale_cube" for o in self.plt.objs.values()
-        )
+        return True
 
     def addFromOtherSeries(self):
         """Add objects or ztrace from another series."""
