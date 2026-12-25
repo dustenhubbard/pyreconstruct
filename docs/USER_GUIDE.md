@@ -1035,7 +1035,8 @@ On the **Traces** tab, check **Import traces**, then choose what comes in:
   pick, as they are grouped in the other series. With both filters set, an
   object must pass both.
 - **Import object attributes** also brings in object groups, hosts, user
-  columns and 3D settings.
+  columns and 3D settings, but not
+  [z-trace smoothing](#smoothing-an-object-along-a-z-trace).
 
 The other options decide what happens where two traces of the same object
 overlap on a section, one from each series. Hold the pointer on an option
@@ -1501,6 +1502,35 @@ list and choose **3D ▸ Edit 3D settings…**:
 
 The same dialog sets the object's **Opacity**, from 0 to 1.
 
+### Smoothing an object along a z-trace
+
+Sections that are off by a little give a jagged object in 3D. If you have a
+z-trace through the object and a smoothed copy of it, PyReconstruct can take the
+jumps out: it shifts each section of the object by the smoothed z-trace minus the
+raw one.
+
+1. In the Z-trace list, right-click the z-trace and choose **Smooth**. Leave
+   **Create new ztrace** checked, so you keep the raw one.
+2. In the Object list, right-click the object and choose **3D ▸ Smooth along
+   z-trace…**. Select more than one object to shift them together, for example a
+   dendrite and its spines.
+3. Pick the **Raw z-trace** and the **Smoothed z-trace**. PyReconstruct shows the
+   largest shift before it changes anything.
+
+Only the 3D scene and exported meshes change. The traces, the alignment, the
+lists and **3D ▸ Export quantitative data** stay as they are. In the scene, the
+text for a smoothed object starts with its name and the smoothed z-trace's, and a
+double-click still goes to the traces.
+
+- The object and both z-traces need the same alignment.
+- A section without a point on both z-traces gets a shift between those of the
+  nearest sections that have one. Past the ends it gets the shift of the last one.
+- If you edit either z-trace, the object is rebuilt with it. If you delete one,
+  the object is no longer smoothed, and PyReconstruct tells you.
+- **3D ▸ Remove z-trace smoothing** shows the object as traced again.
+- The series file keeps the setting. An import from another series and a copy of
+  the object leave it out.
+
 ### 3D quality settings
 
 **Scene ▸ 3D settings…** in the scene window and **Series ▸ Options… ▸ View** in
@@ -1558,11 +1588,14 @@ The scene window has its own menu bar:
   Surface and Spheres objects export; Contours objects and z-trace tubes don't.
   Collada needs the `pycollada` package, which the installers don't include;
   without it the item is disabled and reads **Collada (.dae) (not installed)**.
+  An object [smoothed along a z-trace](#smoothing-an-object-along-a-z-trace) is
+  exported with its shifts, and `_smooth-` and the z-trace's name are added to the
+  file name.
 - **3D ▸ Export quantitative data**, in the same menu, writes each object's
   surface area and volume to CSV. A Surface object is measured on its mesh, so
   check the mesh and the 3D quality settings first; a Spheres object is measured
   from its trace radii. Contours objects are skipped, and PyReconstruct lists any
-  object it couldn't measure.
+  object it couldn't measure. Smoothing along a z-trace never changes these numbers.
 
 ---
 

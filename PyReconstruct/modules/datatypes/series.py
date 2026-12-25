@@ -24,7 +24,7 @@ from .section import Section, drawableBCValue, hasMag, sameBCValue, seriesMag, u
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
 from .trace_id import TraceIDIssuer
-from .transform import Transform
+from .transform import Transform, alignment_tform
 from .obj_group_dict import ObjGroupDict
 from .tag_sets import TagSets
 from .series_data import SeriesData
@@ -35,7 +35,7 @@ from .filters import passesFilters
 from .trace_import_rollback import TraceImportRollback
 from . import collector, lazy_sections, local_stores, section_map, store_open, store_recovery, store_save, working_baseline
 
-from PyReconstruct.modules.calc import centroid, traceGeometry
+from PyReconstruct.modules.calc import centroid, sectionShifts, traceGeometry
 
 from PyReconstruct.modules.constants import (
     createHiddenDir,
@@ -4398,6 +4398,13 @@ class Series():
                 for g in groups:
                     self.ztrace_groups.add(g, new_name)
                 self.ztrace_groups.removeObject(name)
+                # objects smoothed along the ztrace follow it to the new name
+                for obj_name in self.smoothedAlong([name]):
+                    smoothing = dict(self.getAttr(obj_name, "3D_smooth"))
+                    for key in ("source", "target"):
+                        if smoothing.get(key) == name:
+                            smoothing[key] = new_name
+                    self.setAttr(obj_name, "3D_smooth", smoothing)
         if new_color:
             ztrace.color = new_color
         
@@ -4448,11 +4455,18 @@ class Series():
             if log_event:
                 self.addLog(name, None, "Smooth ztrace")
 
-    def deleteZtraces(self, names : list, log_event=True):
-        """Delete a list of ztraces:
+    def deleteZtraces(self, names : list, log_event=True) -> list:
+        """Delete a list of ztraces. An object smoothed along one of them is
+        no longer smoothed.
+
             Params:
                 names (list): the names of the ztraces
+            Returns:
+                (list): the objects whose ztrace smoothing was removed
         """
+        unsmoothed = self.smoothedAlong(names)
+        self.removeZtraceSmoothing(unsmoothed, log_event)
+
         for name in names:
             del(self.ztraces[name])
             self.modified_ztraces.add(name)
@@ -4460,7 +4474,137 @@ class Series():
 
             if log_event:
                 self.addLog(name, None, "Delete ztrace")
-        
+
+        return unsmoothed
+
+    #### Smoothing objects in 3D along a ztrace ####################################################
+
+    def smoothedAlong(self, ztrace_names) -> list:
+        """The objects smoothed in 3D along any of these ztraces, as the raw
+        or the smoothed one.
+
+            Params:
+                ztrace_names (iterable): the names of the ztraces
+            Returns:
+                (list): the names of the objects
+        """
+        ztrace_names = set(ztrace_names)
+        return [
+            obj_name for obj_name, attrs in self.obj_attrs.items()
+            if isinstance(attrs.get("3D_smooth"), dict)
+            and ztrace_names & {attrs["3D_smooth"].get(k) for k in ("source", "target")}
+        ]
+
+    def ztraceSmoothingShifts(self, obj_name : str, source : str, target : str) -> tuple:
+        """The shift each section of an object gets in 3D: the smoothed
+        ztrace's point minus the raw one's (calc.sectionShifts).
+
+            Params:
+                obj_name (str): the object to smooth
+                source (str): the raw ztrace
+                target (str): the smoothed ztrace
+            Returns:
+                (dict): section number : (dx, dy) in field coordinates, for
+                    every section of the series; None if there is a problem
+                (str): why the object can't be smoothed along them; empty if
+                    it can
+        """
+        for name in (source, target):
+            if name not in self.ztraces:
+                return None, f"There is no z-trace named {name}."
+        if source == target:
+            return None, "The raw and the smoothed z-trace are the same."
+        if obj_name not in self.data["objects"]:
+            return None, f"{obj_name} has no traces."
+
+        ## The shifts mean nothing in an alignment the ztraces were not
+        ## smoothed in. None follows the series alignment, and so does a name
+        ## that no longer exists (transform.alignment_tform).
+        first = self.data["sections"][min(self.sections)]["tforms"]
+        used = {}
+        for name, is_ztrace in ((obj_name, False), (source, True), (target, True)):
+            alignment = self.getAttr(name, "alignment", ztrace=is_ztrace)
+            used[name, is_ztrace] = alignment if alignment in first else self.alignment
+        if len(set(used.values())) > 1:
+            return None, "The alignments differ. " + ", ".join(
+                f"{name} uses {alignment}" for (name, _), alignment in used.items()
+            ) + "."
+        alignment = used[obj_name, False]
+
+        def fieldPoints(name):
+            return [
+                (*alignment_tform(self, snum, alignment).map(x, y), snum)
+                for x, y, snum in self.ztraces[name].points if snum in self.sections
+            ]
+
+        if not self.ztraceSmoothingSections(obj_name, source, target):
+            return None, f"{source} and {target} share no section that {obj_name} is on."
+        return sectionShifts(fieldPoints(source), fieldPoints(target), self.sections), ""
+
+    def ztraceSmoothingSections(self, obj_name : str, source : str, target : str) -> set:
+        """The sections of an object that both ztraces have a point on. Its
+        other sections take an interpolated shift."""
+        shared = set(self.data["objects"][obj_name].traces)
+        for name in (source, target):
+            shared &= {snum for _, _, snum in self.ztraces[name].points}
+        return shared
+
+    def getZtraceSmoothing(self, obj_name : str) -> tuple:
+        """The shifts the 3D scene and exported meshes give an object.
+
+            Params:
+                obj_name (str): the name of the object
+            Returns:
+                (dict): section number : (dx, dy); None if it is not smoothed
+                (str): the label of its smoothing for a mesh; empty if none
+                (str): why its smoothing can't be used; empty if it can, or
+                    if it has none
+        """
+        smoothing = self.getAttr(obj_name, "3D_smooth")
+        if not smoothing:
+            return None, "", ""
+        source = target = None
+        if isinstance(smoothing, dict):
+            source, target = smoothing.get("source"), smoothing.get("target")
+        if not (isinstance(source, str) and isinstance(target, str)):
+            shifts, problem = None, "It needs a raw and a smoothed z-trace."
+        else:
+            shifts, problem = self.ztraceSmoothingShifts(obj_name, source, target)
+        if problem:
+            return None, "", f"{obj_name} is shown without its z-trace smoothing. {problem}"
+        return shifts, f"smooth-{target}", ""
+
+    def setZtraceSmoothing(self, obj_names : list, source : str, target : str, log_event=True):
+        """Smooth objects in 3D along a ztrace. Only the names of the ztraces
+        are stored: the shifts are worked out each time a mesh is built.
+
+            Params:
+                obj_names (list): the names of the objects
+                source (str): the raw ztrace
+                target (str): the smoothed ztrace
+                log_event (bool): True if event should be logged
+        """
+        for obj_name in obj_names:
+            # "window" is for other versions that read it; with a target it
+            # has no effect
+            self.setAttr(obj_name, "3D_smooth", {"source": source, "target": target, "window": 4})
+            if log_event:
+                self.addLog(obj_name, None, f"Smooth in 3D along ztrace {source} toward {target}")
+        self.modified = True
+
+    def removeZtraceSmoothing(self, obj_names : list, log_event=True):
+        """Show objects in 3D as traced again.
+
+            Params:
+                obj_names (list): the names of the objects
+                log_event (bool): True if event should be logged
+        """
+        for obj_name in obj_names:
+            self.setAttr(obj_name, "3D_smooth", None)
+            if log_event:
+                self.addLog(obj_name, None, "Remove ztrace smoothing")
+            self.modified = True
+
     def rename(self, new_name : str):
         """Rename the series.
         
@@ -6858,7 +7002,8 @@ class Series():
         return removed
 
     def importObjAttrs(self, other, regex_filters=[], restrict_to=[]):
-        """Import the object attributes from another series.
+        """Import the object attributes from another series, except ztrace
+        smoothing: its ztraces can be missing or different here.
         
             Params:
                 other (Series): the other series
@@ -6880,6 +7025,8 @@ class Series():
             for attr_name, attr_value in obj_data.items():
                 # skip user column data
                 if attr_name == "user_columns":
+                    continue
+                if attr_name == "3D_smooth":
                     continue
                 if attr_name == "curation_by" and "curation" in obj_data:
                     continue  # imported with the status it belongs to

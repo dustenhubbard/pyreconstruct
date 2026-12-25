@@ -319,7 +319,11 @@ class VPlotter(vedo.Plotter):
 
         pt = event.picked3d                # 3d coords of point under mouse
         x, y, s = self.getFieldCoords(msh, pt)
-        txt = f"{name}\nsection {s}\nx={x:.3f} y={y:.3f}"
+        if obj.smoothing:
+            # between sections a shifted mesh has no exact field position
+            txt = f"{name}\n{obj.smoothing}\nsection {s}"
+        else:
+            txt = f"{name}\nsection {s}\nx={x:.3f} y={y:.3f}"
         if obj.type == "scale_cube":
             ## Nothing else in the scene states the cube's size, so the
             ## hover does. Plain "um": the overlay font has no micro sign.
@@ -852,12 +856,17 @@ class VPlotter(vedo.Plotter):
             # drawn before it is listed: an error leaves no entry with nothing to see
             self.add(vm)
             obj = self.objs.add(vm, series, md["name"], md["type"], md["color"], md["alpha"])
+            obj.shifts = md.get("shifts")
+            obj.smoothing = md.get("smoothing", "")
             if md["tform"]:
                 obj.applyTform(md["tform"])
             placed.append(obj)
         self.render()
         if placed:
             self.qt_parent.updateObjectList(placed)
+        problems = [md["smoothing_problem"] for md in mesh_data_list if md.get("smoothing_problem")]
+        if problems:
+            notify("\n\n".join(problems))
         if failures:
             self.build_failed = True
             for failure in failures:
@@ -1022,6 +1031,11 @@ class VPlotter(vedo.Plotter):
         # get the section, in the numbering of the series the mesh came from
         obj = self.objs[msh]
         s = self.getSectionFromZ(z, obj.series_fp if obj else None)
+
+        # back to where the section's traces are if the object is smoothed
+        if obj and obj.shifts and s in obj.shifts:
+            dx, dy = obj.shifts[s]
+            x, y = x - dx, y - dy
 
         return round(x, 3), round(y, 3), s
 
@@ -2019,6 +2033,9 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         """
         if self.is_closed:
             return
+        if ztrace_names:
+            # an object smoothed along an edited ztrace moves with it
+            obj_names = [*(obj_names or []), *self.series.smoothedAlong(ztrace_names)]
         self.plt.objs.markStale(obj_names, ztrace_names, self.series.jser_fp)
 
     def markAllStale(self):
@@ -2135,6 +2152,9 @@ class SceneObject():
         self.color = color
         self.alpha = alpha
         self.id = None
+        # set if the object is smoothed along a ztrace (Series.getZtraceSmoothing)
+        self.shifts = None
+        self.smoothing = ""
     
     def setID(self, new_id : str):
         """Set the ID of the scene object."""
@@ -2508,7 +2528,8 @@ class SceneObjectList():
 
             try:
 
-                obj_name = mesh_export_name(obj.name, used)
+                label = f"_{obj.smoothing}" if obj.smoothing else ""
+                obj_name = mesh_export_name(obj.name + label, used)
                 obj_fp = export_dir / f"{obj_name}.obj"
                 mtl_fp = obj_fp.with_suffix(".mtl")
 
