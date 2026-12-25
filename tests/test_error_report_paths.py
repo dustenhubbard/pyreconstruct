@@ -9,6 +9,7 @@ under a made-up file name, so its traceback has that platform's paths.
 import os
 import sys
 import unicodedata
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -323,7 +324,7 @@ def test_a_failed_export_from_an_image_folder_with_the_name(main_window, monkeyp
     with pytest.raises(FileNotFoundError) as caught:
         main_window.exportSectionSVG()
     image = os.path.basename(str(caught.value))
-    assert _sent(caught.value).endswith(f"\nFileNotFoundError: Could not read image: {sent}/{image}")
+    assert _sent(caught.value).endswith(f"\nFileNotFoundError: Could not read image: {Path(sent, image)}")
 
 
 @pytest.mark.parametrize("name, text, sent", [
@@ -335,6 +336,7 @@ def test_a_failed_export_from_an_image_folder_with_the_name(main_window, monkeyp
     # Anywhere else a file ending shows that it is a path: a word that stays
     # in a message, a name of digits, and a backslash.
     ("list", "can't open 'list/a.jser'", "can't open 'USER/a.jser'"),
+    ("write", "cannot write write/out.jser", "cannot write USER/out.jser"),
     ("1532", "1532/a/b.tif, section 1532", "USER/a/b.tif, section 1532"),
     ("amy", r"no amy\images.zarr\scale_1", r"no USER\images.zarr\scale_1"),
     # Words with a slash between them are not a path.
