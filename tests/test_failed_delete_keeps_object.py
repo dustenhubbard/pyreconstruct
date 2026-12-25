@@ -326,17 +326,29 @@ def test_an_object_whose_delete_is_in_the_history_is_not_listed_again(
     _checkGone(window, names, locked)
 
 
-def test_an_entry_from_before_an_undo_is_not_this_deletes(window, series, monkeypatch):
-    """The delete undone left its entry last in the history."""
-    states, before = window.field.series_states, _carried(series)
-    series.deleteObjects([OBJECT], states)
-    states.undoState()
-    assert _onFile(series) == HOLDING
+def test_the_entry_of_an_earlier_delete_is_not_this_deletes(window, series, monkeypatch):
+    """The object comes back as in an import, with nothing logged, and a
+    script deletes its trace: the entry of its first delete is still last in
+    the history."""
+    series.deleteObjects([OBJECT])
+    section = series.loadSection(46)
+    trace = Trace(OBJECT, (0, 0, 255))
+    trace.points = [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)]
+    section.addTrace(trace, log_event=False)
+    monkeypatch.setattr(series.data, "supress_logging", True)
+    section.save()
+    monkeypatch.setattr(series.data, "supress_logging", False)
+    series.setAttr(OBJECT, "comment", "came back")
+    last = series.log_set.all_logs[-1]
+    assert (last.obj_name, last.event) == (OBJECT, "Delete object")
+
+    section.deleteTraces([*section.contours[OBJECT]], log_event=False)
     with _failingClock(monkeypatch, 1):
-        series.deleteObjects([OBJECT], states)
+        section.save()
     assert OBJECT in series.data["objects"]
-    assert _carried(series) == {**before, "log": []}
-    series.deleteObjects([OBJECT], states)
+    assert series.getAttr(OBJECT, "comment") == "came back"
+
+    section.save()
     assert OBJECT not in series.data["objects"]
     assert _carried(series) == NOTHING and _deletions(series) == 1
 
