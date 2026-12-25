@@ -9,6 +9,8 @@ the same rule as the one shown.
 """
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.datatypes import Flag, Ztrace
 from tests.test_focus_entry_hidden_trace import (
@@ -173,9 +175,8 @@ def test_flags_and_z_trace_points_stay_selected(window):
 
 
 @pytest.mark.parametrize("show_all", [False, True], ids=["normal", "show all"])
-def test_in_focus_mode_an_arrow_key_moves_the_object_shown_again(window, show_all):
-    """Its group hidden, then shown. With nothing selected, the arrow key
-    would move the section."""
+def test_in_focus_mode_only_drawn_traces_stay_selected(window, show_all):
+    """The focused object's own group is hidden, then shown."""
     field = window.field
     action = _group(window, "prior")
     there = field.b_section.n
@@ -188,14 +189,49 @@ def test_in_focus_mode_an_arrow_key_moves_the_object_shown_again(window, show_al
     action.trigger()
     assert _drawn_and_selected(window) == (["prior"] if show_all else [])
     action.trigger()
+    selected = _drawn_and_selected(window)
 
-    assert _drawn_and_selected(window) == ["prior"]
-    before, tform = _min_xs(field.section, NAMES), field.section.tform.getList()
-    _key(window, Qt.Key_Right)
-    assert _moved(before, _min_xs(field.section, NAMES)) == {"prior"}
-    assert field.section.tform.getList() == tform
+    if show_all:
+        assert selected == ["prior"]
+        before, tform = _min_xs(field.section, NAMES), field.section.tform.getList()
+        _key(window, Qt.Key_Right)
+        assert _moved(before, _min_xs(field.section, NAMES)) == {"prior"}
+        assert field.section.tform.getList() == tform
     window.changeSection(there)
     assert _drawn_and_selected(window) == ["prior"]
+
+
+def test_in_focus_mode_a_cleared_selection_stays_cleared(window):
+    """Another object's group is hidden, then shown. The arrow key still
+    moves the section, not the focused object."""
+    field, series = window.field, window.series
+    action = _group(window, "other")
+    n = field.section.n
+    _click(window, 2)
+    _key(window, Qt.Key_X)
+    QTest.keyClick(field, Qt.Key_D, Qt.ControlModifier)
+    QApplication.processEvents()
+    assert field.focus_mode == "prior" and _selected(field.section) == []
+    before, tform = _min_xs(field.section, NAMES), field.section.tform.getList()
+
+    for shown in (False, True):
+        action.trigger()
+        assert series.groups_visibility[GROUP] is shown
+        assert _selected(field.section) == []
+    _key(window, Qt.Key_Right)
+
+    moved = field.section.tform.getList()
+    assert moved != tform and _min_xs(field.section, NAMES) == before
+    window.undo_act.trigger()
+    assert field.section.tform.getList() == tform
+    assert _min_xs(field.section, NAMES) == before
+    _key(window, Qt.Key_Right)
+    assert field.section.tform.getList() == moved
+    window.saveToJser(notify=False)
+    window.openSeries(jser_fp=series.jser_fp, query_prev=False)
+    section = window.series.loadSection(n)
+    assert section.tform.getList() == moved
+    assert _min_xs(section, NAMES) == before
 
 
 def test_in_focus_mode_another_group_leaves_the_selection_alone(window):

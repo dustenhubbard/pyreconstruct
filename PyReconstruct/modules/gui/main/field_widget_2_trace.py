@@ -1041,10 +1041,6 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.applyGroupVisibility()
         if not self.show_all_traces:
             self.deselectUnshownTraces()
-        # the focused object, shown again: with nothing selected, the next
-        # arrow key would move the section
-        if self.focus_mode and not self.section.selected_traces:
-            self.selectFocusedObject()
         self.generateView()
 
     def syncTracingDefaults(self):
