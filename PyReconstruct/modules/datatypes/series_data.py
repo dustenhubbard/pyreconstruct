@@ -12,7 +12,7 @@ from PyReconstruct.modules.constants import EXPORT_ERRORS
 
 from .columnar_store import TraceView
 from .object_ids import ObjectIds
-from .section import Section
+from .section import Section, SectionUpdate
 from .section_rows import SectionRows, fileRowClosed, measureGeometries, openLoader
 from .transform import Transform
 from .trace import Trace
@@ -623,7 +623,7 @@ class SeriesData():
                 read_store=True, trace_names=section_names[snum],
             )
 
-    def updateSection(self, section : Section, update_traces=False, all_traces=True, log_events=True, read_store=False, trace_names=None):
+    def updateSection(self, section : Section, update_traces=False, all_traces=True, log_events=True, read_store=False, trace_names=None, update=None):
         """Update the existing section data.
         
             Params:
@@ -640,6 +640,9 @@ class SeriesData():
                     rebuilds it, and the save updates the series data first.
                 trace_names (iterable): explicit names to update, overriding
                     section tracking and all_traces when provided
+                update (SectionUpdate): filled in for the caller, who then
+                    calls finishUpdate or putBack. By default the update is
+                    finished here.
         """
         # create/update the data for a section
         if section.n not in self.data["sections"]:
@@ -688,9 +691,13 @@ class SeriesData():
             else:
                 trace_names = tuple(trace_names)
 
+            finish = update is None
+            if finish:
+                update = SectionUpdate()
+            update.log_events = log_events and not self.supress_logging
+
             ## Keep track of objects that are newly created/destroyed
             added_objects = set()
-            removed_objects = set()
 
             ## Only a Section built through `Section.__new__` has no store
             store = section._columns if read_store else None
@@ -702,17 +709,19 @@ class SeriesData():
             ## The names the row lacks from here on. Until this has measured
             ## them again, or if it stops first, the section's file may hold
             ## an object the row does not name.
-            cleared = set()
             named = self.read_from.pop(section.n, None)
+            update.snum = section.n
 
             ## Clear existing trace data on this section
             for name in trace_names:
                 
                 ## Check if object is new
-                if name in self.data["objects"]:
-                    if section.n in self.data["objects"][name].traces:
-                        cleared.add(name)
-                    self.data["objects"][name].clearSection(section.n)
+                obj_data = self.data["objects"].get(name)
+                if obj_data is None:
+                    update.before.setdefault(name, (False, None))
+                else:
+                    update.before.setdefault(name, (True, obj_data.traces.get(section.n)))
+                    obj_data.clearSection(section.n)
                     
                 ## Add new trace data
                 if named_rows is None and name in section.contours:
@@ -731,37 +740,47 @@ class SeriesData():
             if named_rows is not None:
                 added_objects.update(self._addStoreRows(store, section, named_rows))
             
-            ## Check for removed objects
-            for name in trace_names:
-                if name in self.data["objects"]:
-                    obj_data = self.data["objects"][name]
-                    if obj_data.isEmpty():
-                        del(self.data["objects"][name])
-                        removed_objects.add(name)
+            for name, (_, traces) in update.before.items():
+                obj_data = self.data["objects"].get(name)
+                if obj_data is None or section.n not in obj_data.traces:
+                    if traces is not None:
+                        ## its file may still hold it, until it is saved
+                        named = None
+                    if obj_data is not None and obj_data.isEmpty():
+                        update.removed.append(name)
+            if named is not None:
+                self.read_from[section.n] = named
 
+            update.added.extend(added_objects)
+            if finish:
+                self.finishUpdate(update)
+
+    def finishUpdate(self, update : SectionUpdate):
+        """Record what an update changed: the object ids, and the objects it
+        created and deleted.
+
+        Section.save calls this once the file is written: until then the file
+        holds the objects deleted, so they keep their attributes. Each leaves
+        the series data when its deletion is in the history. If that raises,
+        it and those after it stay listed, for the next save or delete.
+        """
+        snum, objects, ids = update.snum, self.data["objects"], self.object_ids
+        try:
             ## Keep the object ids in step (object_ids.py). An object emptied
             ## here is deleted (removeObjAttrs below) only when events are
             ## logged; otherwise (an import, a refresh) the host tree keeps
             ## its id, so it keeps its links, as the object keeps its
             ## attributes.
-            ids = self.object_ids
-            keep = not (log_events and not self.supress_logging)
-            for name in trace_names:
-                obj_data = self.data["objects"].get(name)
-                if obj_data is not None and section.n in obj_data.traces:
-                    ids.ensure(section.n, name)
-                else:
-                    ids.drop(section.n, name, keep=keep)
-                    if name in cleared:
-                        ## its file may still hold it, until it is saved
-                        named = None
-            if named is not None:
-                self.read_from[section.n] = named
+            for name in update.before:
+                obj_data = objects.get(name)
+                if obj_data is not None and snum in obj_data.traces:
+                    ids.ensure(snum, name)
+                elif obj_data is None or not obj_data.isEmpty():
+                    ids.drop(snum, name, keep=not update.log_events)
 
-            ## Log newly created/destroyed objects
-            if log_events and not self.supress_logging:
-
-                for obj_name in added_objects:
+            ## Log newly created objects
+            if update.log_events:
+                for obj_name in update.added:
 
                     self.series.addLog(obj_name, None, "Create object")
                     ## Set the fixed alignment of the object to creation,
@@ -769,12 +788,34 @@ class SeriesData():
                     if self.series.getAttr(obj_name, "alignment") is None:
                         self.series.setAttr(obj_name, "alignment", self.series.alignment)
 
-                for obj_name in removed_objects:
+            for obj_name in update.removed:
 
+                if update.log_events:
                     self.series.addLog(obj_name, None, "Delete object")
+                ids.drop(snum, obj_name, keep=not update.log_events)
+                if update.log_events:
                     ## Remove object from object attributes dicts
                     self.series.removeObjAttrs(obj_name)
-    
+                del(objects[obj_name])
+        except BaseException:
+            for name in update.removed:
+                traces = update.before[name][1]
+                if name in objects and traces is not None:
+                    objects[name].traces[snum] = traces
+            raise
+
+    def putBack(self, update : SectionUpdate):
+        """Put back the traces an update changed, for a save whose write
+        failed: the file still holds what the objects had."""
+        objects = self.data["objects"]
+        for name, (existed, traces) in update.before.items():
+            if not existed:
+                objects.pop(name, None)
+            elif traces is None:
+                objects[name].clearSection(update.snum)
+            else:
+                objects[name].traces[update.snum] = traces
+
     def addOpenedSection(self, section):
         """Add a section an open loaded (`loadForOpen`): a `Section`, or the
         `SectionRows` of a section not yet in the series data.

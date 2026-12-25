@@ -4476,6 +4476,11 @@ class Series():
         section to save, so it is deleted here: its attributes, groups and
         host links go, and the name's next traces are a new object.
 
+        The sections that hold the objects are found in the series data. A
+        section whose file may hold one the series data lacks
+        (SeriesData.uncertainSections) is read first, before anything is
+        deleted: an object is not to end while a file has its traces.
+
             Params:
                 obj_names (list): the objects to delete
                 series_states (dict): for use with GUI states
@@ -4483,6 +4488,22 @@ class Series():
                 (dict): group -> its visibility, for each group the delete
                     emptied and dropped (the caller rebuilds the Groups menu)
         """
+        uncertain = self.data.uncertainSections()
+        if uncertain:
+            for snum, section in self.enumerateSections(
+                message="Finding object(s)...", section_numbers=uncertain,
+            ):
+                unlisted = [
+                    name for name in obj_names
+                    if section.contours.get(name)
+                    and snum not in self.getObjectSections([name])
+                ]
+                if unlisted:
+                    self.data.updateSection(
+                        section, update_traces=True, log_events=False,
+                        read_store=True, trace_names=unlisted,
+                    )
+
         traceless = [
             name for name in obj_names
             if name not in self.data["objects"] and self._keepsObject(name)
@@ -4514,6 +4535,15 @@ class Series():
             obj_names, "Deleting object(s)...", edit, series_states,
             writes_after=bool(traceless),
         )
+
+        # Every section an object was listed on has been read. One still
+        # listed is on none of them: its rows were behind the files.
+        for name in obj_names:
+            stale = self.data["objects"].pop(name, None)
+            if stale is not None:
+                for snum in stale.traces:
+                    self.data.object_ids.drop(snum, name, keep=True)
+                traceless.append(name)
 
         for name in traceless:
             self.addLog(name, None, "Delete object")
@@ -7735,8 +7765,8 @@ class Series():
         # The invariant that made the del safe is still an invariant, and
         # tests/test_remove_obj_attrs_guard.py pins it rather than leaving it to
         # an incidental KeyError. The caller for an object with traces,
-        # SeriesData.updateSection, calls addLog(obj_name, None, "Delete
-        # object") on the line above, and
+        # SeriesData.finishUpdate, calls addLog(obj_name, None, "Delete
+        # object") just before, and
         # addLog writes setAttr(obj_name, "last_user", self.user), which creates
         # obj_attrs[obj_name]. That holds only while obj_name is truthy and
         # series.user is not None; neither is checked at the call site.
