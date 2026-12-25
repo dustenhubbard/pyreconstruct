@@ -4,8 +4,9 @@ the field, as it does on the rows selected in the Z-trace List.
 The field selects z-trace points, one entry per point. The commands work on
 z-trace names, which is what the list gives them. Each command here gets each
 selected z-trace once, in the order it was selected, however many of its
-points are selected. A z-trace gone from the series by then is left out, and
-one the command takes out of the series is no longer selected.
+points are selected. A z-trace gone from the series by then, or replaced by a
+new one of its name, is left out, and one the command takes out of the series
+is no longer selected.
 
 Driven against a real `MainWindow` over a writable copy of the fixture
 series: pointer clicks on z-trace points make the selection, the menu's own
@@ -18,6 +19,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.datatypes import Trace, Ztrace
@@ -394,6 +396,54 @@ def test_a_command_leaves_out_a_ztrace_that_is_gone(
     assert BETA not in str({k: v for k, v in _state(window).items() if k != "objects"})
     assert ALPHA in {name for name, _ in _log(window, logged)}
     assert BETA not in {name for name, _ in _log(window, logged)}
+
+
+def _draw_over(window, name):
+    """Draw a new z-trace under a name in use, which replaces the z-trace of
+    that name in the series."""
+    field = window.field
+    field.tracing_trace.name = name
+    window.mouse_palette.activateModeButton("Ztool")
+    for point in [(6, 6), (7, 6)]:
+        _click(field, point)
+    QTest.mouseClick(field, Qt.RightButton, Qt.NoModifier,
+                     field.section_layer.pointToPix((7, 6), qpoint=True))
+    window.mouse_palette.activateModeButton("Pointer")
+    QApplication.processEvents()
+    return window.series.ztraces[name]
+
+
+@pytest.mark.parametrize("selection", ["one point", "two z-traces"])
+@pytest.mark.parametrize("command", [DELETE, ADD_GROUP])
+def test_a_command_spares_a_ztrace_drawn_over_the_selected_one(
+        field_window, main_window_dialogs, command, selection):
+    """BETA's old points are still selected after a new BETA is drawn. A
+    command leaves the new one alone, acts on ALPHA if that is selected too,
+    and then deselects the old points."""
+    window, clicks = field_window, SELECTIONS[selection]
+    series, section = window.series, window.field.section
+    _select(window, clicks)
+    old = series.ztraces[BETA]
+    new = _draw_over(window, BETA)
+    assert new is not old and len(new.points) == 2
+    assert [(z.name, i) for z, i in section.selected_ztraces] == clicks
+    _answer(window, main_window_dialogs, command, [ALPHA])
+    before, steps = _state(window), len(window.field.series_states.undos)
+
+    _from_field(window, command)
+    assert series.ztraces[BETA] is new
+    if selection == "one point":
+        assert _state(window) == before
+        assert len(window.field.series_states.undos) == steps
+        return
+    groups = series.ztrace_groups.getGroupDict()
+    if command == DELETE:
+        assert ALPHA not in series.ztraces
+        assert section.selected_ztraces == []
+    else:
+        assert groups[GROUP + "_new"] == [ALPHA]
+        assert section.selected_ztraces == [
+            (series.ztraces[name], i) for name, i in clicks if name == ALPHA]
 
 
 @pytest.mark.parametrize("change", ["renamed", "undone"])
