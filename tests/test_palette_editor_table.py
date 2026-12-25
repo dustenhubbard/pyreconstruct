@@ -12,6 +12,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDialog, QMessageBox
 
+from PyReconstruct.modules.constants import build_flavor
 from PyReconstruct.modules.datatypes import Series, Trace
 from PyReconstruct.modules.datatypes.trace import convertMode
 from PyReconstruct.modules.gui.dialog.palette_table import (
@@ -481,6 +482,8 @@ def test_saved_buttons_keep_their_shape_and_size(real_series, edit_palettes):
         dialog.paste_act.trigger()
 
     name, path = real_series.palette_index[0], real_series.jser_fp
+    for row in (1, 8):  # a radius unlike the one copied onto it
+        real_series.palette_traces[name][row].resize(0.2)
     before = [t.getList()[1:3] for t in real_series.palette_traces[name]]
     assert edit_palettes(steps)
     real_series.save()
@@ -627,12 +630,15 @@ def _type_open(dialog):
     ("rename", ["open_01"]),
     ("add", ["open_01"]),
     ("remove", ["open_01"]),
+    ("add buttons", ["open_01"]),
+    ("remove buttons", ["d2"]),
 ])
 def test_a_command_takes_the_text_in_an_open_cell_first(
     real_series, edit_palettes, monkeypatch, command, landed
 ):
     name = real_series.palette_index[0]
     real_series.palette_traces["other"] = Series.getDefaultPaletteTraces()
+    real_series.palette_traces[name][1].name = "d2"
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("new", True))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
     steps_taken = []
@@ -651,6 +657,8 @@ def test_a_command_takes_the_text_in_an_open_cell_first(
             "rename": lambda: dialog.renamePalette(dialog.tab_widget.currentIndex()),
             "add": dialog.addPalette,
             "remove": lambda: dialog.removePalette(other),
+            "add buttons": dialog.add_act.trigger,
+            "remove buttons": dialog.remove_act.trigger,
         }[command]()
         # read here: OK takes an open cell too
         steps_taken.append(dialog.undo_stack.count())
@@ -660,8 +668,8 @@ def test_a_command_takes_the_text_in_an_open_cell_first(
         steps_taken.extend(p.rows[0].name for p in dialog.palettes if p.key == first)
 
     edit_palettes(steps)
-    # first_01 and open_01 are a step each, and four commands add one
-    count = 3 if command in ("paste", "rename", "add", "remove") else 2
+    # first_01 and open_01 are a step each, and the commands that change something add one
+    count = 2 if command in ("undo", "copy", "fill") else 3
     assert steps_taken == [count, *landed]
     if command == "copy":
         assert QGuiApplication.clipboard().text() == "open_01\n"
@@ -786,6 +794,155 @@ def test_a_color_cell_uses_its_dialog(real_series, edit_palettes, monkeypatch):
     assert real_series.palette_traces[real_series.palette_index[0]][0].color == (7, 8, 9)
 
 
+# ---------------------------------------------------------------------------
+# add and remove buttons
+# ---------------------------------------------------------------------------
+
+def test_add_buttons_below_the_selection_and_undo(real_series, edit_palettes):
+    before = _names(real_series)
+    seen = []
+
+    def steps(dialog):
+        _select(dialog, 1, NAME, 2, NAME)
+        dialog.add_act.trigger()
+        # the new rows are selected, ready to fill down
+        seen.append(dialog.currentTable().selectedRows())
+        dialog.undo_act.trigger()
+        seen.append(len(dialog.currentPalette().rows))
+        dialog.redo_act.trigger()
+
+    edit_palettes(steps)
+    assert seen == [[3, 4], len(before)]
+    assert _names(real_series) == before[:3] + before[1:3] + before[3:]
+
+
+def test_an_added_button_is_its_own_trace(real_series, edit_palettes):
+    def steps(dialog):
+        _select(dialog, 0, NAME)
+        dialog.add_act.trigger()
+
+    edit_palettes(steps)
+    first, second = real_series.palette_traces[real_series.palette_index[0]][:2]
+    assert first.getList() == second.getList()
+    assert first is not second and first.points is not second.points
+    assert first.tags is not second.tags
+
+
+def test_added_buttons_can_be_numbered_in_one_go(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, NAME, "d10_plen_01")
+        for last in (0, 1):
+            _select(dialog, 0, NAME, last, NAME)
+            dialog.add_act.trigger()
+        _select(dialog, 0, NAME, 3, NAME)
+        dialog.fill_act.trigger()
+
+    edit_palettes(steps)
+    assert _names(real_series)[:4] == [f"d10_plen_0{n}" for n in (1, 2, 3, 4)]
+
+
+def test_remove_every_selected_row_with_a_gap(real_series, edit_palettes):
+    before = _names(real_series)
+
+    def steps(dialog):
+        _select(dialog, 0, NAME)
+        table = dialog.currentTable()
+        table.selectionModel().select(
+            table.model().index(3, RADIUS), QItemSelectionModel.Select
+        )
+        dialog.remove_act.trigger()
+
+    edit_palettes(steps)
+    assert _names(real_series) == before[1:3] + before[4:]
+
+
+def test_the_last_buttons_cannot_all_go(real_series, edit_palettes):
+    before = _rows(real_series)
+    said = []
+
+    def steps(dialog):
+        dialog.currentTable().selectAll()
+        dialog.remove_act.trigger()
+        said.append(dialog.message.text())
+
+    edit_palettes(steps)
+    assert "at least one" in said[0]
+    assert _rows(real_series) == before
+
+
+@pytest.mark.parametrize("place, removed, now", [
+    (5, [0, 1], 3),     # buttons before it went: it moves up
+    (5, [7], 5),        # one after it: it stays
+    (5, [5], 5),        # it went: the next one takes its place
+    (19, [18, 19], 17), # it was the last: the new last one
+])
+def test_the_selected_button_stays_selected(
+    real_series, edit_palettes, place, removed, now
+):
+    real_series.palette_index[1] = place
+
+    def steps(dialog):
+        _select(dialog, removed[0], NAME, removed[-1], NAME)
+        dialog.remove_act.trigger()
+
+    edit_palettes(steps)
+    assert real_series.palette_index[1] == now
+
+
+def test_added_buttons_count_when_the_selected_one_goes(real_series, edit_palettes):
+    real_series.palette_index[1] = 5
+    after = _names(real_series)[6]
+
+    def steps(dialog):
+        _select(dialog, 0, NAME, 1, NAME)
+        dialog.add_act.trigger()
+        _select(dialog, 7, NAME)
+        dialog.remove_act.trigger()
+
+    edit_palettes(steps)
+    assert real_series.palette_index[1] == 7
+    assert _names(real_series)[7] == after
+
+
+def test_an_added_button_above_moves_the_selected_one(real_series, edit_palettes):
+    real_series.palette_index[1] = 5
+    edit_palettes(lambda dialog: (_select(dialog, 0, NAME), dialog.add_act.trigger()))
+    assert real_series.palette_index[1] == 6
+
+
+def test_a_dev_build_says_which_buttons_it_leaves_off(
+    real_series, edit_palettes, monkeypatch
+):
+    name = real_series.palette_index[0]
+    real_series.palette_traces[name] += Series.getDefaultPaletteTraces()[:10]
+    monkeypatch.setattr(build_flavor, "is_dev_build", lambda: True)
+    said = []
+
+    def steps(dialog):
+        said.append(dialog.message.text())
+        _select(dialog, 20, NAME, 29, NAME)
+        dialog.remove_act.trigger()
+        said.append(dialog.message.text())
+
+    edit_palettes(steps)
+    assert said[0].startswith("Buttons 21 to 30 are copies of the default buttons")
+    assert said[1] == " "
+    assert len(_names(real_series)) == 20
+
+
+def test_a_dev_build_can_remove_the_first_palette(
+    real_series, edit_palettes, monkeypatch
+):
+    first = real_series.palette_index[0]
+    for name in ("second", "third"):
+        real_series.palette_traces[name] = Series.getDefaultPaletteTraces()
+    monkeypatch.setattr(build_flavor, "is_dev_build", lambda: True)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
+    edit_palettes(lambda dialog: dialog.removePalette(0))
+    assert list(real_series.palette_traces) == ["second", "third"]
+    assert first not in real_series.palette_traces
+
+
 def test_the_editor_shows_the_rows_a_dev_build_hides(real_series, qtbot):
     name = real_series.palette_index[0]
     real_series.palette_traces[name] += Series.getDefaultPaletteTraces()
@@ -816,3 +973,59 @@ def test_an_edit_marks_the_series_modified(main_window, monkeypatch, edit):
 
     assert mw.series.modified is edit
     assert (mw.mouse_palette.palette_buttons[0].trace.name == "d10_plen_01") is edit
+
+
+def _edit_in_window(mw, monkeypatch, steps):
+    def exec_(dialog):
+        steps(dialog)
+        dialog.accept()
+        return dialog.result()
+
+    with monkeypatch.context() as m:
+        m.setattr(QDialog, "exec", exec_)
+        mw.mouse_palette.modifyAllPaletteButtons()
+
+
+def _keep_buttons(count):
+    def steps(dialog):
+        last = len(dialog.currentPalette().rows) - 1
+        _select(dialog, count, NAME, last, NAME)
+        dialog.remove_act.trigger()
+    return steps
+
+
+def test_a_short_palette_in_the_window(main_window, monkeypatch):
+    """Number keys past its end do nothing, and a reset fills it again."""
+    mw = main_window
+    mw.mouse_palette.activatePaletteButton(1)
+    _edit_in_window(mw, monkeypatch, _keep_buttons(3))
+    assert len(mw.mouse_palette.palette_buttons) == 3
+
+    mw.mouse_palette.activatePaletteButton(7)
+    mw.mouse_palette.modifyPaletteButton(7)
+    assert mw.series.palette_index[1] == 1
+    assert [b.isChecked() for b in mw.mouse_palette.palette_buttons] == [False, True, False]
+
+    mw.mouse_palette.resetPalette()
+    default = Series.getDefaultPaletteTraces()
+    assert len(mw.mouse_palette.palette_buttons) == len(default)
+    assert _names(mw.series) == [t.name for t in default]
+    assert mw.field.tracing_trace.name == default[1].name
+
+
+def test_undo_of_a_column_edit_finds_the_moved_button(main_window, monkeypatch):
+    """It is recorded by place, and adding or removing buttons moves them."""
+    mw = main_window
+    series, states = mw.series, mw.field.series_states
+    token = series.paletteToken(series.palette_index[0])
+    states.addState()
+    states.recordPaletteChanges([(token, 2, "a", "b"), (token, 4, "c", "d")])
+
+    def steps(dialog):
+        _select(dialog, 4, NAME)
+        dialog.remove_act.trigger()
+        _select(dialog, 0, NAME, 1, NAME)
+        dialog.add_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, steps)
+    assert states.undos[-1].palette_changes == [(token, 4, "a", "b")]

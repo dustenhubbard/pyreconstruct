@@ -879,10 +879,15 @@ changes in the series until you press **OK**.
   followed by `d10_plen_02`. For another step, type the first two names and
   select at least three rows: `d10_plen_02` and `d10_plen_04` are followed by
   `d10_plen_06`. A name with no number is copied as it is.
+- **Add buttons** puts a copy of each selected preset below the selection.
+  **Remove buttons** removes every selected row. A palette keeps at least one.
 - **Undo** (`Cmd+Z`) and **Redo** take back one change at a time while the
   editor is open. Adding, renaming and removing a palette count too.
 - Click **+** to add a palette, right-click a tab to rename it, and click the
   tab's **×** to remove it.
+
+The number keys pick the first 20 presets. A key past the end of a shorter
+palette does nothing.
 
 In the same menu, **Reset current palette** restores the default presets,
 **Export as CSV…** saves the current palette, and **Import from CSV…** adds a

@@ -1694,6 +1694,21 @@ class SeriesStates():
         if self.undos and changes:
             self.undos[-1].recordPaletteChanges(changes)
 
+    def movePaletteButtons(self, moved : dict):
+        """Follow buttons the palette editor moved, so an undo or redo still
+        changes the button it was recorded for. A removed button's changes
+        are dropped.
+
+            Params:
+                moved (dict): palette token -> {old place: new place}
+        """
+        for state in self.undos + self.redos:
+            state.palette_changes = [
+                (token, moved[token][place] if token in moved else place, *values)
+                for token, place, *values in state.palette_changes
+                if token not in moved or place in moved[token]
+            ]
+
     def addSectionUndo(self, snum : int):
         """Flag the section's latest undo state as part of the most recent series undo.
         

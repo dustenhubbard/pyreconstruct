@@ -682,6 +682,10 @@ class MousePalette():
                     button.setChecked(not button.isChecked())    
                     return
         
+        # a number key past the end of a short palette
+        if bpos >= len(self.palette_buttons):
+            return
+
         for i, button in enumerate(self.palette_buttons):
             if i == bpos:
                 if self.is_dragging:
@@ -736,6 +740,9 @@ class MousePalette():
             Params:
                 bpos (int): the position of the palette button
         """
+        # a number key past the end of a short palette
+        if bpos >= len(self.palette_buttons):
+            return
         b = self.palette_buttons[bpos]
         if not trace:
             b.openDialog()
@@ -764,7 +771,15 @@ class MousePalette():
     
     def resetPalette(self):
         """Reset the palette to the default traces."""
-        self.modifyPalette(Series.getDefaultPaletteTraces())
+        traces = Series.getDefaultPaletteTraces()
+        if len(self.palette_buttons) >= len(traces):
+            self.modifyPalette(traces)
+            return
+        # a shorter palette gets its missing buttons back
+        name = self.series.palette_index[0]
+        self.series.palette_traces[name] = traces
+        self.reset()
+        self.mainwindow.changeTracingTrace(self.selectedTrace())
     
     def placeIncrementButtons(self):
         """Place the increment buttons on the field"""
@@ -1507,10 +1522,11 @@ class MousePalette():
                
         # run the widget
         before = self.series.palette_traces
-        dialog = TracePaletteDialog(self.mainwindow, self.series)
-        response, confirmed = dialog.exec()
+        moved, confirmed = TracePaletteDialog(self.mainwindow, self.series).exec()
         if not confirmed:
             return
+        if moved:
+            self.mainwindow.field.series_states.movePaletteButtons(moved)
 
         # without this, closing the series dropped the edits with no question
         if self.series.palette_traces is not before:

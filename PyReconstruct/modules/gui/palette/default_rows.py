@@ -1,10 +1,11 @@
 """Which trace palette buttons a Dev build leaves off the mouse palette.
 
 An old legacy import (fork #600) gave some palettes two extra rows of the
-standard buttons, so 20 lab traces showed as 4 rows. Until the palette editor
-can remove them (fork #1004), a Dev build does not show trailing rows that are
-exact copies of a standard row. Only the mouse palette changes: the series,
-the palette editor, exports and saves keep every button.
+standard buttons, so 20 lab traces showed as 4 rows. A Dev build does not show
+trailing rows that are exact copies of a standard row. Only the mouse palette
+changes: the series, exports and saves keep every button, and the palette
+editor lists them all, says which are not shown and can remove them
+(fork #1004).
 
 A button is an exact copy when its `Trace.getList` row (name, points, color,
 closed, negative, hidden, fill mode, tags) equals the standard button's and it
