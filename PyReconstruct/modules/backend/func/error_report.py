@@ -115,6 +115,15 @@ _HOME_IN_TEXT = re.compile(
     rf"""{_HOME}(?:{_NAME_WORD}(?:(?<![,;])[ ]{_NAME_WORD}){{0,2}}(?=[\\/])|[^\\/\s"'<>|:*?,;)\]}}]+)""",
     re.IGNORECASE,
 )
+# A relative path has no separator before its first folder, and "read/write" is
+# not a path. So the text has to say that it is one: a message that always names
+# a file, an error of the system's, or a file ending with no space before it.
+_NAMES_A_FILE = r"""(?:(?<=Could not read image: )|(?<=cannot identify image file ['"]))"""
+_SYSTEM_ERROR = re.compile(r"\[(?:Errno|WinError) \d+\] .*")
+_FILE_ENDING = (
+    r"""[\\/][^\s"'<>|:*?,;()]{0,200}"""
+    r"\.(?:bmp|csv|jpe?g|jser|json|png|py|ser|svg|tiff?|txt|xml|zarr)(?!\w)"
+)
 # Account names that are also words of a report. In a message these stay,
 # because without them it no longer says what went wrong.
 _WORDS = frozenset(
@@ -123,7 +132,7 @@ _WORDS = frozenset(
     "float function index list module name none object range string true tuple type "
     "value "
     # PyReconstruct's messages
-    "contour image pyreconstruct section series trace "
+    "contour image pyreconstruct read section series trace write "
     # the line that names the system
     "linux macos windows".split()
 )
@@ -165,13 +174,28 @@ def _text_cleaner():
         rf"|(?<![^\W_])(?:{'|'.join(alone + short)})(?![^\W_])",
         re.IGNORECASE,
     )
+    # The first folder of a relative path, by what shows that it is one.
+    first = f"(?:{'|'.join(map(re.escape, names))})"
+    first_of_path = re.compile(rf"^{first}(?=[\\/])", re.IGNORECASE)
+    first_in_system_error = re.compile(rf"""(?<=[:>] ['"]){first}(?=[\\/"'])""", re.IGNORECASE)
+    first_in_text = re.compile(
+        rf"""{_NAMES_A_FILE}{first}(?=[\\/])|(?<![^\s"'(=\[,]){first}(?={_FILE_ENDING})""",
+        re.IGNORECASE,
+    )
 
-    def clean(text, any_home=_HOME_IN_TEXT):
+    def clean(text, is_path=False):
         if homes:
             text = own_home.sub("~", text)
-        text = any_home.sub(
+        text = (_HOME_IN_PATH if is_path else _HOME_IN_TEXT).sub(
             lambda m: f"{m['base']}USER" if m["start"] is None else "~", text)
-        return own_name.sub("USER", text) if names else text
+        if not names:
+            return text
+        if is_path:
+            text = first_of_path.sub("USER", text)
+        else:
+            text = _SYSTEM_ERROR.sub(lambda m: first_in_system_error.sub("USER", m[0]), text)
+            text = first_in_text.sub("USER", text)
+        return own_name.sub("USER", text)
 
     return clean
 
@@ -186,8 +210,8 @@ def _clean_path(path: str, clean) -> str:
         return _own_file(own[1])
     library = _LIBRARY_PATH.fullmatch(path)
     if library and library[3] in sys.stdlib_module_names:
-        return clean(library[1], _HOME_IN_PATH) + library[2]
-    return clean(path, _HOME_IN_PATH)
+        return clean(library[1], is_path=True) + library[2]
+    return clean(path, is_path=True)
 
 
 def _clean_message(text: str, clean) -> str:
@@ -202,9 +226,10 @@ def _without_names(text: str) -> str:
     """``text`` with no home folder and without this account's name, for a link.
 
     PyReconstruct's own files start at ``PyReconstruct/``, a home folder
-    becomes ``~``, and the name becomes ``USER``. The name goes wherever it is
-    a whole folder name. Elsewhere it stays if it is only digits, shorter than
-    four bytes or in ``_WORDS``. A traceback's own words, its line numbers and
+    becomes ``~``, and the name becomes ``USER``. The name goes where it is a
+    whole folder after a separator, or the first folder of a relative path that
+    the text shows to be one. Elsewhere it stays if it is only digits, shorter
+    than four bytes or in ``_WORDS``. A traceback's own words, its line numbers and
     the type of each exception stay. Never raises: "" when the text can't be
     cleaned, so that the link goes out without it.
     """

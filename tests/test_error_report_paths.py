@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication, QPlainTextEdit
 import mail_guard
 from PyReconstruct.modules.backend.func import error_report, logging_setup
 from PyReconstruct.modules.constants import developers_email, gh_bug_form
+from PyReconstruct.modules.gui.main import main_window as mw
 from PyReconstruct.modules.gui.utils import errors
 
 pytestmark = [pytest.mark.gui, pytest.mark.usefixtures("zebrafinch")]
@@ -302,6 +303,8 @@ def test_a_sentence_in_quotes_keeps_its_words(text, sent):
     ("zebrafinch", r"D:\Lab\Lib\zebrafinch\a.py", r"D:\Lab\Lib\USER\a.py"),
     ("importlib", "<frozen importlib._bootstrap>", "<frozen importlib._bootstrap>"),
     ("previous", "/work/previous/a.py", "/work/USER/a.py"),
+    ("amy", "amy/my scripts/a.py", "USER/my scripts/a.py"),
+    ("list", r"list\a.py", r"USER\a.py"),
     ("zebrafinch", "/Users/Mary Ann of the Lab/a.py", "~/a.py"),
     ("zebrafinch", r"D:\Old\Users\Mary Ann of the Lab\a.py", r"D:\Old\Users\USER\a.py"),
 ])
@@ -310,6 +313,40 @@ def test_other_files_and_a_line_repeated_many_times(monkeypatch, name, path, sen
     text = _sent(_raise(path, "def again(): again()\nagain()"))
     assert f'  File "{sent}", line 1, in again' in text
     assert "  [Previous line repeated " in text and " more times]\nRecursionError: " in text
+
+
+@pytest.mark.parametrize("folder, sent", [("amy", "USER"), ("./amy", "USER"), ("/media/amy", "/media/USER")])
+def test_a_failed_export_from_an_image_folder_with_the_name(main_window, monkeypatch, tmp_path, folder, sent):
+    use_account(monkeypatch, "amy", "/Users/amy")
+    monkeypatch.setattr(mw.FileDialog, "get", lambda *args, **kwargs: str(tmp_path / "a.svg"))
+    main_window.series.src_dir = folder
+    with pytest.raises(FileNotFoundError) as caught:
+        main_window.exportSectionSVG()
+    image = os.path.basename(str(caught.value))
+    assert _sent(caught.value).endswith(f"\nFileNotFoundError: Could not read image: {sent}/{image}")
+
+
+@pytest.mark.parametrize("name, text, sent", [
+    # Our own message and Pillow's name the whole path, spaces and all.
+    ("amy", "Could not read image: amy/section 12.tif", "Could not read image: USER/section 12.tif"),
+    ("amy", "cannot identify image file 'amy/section 12.tif'", "cannot identify image file 'USER/section 12.tif'"),
+    # So does the system, for a folder too and for both paths of a rename.
+    ("amy", str(OSError(2, "No such file", "amy/my notes", None, "amy")), "[Errno 2] No such file: 'USER/my notes' -> 'USER'"),
+    # Anywhere else a file ending shows that it is a path: a word that stays
+    # in a message, a name of digits, and a backslash.
+    ("list", "can't open 'list/a.jser'", "can't open 'USER/a.jser'"),
+    ("1532", "1532/a/b.tif, section 1532", "USER/a/b.tif, section 1532"),
+    ("amy", r"no amy\images.zarr\scale_1", r"no USER\images.zarr\scale_1"),
+    # Words with a slash between them are not a path.
+    ("read", "read/write failed for a.tif", "read/write failed for a.tif"),
+    ("and", "'and/or'", "'and/or'"),
+    ("he", "[Errno 5] he/she can't open: 'a.tif'", "[Errno 5] he/she can't open: 'a.tif'"),
+    ("10", "10/12 sections, 10/12.5", "10/12 sections, 10/12.5"),
+    ("dx", "dx/self.mag is 0", "dx/self.mag is 0"),
+])
+def test_a_relative_path_that_starts_with_the_name(monkeypatch, name, text, sent):
+    use_account(monkeypatch, name, "/data/x")
+    assert _message_sent(text) == sent
 
 
 def test_every_part_of_a_chain_is_cleaned():
