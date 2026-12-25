@@ -496,10 +496,22 @@ class SeriesData():
         recorded = self.read_from.get(snum)
         return recorded is not None and self.fileState(snum) == recorded
 
-    def recordFiles(self):
-        """Note the files as they are now, before the rows of all sections
-        are read from them: one written during the read counts as changed."""
-        self.read_from = {snum: self.fileState(snum) for snum in self.series.sections}
+    def recordFiles(self, unpacked : Optional[dict] = None):
+        """Note the files the rows of all sections name, before the rows are
+        read: a file written during the read counts as changed.
+
+            Params:
+                unpacked (dict): section number -> the state of the file an
+                    open unpacked, before it was put in the working folder.
+                    The rows may come from those bytes, so a file replaced
+                    since counts as changed. None when the rows are read from
+                    the files there now
+        """
+        self.read_from = {
+            snum: self.fileState(snum) if unpacked is None
+            else self.sameFile(snum, unpacked.get(snum))
+            for snum in self.series.sections
+        }
 
     def fileHolds(self, section : Section, state : Optional[tuple]):
         """Note the file that holds what a section has, if the section's row
@@ -570,6 +582,8 @@ class SeriesData():
                     building a `Section` (`addOpenedSection`), as an open does
         """
 
+        # before the rows go, so no stop leaves a file noted without its row
+        self.read_from = {}
         self.data = {
             "sections": {},
             "objects": {},
@@ -578,8 +592,8 @@ class SeriesData():
         # No time estimate here: this is the pass behind the "Opening
         # <name>..." bar when a series opens, and an opening series must not
         # carry one (decided 2026-09-14). Every other operation bar does.
-        self.recordFiles()
         try:
+            self.recordFiles()
             with contextlib.ExitStack() as stack:
                 load = stack.enter_context(openLoader(self.series)) if from_rows else None
                 for snum, section in self.series.enumerateSections(
@@ -1189,6 +1203,8 @@ class SeriesData():
             Params:
                 snum (int): the section number
         """
+        # its file still holds them
+        self.read_from[snum] = None
         for obj_data in self.data["objects"].values():
             obj_data.clearSection(snum)
         
