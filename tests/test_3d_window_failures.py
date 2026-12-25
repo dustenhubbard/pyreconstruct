@@ -431,11 +431,12 @@ def test_a_saved_scene_opens_from_another_series(
         drawn, monkeypatch, tmp_path, real_3d, deleted, cube):  # noqa: F811  (fixture)
     """A scene saved from one series and loaded with another open. It opens
     a 3D window even if its object was deleted since: with the scale cube
-    alone, or with nothing."""
+    alone, or with nothing, and one notice names the object."""
     from PyReconstruct.modules.gui.popup import custom_plotter
 
     notes, asked = _scene_notices(monkeypatch)
     errors = _errors(monkeypatch)
+    source = os.path.basename(drawn.series.jser_fp)
     other, path = str(tmp_path / "other.jser"), str(tmp_path / "saved.json")
     shutil.copyfile(drawn.series.jser_fp, other)
     _choose(drawn, "field", MINE, "addobjto3D_act")
@@ -456,7 +457,8 @@ def test_a_saved_scene_opens_from_another_series(
 
     assert len(_3d_windows()) == 1
     assert _names(drawn.viewer) == ["Scale Cube"] * cube + [MINE] * (not deleted)
-    assert real_3d == [] and errors == [] and notes == [] and asked == []
+    assert notes == [f"The object(s) {MINE} do not exist in {source}."] * deleted
+    assert real_3d == [] and errors == [] and asked == []
 
 
 @pytest.mark.parametrize("kind", ["object", "z-trace"])
@@ -618,7 +620,8 @@ def test_a_mesh_that_fails_leaves_what_else_there_is(
     # with the store on, a mesh from another series gives an error of its own
     if store == "store off" or shown:
         assert len(real_3d) == 1
-    assert errors == [] and notes == [] and asked == []
+        assert notes == ["The object(s) gone do not exist in other.jser."] * (not shown)
+    assert errors == [] and asked == []
     assert len(_3d_windows()) == bool(shown) and drawn.viewer.is_closed == (not shown)
     if shown:
         assert _names(drawn.viewer) == shown
@@ -688,9 +691,9 @@ def test_an_edited_object_is_refreshed_after_a_save_that_failed(
 @pytest.mark.parametrize("cube", [True, False], ids=["scale cube", "no scale cube"])
 def test_a_scene_file_of_a_series_that_is_gone(
         drawn, monkeypatch, tmp_path, real_3d, cube):  # noqa: F811  (fixture)
-    """A file with an object of a series that is no longer at its path: the
-    failed build is reported. A scale cube in the file is shown; without one
-    no 3D window is left. A good file then opens."""
+    """A file with an object of a series that is no longer at its path, and
+    of no other: one notice with the path, no error, and no 3D window, with a
+    scale cube in the file too. A good file then opens."""
     notes, asked = _scene_notices(monkeypatch)
     errors = _errors(monkeypatch)
     scene = _whole(drawn, tmp_path)
@@ -703,12 +706,10 @@ def test_a_scene_file_of_a_series_that_is_gone(
 
     _load_3d_scene(drawn, monkeypatch, str(path))
 
-    assert len(errors) == 1 and "away.jser" in errors[0][1]
-    assert len(_3d_windows()) == cube and drawn.viewer.is_closed == (not cube)
-    if cube:
-        assert _names(drawn.viewer) == ["Scale Cube"]
+    assert len(notes) == 1 and str(tmp_path / "away.jser") in notes[0]
+    assert _3d_windows() == [] and drawn.viewer.is_closed
 
     _load_3d_scene(drawn, monkeypatch, _saved_scene(drawn, tmp_path, [MINE]))
 
-    assert len(errors) == 1 and notes == [] and asked == [] and real_3d == []
+    assert len(notes) == 1 and errors == [] and asked == [] and real_3d == []
     assert len(_3d_windows()) == 1 and _names(drawn.viewer) == [MINE]

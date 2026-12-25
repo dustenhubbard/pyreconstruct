@@ -18,6 +18,8 @@ Driven through the real main window, under both store settings.
 from contextlib import contextmanager
 from pathlib import Path
 
+import shutil
+
 import pytest
 
 from tests import test_trace_import_rollback_gui as rollback
@@ -818,6 +820,7 @@ def two_series(window, monkeypatch, tmp_path):
     from PyReconstruct.modules.gui.popup import custom_plotter
 
     away, built = str(tmp_path / "away.jser"), []
+    shutil.copyfile(window.series.jser_fp, away)
     build = custom_plotter.generateVolumes
 
     def building(series, objs, ztraces, **k):
@@ -832,7 +835,8 @@ def two_series(window, monkeypatch, tmp_path):
             "alpha": d["alpha"], "tform": d["tform"],
             "vertices": mesh.vertices, "faces": mesh.cells,
         } for d in objs], types.SimpleNamespace(
-            jser_fp=away, host_tree=window.series.host_tree, close=lambda: None), []
+            jser_fp=away, host_tree=window.series.host_tree, close=lambda: None,
+            data={"objects": {d["name"]: {} for d in objs}}, ztraces={}), []
 
     monkeypatch.setattr(custom_plotter, "generateVolumes", building)
     return away, built

@@ -124,6 +124,51 @@ def askMissing(series : Series, objs : list, ztraces : list) -> Union[tuple, Non
     )
 
 
+def seriesIsThere(jser_fp : str) -> bool:
+    """Whether Series.openJser finds a series at a path: its file, or the
+    working folder beside it that an earlier session left.
+
+        Params:
+            jser_fp (str): the path of the series' .jser
+        Returns:
+            (bool): True if either is there
+    """
+    folder, name = os.path.split(jser_fp)
+    stem = name[:name.rfind(".")]
+    return (
+        os.path.isfile(jser_fp)
+        or os.path.isfile(os.path.join(folder, f".{stem}", f"{stem}.ser"))
+    )
+
+
+def askMissingSeries(groups : dict, open_fp : str) -> Union[dict, None]:
+    """Leave out the series of a scene file that aren't there, asking first
+    whether to go on without them.
+
+        Params:
+            groups (dict): what the file asks of each series, by its path
+            open_fp (str): the path of the open series
+        Returns:
+            (dict): the groups to load; None if the answer is no, or if none
+                of the series asked for is there
+    """
+    asked = [fp for fp, group in groups.items() if group["objects"] or group["ztraces"]]
+    missing = [fp for fp in asked if fp != open_fp and not seriesIsThere(fp)]
+    if not missing:
+        return groups
+    message = "This scene uses series that PyReconstruct can't find:\n" + "\n".join(
+        fp or "(a series that was never saved)" for fp in missing
+    )
+    if missing == asked:
+        notify(message)
+        return None
+    if not notifyConfirm(
+        f"{message}\nWould you like to continue with the rest of the scene?", yn=True
+    ):
+        return None
+    return {fp: group for fp, group in groups.items() if fp not in missing}
+
+
 def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> bool:
     """Whether VPlotter.addToScene reads the open series' sections for these names.
 
@@ -464,13 +509,15 @@ class VPlotter(vedo.Plotter):
 
         self.render()
     
-    def toggleScaleCube(self, show : bool = None, attrs=None):
+    def toggleScaleCube(self, show : bool = None, attrs=None, save_state=True):
         """Toggle the scale cube display in the scene.
         
             Params:
                 show (bool): True if scale cube should be displayed
+                attrs (dict): the cube's attributes; None for a new one
+                save_state (bool): True if undo state should be saved
         """
-        self.saveState()
+        if save_state: self.saveState()
 
         if show is None:
             show = not bool(self.objs.getType("scale_cube"))
@@ -480,8 +527,11 @@ class VPlotter(vedo.Plotter):
         else:
             for sc_obj in self.objs.getType("scale_cube"):
                 self.removeSceneObj(sc_obj)
-        # update the menubar display
-        self.qt_parent.togglesc_act.setChecked(show)
+        self.checkScaleCube()
+
+    def checkScaleCube(self):
+        """Check Display in scene in the menu if the scene has a scale cube."""
+        self.qt_parent.togglesc_act.setChecked(bool(self.objs.getType("scale_cube")))
     
     def modifySelected(self):
         """Modify the size and color of the scale cube."""
@@ -759,6 +809,8 @@ class VPlotter(vedo.Plotter):
         if scene_obj in self.selected:
             self.selected.remove(scene_obj)
             self.updateSelected()
+        if scene_obj.type == "scale_cube":
+            self.checkScaleCube()
         self.qt_parent.updateObjectList([scene_obj])
             
     def removeFromScene(self, obj_names: Union[List, None], ztrace_names: Union[List, None], series_fp=None, save_state=True):
@@ -811,7 +863,7 @@ class VPlotter(vedo.Plotter):
 
         return objs, ztraces
     
-    def placeInScene(self, result, remove_first=True, save_state=False):
+    def placeInScene(self, result, remove_first=True, save_state=False, asked=([], [])):
         """Called by addToScene after thread is completed.
 
             Params:
@@ -819,6 +871,9 @@ class VPlotter(vedo.Plotter):
                 remove_first (bool): True to replace existing meshes
                 save_state (bool): True to take the scene's undo step before
                     the first mesh goes in; none is taken without a mesh
+                asked (tuple): the names asked for, objects and z-traces; those
+                    the series lacks are told here, where another one has been
+                    read (askMissing asks about the open one's before)
         """
         # add objects and ztraces to scene
         mesh_data_list, series, failures = result
@@ -866,6 +921,14 @@ class VPlotter(vedo.Plotter):
             notify("Could not generate 3D meshes:\n" + "\n".join(
                 f"{failure['name']}: {failure['error']}" for failure in failures
             ))
+        if any(asked):
+            lacking = [
+                f"The {kind}(s) {', '.join(names)} do not exist in "
+                f"{os.path.basename(series.jser_fp)}."
+                for kind, _, names in inSeries(series, *asked) if names
+            ]
+            if lacking:
+                notify("\n".join(lacking))
     
     def addToScene(self, objs : list, ztraces : list, remove_first=True, series=None, save_state=True):
         """Add objects to the scene.
@@ -919,10 +982,12 @@ class VPlotter(vedo.Plotter):
             ztraces,
             progress=True,
         )
+        # taken now: the worker leaves out of its lists what the series lacks
+        asked = [d["name"] for d in objs], [d["name"] for d in ztraces]
         placed = []
         worker.signals.result.connect(
             lambda result: placed.append(self.placeInScene(
-                result, remove_first=remove_first, save_state=save_state))
+                result, remove_first=remove_first, save_state=save_state, asked=asked))
         )
         self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
         # the worker or placeInScene raised: Qt reports an error there, and it
@@ -1043,7 +1108,7 @@ class VPlotter(vedo.Plotter):
         # check for scale_cube
         for scene_obj in self.selected.copy():
             if scene_obj.type == "scale_cube":
-                self.toggleScaleCube()
+                self.toggleScaleCube(False, save_state=False)
                 break
         # remove regular objects and ztraces
         for scene_obj in self.selected.copy():
@@ -1513,6 +1578,28 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         self.redo_states = []
         self.plt.clear()
 
+    def putBack(self, objs : list, selected : list, stale_ids : set, undo_states : list, redo_states : list):
+        """Put back the scene that loadScene cleared, in place of what is
+        there.
+
+            Params:
+                objs (list): its scene objects
+                selected (list): the selected ones
+                stale_ids (set): the IDs of the edited ones
+                undo_states (list): its undo steps
+                redo_states (list): its redo steps
+        """
+        self.clearScene()
+        for obj in objs:
+            self.plt.objs.scene_objects[obj.id] = obj
+            self.plt.add(obj.msh)
+        self.plt.objs.stale_ids.update(stale_ids)
+        self.plt.selected = selected
+        self.undo_states, self.redo_states = undo_states, redo_states
+        self.plt.checkScaleCube()
+        self.plt.updateSelected()  # renders
+        self.updateObjectList(objs)
+
     def saveScene(self, return_dict=False):
         """Save the 3D scene to be opened later."""
         if not return_dict:
@@ -1547,8 +1634,12 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
     def loadScene(self, load_fp : str = None, add_only=False) -> bool:
         """Load a scene.
         
+        The open scene comes back if the load stops at an error, or if a
+        build failed and left nothing of the file to show.
+
             Params:
                 load_fp (str): the filepath to the saved scene.
+                add_only (bool): True to keep the open scene and add to it
             Returns:
                 (bool): True if it was loaded and the window is still open
         """
@@ -1568,26 +1659,43 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             return False
 
         # settled before the scene or its history changes
-        opened = d["scene_objects"]["series_fps"].get(self.series.jser_fp)
+        groups = d["scene_objects"]["series_fps"]
+        opened = groups.get(self.series.jser_fp)
         if opened:
             settled = self.settleAdd(opened["objects"], opened["ztraces"])
             if settled is None:
                 return False
             opened["objects"], opened["ztraces"] = settled
+        groups = askMissingSeries(groups, self.series.jser_fp)
+        if groups is None:
+            return False
 
         # clear the plot if not adding to the scene
+        cleared = ()
         if not add_only:
+            cleared = (
+                list(self.plt.objs.values()), self.plt.selected.copy(),
+                self.plt.objs.stale_ids.copy(), self.undo_states, self.redo_states,
+            )
             self.clearScene()
-            
+
         # add the objects to the scene and match attributes
-        for fp, scene_objs in d["scene_objects"]["series_fps"].items():
-            series = self.series if fp == self.series.jser_fp else fp
-            objs = scene_objs["objects"]
-            ztraces = scene_objs["ztraces"]
-            self.plt.addToScene(objs, ztraces, series=series)
-            # the window closed while a group was built: the rest is not loaded
-            if self.is_closed:
-                return False
+        self.plt.build_failed = False
+        lost = True
+        try:
+            for fp, scene_objs in groups.items():
+                series = self.series if fp == self.series.jser_fp else fp
+                self.plt.addToScene(scene_objs["objects"], scene_objs["ztraces"], series=series)
+                # the window closed while a group was built: the rest is not loaded
+                if self.is_closed:
+                    return False
+            lost = self.plt.build_failed and not self.plt.objs.values()
+        finally:
+            restore = lost and any(cleared) and not self.is_closed
+            if restore:
+                self.putBack(*cleared)
+        if restore:
+            return False
 
         # add scale cube if making from new
         if not add_only:
@@ -1769,7 +1877,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             checked_ids.add(sc_id)
             # create scale cube if not in scene
             if sc_id not in self.plt.objs.keys():
-                self.plt.toggleScaleCube(True, sc_dict)
+                self.plt.toggleScaleCube(True, sc_dict, save_state=False)
                 # directly modify otherwise
             else:
                 sc_obj = self.plt.objs[sc_id]

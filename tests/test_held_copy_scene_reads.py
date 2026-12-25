@@ -25,6 +25,8 @@ settings, with the 3D viewer built offscreen as the 3D scene tests build it.
 """
 import copy
 import json
+import os
+import shutil
 
 import pytest
 
@@ -276,8 +278,8 @@ def _loading(viewer, monkeypatch):
 
 def _launches(monkeypatch):
     """The mesh worker's launches, recorded and not run, as (series or
-    path, object names). Building a mesh from another series is not what
-    the controls check."""
+    path, object names): each ends having built nothing. Building a mesh
+    from another series is not what the controls check."""
     import types
 
     from PyReconstruct.modules.gui.popup import custom_plotter
@@ -286,12 +288,17 @@ def _launches(monkeypatch):
 
     class Pool:
         def createWorker(self, fn, series, objs, ztraces, **kwargs):
-            launched.append((series, [d["name"] for d in objs]))
-            result = types.SimpleNamespace(connect=lambda f: None)
+            names = [d["name"] for d in objs]
+            launched.append((series, names))
+            source = series if not isinstance(series, str) else types.SimpleNamespace(
+                jser_fp=series, close=lambda: None, ztraces={},
+                data={"objects": dict.fromkeys(names)})
+            self.done = lambda: self.place(([], source, []))
+            result = types.SimpleNamespace(connect=lambda f: setattr(self, "place", f))
             return types.SimpleNamespace(signals=types.SimpleNamespace(result=result))
 
         def startAll(self, *a, **k):
-            pass
+            self.done()
 
     monkeypatch.setattr(custom_plotter, "ThreadPoolProgBar", Pool)
     return launched
@@ -354,6 +361,7 @@ def test_a_scene_file_of_another_series_loads_on_a_held_copy(
     _loading(viewer, monkeypatch)
     # the series the failed import came from, with IMPORTED on every section
     other = str(tmp_path / "other.jser")
+    assert os.path.exists(other)
     path = _scene_file(window, viewer, tmp_path, [MINE], series_fp=other)
     with open(path) as f:
         d = json.load(f)
@@ -496,6 +504,8 @@ def _with_empty_group(window, viewer, tmp_path, group):
     """A scene file of IMPORTED in another series, beside the open series'
     group given as group. Returns its path and the other series' path."""
     other = str(tmp_path / "other.jser")
+    if not os.path.exists(other):  # the held copy's import made it
+        shutil.copyfile(window.series.jser_fp, other)
     path = _scene_file(window, viewer, tmp_path, [MINE], series_fp=other)
     with open(path) as f:
         d = json.load(f)
