@@ -457,6 +457,38 @@ def _traceDifferences(stored : Trace, obj : Trace) -> list:
     return differences
 
 
+def _rowAgrees(columns, row : int, trace : Trace) -> bool:
+    """Whether one store row holds what `trace` holds. The fast path.
+
+    `_traceDifferences` turns both copies' points into lists of tuples, which
+    is most of the cost of an edit made one trace at a time over a series. This
+    compares the same eight columns with the points as one array, and answers
+    yes or no. Whatever it does not call equal goes to `_traceDifferences`,
+    which decides and says what differs.
+
+        Params:
+            columns (SectionColumns): the store
+            row (int): the live row mirroring the trace
+            trace (Trace): the trace the section holds
+        Returns:
+            (bool): True when all eight columns agree
+    """
+    stored = columns.getCoordinates(row)
+    points = np.array(trace.points, dtype=np.float64)
+    return (
+        points.shape == stored.shape
+        and bool((points == stored).all())
+        and columns.getName(row) == trace.name
+        and columns.getColor(row) == list(trace.color)
+        and all(
+            columns.getFlag(row, attribute) == bool(getattr(trace, attribute))
+            for attribute in ("closed", "negative", "hidden")
+        )
+        and columns.getFillMode(row) == list(trace.fill_mode)
+        and columns.getTags(row) == set(trace.tags)
+    )
+
+
 ## How many drift complaints a single save is allowed to print. A whole-section
 ## drift -- an alignment change applied from outside this class, say -- produces
 ## one per trace, and the busiest section of the production dataset on record
@@ -2694,6 +2726,8 @@ class Section():
                 ColumnarDualWriteMismatch: on any difference at all
         """
         row = self._rowFor(trace, operation)
+        if _rowAgrees(self._columns, row, trace):
+            return
         differences = _traceDifferences(self._columns.materializeTrace(row), trace)
         if differences:
             raise ColumnarDualWriteMismatch(

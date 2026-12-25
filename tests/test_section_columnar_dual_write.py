@@ -1978,6 +1978,75 @@ def test_a_corrupted_column_is_caught_by_the_check(
     assert "a deliberate corruption" in str(caught.value)
 
 
+def _flip(attribute):
+    return lambda store, row: store.setAttribute(
+        row, attribute, not store.getFlag(row, attribute)
+    )
+
+
+@pytest.mark.parametrize(
+    "corrupt, expected_in_message",
+    [
+        pytest.param(_corruptName, "name:", id="name"),
+        pytest.param(_corruptPoints, "points:", id="points-length"),
+        pytest.param(_corruptPointValue, "points[0]:", id="points-value"),
+        pytest.param(_corruptColor, "color:", id="color"),
+        pytest.param(_corruptFillMode, "fill_mode:", id="fill_mode"),
+        pytest.param(_corruptTags, "tags:", id="tags"),
+        pytest.param(_flip("closed"), "closed:", id="closed"),
+        pytest.param(_flip("negative"), "negative:", id="negative"),
+        pytest.param(_flip("hidden"), "hidden:", id="hidden"),
+    ],
+)
+def test_a_corrupted_column_is_caught_by_the_check_after_one_write(
+    real_section, corrupt, expected_in_message
+):
+    """The same, for the check every single write runs on its own row.
+
+    It answers from `_rowAgrees` when the row matches, so a column that
+    comparison left out would go unseen here and nowhere else.
+    """
+    trace = _anyTrace(real_section)
+    real_section._assertRowMatchesTrace(trace, "a check with nothing wrong")
+
+    corrupt(real_section._columns, real_section._column_rows[trace])
+
+    with pytest.raises(ColumnarDualWriteMismatch) as caught:
+        real_section._assertRowMatchesTrace(trace, "a deliberate corruption")
+    assert expected_in_message in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        pytest.param([(1, 2), (3, 4), (5, 7)], id="whole-numbers"),
+        pytest.param([(0.1 + 0.2, -0.0), (1e300, 1e-300)], id="extreme-floats"),
+        pytest.param([(float("inf"), 0.0), (1.0, 1.0)], id="infinity"),
+        pytest.param([(float("nan"), 0.0), (1.0, 1.0)], id="not-a-number"),
+        pytest.param([(1.0, 2.0)], id="one-point"),
+        pytest.param([], id="no-points"),
+    ],
+)
+def test_the_fast_row_comparison_never_passes_a_row_the_full_one_refuses(
+    real_section, points
+):
+    from PyReconstruct.modules.datatypes.section import _rowAgrees, _traceDifferences
+
+    trace = _anyTrace(real_section)
+    row = real_section._column_rows[trace]
+    store = real_section._columns
+    trace.points = points
+    store.setCoordinates(row, points)
+
+    refused = _traceDifferences(store.materializeTrace(row), trace)
+    if refused:
+        assert not _rowAgrees(store, row, trace)
+        with pytest.raises(ColumnarDualWriteMismatch):
+            real_section._assertRowMatchesTrace(trace, "a write")
+    else:
+        real_section._assertRowMatchesTrace(trace, "a write")
+
+
 def test_a_missing_row_inside_a_shared_contour_is_caught(real_section):
     """A contour that survives with one trace too few.
 
