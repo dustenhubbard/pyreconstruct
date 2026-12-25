@@ -344,6 +344,7 @@ def test_new_viewer_is_the_mainwindow_viewer_when_its_first_meshes_land(qapp):
         viewer=None,
         series=mock.Mock(jser_fp=SERIES_FP, getOption=lambda name: False),
         screen_info=None,
+        field=SimpleNamespace(section=None),  # holds no section
     )
 
     def widget_init(self, parent=None):
