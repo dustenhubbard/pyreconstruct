@@ -1800,13 +1800,19 @@ class Series():
             if stubs:
                 # before any stub is in place, so cleanup keeps the store
                 lazy_sections.recordFolder(store, hidden_dir)
-            # the state of each file as unpacked: once in place, another
-            # program can replace it before the series data notes the files
-            unpacked = {}
+            # the state of each section's file as unpacked: once in place,
+            # another program can replace it before the series data notes it.
+            # Imported by name: test_store_recovery.py opens a series with an
+            # older store_open in place of the module, which lacks this.
+            from .store_open import fileIdentity
+            unpacked = {
+                n: fileIdentity(os.stat(os.path.join(work_dir, name)))
+                for n, name in sections.items()
+            }
             for name in sorted(os.listdir(work_dir), key=lambda n: n == series_name):
-                unpacked_fp = os.path.join(work_dir, name)
-                unpacked[name] = store_open.fileIdentity(os.stat(unpacked_fp))
-                os.replace(unpacked_fp, os.path.join(hidden_dir, name))
+                os.replace(
+                    os.path.join(work_dir, name), os.path.join(hidden_dir, name)
+                )
             os.rmdir(work_dir)
             series_fp = os.path.join(hidden_dir, series_name)
             progress += 1
@@ -1820,7 +1826,7 @@ class Series():
                 lazy_sections.attach(series, stubs)
 
             # gather the series data
-            series.data.recordFiles({n: unpacked[name] for n, name in sections.items()})
+            series.data.recordFiles(unpacked)
             if store is not None:
                 store.fillSeriesData(series)
             else:

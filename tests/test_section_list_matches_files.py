@@ -332,18 +332,33 @@ def test_a_file_written_during_a_refresh_is_read(store, window, monkeypatch):
     assert late and series.flagSectionsToRead(["mine"]) == _flagged(series) == {60}
 
 
-@pytest.mark.parametrize("snum", [0, 100])
-def test_a_refresh_stopped_while_it_notes_the_files(store, window, monkeypatch, snum):
+@pytest.mark.parametrize("stop", ["rows emptied", 0, 100, "files noted"])
+def test_a_refresh_stopped_while_it_notes_the_files(store, window, monkeypatch, stop):
+    """Stopped just before, at a section, and just after."""
     series = window.series
-    state = SeriesData.fileState
+    state, record = SeriesData.fileState, SeriesData.recordFiles
 
-    def stop(data, n):
-        if n == snum:
+    def atSection(data, n):
+        if n == stop:
             raise KeyboardInterrupt
         return state(data, n)
 
+    def rowsEmptied(data, name, value):
+        object.__setattr__(data, name, value)
+        if name == "data":
+            raise KeyboardInterrupt
+
+    def filesNoted(data):
+        record(data)
+        raise KeyboardInterrupt
+
     with monkeypatch.context() as m:
-        m.setattr(SeriesData, "fileState", stop)
+        if stop == "rows emptied":
+            m.setattr(SeriesData, "__setattr__", rowsEmptied)
+        elif stop == "files noted":
+            m.setattr(SeriesData, "recordFiles", filesNoted)
+        else:
+            m.setattr(SeriesData, "fileState", atSection)
         with pytest.raises(KeyboardInterrupt):
             series.data.refresh(show_progress=False)
     assert _ztrace(series, True) == HOLDING
@@ -382,23 +397,34 @@ def saved(request, store, window, monkeypatch, tmp_path):
         return path, fast_dumps(section.getDict())
 
 
-def _openThenWritten(saved):
+def _openThenWritten(saved, at_last_move=None):
     """Open the series. Section 55's file is replaced once the files are in
-    the working folder, before the series is built."""
+    the working folder, before the series is built: at the next progress step
+    or, with a monkeypatch as at_last_move, as the last move returns."""
     path, data = saved
     folder = os.path.join(os.path.dirname(path), ".again")
+    replace = os.replace
     late = []
+
+    def written():
+        if late or not os.path.exists(os.path.join(folder, "again.ser")):
+            return
+        late.append(55)
+        another = os.path.join(os.path.dirname(path), "another")
+        with open(another, "wb") as f:
+            f.write(data)
+        replace(another, os.path.join(folder, "again.55"))
+
+    def replaceThenWritten(src, dst, **kwargs):
+        replace(src, dst, **kwargs)
+        written()
 
     class AnotherProgram(NullProgressReporter):
         def set_progress(self, percent):
-            if late or not os.path.exists(os.path.join(folder, "again.ser")):
-                return
-            late.append(55)
-            another = os.path.join(os.path.dirname(path), "another")
-            with open(another, "wb") as f:
-                f.write(data)
-            os.replace(another, os.path.join(folder, "again.55"))
+            written()
 
+    if at_last_move:
+        at_last_move.setattr(os, "replace", replaceThenWritten)
     series = Series.openJser(path, progress=AnotherProgram)
     series.setProgressReporter(NullProgressReporter)
     assert late, "fixture premise"
@@ -411,6 +437,11 @@ def test_a_file_written_while_the_series_opens_is_read(saved, command):
         assert series.data.uncertainSections() == {55}
         assert command(series, HOLDING | {55})
         assert _on_file(series) == HOLDING | {55}, "fixture premise"
+
+
+def test_a_file_written_as_the_last_one_is_moved_is_read(saved, monkeypatch):
+    with _openThenWritten(saved, monkeypatch) as series:
+        assert series.data.uncertainSections() == {55}
 
 
 def test_a_flag_written_while_the_series_opens_is_deleted_by_name(saved, window, qapp):
@@ -427,6 +458,18 @@ def test_an_open_leaves_no_file_to_read_again(saved):
     with Series.openJser(saved[0], progress=NullProgressReporter) as series:
         assert series.sectionsToRead([OBJECT]) == HOLDING
         assert series.flagSectionsToRead(["mine"]) == {8}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file names are not bytes on Windows")
+def test_an_open_by_another_spelling_of_the_path(saved):
+    """The path as text can differ from the names a listing gives, for the
+    same file."""
+    path = os.path.join(os.path.dirname(saved[0]), "caf\u00e9.jser")
+    os.rename(saved[0], path)
+    spelled = os.fsencode(path).decode("ascii", "surrogateescape")
+    assert spelled != path and os.path.samefile(spelled, path), "fixture premise"
+    with Series.openJser(spelled, progress=NullProgressReporter) as series:
+        assert series.sectionsToRead([OBJECT]) == HOLDING
 
 
 def _thenWritten(monkeypatch, fp):
