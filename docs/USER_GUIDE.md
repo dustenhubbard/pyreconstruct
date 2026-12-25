@@ -585,6 +585,15 @@ has one in range: PyReconstruct says why and keeps the current profile. If it
 refuses the profile you selected in the profiles dialog, or can't check it in
 the section file, it leaves the other changes in the dialog unapplied.
 
+Before the first brightness or contrast change to a profile in an open series,
+**Preserve Profile** asks whether to work in a copy. **Yes** asks for a name and
+switches to a copy, so the original stays as it was. **No** changes the current
+profile and first keeps a copy, named like `original (backup)`. **Cancel**
+changes nothing. To change the current profile without the question or a backup,
+check **Change the current profile without asking or saving a backup** under
+**Series ▸ Options… ▸ View**. PyReconstruct then keeps no copy of the earlier
+values. Alignment changes still ask.
+
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
 it was acquired. **Edit ▸ Undo** takes back the change on every section.
