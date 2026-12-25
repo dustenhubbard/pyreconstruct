@@ -222,8 +222,8 @@ def _clean_message(text: str, clean) -> str:
     return "".join(parts)
 
 
-def _without_names(text: str) -> str:
-    """``text`` with no home folder and without this account's name, for a link.
+def without_names(text: str) -> str:
+    """``text`` with no home folder and without this account's name, to send.
 
     PyReconstruct's own files start at ``PyReconstruct/``, a home folder
     becomes ``~``, and the name becomes ``USER``. The name goes where it is a
@@ -231,7 +231,7 @@ def _without_names(text: str) -> str:
     the text shows to be one. Elsewhere it stays if it is only digits, shorter
     than four bytes or in ``_WORDS``. A traceback's own words, its line numbers and
     the type of each exception stay. Never raises: "" when the text can't be
-    cleaned, so that the link goes out without it.
+    cleaned, so that it is sent without it.
     """
     try:
         clean = _text_cleaner()
@@ -273,7 +273,7 @@ def prefilled_issue_url(form_url: str) -> str:
     hand.
     """
     try:
-        setup = _without_names("\n".join(_context_lines()))
+        setup = without_names("\n".join(_context_lines()))
         if not setup:
             return form_url
         joiner = "&" if "?" in form_url else "?"
@@ -319,14 +319,14 @@ def _fit_report(prefix: str, report: str, max_chars: int, encode) -> Optional[st
 def issue_url_for_report(form_url: str, report: str) -> str:
     """The bug form with the setup field prefilled and ``report`` in the error field.
 
-    The report goes in without home folders or user names (``_without_names``).
+    The report goes in without home folders or user names (``without_names``).
     Keeps the link under ``ISSUE_URL_MAX_CHARS`` by cutting the middle of the
     report (see ``_fit_report``). Never raises: on any failure the setup-only
     link comes back, and failing that the plain form.
     """
     try:
         base = prefilled_issue_url(form_url)
-        report = _without_names(report)
+        report = without_names(report)
         if not report:
             return base
         joiner = "&" if "?" in base else "?"
@@ -358,14 +358,14 @@ def mailto_for_report(address: str, report: str) -> str:
 
     The subject is the report's first line ("PyReconstruct error report" or
     "PyReconstruct diagnostic report"). Both go in without home folders or user
-    names (``_without_names``). The body is cut in the middle the same way as
+    names (``without_names``). The body is cut in the middle the same way as
     the bug form's, to stay under ``MAILTO_MAX_CHARS``. Never raises: with a
     report too long to cut down the mail comes back with the subject alone, and
     on any failure it is the bare address.
     """
     base = f"mailto:{address}"
     try:
-        report = _without_names(report)
+        report = without_names(report)
         if not report:
             return base
         subject = report.splitlines()[0].strip() or "PyReconstruct report"

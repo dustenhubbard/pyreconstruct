@@ -31,6 +31,7 @@ from PyReconstruct.modules.backend.func.error_report import (
     issue_url_for_report,
     mailto_for_report,
     prefilled_issue_url,
+    without_names,
 )
 
 
@@ -63,6 +64,34 @@ def _open_url(url: str) -> bool:
         return False
 
 
+def _offer_email_text(title: str, program: str, text: str, parent=None) -> None:
+    """Say that ``program`` could not open, and offer ``text`` to paste into an email.
+
+    Only the button copies it. With no text or no clipboard there is no such
+    button, and the message gives the address alone.
+    """
+    clipboard = QApplication.clipboard()
+    can_copy = bool(text) and clipboard is not None
+    address = html.escape(developers_email)
+    if can_copy:
+        advice = f"Click <b>Copy email text</b>, then paste it into an email to {address}."
+    else:
+        advice = f"Please write to {address}."
+    box = QMessageBox(
+        QMessageBox.Information,
+        title,
+        f"PyReconstruct could not open your {program}. {advice}",
+        parent=parent,
+    )
+    box.setTextInteractionFlags(Qt.TextBrowserInteraction)
+    copy_btn = box.addButton("Copy email text", QMessageBox.AcceptRole) if can_copy else None
+    close_btn = box.addButton("Close", QMessageBox.RejectRole)
+    box.setDefaultButton(copy_btn or close_btn)
+    box.exec()
+    if can_copy and box.clickedButton() is copy_btn:
+        clipboard.setText(text)
+
+
 class ErrorReportDialog(QDialog):
     """Modal window that shows a copyable report.
 
@@ -72,7 +101,8 @@ class ErrorReportDialog(QDialog):
     opens the bug form with the report filled in, "Email developers" starts a
     mail with the report as its body, and "Copy report to clipboard" copies it
     for anywhere else. Both links are trimmed to fit a URL; the copy is always
-    the full text.
+    the full text. When a link cannot open, a message offers the whole report
+    without home folders and user names.
     """
 
     def __init__(self, summary_html: str, report: str, parent=None, issue_url: str = None):
@@ -121,23 +151,17 @@ class ErrorReportDialog(QDialog):
         self.resize(720, 480)
 
     def _open(self, url: str, what: str) -> None:
-        """Open ``url``; if the OS cannot, say so and point to the copy button.
+        """Open ``url``; if the OS cannot, say so and offer the report as text.
 
         ``what`` names the program that should have opened ("email program" or
         "web browser"). Without this, a click on a machine with no mail program
-        does nothing and the address appears nowhere.
+        does nothing and the address appears nowhere. The text is for an email,
+        so names go from it as they do from the links (``without_names``).
         """
-        if _open_url(url):
+        if _open_url(url) or is_unattended():
             return
         try:
-            QMessageBox.information(
-                self,
-                "Could not open link",
-                f"PyReconstruct could not open your {what}. Click "
-                "<b>Copy report to clipboard</b>, then paste the report into an "
-                f"email to {html.escape(developers_email)}.",
-                QMessageBox.Ok,
-            )
+            _offer_email_text("Could not open link", what, without_names(self._report), self)
         except Exception:
             pass
 
@@ -362,22 +386,7 @@ def open_developer_email(kind: str, parent=None):
     if is_unattended():
         print(f"Could not open an email to {developers_email}")
         return
-    box = QMessageBox(
-        QMessageBox.Information,
-        "Could not open email",
-        "PyReconstruct could not open your email program. Click "
-        "<b>Copy email text</b>, then paste it into an email to "
-        f"{html.escape(developers_email)}.",
-        parent=parent,
-    )
-    box.setTextInteractionFlags(Qt.TextBrowserInteraction)
-    copy_btn = box.addButton("Copy email text", QMessageBox.AcceptRole)
-    box.addButton("Close", QMessageBox.RejectRole)
-    box.setDefaultButton(copy_btn)
-    box.exec()
-    clipboard = QApplication.clipboard()
-    if box.clickedButton() is copy_btn and clipboard is not None:
-        clipboard.setText(text)
+    _offer_email_text("Could not open email", "email program", text, parent)
 
 
 # Faults already reported in this session, by _error_signature. See
