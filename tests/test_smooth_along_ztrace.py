@@ -236,14 +236,18 @@ def test_a_mesh_file_is_shifted_and_says_so(column, tmp_path, monkeypatch):
 
 # --- when it can't be used ----------------------------------------------------
 
-@pytest.mark.parametrize("smoothing", [
+UNUSABLE = [
     {"source": RAW, "target": "", "window": 4},
     {"source": RAW, "window": 4},
     {"source": "gone", "target": SMOOTHED},
     {"source": RAW, "target": RAW},
     {"source": [RAW], "target": SMOOTHED},
+    {"source": RAW, "target": {"name": SMOOTHED}},
     "column_zlen",
-])
+]
+
+
+@pytest.mark.parametrize("smoothing", UNUSABLE)
 def test_a_setting_that_cannot_be_used_draws_as_traced_and_says_so(column, smoothing):
     before = _mesh(column)
     column.setAttr(OBJ, "3D_smooth", smoothing)
@@ -251,6 +255,42 @@ def test_a_setting_that_cannot_be_used_draws_as_traced_and_says_so(column, smoot
     assert np.array_equal(before["vertices"], after["vertices"])
     assert after["smoothing_problem"].startswith(f"{OBJ} is shown without its z-trace smoothing.")
     assert get_3D_meshes(column, [OBJ])[OBJ].smoothing_problem == after["smoothing_problem"]
+
+
+@pytest.mark.parametrize("smoothing", UNUSABLE)
+def test_a_setting_that_cannot_be_used_does_not_stop_a_ztrace_edit(column, smoothing):
+    for name in ("one", "two"):
+        column.ztraces[name] = column.ztraces[RAW].copy()
+    column.setAttr(OBJ, "3D_smooth", smoothing)
+    assert column.deleteZtraces(["one"]) == []
+    column.editZtraceAttributes("two", "moved", None)
+    assert "one" not in column.ztraces and "two" not in column.ztraces
+    assert "moved" in column.modified_ztraces
+    assert column.getAttr(OBJ, "3D_smooth") == smoothing
+
+
+def test_a_point_on_a_section_the_series_lost_is_skipped(column):
+    expected, _ = column.ztraceSmoothingShifts(OBJ, RAW, SMOOTHED)
+    for name in (RAW, SMOOTHED):
+        column.ztraces[name].points.append((50, 50, max(column.sections) + 1))
+    assert column.ztraceSmoothingShifts(OBJ, RAW, SMOOTHED) == (expected, "")
+
+
+def test_an_alignment_that_is_gone_counts_as_the_series_alignment(column):
+    expected, _ = column.ztraceSmoothingShifts(OBJ, RAW, SMOOTHED)
+    column.setAttr(RAW, "alignment", "gone", ztrace=True)
+    assert column.ztraceSmoothingShifts(OBJ, RAW, SMOOTHED) == (expected, "")
+
+
+def test_what_cannot_be_smoothed_is_refused_with_the_reason(column):
+    assert column.ztraceSmoothingShifts("nothing", RAW, SMOOTHED) == (
+        None, "nothing has no traces.")
+    ## the z-traces share a section, but not one the object is on
+    outside = max(column.data["objects"][OBJ].traces) + 1
+    for name in (RAW, SMOOTHED):
+        column.ztraces[name].points = [(5, 5, outside)]
+    assert column.ztraceSmoothingShifts(OBJ, RAW, SMOOTHED) == (
+        None, f"{RAW} and {SMOOTHED} share no section that {OBJ} is on.")
 
 
 def test_different_alignments_are_refused(column):
@@ -275,6 +315,16 @@ def test_a_renamed_ztrace_keeps_the_smoothing(column):
     after = _mesh(column)
     assert after["smoothing"] == "smooth-path"
     assert np.array_equal(before["vertices"], after["vertices"])
+
+
+def test_setting_and_removing_it_leave_something_to_save(column):
+    for change in (
+        lambda: column.setZtraceSmoothing([OBJ], RAW, SMOOTHED),
+        lambda: column.removeZtraceSmoothing([OBJ]),
+    ):
+        column.modified = False
+        change()
+        assert column.modified
 
 
 def test_a_deleted_ztrace_ends_the_smoothing(column):
@@ -334,13 +384,29 @@ def _undo(window, main_window_dialogs, redo=False):
     window.undo(redo)
 
 
-def test_the_commands_set_and_remove_it_with_undo(window, main_window_dialogs):
+@pytest.fixture
+def stale(window):
+    """The objects an open 3D scene was told to rebuild, in order."""
+    marked = []
+    window.viewer = SimpleNamespace(
+        is_closed=False,
+        markStale=lambda obj_names=None, ztrace_names=None: marked.extend(obj_names or []),
+        markAllStale=lambda: None,
+    )
+    yield marked
+    window.viewer = None
+
+
+def test_the_commands_set_and_remove_it_with_undo(window, main_window_dialogs, stale):
     series, field = window.series, window.field
+    window.seriesModified(False)
     main_window_dialogs.responses.append(((RAW, SMOOTHED), True))
     field.smoothAlongZtrace()
     assert main_window_dialogs.dialogs[-1] == "Smooth Along Z-trace"
     assert "The largest shift is" in main_window_dialogs.notices[-1]
     assert series.getAttr(OBJ, "3D_smooth")["target"] == SMOOTHED
+    assert stale == [OBJ]
+    assert window.windowTitle().endswith("*")
 
     _undo(window, main_window_dialogs)
     assert not series.getAttr(OBJ, "3D_smooth")
@@ -348,8 +414,35 @@ def test_the_commands_set_and_remove_it_with_undo(window, main_window_dialogs):
     assert series.getAttr(OBJ, "3D_smooth")["source"] == RAW
 
     field.section.selected_traces = list(field.section.contours[OBJ])
+    stale.clear()
+    window.seriesModified(False)
     field.removeZtraceSmoothing()
     assert not series.getAttr(OBJ, "3D_smooth")
+    assert stale == [OBJ]
+    assert window.windowTitle().endswith("*")
+    _undo(window, main_window_dialogs)
+    assert series.getAttr(OBJ, "3D_smooth")["target"] == SMOOTHED
+
+
+def test_the_confirmation_counts_the_sections_without_a_pair(window, main_window_dialogs):
+    main_window_dialogs.responses.append(((RAW, SMOOTHED), True))
+    main_window_dialogs.confirm_accepted = False
+    window.field.smoothAlongZtrace()
+    assert "no point on both" not in main_window_dialogs.notices[-1]
+
+    window.series.ztraces[SMOOTHED].points.pop(2)
+    window.series.ztraces[SMOOTHED].points.pop(4)
+    main_window_dialogs.responses.append(((RAW, SMOOTHED), True))
+    window.field.smoothAlongZtrace()
+    assert "Up to 2 section(s)" in main_window_dialogs.notices[-1]
+
+
+def test_one_ztrace_is_not_enough_to_smooth_along(window, main_window_dialogs):
+    for name in set(window.series.ztraces) - {RAW}:
+        del window.series.ztraces[name]
+    window.field.smoothAlongZtrace()
+    assert main_window_dialogs.dialogs == []
+    assert "needs a raw and a smoothed z-trace" in main_window_dialogs.notices[-1]
 
 
 @pytest.mark.parametrize("response, accepted", [
@@ -380,12 +473,13 @@ def test_the_dialog_offers_the_objects_own_ztraces(window, monkeypatch):
 
 
 def test_deleting_a_used_ztrace_says_what_changed_and_undo_brings_both_back(
-        window, main_window_dialogs):
+        window, main_window_dialogs, stale):
     series, field = window.series, window.field
     series.setZtraceSmoothing([OBJ], RAW, SMOOTHED)
     field.section.selected_ztraces = [(series.ztraces[SMOOTHED], 1)]
     field.deleteZtrace()
     assert SMOOTHED not in series.ztraces
+    assert OBJ in stale
     assert OBJ in main_window_dialogs.notices[-1]
     assert not series.getAttr(OBJ, "3D_smooth")
 

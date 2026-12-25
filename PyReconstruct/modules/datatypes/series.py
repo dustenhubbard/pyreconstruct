@@ -4488,11 +4488,12 @@ class Series():
             Returns:
                 (list): the names of the objects
         """
-        ztrace_names = set(ztrace_names)
+        # a list: a damaged file can hold a name that can't be hashed
+        ztrace_names = list(ztrace_names)
         return [
             obj_name for obj_name, attrs in self.obj_attrs.items()
             if isinstance(attrs.get("3D_smooth"), dict)
-            and ztrace_names & {attrs["3D_smooth"].get(k) for k in ("source", "target")}
+            and any(attrs["3D_smooth"].get(k) in ztrace_names for k in ("source", "target"))
         ]
 
     def ztraceSmoothingShifts(self, obj_name : str, source : str, target : str) -> tuple:

@@ -319,7 +319,7 @@ class VPlotter(vedo.Plotter):
 
         pt = event.picked3d                # 3d coords of point under mouse
         x, y, s = self.getFieldCoords(msh, pt)
-        if obj.smoothing:
+        if obj.type != "scale_cube" and obj.smoothing:
             # between sections a shifted mesh has no exact field position
             txt = f"{name}\n{obj.smoothing}\nsection {s}"
         else:
