@@ -145,6 +145,93 @@ def buildsFromSeries(series : Series, obj_names : list, ztrace_names : list) -> 
     )
 
 
+def areNumbers(value, *shape) -> bool:
+    """Whether a value read from JSON is a number, or lists of numbers of a shape.
+    True and False count: VTK takes them as 1 and 0.
+
+        Params:
+            value: the value
+            shape (int): the length of each level of lists; none for one number
+        Returns:
+            (bool): True if it is
+    """
+    try:
+        found = np.array(value)
+    except ValueError:  # lists of uneven lengths
+        return False
+    return found.shape == shape and found.dtype.kind in "biuf"
+
+
+def isScene(d) -> bool:
+    """Whether what a file holds has every part CustomPlotter.loadScene uses.
+
+        Params:
+            d: the file's content, as json.load returns it
+        Returns:
+            (bool): True if it can be loaded
+    """
+    def usable(entry, *needed):
+        color, alpha, tform = (entry.get(k) for k in ("color", "alpha", "tform"))
+        return (
+            isinstance(entry["name"], str)
+            and all(k in entry for k in needed)
+            # a word or a number names a color too
+            and areNumbers(vedo.get_color(color), 3)
+            and (alpha is None or areNumbers(alpha))
+            and (not tform or areNumbers(tform, 4, 4))
+        )
+
+    try:
+        camera = d["camera"]
+        parallel = camera.get("parallel_projection", False)
+        cubes = d["scene_objects"]["scale_cubes"]
+        # null is a list too in a group that asks for nothing
+        lists = [
+            entries
+            for group in d["scene_objects"]["series_fps"].values()
+            for entries in (group["objects"], group["ztraces"])
+            if entries is not None or group["objects"] or group["ztraces"]
+        ]
+        return (
+            all(areNumbers(camera[k], 3) for k in ("position", "focal_point", "view_up"))
+            and areNumbers(camera["distance"])
+            # missing from the files of older versions
+            and areNumbers(camera.get("parallel_scale", 1))
+            and isinstance(parallel, int) and parallel in (0, 1)
+            and all(isinstance(entries, list) for entries in (cubes, *lists))
+            and all(usable(cube, "color", "alpha", "tform") for cube in cubes)
+            # names alone, or dictionaries (sceneEntries)
+            and all(
+                all(isinstance(entry, str) for entry in entries)
+                or all(usable(entry) for entry in entries)
+                for entries in lists
+            )
+        )
+    except (AttributeError, LookupError, TypeError, ValueError, OverflowError, RecursionError):
+        # a part missing, misshapen, too large or nested too deep
+        return False
+
+
+def readScene(load_fp : str) -> Union[dict, None]:
+    """Read a scene file, and say so if it can't be read as a 3D scene.
+
+        Params:
+            load_fp (str): the filepath to the saved scene
+        Returns:
+            (dict): the scene, as CustomPlotter.saveScene writes it; None if
+                the file can't be used
+    """
+    try:
+        with open(load_fp, "r") as f:
+            d = json.load(f)
+    except (OSError, ValueError, RecursionError):  # not there, not text or not JSON
+        d = None
+    if isScene(d):
+        return d
+    notify(f"PyReconstruct can't read {os.path.basename(load_fp)} as a 3D scene.")
+    return None
+
+
 class VPlotter(vedo.Plotter):
 
     def __init__(self, qt_parent, *args, **kwargs):
@@ -153,6 +240,7 @@ class VPlotter(vedo.Plotter):
         super().__init__(*args, **kwargs)
 
         self.objs = SceneObjectList()
+        self.build_failed = False  # a mesh asked for is not in the scene, and it was reported
 
         self.text_color = "black"
         
@@ -761,15 +849,17 @@ class VPlotter(vedo.Plotter):
             if remove_first:
                 names = ([md["name"]], []) if md["type"] == "object" else ([], [md["name"]])
                 self.removeFromScene(*names, series.jser_fp, save_state=False)
+            # drawn before it is listed: an error leaves no entry with nothing to see
+            self.add(vm)
             obj = self.objs.add(vm, series, md["name"], md["type"], md["color"], md["alpha"])
             if md["tform"]:
                 obj.applyTform(md["tform"])
-            self.add(vm)
             placed.append(obj)
         self.render()
         if placed:
             self.qt_parent.updateObjectList(placed)
         if failures:
+            self.build_failed = True
             for failure in failures:
                 names = ([failure["name"]], []) if failure["type"] == "object" else ([], [failure["name"]])
                 self.objs.markStale(*names, series.jser_fp)
@@ -829,11 +919,16 @@ class VPlotter(vedo.Plotter):
             ztraces,
             progress=True,
         )
+        placed = []
         worker.signals.result.connect(
-            lambda result: self.placeInScene(
-                result, remove_first=remove_first, save_state=save_state)
+            lambda result: placed.append(self.placeInScene(
+                result, remove_first=remove_first, save_state=save_state))
         )
         self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
+        # the worker or placeInScene raised: Qt reports an error there, and it
+        # doesn't reach this line
+        if not placed:
+            self.build_failed = True
 
     def showHelp(self):
         """Show the keyboard shortcuts available to the user."""
@@ -1289,7 +1384,23 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # register now or the first batch would refresh against no viewer and
         # stay unmarked.
         self.mainwindow.viewer = self
+        try:
+            self.showFirst(names, ztraces, load_fp)
+        except BaseException:
+            # never shown: left open, the next add or file would go into it
+            if not self.is_closed:
+                self.close()
+            raise
 
+    def showFirst(self, names : list, ztraces : bool, load_fp : str):
+        """Build what the window was opened for and show the window, or close
+        it if the build failed and left nothing to show.
+
+            Params:
+                names (list): the objects or z-traces to add
+                ztraces (bool): True if the names are of z-traces
+                load_fp (str): the scene file to load instead
+        """
         # gerenate objects and display
         if load_fp:
             if not self.loadScene(load_fp) and not self.is_closed:
@@ -1305,9 +1416,11 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 self.close()
             else:
                 self.addToScene(names, [], remove_first=False, save_state=False)
+        if self.plt.build_failed and not self.plt.objs.values() and not self.is_closed:
+            self.close()
 
-        # nothing was loaded, the add was refused, or the window was closed
-        # during the build: it is not shown
+        # nothing was loaded or built, the add was refused, or the window was
+        # closed during the build: it is not shown
         if self.is_closed:
             return
 
@@ -1449,9 +1562,10 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             if not load_fp:
                 return False
             
-        # load the JSON file
-        with open(load_fp, "r") as f:
-            d = json.load(f)
+        # read and checked before the scene or its history changes
+        d = readScene(load_fp)
+        if d is None:
+            return False
 
         # settled before the scene or its history changes
         opened = d["scene_objects"]["series_fps"].get(self.series.jser_fp)

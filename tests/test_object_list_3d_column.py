@@ -336,6 +336,11 @@ def test_new_viewer_is_the_mainwindow_viewer_when_its_first_meshes_land(qapp):
 
         def addToScene(self, objs, ztraces, **kwargs):
             seen.append(self.qt_parent.mainwindow.viewer)
+            self.objs.add(
+                SimpleNamespace(metadata={}),
+                SimpleNamespace(jser_fp=SERIES_FP, host_tree=None),
+                "d001", "object", (255, 0, 0), 1.0,
+            )
 
         def __getattr__(self, name):  # menu callbacks
             return lambda *a, **k: None
