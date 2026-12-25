@@ -8,7 +8,7 @@ from typing import List, Union
 import numpy as np
 import trimesh
 
-from .objects_3D import Surface, Spheres, Contours
+from .objects_3D import Surface, Spheres, Contours, meshTform
 
 from PyReconstruct.modules.constants import EXPORT_ERRORS
 from PyReconstruct.modules.datatypes import Series
@@ -106,7 +106,9 @@ def export3DObjects(series: Series, obj_names : list, output_dir : str, export_t
         for i, (obj_name, obj_3D) in enumerate(obj_data.items()):
             progress.set_progress(100 * i / max(len(obj_data), 1))
 
-            export_name = mesh_export_name(obj_name, used)
+            # a mesh smoothed along a ztrace says so in its name
+            label = f"_{obj_3D.smoothing}" if obj_3D.smoothing else ""
+            export_name = mesh_export_name(obj_name + label, used)
             output_file = output_directory / f"{export_name}.{export_type}"
 
             if type(obj_3D) is Surface or type(obj_3D) is Spheres:
@@ -135,6 +137,9 @@ def export3DObjects(series: Series, obj_names : list, output_dir : str, export_t
                 f"{names}. Switch their 3D mode to surface or spheres to "
                 f"export them."
             )
+        for obj_3D in obj_data.values():
+            if obj_3D.smoothing_problem:
+                message += f"\n{obj_3D.smoothing_problem}"
         notify(message)
 
 
@@ -148,8 +153,9 @@ def export3DData(series: Series, obj_names: list, output_fp: str, notify_user: b
     errors = {}
     skipped = []
 
-    ## Build all meshes in a single pass over the sections
-    meshes = get_3D_meshes(series, obj_names)
+    ## Build all meshes in a single pass over the sections, as traced:
+    ## smoothing along a ztrace is for the shape, not for measurements
+    meshes = get_3D_meshes(series, obj_names, smoothed=False)
 
     # same shape as the write loop above, so the bar closes on every road out
     progress = _objectProgress(series, "Measuring 3D meshes...")
@@ -228,7 +234,7 @@ def _init_3D_obj(series: Series, obj_name: str) -> Union[Surface, Spheres, Conto
         return Contours(obj_name, series)
 
 
-def get_3D_meshes(series: Series, obj_names: list) -> dict:
+def get_3D_meshes(series: Series, obj_names: list, smoothed: bool = True) -> dict:
     """Get meshes for several objects in a SINGLE pass over the sections.
 
     Each section is loaded from disk once and its traces distributed to every
@@ -237,10 +243,17 @@ def get_3D_meshes(series: Series, obj_names: list) -> dict:
         Params:
             series (Series): the series containing the object data
             obj_names (list): the objects to build meshes for
+            smoothed (bool): False to leave out the shifts of objects smoothed
+                along a ztrace
         Returns:
             (dict): obj_name -> Surface/Spheres/Contours
     """
     obj_data = {name: _init_3D_obj(series, name) for name in obj_names}
+    if smoothed:
+        for name, obj_3D in obj_data.items():
+            obj_3D.shifts, obj_3D.smoothing, obj_3D.smoothing_problem = (
+                series.getZtraceSmoothing(name)
+            )
 
     # precompute each object's alignment once (not once per section)
     alignments = {name: series.getAttr(name, "alignment") for name in obj_data}
@@ -256,12 +269,10 @@ def get_3D_meshes(series: Series, obj_names: list) -> dict:
 
         for obj_name in (wanted & section.contours.keys()):
 
-            obj_alignment = alignments[obj_name]
-
-            if not obj_alignment:
-                tform = section.tform
-            else:
-                tform = section.tforms[obj_alignment]
+            shifts = obj_data[obj_name].shifts
+            tform = meshTform(
+                section, alignments[obj_name], shifts[snum] if shifts else None
+            )
 
             for trace in section.contours[obj_name]:
                 obj_data[obj_name].addTrace(trace, snum, tform)

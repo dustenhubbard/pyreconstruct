@@ -1401,6 +1401,94 @@ class FieldWidgetObject(FieldWidgetTrace):
         
         return True
     
+    @object_function(update_objects=False, reload_field=False, roi_box_ok=True)
+    def smoothAlongZtrace(self, obj_names : list):
+        """Shift objects' sections in 3D by a smoothed minus a raw ztrace."""
+        ztrace_names = sorted(self.series.ztraces)
+        if len(ztrace_names) < 2:
+            notify(
+                "Smoothing along a z-trace needs a raw and a smoothed z-trace. "
+                "Smooth in the Z-trace list makes the smoothed one."
+            )
+            return False
+
+        # offer the z-traces in use, else the object's own and its smoothed copy
+        current = self.series.getAttr(obj_names[0], "3D_smooth")
+        if not isinstance(current, dict):
+            current = {}
+        source, target = current.get("source"), current.get("target")
+        if source not in ztrace_names:
+            source = f"{obj_names[0]}_zlen"
+        if source not in ztrace_names:
+            source = None
+        if target not in ztrace_names:
+            copies = [n for n in ztrace_names if source and n.startswith(f"{source}_smooth")]
+            target = copies[0] if copies else None
+
+        shown = ", ".join(sorted(obj_names)[:5])
+        if len(obj_names) > 5:
+            shown += f" and {len(obj_names) - 5} more"
+        structure = [
+            [f"{'Objects' if len(obj_names) > 1 else 'Object'}: {shown}"],
+            ["Raw z-trace:", (True, "combo", ztrace_names, source)],
+            ["Smoothed z-trace:", (True, "combo", ztrace_names, target)],
+        ]
+        response, confirmed = QuickDialog.get(self, structure, "Smooth Along Z-trace")
+        if not confirmed:
+            return False
+        source, target = response
+
+        # check every object, and find the largest shift and what is filled in
+        problems, largest, filled = [], 0, 0
+        for name in obj_names:
+            shifts, problem = self.series.ztraceSmoothingShifts(name, source, target)
+            if problem:
+                problems.append(problem)
+                continue
+            on = set(self.series.data["objects"][name].traces)
+            largest = max(largest, *(math.hypot(*shifts[snum]) for snum in on))
+            filled = max(filled, len(
+                on - self.series.ztraceSmoothingSections(name, source, target)
+            ))
+        if problems:
+            notify("\n\n".join(dict.fromkeys(problems)))
+            return False
+
+        message = (
+            f"The largest shift is {largest:.3g} µm.\n\n"
+            "Only the 3D scene and exported meshes change. The traces and every "
+            "measurement stay as they are."
+        )
+        if filled:
+            message += (
+                f"\n\nUp to {filled} section(s) of an object have no point on both "
+                "z-traces. They take a shift between those of their neighbors."
+            )
+        if not notifyConfirm(message):
+            return False
+
+        self.series_states.addState()
+        self.series.setZtraceSmoothing(obj_names, source, target)
+        self.table_manager.updateObjects(obj_names)
+        self.mainwindow.seriesModified(True)
+
+        return True
+
+    @object_function(update_objects=False, reload_field=False, roi_box_ok=True)
+    def removeZtraceSmoothing(self, obj_names : list):
+        """Show objects in 3D as traced again."""
+        smoothed = [n for n in obj_names if self.series.getAttr(n, "3D_smooth")]
+        if not smoothed:
+            notify("The selected objects are not smoothed along a z-trace.")
+            return False
+
+        self.series_states.addState()
+        self.series.removeZtraceSmoothing(smoothed)
+        self.table_manager.updateObjects(smoothed)
+        self.mainwindow.seriesModified(True)
+
+        return True
+
     @object_function(update_objects=True, reload_field=False)
     def bulkCurate(self, names : list, curation_status : str):
         """Set the curation status for multiple selected objects.
