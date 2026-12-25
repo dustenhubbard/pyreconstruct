@@ -12,6 +12,7 @@ body.
 The buttons are clicked for real; only the hand-off to the OS is replaced, so
 nothing opens a browser or a mail client during the run.
 """
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -168,15 +169,17 @@ def refused(monkeypatch):
 @pytest.fixture
 def messages(monkeypatch):
     """Each message shown, as (text, button names). ``messages.press`` names the
-    button to click in it."""
+    button to click in it, and ``messages.title`` is the last one's title."""
     class Messages(list):
         press = "Close"
+        title = None
 
     shown = Messages()
 
     def answer(box):
         buttons = {button.text(): button for button in box.buttons()}
         shown.append((box.text(), set(buttons)))
+        shown.title = box.windowTitle()
         buttons[shown.press].click()
 
     monkeypatch.setattr(errors.QMessageBox, "exec", answer)
@@ -218,6 +221,8 @@ def test_a_link_that_cannot_open_offers_the_report_without_names(
     show()
     [(text, buttons)] = messages
     assert buttons == {"Copy email text", "Close"}
+    if sys.platform != "darwin":  # a message box has no title there
+        assert messages.title == "Could not open link"
     assert f"could not open your {program}" in text
     assert "Copy email text" in text and ADDRESS in text
     assert refused.text() == (clean if press == "Copy email text" else "untouched")
