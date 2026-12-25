@@ -22,12 +22,9 @@ import pytest
 from PyReconstruct.modules.datatypes import Trace
 from PyReconstruct.modules.gui.dialog import trace as trace_dialog_module
 from PyReconstruct.modules.gui.dialog.helper import MultiInput
-from PyReconstruct.modules.gui.dialog.quick_dialog import QuickTabDialog
 from PyReconstruct.modules.gui.dialog.trace import TraceDialog
-from PyReconstruct.modules.gui.dialog.trace_palette import (
-    TracePaletteDialog,
-    parseTags,
-)
+from PyReconstruct.modules.gui.dialog.palette_table import TAGS, cellText, parseTags
+from PyReconstruct.modules.gui.dialog.trace_palette import TracePaletteDialog
 
 
 def _trace(tags):
@@ -77,16 +74,14 @@ def test_parse_tags(text, expected):
 def palette_dialog(qapp, real_series, monkeypatch):
     """A real TracePaletteDialog whose exec() does not block.
 
-    ``TracePaletteDialog.exec`` calls up to ``QuickDialog.exec``, which spins a
+    ``TracePaletteDialog.exec`` calls up to ``QDialog.exec``, which spins a
     modal loop that offscreen Qt has nobody to dismiss. Replacing the inherited
-    exec with the responses the widgets already produced leaves the part under
-    test, the palette write-back, running for real.
+    exec with a press of OK leaves the part under test, the palette write-back,
+    running for real.
     """
-    from PySide6.QtWidgets import QWidget
+    from PySide6.QtWidgets import QDialog, QWidget
 
-    monkeypatch.setattr(
-        QuickTabDialog, "exec", lambda self: (self.responses, True)
-    )
+    monkeypatch.setattr(QDialog, "exec", lambda self: True)
     parent = QWidget()
     dialog = TracePaletteDialog(parent, real_series)
     yield dialog
@@ -94,9 +89,12 @@ def palette_dialog(qapp, real_series, monkeypatch):
     parent.deleteLater()
 
 
-def _tags_field(dialog, palette_name, row):
-    """The Tags line edit for one palette row (7 fields per trace)."""
-    return dialog.inputs[palette_name][row * 7 + 3].widget
+def _type_tags(dialog, row, text):
+    """Type into the Tags cell of one row of the palette on show."""
+    table = dialog.currentTable()
+    table.edit(table.model().index(row, TAGS))
+    table.delegate.open_editor.setText(text)
+    table.delegate.finish()
 
 
 def _all_palette_tags(series):
@@ -119,9 +117,9 @@ def test_palette_untagged_trace_stays_untagged(palette_dialog, real_series):
 def test_palette_partial_delete_leaves_the_remaining_tag(
     palette_dialog, real_series
 ):
-    name = next(iter(palette_dialog.inputs))
-    _tags_field(palette_dialog, name, 0).setText("axon, spine")
-    _tags_field(palette_dialog, name, 1).setText("axon, ")
+    name = palette_dialog.currentPalette().name
+    _type_tags(palette_dialog, 0, "axon, spine")
+    _type_tags(palette_dialog, 1, "axon, ")
 
     palette_dialog.accept()
     palette_dialog.exec()
@@ -134,10 +132,7 @@ def test_palette_partial_delete_leaves_the_remaining_tag(
 
 def test_palette_tags_cell_is_ordered():
     """The cell text is sorted, so a tag does not move between openings."""
-    structure = TracePaletteDialog.getStructure(
-        None, [_trace({"zeta", "alpha", "mu"})]
-    )
-    assert structure[1][3] == ("text", "alpha, mu, zeta")
+    assert cellText(_trace({"zeta", "alpha", "mu"}), TAGS) == "alpha, mu, zeta"
 
 
 # --- MultiInput, the trace attributes dialog's tag rows --------------------

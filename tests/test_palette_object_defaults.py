@@ -561,11 +561,9 @@ def test_no_custom_columns_means_no_custom_columns_header(tmp_path):
 
 
 def test_edit_all_palettes_keeps_every_items_defaults(tmp_path, monkeypatch):
-    """The palette editor rebuilds every palette from its cells on OK. The
-    cells hold no defaults, so they must be carried across, including through
-    a tab rename."""
+    """No cell shows a button's defaults, so an edit in a cell and a tab
+    rename must carry them across."""
     from PyReconstruct.modules.gui.dialog import trace_palette as tp
-    from PyReconstruct.modules.gui.dialog.quick_dialog import QuickTabDialog
 
     s = _open(tmp_path)
     try:
@@ -577,28 +575,14 @@ def test_edit_all_palettes_keeps_every_items_defaults(tmp_path, monkeypatch):
         # rename the tab through editTab's own path, then accept untouched
         monkeypatch.setattr(tp.QInputDialog, "getText", lambda *a, **k: ("renamed", True))
 
-        class RightClick:
-            def buttons(self): return tp.Qt.RightButton
-            def pos(self): return dlg.tab_widget.tabBar().tabRect(
-                dlg.tab_widget.currentIndex()).center()
+        dlg.renamePalette(dlg.tab_widget.currentIndex())
+        assert [p.name for p in dlg.palettes] == ["renamed"]
 
-        monkeypatch.setattr(QuickTabDialog, "mousePressEvent", lambda self, e: None, raising=False)
-        dlg.editTab(RightClick())
-        assert "renamed" in dlg.inputs and pal_name not in dlg.inputs
+        # an edit in a cell keeps them too
+        table = dlg.currentTable()
+        table.model().setData(table.model().index(idx, 0), "edited")
 
-        def fake_exec(self):
-            response = {}
-            for name, palette in s.palette_traces.items():
-                key = "renamed" if name == pal_name else name
-                flat = []
-                for t in palette:
-                    c = t.copy(); c.resize(1)
-                    flat += [t.name, t.color, c.points, ", ".join(sorted(t.tags)),
-                             t.fill_mode[0], t.fill_mode[1], t.getRadius()]
-                response[key] = flat
-            return response, True
-
-        monkeypatch.setattr(QuickTabDialog, "exec", fake_exec)
+        monkeypatch.setattr(tp.QDialog, "exec", lambda self: True)
         _, confirmed = dlg.exec()
         assert confirmed
         assert s.palette_traces["renamed"][idx].obj_defaults == {"groups": ["axons"]}
@@ -976,7 +960,6 @@ def test_undo_follows_a_renamed_palette_tab(main_window):
 
 def test_the_palette_editor_carries_tokens_through_a_rename_and_not_to_a_new_tab(tmp_path, monkeypatch):
     from PyReconstruct.modules.gui.dialog import trace_palette as tp
-    from PyReconstruct.modules.gui.dialog.quick_dialog import QuickTabDialog
 
     s = _open(tmp_path)
     try:
@@ -985,27 +968,12 @@ def test_the_palette_editor_carries_tokens_through_a_rename_and_not_to_a_new_tab
         dlg = tp.TracePaletteDialog(None, s)
         monkeypatch.setattr(tp.QInputDialog, "getText", lambda *a, **k: ("renamed", True))
 
-        class RightClick:
-            def buttons(self): return tp.Qt.RightButton
-            def pos(self): return dlg.tab_widget.tabBar().tabRect(
-                dlg.tab_widget.currentIndex()).center()
+        dlg.renamePalette(dlg.tab_widget.currentIndex())
 
-        monkeypatch.setattr(QuickTabDialog, "mousePressEvent", lambda self, e: None, raising=False)
-        dlg.editTab(RightClick())
+        monkeypatch.setattr(tp.QInputDialog, "getText", lambda *a, **k: ("brand_new", True))
+        dlg.addPalette()
 
-        def fake_exec(self):
-            response = {}
-            for name, palette in s.palette_traces.items():
-                key = "renamed" if name == pal_name else name
-                flat = []
-                for t in palette:
-                    c = t.copy(); c.resize(1)
-                    flat += [t.name, t.color, c.points, "", t.fill_mode[0], t.fill_mode[1], t.getRadius()]
-                response[key] = flat
-            response["brand_new"] = list(response["renamed"])
-            return response, True
-
-        monkeypatch.setattr(QuickTabDialog, "exec", fake_exec)
+        monkeypatch.setattr(tp.QDialog, "exec", lambda self: True)
         _, confirmed = dlg.exec()
         assert confirmed
         assert s.paletteToken("renamed") == token
