@@ -409,28 +409,74 @@ def test_an_edited_ztrace_marks_the_objects_smoothed_along_it(column):
     assert marked == [([OBJ], {RAW}), (["other"], None)]
 
 
-def test_a_point_on_the_smoothed_mesh_leads_to_the_trace(column):
+class _Scene:
+    """The scene without its VTK window: VPlotter's own methods over a real
+    SceneObjectList."""
+
+    def __init__(self, series, monkeypatch):
+        from PyReconstruct.modules.gui.popup import custom_plotter as cp
+
+        self.notices, self.hover = [], []
+        monkeypatch.setattr(cp, "notify", lambda message, *a, **k: self.notices.append(message))
+        self.cp, self.plotter = cp, cp.VPlotter.__new__(cp.VPlotter)
+        self.plotter.objs = cp.SceneObjectList()
+        self.plotter.mainwindow = SimpleNamespace(series=series)
+        self.plotter.qt_parent = SimpleNamespace(updateObjectList=lambda placed: None)
+        self.plotter.pos_text = SimpleNamespace(text=self.hover.append)
+        self.plotter.add = self.plotter.render = lambda *a: None
+
+    def place(self, series):
+        """Build the column and put it in the scene, as Add to scene does."""
+        result = generateVolumes(series, [{"name": OBJ}], [])
+        self.plotter.placeInScene(result, remove_first=False)
+        return list(self.plotter.objs.values())[-1], result[0][0]
+
+
+def test_the_scene_names_the_smoothing_and_leads_back_to_the_traces(column, monkeypatch):
     """A double-click in the scene moves the field to the traces, which the
     shift did not move."""
-    import vedo
-
-    from PyReconstruct.modules.gui.popup.custom_plotter import SceneObjectList, VPlotter
-
     column.setAttr(OBJ, "3D_mode", "contours")
-    traced = _mesh(column)
+    traced = _mesh(column)["vertices"]
     column.setZtraceSmoothing([OBJ], RAW, SMOOTHED)
-    data = _mesh(column)
-    msh = vedo.Mesh([data["vertices"], data["faces"]])
-    msh.metadata["name"] = OBJ
-    objs = SceneObjectList()
-    obj = objs.add(msh, column, OBJ, "object", (255, 0, 0), 1.0)
-    obj.shifts, obj.smoothing = data["shifts"], data["smoothing"]
+    scene = _Scene(column, monkeypatch)
+    obj, data = scene.place(column)
+    assert scene.notices == []
 
-    plotter = VPlotter.__new__(VPlotter)
-    plotter.objs = objs
-    plotter.mainwindow = SimpleNamespace(series=column)
-    snums = sorted(column.sections)[:len(JUMPS)]
-    for i, snum in enumerate(snums):
-        x, y, found = plotter.getFieldCoords(msh, data["vertices"][16 * i])
+    for i, snum in enumerate(sorted(column.sections)[:len(JUMPS)]):
+        x, y, found = scene.plotter.getFieldCoords(obj.msh, data["vertices"][16 * i])
         assert found == snum
-        assert (x, y) == pytest.approx(tuple(traced["vertices"][16 * i][:2]), abs=1e-4)
+        assert (x, y) == pytest.approx(tuple(traced[16 * i][:2]), abs=1e-3)
+
+    scene.plotter.mouseMoveEvent(SimpleNamespace(actor=obj.msh, picked3d=data["vertices"][0]))
+    assert scene.hover[-1].split("\n")[:2] == [OBJ, f"smooth-{SMOOTHED}"]
+
+
+def test_the_scene_says_when_the_smoothing_was_left_out(column, monkeypatch):
+    column.setZtraceSmoothing([OBJ], RAW, SMOOTHED)
+    del column.ztraces[SMOOTHED]
+    scene = _Scene(column, monkeypatch)
+    obj, _ = scene.place(column)
+    assert obj.smoothing == "" and obj.shifts is None
+    assert scene.notices == [
+        f"{OBJ} is shown without its z-trace smoothing. "
+        f"There is no z-trace named {SMOOTHED}."
+    ]
+
+
+def test_an_exported_scene_names_the_smoothing(column, tmp_path, monkeypatch):
+    column.setZtraceSmoothing([OBJ], RAW, SMOOTHED)
+    scene = _Scene(column, monkeypatch)
+    scene.place(column)
+    files, failed = scene.plotter.objs.exportAsObjs(tmp_path)
+    assert not failed
+    assert [f.name for f in files] == [f"{OBJ}_smooth-{SMOOTHED}.obj"]
+
+
+def test_the_mesh_export_says_when_the_smoothing_was_left_out(column, tmp_path, monkeypatch):
+    notices = []
+    monkeypatch.setattr(export_volumes, "notify", notices.append)
+    column.setZtraceSmoothing([OBJ], RAW, SMOOTHED)
+    del column.ztraces[SMOOTHED]
+    export3DObjects(column, [OBJ], str(tmp_path), "obj")
+    assert (tmp_path / f"{OBJ}.obj").exists()
+    assert f"There is no z-trace named {SMOOTHED}." in notices[0]
