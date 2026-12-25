@@ -720,15 +720,17 @@ def test_a_refresh_is_refused_before_a_save_that_would_fail(
     assert old not in viewer.plt.objs.values() and _names(viewer) == [OTHER]
 
 
+@pytest.mark.parametrize("fault", [OSError("disk full"), KeyboardInterrupt()],
+                         ids=["disk full", "interrupted"])
 @pytest.mark.parametrize("retry", ["while held", "once it reads"])
 @pytest.mark.parametrize("refresh", list(REFRESHES))
 def test_a_moved_ztrace_is_refreshed_after_a_save_that_failed(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
-        monkeypatch, tmp_path, refresh, retry):
+        monkeypatch, tmp_path, refresh, retry, fault):
     """A z-trace point moved while a section is held, and a refresh whose
-    save fails: the error comes through, the old mesh stays and so does its
-    mark, and the next refresh, while the section is held or once it reads
-    again, builds the z-trace."""
+    save fails or is interrupted: the error comes through, the old mesh
+    stays and so does its mark, and the next refresh, while the section is
+    held or once it reads again, builds the z-trace."""
     raised, unreadable, first = _held_as(
         window, monkeypatch, tmp_path, "kept", prepare=_with_both)
     viewer, reads, errors = _scene(window, monkeypatch)
@@ -743,14 +745,15 @@ def test_a_moved_ztrace_is_refreshed_after_a_save_that_failed(
     take, _ = REFRESHES[refresh]
     held_notices.clear()
 
-    def full(*a, **k):
-        raise OSError("disk full")
+    def stopped(*a, **k):
+        raise fault
 
     with monkeypatch.context() as failing:
-        failing.setattr(window.field.section, "save", full)
+        failing.setattr(window.field.section, "save", stopped)
         for _ in range(2):
-            with pytest.raises(OSError, match="disk full"):
+            with pytest.raises(type(fault)) as raising:
                 take(viewer, monkeypatch)
+            assert raising.value is fault
             assert viewer.plt.objs.stale_ids == {old.id}
             assert list(viewer.plt.objs.values()) == [old]
 

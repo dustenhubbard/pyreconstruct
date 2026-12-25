@@ -1949,8 +1949,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # generation reads section data from disk
         try:
             self.mainwindow.saveAllData()
-        except Exception:
-            # still stale: the next refresh finds them again
+        except BaseException:
+            # failed or interrupted, still stale: the next refresh finds them
             self.plt.objs.markStale(obj_names, ztrace_names, series_fp)
             raise
 
