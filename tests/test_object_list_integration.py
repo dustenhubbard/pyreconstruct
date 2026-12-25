@@ -414,7 +414,7 @@ def test_real_locked_handler_matches_old_semantics(qapp):
     obj.horizontal_headers = ["Name", "Locked"]
     obj.model = model
     obj.series = mock.Mock()
-    obj.series_states = mock.Mock()
+    obj.manager = mock.Mock()
     obj.mainwindow = mock.Mock()
 
     result = obj.onCheckStateChanged(0, 1, Qt.CheckState.Checked)
@@ -443,7 +443,6 @@ def _make_cr_handler(locked=False):
     obj.model = model
     obj.series = mock.Mock()
     obj.series.getAttr.return_value = locked
-    obj.series_states = mock.Mock()
     obj.manager = mock.Mock()
     obj.mainwindow = mock.Mock()
     return obj

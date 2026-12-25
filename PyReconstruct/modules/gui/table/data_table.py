@@ -241,9 +241,6 @@ class DataTable(QDockWidget):
         self.series = series
         self.mainwindow = mainwindow
 
-        # get the series states
-        self.series_states = manager.series_states
-
         # set desired format for widget
         self.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)  # can be docked to right or left side
         self.setWindowTitle(f"{self.name.capitalize()} List")
@@ -277,6 +274,11 @@ class DataTable(QDockWidget):
         # save manager object
         self.manager = manager
     
+    @property
+    def series_states(self):
+        """The undo history the edits go into (TableManager.series_states)."""
+        return self.manager.series_states
+
     def _onTopLevelChanged(self, floating : bool):
         """Shape a list's floating life; runs on every float and re-dock.
 

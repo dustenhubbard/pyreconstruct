@@ -206,7 +206,7 @@ def make_manager(viewer):
         clearTracking=lambda: None,
     )
     mainwindow = SimpleNamespace(viewer=viewer, saveAllData=lambda: None)
-    return TableManager(series, section, None, mainwindow)
+    return TableManager(series, section, mainwindow)
 
 
 def test_update_objects_forwards_explicit_names():

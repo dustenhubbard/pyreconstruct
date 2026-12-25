@@ -353,6 +353,8 @@ class FlagTableWidget(DataTable):
         self.series_states.addState()
 
         section = self.series.loadSection(flag.snum)
+        # a section with no history yet starts it here, before the edit
+        self.series_states[section]
         for i, f in enumerate(section.flags):
             if flag.equals(f):
                 section.flags[i] = new_flag
@@ -393,22 +395,32 @@ class FlagTableWidget(DataTable):
                 flags_dict[snum] = []
             flags_dict[snum].append(flag)
 
-        # iterate through sections and resolve
+        # iterate through sections and resolve. If every flag already has the
+        # status, the step the pass adds is taken back, and Redo comes back
+        states = self.series_states
+        kept = states.keepRedo()
+        changed = False
         for snum, section in self.series.enumerateSections(
             message="Modifying flag(s)...",
-            series_states=self.series_states,
+            series_states=states,
             section_numbers=flags_dict,
         ):
-            if snum in flags_dict:
-                for modify_flag in flags_dict[snum]:
-                    for section_flag in section.flags:
-                        if section_flag.equals(modify_flag):
+            for modify_flag in flags_dict[snum]:
+                for section_flag in section.flags:
+                    if section_flag.equals(modify_flag):
+                        if section_flag.resolved != resolved:
                             section_flag.resolve(self.series.user, resolved)
                             section.flags_modified = True
-                            break
+                        break
+            if section.flags_modified:
+                changed = True
                 section.save()
                 # update the tables
                 self.manager.updateFlags(section)
+
+        if not changed:
+            states.withdrawState(kept)
+            return
         
         # update the view
         self.mainwindow.field.reload()

@@ -1,0 +1,1 @@
+- **Undo takes back a flag edited from the Flag List on another section.**
