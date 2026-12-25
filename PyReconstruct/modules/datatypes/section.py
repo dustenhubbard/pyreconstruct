@@ -3409,7 +3409,7 @@ class Section():
         for trace in to_select:
             self.addSelectedTrace(trace)
 
-    def setTraceAttributes(self, trace : Trace, hidden : bool = None, closed : bool = None):
+    def setTraceAttributes(self, trace : Trace, hidden : Optional[bool] = None, closed : Optional[bool] = None):
         """Hide or show a trace on this section, or close or open it, in place.
 
         The trace keeps its place in its contour, its row in the store and its
