@@ -1709,18 +1709,18 @@ class SeriesStates():
         removed button's changes are dropped.
 
             Params:
-                moved (dict): palette token -> {old place: [(new place, True
-                    if a copy of the button is there)]}
+                moved (dict): palette token -> {old place: [(palette token,
+                    new place, True if a copy of the button is there)]}
         """
         for state in self.undos + self.redos:
             changes, untaken = [], set()
             for change in state.palette_changes:
                 token, place, before, after = change
-                places = [(place, False)]
+                places = [(token, place, False)]
                 if token in moved:
                     places = moved[token].get(place, [])
-                for new, copied in places:
-                    changes.append((token, new, before, after))
+                for *button, copied in places:
+                    changes.append((*button, before, after))
                     # a value removed before the copy was made was never its own
                     if change in state.palette_untaken or (copied and after is None):
                         untaken.add(changes[-1])

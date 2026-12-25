@@ -1,7 +1,8 @@
 """Palette edits preserve buttons and reject radii that cannot define a stamp."""
 
 import pytest
-from PySide6.QtWidgets import QDialog, QInputDialog
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QInputDialog, QMenu
 
 from PyReconstruct.modules.gui.dialog import trace as trace_dialog
 from PyReconstruct.modules.gui.dialog import trace_palette
@@ -37,6 +38,10 @@ def test_renaming_palette_to_current_tab_text_keeps_buttons(
     )
     bar = dialog.tab_widget.tabBar()
     bar.customContextMenuRequested.emit(bar.tabRect(bar.currentIndex()).center())
+    menu = dialog.findChild(QMenu)
+    qtbot.waitUntil(menu.isVisible)
+    rename = menu.actions()[0]
+    qtbot.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(rename).center())
     assert bar.tabText(bar.currentIndex()) == "current_tab_text"
 
     _, confirmed = dialog.exec()

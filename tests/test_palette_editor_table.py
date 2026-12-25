@@ -634,6 +634,8 @@ def _type_open(dialog):
     ("remove", ["open_01"]),
     ("add buttons", ["open_01"]),
     ("remove buttons", ["d2"]),
+    ("duplicate", ["open_01"]),
+    ("move", ["open_01"]),
 ])
 def test_a_command_takes_the_text_in_an_open_cell_first(
     real_series, edit_palettes, monkeypatch, command, landed
@@ -661,12 +663,14 @@ def test_a_command_takes_the_text_in_an_open_cell_first(
             "remove": lambda: dialog.removePalette(other),
             "add buttons": dialog.add_act.trigger,
             "remove buttons": dialog.remove_act.trigger,
+            "duplicate": lambda: dialog.duplicatePalette(dialog.tab_widget.currentIndex()),
+            "move": lambda: dialog.movePalette(other, 0),
         }[command]()
         # read here: OK takes an open cell too
         steps_taken.append(dialog.undo_stack.count())
-        if command == "add":
+        if command in ("add", "duplicate"):
             # the cell's own step comes before it, not after
-            assert dialog.undo_stack.undoText() == "Add palette"
+            assert dialog.undo_stack.undoText() == f"{command.capitalize()} palette"
         steps_taken.extend(p.rows[0].name for p in dialog.palettes if p.key == first)
 
     edit_palettes(steps)
@@ -974,6 +978,141 @@ def test_the_editor_shows_the_rows_a_dev_build_hides(real_series, qtbot):
 
 
 # ---------------------------------------------------------------------------
+# the tab menu and dragging a tab
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def three_palettes(real_series):
+    """Palettes a, b and c, with b current. Their first names are a, b, c."""
+    real_series.palette_traces = {
+        name: [_button(name), _button("x")] for name in "abc"
+    }
+    real_series.palette_index = ["b", 0]
+    return real_series
+
+
+def _pick(dialog, index, text):
+    """Click an entry in a tab's menu."""
+    act, = [a for a in dialog.tabMenu(index).actions() if a.text() == text]
+    assert act.isEnabled()
+    act.trigger()
+
+
+def _first_names(series):
+    return {name: rows[0].name for name, rows in series.palette_traces.items()}
+
+
+@pytest.mark.parametrize("index, off", [
+    (0, ["Move left"]), (1, []), (2, ["Move right"]),
+])
+def test_a_tab_menu_offers_what_its_tab_can_do(three_palettes, edit_palettes, index, off):
+    seen = []
+    edit_palettes(lambda dialog: seen.extend(
+        a.text() for a in dialog.tabMenu(index).actions()
+        if a.text() and not a.isEnabled()
+    ))
+    assert seen == off
+
+
+def test_the_only_palette_cannot_be_deleted(real_series, edit_palettes):
+    seen = []
+    edit_palettes(lambda dialog: seen.extend(
+        a.isEnabled() for a in dialog.tabMenu(0).actions() if a.text() == "Delete..."
+    ))
+    assert seen == [False]
+
+
+def test_move_a_palette_from_its_menu(three_palettes, edit_palettes):
+    fronts = []
+
+    def steps(dialog):
+        _pick(dialog, 0, "Move right")
+        # the tab the user was on stays in front
+        fronts.append(dialog.currentPalette().name)
+        _pick(dialog, 2, "Move left")
+
+    edit_palettes(steps)
+    assert fronts == ["b"]
+    assert list(three_palettes.palette_traces) == ["b", "c", "a"]
+    assert _first_names(three_palettes) == {"a": "a", "b": "b", "c": "c"}
+    assert three_palettes.palette_index == ["b", 0]
+
+
+def test_the_menu_deletes_its_own_tab(three_palettes, edit_palettes, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
+    edit_palettes(lambda dialog: _pick(dialog, 2, "Delete..."))
+    assert list(three_palettes.palette_traces) == ["a", "b"]
+
+
+def test_duplicate_a_palette(three_palettes, edit_palettes, monkeypatch):
+    three_palettes.palette_traces["a"][0].obj_defaults = {"groups": ["axons"]}
+    three_palettes.palette_traces["a-1"] = [_button("taken")]
+    offered = []
+
+    def getText(*args, text=""):
+        offered.append(text)
+        return text, True
+
+    monkeypatch.setattr(QInputDialog, "getText", getText)
+
+    def steps(dialog):
+        _pick(dialog, 0, "Duplicate...")
+        _type(dialog, 0, NAME, "changed")  # the copy is in front
+
+    edit_palettes(steps)
+    assert offered == ["a-2"]
+    assert list(three_palettes.palette_traces) == ["a", "a-2", "b", "c", "a-1"]
+    old, new = (three_palettes.palette_traces[n] for n in ("a", "a-2"))
+    assert (old[0].name, new[0].name) == ("a", "changed")
+    assert new[0].obj_defaults == {"groups": ["axons"]}
+    assert old[1].getList() == new[1].getList()
+    assert old[1] is not new[1] and old[1].points is not new[1].points
+    assert three_palettes.paletteToken("a") != three_palettes.paletteToken("a-2")
+
+
+def _drag(dialog, index, to):
+    bar = dialog.tab_widget.tabBar()
+    start, end = bar.tabRect(index).center(), bar.tabRect(to).center()
+    QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, start)
+    for step in range(1, 21):
+        QTest.mouseMove(bar, start + (end - start) * step / 20)
+        QApplication.processEvents()
+    QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, end)
+    QApplication.processEvents()
+
+
+def test_drag_a_tab_across_two_others_and_undo_once(three_palettes, edit_palettes):
+    orders = []
+
+    def steps(dialog):
+        def note():
+            tabs = dialog.tab_widget
+            shown = [tabs.tabText(i) for i in range(tabs.count())]
+            assert shown == [p.name for p in dialog.palettes]
+            orders.append("".join(shown))
+
+        _drag(dialog, 0, 2)
+        note()
+        assert dialog.currentPalette().name == "a"
+        dialog.undo_act.trigger()
+        note()
+        assert not dialog.undo_act.isEnabled()
+        dialog.redo_act.trigger()
+        note()
+        _type(dialog, 0, NAME, "changed")
+
+    edit_palettes(steps)
+    assert orders == ["bca", "abc", "bca"]
+    assert _first_names(three_palettes) == {"b": "b", "c": "c", "a": "changed"}
+    assert list(three_palettes.palette_traces) == ["b", "c", "a"]
+
+
+def test_the_palette_order_is_saved(three_palettes, edit_palettes):
+    edit_palettes(lambda dialog: _drag(dialog, 2, 0))
+    assert list(three_palettes.getDict()["palette_traces"]) == ["c", "a", "b"]
+
+
+# ---------------------------------------------------------------------------
 # in the main window
 # ---------------------------------------------------------------------------
 
@@ -1175,7 +1314,7 @@ def test_a_copy_without_the_value_gets_no_dropped_option(
 
 
 def _set_values(series, places, values):
-    """Pick custom column values on buttons by hand."""
+    """Set the custom column values of these buttons, as the user would."""
     rows = series.palette_traces[series.palette_index[0]]
     for place in places:
         rows[place].obj_defaults = {"user_columns": dict(values)} if values else None
@@ -1243,6 +1382,18 @@ def test_undo_does_not_bring_back_a_value_the_user_cleared(stage_window):
     assert not any(_column_values(series))
 
 
+def test_undo_of_a_rename_takes_a_value_picked_since(stage_window):
+    """Also when the redo before it found no value to rename."""
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    mw.field.seriesUndo()
+    _set_values(series, [2], {})
+    mw.field.seriesUndo(redo=True)
+    _set_values(series, [2], {"Phase": "draft"})
+    mw.field.seriesUndo()
+    assert _column_values(series)[2] == {"Stage": "draft"}
+
+
 def test_a_copy_that_replaces_another_button_keeps_its_own_history(
     stage_window, monkeypatch
 ):
@@ -1281,6 +1432,54 @@ def test_a_copy_follows_two_edits_of_its_value(stage_window, monkeypatch, undone
     for name in names[1:]:
         mw.field.seriesUndo(redo=True)
         assert _column_values(series)[2:4] == [{name: "draft"}] * 2
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_undo_and_redo_of_a_column_edit_reach_a_duplicated_palette(
+    stage_window, monkeypatch, keep
+):
+    """Also when the palette it was copied from is deleted."""
+    mw, series = stage_window, stage_window.series
+    old = series.palette_index[0]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("twin", True))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Ok)
+    _column_edit(mw, _rename_stage)
+
+    def steps(dialog):
+        index = dialog.tab_widget.currentIndex()
+        dialog.duplicatePalette(index)
+        _copy_button(2)(dialog)
+        if not keep:
+            dialog.removePalette(index)
+
+    _edit_in_window(mw, monkeypatch, steps)
+    assert series.palette_index[0] == "twin"
+    assert (old in series.palette_traces) == keep
+
+    for column, redo in (("Stage", False), ("Phase", True), ("Stage", False)):
+        mw.field.seriesUndo(redo=redo)
+        values = _column_values(series)
+        assert values[2:5] == [{column: "draft"}] * 3
+        assert not any(values[:2] + values[5:])
+        if keep:
+            assert series.palette_traces[old][2].obj_defaults == {
+                "user_columns": {column: "draft"}}
+
+
+def test_a_duplicated_palette_gets_no_dropped_option(stage_window, monkeypatch):
+    mw, series = stage_window, stage_window.series
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("twin", True))
+    _column_edit(mw, lambda s: s.editUserCol("Stage", "Phase", ["final"], log_event=False))
+    _edit_in_window(mw, monkeypatch, lambda dialog: dialog.duplicatePalette(
+        dialog.tab_widget.currentIndex()))
+    mw.field.seriesUndo()
+    assert series.palette_index[0] == "twin"
+    assert not any(_column_values(series))
+
+    series.palette_traces["twin"][2].obj_defaults = {
+        "user_columns": {"Stage": "draft"}}  # picked by hand
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
 
 
 def test_redo_of_a_column_removal_finds_the_moved_button(stage_window, monkeypatch):

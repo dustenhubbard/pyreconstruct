@@ -3,7 +3,7 @@ from functools import partial
 from itertools import count
 from typing import NamedTuple, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (
     QDialog,
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QMenu,
     QMessageBox,
     QTabWidget,
     QToolButton,
@@ -30,8 +31,14 @@ LOCKED_LEFT = f"Shape and Stamp Radius did not change. {LOCKED_HINT}"
 
 class Origin(NamedTuple):
     """The button in the series that a row is, or is a copy of."""
+    token : str  # Series.paletteToken of its palette
     place : int
     copied : bool = False
+
+
+def copyOf(origin : Optional[Origin]) -> Optional[Origin]:
+    """The origin of a row's copy."""
+    return origin and origin._replace(copied=True)
 
 
 @dataclass(frozen=True)
@@ -79,21 +86,23 @@ class TracePaletteDialog(QDialog):
         shown, selected = series.palette_index
         self.original = tuple(
             PaletteTab(
-                next(self.keys), name, series.paletteToken(name), tuple(rows),
-                tuple(Origin(place) for place in range(len(rows))),
+                next(self.keys), name, token, tuple(rows),
+                tuple(Origin(token, place) for place in range(len(rows))),
                 selected if name == shown and selected < len(rows) else None
             )
             for name, rows in series.palette_traces.items()
+            for token in (series.paletteToken(name),)
         )
         self.palettes = ()
 
         self.tab_widget = QTabWidget(self)
-        # right-click a tab to rename it
+        self.tab_widget.setMovable(True)
         bar = self.tab_widget.tabBar()
+        bar.setToolTip("Drag to move, right-click for more")
         bar.setContextMenuPolicy(Qt.CustomContextMenu)
-        bar.customContextMenuRequested.connect(
-            lambda pos: self.renamePalette(bar.tabAt(pos))
-        )
+        bar.customContextMenuRequested.connect(self.openTabMenu)
+        # a drag moves its tab one place at a time: take the order at the end
+        bar.installEventFilter(self)
         self.tab_widget.tabCloseRequested.connect(self.removePalette)
         self.add_bttn = QToolButton(self)
         self.add_bttn.setText("+")
@@ -229,7 +238,9 @@ class TracePaletteDialog(QDialog):
                 tabs.setCurrentIndex(index)
 
     def currentPalette(self) -> PaletteTab:
-        return self.palettes[self.tab_widget.currentIndex()]
+        # by its table: while a tab is dragged, palettes has the old order
+        table = self.currentTable()
+        return next(p for p in self.palettes if self.tables[p.key] is table)
 
     def currentTable(self) -> PaletteTable:
         return self.tab_widget.currentWidget()
@@ -300,6 +311,7 @@ class TracePaletteDialog(QDialog):
                 (bool): False if the cell refused it, now or as it lost focus
                     to the button just clicked
         """
+        self.takeTabOrder()
         table = self.currentTable()
         if table is not None:
             table.delegate.finish()
@@ -379,10 +391,7 @@ class TracePaletteDialog(QDialog):
         at = selected[-1] + 1
         # each its own trace: two buttons sharing one would change together
         copies = tuple(palette.rows[r].copy() for r in selected)
-        origins = tuple(
-            origin and origin._replace(copied=True)
-            for origin in (palette.origins[r] for r in selected)
-        )
+        origins = tuple(copyOf(palette.origins[r]) for r in selected)
         self.changeRows(
             palette.key,
             palette.rows[:at] + copies + palette.rows[at:],
@@ -440,6 +449,69 @@ class TracePaletteDialog(QDialog):
             return None
         return name
 
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.MouseButtonRelease:
+            # once the tab bar is done with the release
+            QTimer.singleShot(0, self, self.takeTabOrder)
+        return super().eventFilter(watched, event)
+
+    def takeTabOrder(self):
+        """Put the palettes in the order the tabs were dragged into."""
+        tabs = self.tab_widget
+        order = tuple(
+            sorted(self.palettes, key=lambda p: tabs.indexOf(self.tables[p.key]))
+        )
+        if order != self.palettes:
+            self.change(order, self.currentPalette().key, "Move palette")
+
+    def openTabMenu(self, pos):
+        """Open the menu of the tab at a place on the tab bar."""
+        bar = self.tab_widget.tabBar()
+        index = bar.tabAt(pos)
+        if index >= 0:
+            self.tabMenu(index).popup(bar.mapToGlobal(pos))
+
+    def tabMenu(self, index : int) -> QMenu:
+        """The menu of one tab."""
+        menu = QMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        last = len(self.palettes) - 1
+        menu.addAction("Rename...", partial(self.renamePalette, index))
+        menu.addAction("Duplicate...", partial(self.duplicatePalette, index))
+        left = menu.addAction("Move left", partial(self.movePalette, index, index - 1))
+        left.setEnabled(index > 0)
+        right = menu.addAction("Move right", partial(self.movePalette, index, index + 1))
+        right.setEnabled(index < last)
+        menu.addSeparator()
+        delete = menu.addAction("Delete...", partial(self.removePalette, index))
+        delete.setEnabled(last > 0)
+        return menu
+
+    def duplicatePalette(self, index : int):
+        """Add a copy of a palette after it."""
+        if not self.finishEdit():
+            return
+        palette = self.palettes[index]
+        taken = {p.name for p in self.palettes}
+        free = next(n for n in (f"{palette.name}-{i}" for i in count(1)) if n not in taken)
+        name = self.askName("Duplicate palette", free)
+        if name:
+            # each button its own trace, or the two palettes would change together
+            rows = tuple(t.copy() for t in palette.rows)
+            origins = tuple(map(copyOf, palette.origins))
+            new = PaletteTab(next(self.keys), name, None, rows, origins)
+            palettes = self.palettes[:index + 1] + (new,) + self.palettes[index + 1:]
+            self.change(palettes, new.key, "Duplicate palette")
+            self.tab_widget.setCurrentWidget(self.tables[new.key])
+
+    def movePalette(self, index : int, to : int):
+        """Move the palette of a tab to another place."""
+        if self.finishEdit():
+            palettes = list(self.palettes)
+            palette = palettes.pop(index)
+            palettes.insert(to, palette)
+            self.change(palettes, palette.key, "Move palette")
+
     def renamePalette(self, index : int):
         """Rename the palette of a tab."""
         if index < 0 or not self.finishEdit():
@@ -470,15 +542,15 @@ class TracePaletteDialog(QDialog):
         palette = self.palettes[index]
         response = QMessageBox.warning(
             self,
-            "Remove Palette",
-            f"WARNING: Are you sure you would like to remove {palette.name}?",
+            "Delete palette",
+            f"Delete the palette {palette.name}?",
             QMessageBox.Ok,
             QMessageBox.Cancel
         )
         if response == QMessageBox.Ok:
             self.change(
                 (p for p in self.palettes if p is not palette),
-                palette.key, "Remove palette"
+                palette.key, "Delete palette"
             )
 
     # -----------------------------------------------------------------------
@@ -491,17 +563,16 @@ class TracePaletteDialog(QDialog):
             super().accept()
 
     def movedButtons(self) -> dict:
-        """Where the buttons and their copies went in each palette that had
-        some added or removed, for SeriesStates.movePaletteButtons."""
-        before = {p.key: p.origins for p in self.original}
-        moved = {}
+        """Where the buttons of the series and their copies are now, for
+        SeriesStates.movePaletteButtons."""
+        moved = {p.token: {} for p in self.original}
         for palette in self.palettes:
-            if palette.origins == before.get(palette.key, palette.origins):
-                continue
-            places = moved[palette.token] = {}
+            # the token of a palette added here, now that it is in the series
+            token = self.series.paletteToken(palette.name)
             for place, origin in enumerate(palette.origins):
                 if origin is not None:
-                    places.setdefault(origin.place, []).append((place, origin.copied))
+                    moved[origin.token].setdefault(origin.place, []).append(
+                        (token, place, origin.copied))
         return moved
 
     def exec(self):

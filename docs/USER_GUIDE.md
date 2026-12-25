@@ -882,9 +882,9 @@ changes in the series until you press **OK**.
 - **Add buttons** puts a copy of each selected preset below the selection.
   **Remove buttons** removes every selected row. A palette keeps at least one.
 - **Undo** (`Cmd+Z`) and **Redo** take back one change at a time while the
-  editor is open. Adding, renaming and removing a palette count too.
-- Click **+** to add a palette, right-click a tab to rename it, and click the
-  tab's **×** to remove it.
+  editor is open. Changes to the tabs count too.
+- Click **+** to add a palette. Right-click a tab to rename, duplicate, move or
+  delete that palette, or drag the tab to move it.
 
 The number keys pick the first 20 presets. A key past the end of a shorter
 palette does nothing.
