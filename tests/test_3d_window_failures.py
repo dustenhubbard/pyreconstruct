@@ -118,6 +118,13 @@ WRITTEN = {
     "a word": lambda text: b'"scene"',
     "null": lambda text: b"null",
     "another program's": lambda text: b'{"name": "x", "version": 1}',
+    "a color past the largest number": lambda text: text.replace(
+        "[150, 150, 150]", "1e309").encode(),
+    "an object color past the largest number": lambda text: text.replace(
+        f'"name": "{MINE}"', f'"name": "{MINE}", "color": 1e309').encode(),
+    # Python 3.12 and later read this, and vedo goes into it level by level
+    "a color nested too deep": lambda text: text.replace(
+        "[150, 150, 150]", "[" * 3000 + "]" * 3000).encode(),
 }
 # what is changed in the content of a good file
 CHANGED = {
@@ -146,6 +153,8 @@ CHANGED = {
         "objects", [{"name": MINE, "tform": [[1, 0], [0]]}]),
     "an object with four color numbers": _group(
         "objects", [{"name": MINE, "color": [3, 4, 5, 255]}]),
+    "an object with a color too long to be a number": _group(
+        "objects", [{"name": MINE, "color": [10 ** 400, 1, 1]}]),
     "an object with a broken color code": _group("objects", [{"name": MINE, "color": "#zz"}]),
     "an object with opacity in quotes": _group("objects", [{"name": MINE, "alpha": "0.5"}]),
     # neither a list nor null, in a series nothing is asked of
@@ -327,6 +336,49 @@ def test_a_scene_file_without_objects_still_opens(
     assert len(_3d_windows()) == 1 and _names(drawn.viewer) == []
 
 
+# one of each kind of value JSON can hold where another belongs
+VALUES = [
+    None, True, False, 0, -1, 0.5, 1e308, float("inf"), float("nan"), 10 ** 400,
+    "", "red", "#zz", "\ud800", [], {}, [1], [1, 2, 3], [1, 2, 3, 4], [10 ** 400, 1, 1],
+    [1.5, 10 ** 400, 0], [float("inf"), 1, 1], [None, 1, 1], ["1", 1, 1], [[1, 2, 3]],
+    [[float("inf"), 0], [0, 1]], [{}], [{"name": 5}], ["x"], {"a": 1}, {"name": "x"},
+]
+
+
+def _places(part, keys=()):
+    """The keys to each part inside a part of a scene."""
+    inside = part.items() if isinstance(part, dict) else (
+        enumerate(part) if isinstance(part, list) else ())
+    for key, value in inside:
+        yield (*keys, key)
+        yield from _places(value, (*keys, key))
+
+
+def test_the_check_of_a_file_answers_whatever_it_holds(
+        drawn, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """Each value in each place: usable or not, and never an error, which
+    would not name the file."""
+    from PyReconstruct.modules.gui.popup.custom_plotter import isScene
+
+    whole = _whole(drawn, tmp_path)
+    group, = whole["scene_objects"]["series_fps"].values()
+    for entry in (*group["objects"], *group["ztraces"]):
+        entry.update(color=[1, 2, 3], alpha=1, tform=None)
+    nested = []
+    for _ in range(3000):
+        nested = [nested]
+    text = json.dumps(whole)
+    assert isScene(whole) is True
+
+    for keys in _places(whole):
+        for value in (*VALUES, nested):
+            scene = json.loads(text)
+            _with(value, *keys)(scene)
+            assert isScene(scene) in (True, False), keys
+    for value in (*VALUES, nested):
+        assert isScene(value) is False
+
+
 # parts PyReconstruct doesn't write this way, and draws
 ACCEPTED = {
     "projection 0": _with(0, "camera", "parallel_projection"),
@@ -336,6 +388,7 @@ ACCEPTED = {
     "a named color": _group("objects", [{"name": MINE, "color": "red"}]),
     "a word that is no color": _group("objects", [{"name": MINE, "color": "nothing"}]),
     "a color code": _group("objects", [{"name": MINE, "color": "#ff0000"}]),
+    "a numbered color": _group("objects", [{"name": MINE, "color": 3}]),
     "an empty transform": _group("objects", [{"name": MINE, "tform": []}]),
     "a scale cube with a named color": _with(
         "red", "scene_objects", "scale_cubes", 0, "color"),
@@ -447,6 +500,39 @@ def _the_add(patch):
     patch.setattr(custom_plotter, "ThreadPoolProgBar", _raises)
 
 
+def _mesh_number(failing):
+    """The mesh of that number fails, of those the worker returns."""
+    def fail(patch):
+        import vedo
+
+        made, make = [], vedo.Mesh.__init__
+
+        def counted(self, inputobj=None, *a, **k):
+            if isinstance(inputobj, list):  # points and faces, as placed
+                made.append(self)
+                if len(made) == failing:
+                    _raises()
+            make(self, inputobj, *a, **k)
+
+        patch.setattr(vedo.Mesh, "__init__", counted)
+    return fail
+
+
+def _the_drawing(patch):
+    """The first mesh is made, and can't be added to the window."""
+    import vedo
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    add = custom_plotter.VPlotter.add
+
+    def adds(self, *things):
+        if any(type(thing) is vedo.Mesh for thing in things):
+            _raises()
+        return add(self, *things)
+
+    patch.setattr(custom_plotter.VPlotter, "add", adds)
+
+
 def _the_window(patch):
     from PyReconstruct.modules.gui.popup import custom_plotter
 
@@ -458,6 +544,8 @@ FAULTS = {
     "the worker": (_the_worker, (1, 0, 0)),
     "each mesh": (_each_mesh, (0, 1, 0)),
     "the add": (_the_add, (0, 0, 1)),
+    "the first mesh": (_mesh_number(1), (0, 0, 1)),
+    "the drawing": (_the_drawing, (0, 0, 1)),
     "the window": (_the_window, (0, 0, 1)),
 }
 
@@ -491,6 +579,53 @@ def test_a_first_build_that_fails_leaves_no_window(
         assert _names(drawn.viewer) == [AXIS if how == "z-trace list" and again is act
                                         else MINE]
         shown.close()
+
+
+# what is left to show -> (the mesh that fails, what the file holds)
+LEFT = {
+    "the scale cube": (1, [MINE], True, ["Scale Cube"]),
+    "an object placed before": (2, [MINE, OTHER], False, [MINE]),
+    "nothing, and a later series without its object": (1, [MINE], False, []),
+}
+
+
+@pytest.mark.parametrize("left", list(LEFT))
+def test_a_mesh_that_fails_leaves_what_else_there_is(
+        store, drawn, monkeypatch, tmp_path, real_3d, left):  # noqa: F811  (fixture)
+    """A mesh from a scene file can't be made after the worker returned it:
+    the error is reported once. The window stays with what else it holds, and
+    with nothing it closes, also if a later group had no error."""
+    notes, asked = _scene_notices(monkeypatch)
+    errors = _errors(monkeypatch)
+    failing, names, cube, shown = LEFT[left]
+    scene = _whole(drawn, tmp_path)
+    groups = scene["scene_objects"]["series_fps"]
+    groups[drawn.series.jser_fp] = {"objects": names, "ztraces": []}
+    if not cube:
+        scene["scene_objects"]["scale_cubes"] = []
+    if not shown:
+        other = str(tmp_path / "other.jser")
+        shutil.copyfile(drawn.series.jser_fp, other)
+        groups[other] = {"objects": ["gone"], "ztraces": []}
+    path = tmp_path / "scene.json"
+    path.write_text(json.dumps(scene))
+
+    with monkeypatch.context() as patch:
+        _mesh_number(failing)(patch)
+        _load_3d_scene(drawn, monkeypatch, str(path))
+
+    assert "no build" in real_3d[0]
+    # with the store on, a mesh from another series gives an error of its own
+    if store == "store off" or shown:
+        assert len(real_3d) == 1
+    assert errors == [] and notes == [] and asked == []
+    assert len(_3d_windows()) == bool(shown) and drawn.viewer.is_closed == (not shown)
+    if shown:
+        assert _names(drawn.viewer) == shown
+
+    _load_3d_scene(drawn, monkeypatch, _saved_scene(drawn, tmp_path, [MINE]))
+
+    assert len(_3d_windows()) == 1 and _names(drawn.viewer) == [MINE]
 
 
 # --------------------------------------------------------------------------- #

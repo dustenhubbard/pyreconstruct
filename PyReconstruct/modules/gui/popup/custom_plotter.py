@@ -207,8 +207,8 @@ def isScene(d) -> bool:
                 for entries in lists
             )
         )
-    except (AttributeError, LookupError, TypeError, ValueError):
-        # a part missing or misshapen
+    except (AttributeError, LookupError, TypeError, ValueError, OverflowError, RecursionError):
+        # a part missing, misshapen, too large or nested too deep
         return False
 
 
@@ -240,7 +240,7 @@ class VPlotter(vedo.Plotter):
         super().__init__(*args, **kwargs)
 
         self.objs = SceneObjectList()
-        self.build_failed = False  # a mesh asked for was not built, and it was reported
+        self.build_failed = False  # a mesh asked for is not in the scene, and it was reported
 
         self.text_color = "black"
         
@@ -849,10 +849,11 @@ class VPlotter(vedo.Plotter):
             if remove_first:
                 names = ([md["name"]], []) if md["type"] == "object" else ([], [md["name"]])
                 self.removeFromScene(*names, series.jser_fp, save_state=False)
+            # drawn before it is listed: an error leaves no entry with nothing to see
+            self.add(vm)
             obj = self.objs.add(vm, series, md["name"], md["type"], md["color"], md["alpha"])
             if md["tform"]:
                 obj.applyTform(md["tform"])
-            self.add(vm)
             placed.append(obj)
         self.render()
         if placed:
@@ -918,11 +919,15 @@ class VPlotter(vedo.Plotter):
             ztraces,
             progress=True,
         )
+        placed = []
         worker.signals.result.connect(
-            lambda result: self.placeInScene(
-                result, remove_first=remove_first, save_state=save_state)
+            lambda result: placed.append(self.placeInScene(
+                result, remove_first=remove_first, save_state=save_state))
         )
-        if not self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar):
+        self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
+        # the worker or placeInScene raised: Qt reports an error there, and it
+        # doesn't reach this line
+        if not placed:
             self.build_failed = True
 
     def showHelp(self):
