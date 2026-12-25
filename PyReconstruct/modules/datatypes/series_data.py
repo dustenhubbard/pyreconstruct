@@ -779,6 +779,10 @@ class SeriesData():
         ## otherwise (an import, a refresh) the host tree keeps its id, so it
         ## keeps its links, as the object keeps its attributes.
         for name in update.before:
+            if name in update.removed:
+                ## its id goes with its row, below: an undo has moved the id
+                ## already, and ensure would take the one a link is kept by
+                continue
             if name in objects and snum in objects[name].traces:
                 ids.ensure(snum, name)
             else:
