@@ -206,7 +206,7 @@ def refuseWhileHeld(field) -> bool:
     read again after a failed import (Section.predatesPutBack), so the
     command would stop at that read part-way, with an undo step recorded and
     the read error shown as a crash. It is refused whole, with the held-copy
-    notice, before it saves the field or changes any section. A 3D build
+    notice, before it saves the field or changes any section. Add to scene
     reads fewer sections and has its own check (refuseMeshesWhileHeld).
 
     Both copies count, the one shown and the one kept for the section shown
@@ -227,41 +227,33 @@ def refuseWhileHeld(field) -> bool:
     return True
 
 
-def heldSections(field) -> list:
-    """The numbers of the sections the field holds a held copy of, the one
-    shown first (refuseWhileHeld)."""
-    return [
-        section.n
-        for section in (getattr(field, "section", None),
-                        getattr(field, "b_section", None))
-        if getattr(section, "predatesPutBack", lambda: False)() is True
-    ]
-
-
-def refuseMeshesWhileHeld(field, obj_names, quiet=False) -> bool:
-    """Refuse to build the 3D meshes of objects if that reads a section the
-    field holds a held copy of.
+def refuseMeshesWhileHeld(field, obj_names) -> bool:
+    """Refuse to add objects to the 3D scene if building their meshes reads a
+    section the field holds a held copy of (refuseWhileHeld).
 
     A build reads the sections that can hold the objects: those the series
     lists them on, and any whose file may hold more than the series lists
     (Series.sectionsToRead). It would stop at a held one in a Task Error, so
-    it is refused whole. That can change while a question is open or the
-    series is saved, so the last check comes after both. A z-trace's mesh
-    reads no section.
+    the add is refused whole. A file can change while the series is saved or
+    the 3D window is made, so the commands check before both and the add
+    checks again right before it builds.
 
         Params:
             field: the main window's field
             obj_names (iterable): the objects to build, all in the series
-            quiet (bool): True to refuse without the held-section notice
         Returns:
-            (bool): True if the build was refused
+            (bool): True if the add was refused
     """
-    held = heldSections(field)
-    if not held or not obj_names:
+    held = [
+        section.n
+        for section in (field.section, getattr(field, "b_section", None))
+        if getattr(section, "predatesPutBack", lambda: False)() is True
+    ]
+    if not held:
         return False
     to_read = field.series.sectionsToRead(obj_names)
     unreadable = [snum for snum in held if snum in to_read]
-    if unreadable and not quiet:
+    if unreadable:
         notify(heldSectionNotice(unreadable[0]))
     return bool(unreadable)
 

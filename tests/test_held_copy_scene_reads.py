@@ -2,7 +2,7 @@
 
 A trace import that fails part-way puts the section files back; a section the
 window could not read again stays as a held copy (test_trace_import_rollback_gui.py).
-Four scene actions build meshes from the section files of the open series,
+Four scene actions build meshes from every section file of the open series,
 and each changed something before it stopped at that read in a Task Error:
 
 - Scene > Reload selected saved the series first.
@@ -14,7 +14,7 @@ and each changed something before it stopped at that read in a Task Error:
 - File > Load scene... cleared the scene and its history first.
 
 Each is now refused whole, with the held-copy notice, before it changes
-anything, if it would read the held section; the refresh on activation keeps its marks without a notice, since
+anything; the refresh on activation keeps its marks without a notice, since
 it runs every time the window is activated. Once the section reads again,
 each works as before. An action that reads nothing of the open series (its
 objects are gone from the series, or come from another series) runs as
@@ -459,7 +459,7 @@ def test_a_scene_file_of_names_loads_on_a_section_that_reads(
 def test_a_scene_file_of_names_is_refused_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
         monkeypatch, tmp_path, load, form):
-    """The scene files with an object on the held section: each says why before it saves,
+    """The same scene files on a held copy: each says why before it saves,
     clears the scene, takes a scene step or starts the mesh worker, so Redo
     still brings back a move undone in the scene."""
     add_only = LOADS[load]

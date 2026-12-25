@@ -5618,10 +5618,6 @@ class MainWindow(QMainWindow):
                 obj_names (list): a list of object names
         """
         self.saveAllData()
-        # checked before the save too, by the commands: a held section's file
-        # may have changed during it
-        if not ztraces and refuseMeshesWhileHeld(self.field, names):
-            return
 
         if not self.viewer or self.viewer.is_closed:
 
@@ -5632,9 +5628,12 @@ class MainWindow(QMainWindow):
             
             if ztraces:
                 self.viewer.addToScene([], names)
+            elif refuseMeshesWhileHeld(self.field, names):
+                return
             else:
                 self.viewer.addToScene(names, [])
         
+        # the add was refused with no 3D window open, or the window was
         # closed while the meshes were built
         if self.viewer.is_closed:
             return
