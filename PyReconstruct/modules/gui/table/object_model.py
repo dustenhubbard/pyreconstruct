@@ -204,6 +204,14 @@ class ObjectTableModel(QAbstractTableModel):
         self._invalidate()  # row indices below the removal shift
         self.endRemoveRows()
 
+    def clear(self):
+        """Remove every row."""
+        self.beginResetModel()
+        self.names = []
+        self._rebuildNameIndex()
+        self._invalidate()
+        self.endResetModel()
+
 
 class ObjectTableView(QTableView):
     """QTableView drop-in for the Object List.

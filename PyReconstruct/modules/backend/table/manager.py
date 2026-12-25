@@ -668,14 +668,35 @@ class TableManager():
         an old number: rebuilt in a finally, a stop in the renumbering or in
         the rebuild leaves a list empty or current, never stale.
         """
-        for tables in self.tables.values():
-            for t in tables:
-                if t.table is not None:
-                    t.table.setRowCount(0)
         try:
+            for tables in self.tables.values():
+                for t in tables:
+                    t.clearRows()
             yield
         finally:
-            self.recreateTables(refresh_data=True)
+            try:
+                self.recreateTables(refresh_data=True)
+            except BaseException:
+                self._rebuildEach()
+                raise
+
+    def _rebuildEach(self):
+        """Rebuild lists one at a time after recreateTables stopped partway.
+
+        One list that can't be built, or a save that failed, must not leave
+        the others empty. A list that fails here stays empty. With no section
+        data to read, every list stays as it is: empty, or already rebuilt.
+        """
+        try:
+            self.series.data.refresh()
+        except Exception:
+            return
+        for tables in self.tables.values():
+            for t in tables:
+                try:
+                    self.recreateTable(t)
+                except Exception:
+                    t.clearRows()
 
     def updateObjCols(self):
         """Update the columns in the object lists."""
