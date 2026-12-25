@@ -1409,18 +1409,19 @@ class FieldWidgetTrace(FieldWidgetBase):
             return False
 
         # paste traces
-        for trace in self.clipboard:
+        with self.section.oneEdit("paste"):
+            for trace in self.clipboard:
             
-            self.newTrace(
-                trace.points,
-                trace,
-                points_as_pix=False,
-                closed=trace.closed,
-                reduce_points=False,
-                log_event=False,
-            )
-            self.series.addLog(trace.name, self.section.n, "Create trace(s)")
-            self.mainwindow.mouse_palette.incrementButton()
+                self.newTrace(
+                    trace.points,
+                    trace,
+                    points_as_pix=False,
+                    closed=trace.closed,
+                    reduce_points=False,
+                    log_event=False,
+                )
+                self.series.addLog(trace.name, self.section.n, "Create trace(s)")
+                self.mainwindow.mouse_palette.incrementButton()
         
         return True
     
