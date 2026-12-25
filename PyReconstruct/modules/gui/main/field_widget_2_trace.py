@@ -2223,6 +2223,12 @@ class FieldWidgetTrace(FieldWidgetBase):
         # save the series state
         self.series_states.addState()
         
-        self.series.deleteZtraces(names)
+        unsmoothed = self.series.deleteZtraces(names)
+        if unsmoothed:
+            self.table_manager.updateObjects(unsmoothed)
+            notify(
+                "These objects are no longer smoothed in 3D, because a z-trace "
+                f"they used was deleted: {', '.join(sorted(unsmoothed))}."
+            )
 
         return True
