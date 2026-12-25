@@ -6589,17 +6589,10 @@ class Series():
                 if name in section.contours:
                     contour = section.contours[name]
                     for trace in contour:
-                        trace.setHidden(hide)
+                        section.setTraceAttributes(trace, hidden=hide)
                         modified = True
+                    # an emptied contour counts as modified too
                     section.modified_contours.add(name)
-            if modified:
-                # `setHidden` writes the trace in place, from outside `Section`,
-                # so no dual-write hook saw it and the columnar store still
-                # holds the old flag. Rebuild from the result. Not optional --
-                # `Section.save()` would rebuild the store anyway and log the
-                # drift, but the user's next edit to one of these traces
-                # raises `ColumnarDualWriteMismatch` in their face first.
-                section.resyncColumnarStore()
             return modified
 
         self._forEachObjectSection(
@@ -6697,17 +6690,11 @@ class Series():
                 if not flags or name not in section.contours:
                     continue
                 contour = section.contours[name]
-                contour_modified = False
                 for i, hidden in enumerate(flags[:len(contour)]):
                     if contour[i].hidden != hidden:
-                        contour[i].setHidden(hidden)
-                        contour_modified = True
-                if contour_modified:
-                    section.modified_contours.add(name)
-                    modified = True
+                        section.setTraceAttributes(contour[i], hidden=hidden)
+                        modified = True
             if modified:
-                # In-place `setHidden` from outside `Section`; see hideObjects.
-                section.resyncColumnarStore()
                 section.save()
                 changed_any = True
 
@@ -6734,11 +6721,10 @@ class Series():
             writes_after=log_event,
         ):
             for trace in section.tracesAsList():
-                trace.setHidden(hidden)
+                section.setTraceAttributes(trace, hidden=hidden)
+            # an emptied contour counts as modified too
             for name in section.contours:
                 section.modified_contours.add(name)
-            # In-place `setHidden` from outside `Section`; see hideObjects.
-            section.resyncColumnarStore()
             section.save()
         
         if log_event:

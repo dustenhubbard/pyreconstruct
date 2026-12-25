@@ -441,8 +441,8 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## edits a section's traces or contours WITHOUT going through a `Section`
 ## mutator, so no dual-write hook sees it -- and every one of them was a
 ## `ColumnarDualWriteMismatch` raised in a real session before it called the
-## repair. There are TWELVE sites across the four modules -- eleven rows below,
-## and the `state_manager.py` row carries two:
+## repair. The rows marked NO LONGER edit through `Section` now and call no
+## repair:
 ##
 ##   state_manager.py         undoState, redoState        whole-dict / per-key rebind
 ##   series.py                deleteObjects               NO LONGER: every trace now
@@ -450,9 +450,9 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##                                                        only an EMPTY key is deleted
 ##                                                        (the mass-delete regression,
 ##                                                        2026-08-28)
-##   series.py                hideObjects                 trace.setHidden in place
-##   series.py                hideAllTraces               trace.setHidden in place
-##   series.py                restoreObjectVisibility     trace.setHidden in place
+##   series.py                hideObjects                 NO LONGER: these three
+##   series.py                hideAllTraces               hide and show through
+##   series.py                restoreObjectVisibility     Section.setTraceAttributes
 ##   series.py                smoothObject                trace.smooth in place
 ##   series.py                combineDuplicateTraces      trace.mergeTags in place
 ##   conversions.py           seriesToLabels group delete contour keys deleted
@@ -489,10 +489,11 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 REPAIR_SITES = {
     "modules/backend/func/state_manager.py": "undoState / redoState",
     "modules/datatypes/series.py": (
-        "hideObjects / hideAllTraces / "
-        "restoreObjectVisibility / smoothObject / combineDuplicateTraces"
+        "smoothObject / combineDuplicateTraces"
         # deleteObjects left this list 2026-08-28: it now routes every trace
-        # through removeTrace and deletes only the emptied key
+        # through removeTrace and deletes only the emptied key. hideObjects,
+        # hideAllTraces and restoreObjectVisibility left it for
+        # Section.setTraceAttributes
     ),
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
     "modules/gui/main/field_widget_2_trace.py": (
@@ -593,8 +594,7 @@ STORE_BACKED_COLUMNS = (
 )
 
 ## `Trace`'s own mutating methods: the same eight columns reached through a call
-## instead of an assignment, and `hideObjects` and its two siblings are exactly
-## this shape.
+## instead of an assignment, and `smoothObject` is exactly this shape.
 ##
 ## DERIVED FROM `trace.py` BY AST, NOT HAND-LISTED. The hand-written version of
 ## this tuple named two of the nine, and that single fact is what let
@@ -861,10 +861,6 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "DETACHED: writes only `merged = donor.copy()`, which no section "
         "holds until combineInSection adds it with addTrace; the traces it "
         "is given are only read",
-    "modules/datatypes/series.py::Series.hideAllTraces":
-        "REPAIRED: setHidden in place, then resyncColumnarStore()",
-    "modules/datatypes/series.py::Series.hideObjects.edit":
-        "REPAIRED: setHidden in place, then resyncColumnarStore()",
     "modules/datatypes/series.py::Series.importFlags":
         "NOT A TRACE: `o_flag.magScale(...)` is a Flag; the store does not "
         "shadow flags",
@@ -874,8 +870,6 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/datatypes/series.py::Series.importZtraces":
         "NOT A TRACE: `o_ztrace.magScale(...)` is a Ztrace; the store does not "
         "shadow ztraces",
-    "modules/datatypes/series.py::Series.restoreObjectVisibility":
-        "REPAIRED: setHidden in place, then resyncColumnarStore()",
     "modules/datatypes/series.py::Series.smoothObject":
         "REPAIRED: `Trace.smooth` rewrites points in place on traces the "
         "section holds, then resyncColumnarStore() before its own save(). The "
@@ -950,8 +944,9 @@ def _qualifiedFunctions(tree):
 def _nodesOwnedBy(function):
     """`function`'s own nodes, excluding any function nested inside it.
 
-    Attribution is to the INNERMOST enclosing function, so `hideObjects.edit`
-    answers for its own `setHidden` and `hideObjects` does not answer twice.
+    Attribution is to the INNERMOST enclosing function, so
+    `combineDuplicateTraces.combineInSection` answers for its own `mergeTags`
+    and `combineDuplicateTraces` does not answer twice.
     """
     owned = []
     pending = list(function.body) + list(function.decorator_list)
@@ -1416,7 +1411,7 @@ def test_the_edit_scan_catches_a_planted_out_of_class_write(tmp_path):
         f"the edit scan did not catch a planted in-place write: {reported}"
     )
 
-    ## And the setter form, which is what series.py's three sites use.
+    ## And the setter form.
     planted.write_text(
         "def hideEverything(section):\n"
         "    for trace in section.tracesAsList():\n"
@@ -1769,8 +1764,9 @@ def test_the_in_place_attribute_mutators_reach_the_store(
     """The four mutators that never leave the contour need their own hooks.
 
     `hideTraces`, `hideOtherTraces`, `unhideAllTraces` and `closeTraces` write a
-    trace attribute in place and do not go through addTrace/removeTrace, so the
-    primitives do not cover them. Two are driven here; the other two below.
+    trace attribute in place, through `setTraceAttributes`, and do not go
+    through addTrace/removeTrace, so the primitives do not cover them. Two are
+    driven here; the other two below.
     """
     trace = _anyTrace(real_section)
     drive(real_section, trace)
@@ -3567,7 +3563,7 @@ def test_a_thirteenth_edit_site_would_no_longer_cost_the_session(real_section):
     between "the count is finally correct" and "the count no longer decides
     whether a user can save".
 
-    Four shapes at once, chosen to span both classes the twelve known sites
+    Four shapes at once, chosen to span both classes the known sites
     fall into: a value written in place, geometry rewritten in place, a whole
     contour dropped, and the undo-style rebind that leaves every value matching
     and every row-map key discarded.
@@ -3597,7 +3593,7 @@ def test_a_thirteenth_edit_site_would_no_longer_cost_the_session(real_section):
 def test_an_unrepaired_out_of_class_edit_still_raises_before_the_next_save(
     real_section
 ):
-    """Why the twelve repair calls STAY, and the scan that finds them with them.
+    """Why the repair calls STAY, and the scan that finds them with them.
 
     It would be easy to read "the rebuild removes the missed-site class" as
     "the repair calls are now redundant". They are not, and this is the test
@@ -3683,7 +3679,7 @@ def test_a_shadow_mismatch_no_longer_costs_the_save(real_section, capsys):
     added = _aTrace(real_section, name="reaches_disk_probe")
     real_section.addTrace(added, log_event=False)
 
-    ## And an out-of-class in-place write, the `findFlag`/`hideObjects` shape,
+    ## And an out-of-class in-place write, the `findFlag` shape,
     ## which drifts the shadow copy without touching the object model's
     ## correctness.
     victim = _anyTrace(real_section)
