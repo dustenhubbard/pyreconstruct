@@ -84,9 +84,10 @@ class SectionUpdate():
         self.snum = None
         # name -> (whether the object existed, its traces on the section)
         self.before = {}
-        # the names of the objects it created and emptied
+        # the names of the objects it created, and of those it took the last
+        # traces from
         self.added = []
-        self.removed = []
+        self.removed = {}
         self.log_events = False
 
 
@@ -1776,7 +1777,7 @@ class Section():
         # the state of the file written (_writeFile)
         self._written_state = None
         # what the series data changes about the section's objects. Those it
-        # deletes keep their attributes until the file is written
+        # deletes stay whole until the file is written
         # (SeriesData.finishUpdate in _afterWrite).
         update = SectionUpdate() if update_series_data else None
         try:
@@ -1889,13 +1890,13 @@ class Section():
                 update (SectionUpdate): what the save changed in the series
                     data, if it did
         """
-        self.series.data.fileHolds(self, state)
-
         try:
             if update is not None:
                 self.series.data.finishUpdate(update)
         finally:
             # the file is written, whether or not the history could be made
+            self.series.data.fileHolds(self, state)
+
             self._rebuildColumnarStoreForSave()
 
             # before the hook below: a field copy it reloads gets these same ids

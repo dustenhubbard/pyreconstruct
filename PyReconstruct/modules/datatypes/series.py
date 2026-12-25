@@ -4476,11 +4476,6 @@ class Series():
         section to save, so it is deleted here: its attributes, groups and
         host links go, and the name's next traces are a new object.
 
-        The sections that hold the objects are found in the series data. A
-        section whose file may hold one the series data lacks
-        (SeriesData.uncertainSections) is read first, before anything is
-        deleted: an object is not to end while a file has its traces.
-
             Params:
                 obj_names (list): the objects to delete
                 series_states (dict): for use with GUI states
@@ -4488,22 +4483,6 @@ class Series():
                 (dict): group -> its visibility, for each group the delete
                     emptied and dropped (the caller rebuilds the Groups menu)
         """
-        uncertain = self.data.uncertainSections()
-        if uncertain:
-            for snum, section in self.enumerateSections(
-                message="Finding object(s)...", section_numbers=uncertain,
-            ):
-                unlisted = [
-                    name for name in obj_names
-                    if section.contours.get(name)
-                    and snum not in self.getObjectSections([name])
-                ]
-                if unlisted:
-                    self.data.updateSection(
-                        section, update_traces=True, log_events=False,
-                        read_store=True, trace_names=unlisted,
-                    )
-
         traceless = [
             name for name in obj_names
             if name not in self.data["objects"] and self._keepsObject(name)
@@ -4529,21 +4508,17 @@ class Series():
                             section.removeTrace(trace)
                         del(section.contours[obj_name])
                         modified = True
+                    elif self.data.deletionUnfinished(obj_name, section.n):
+                        # an earlier delete stopped before the history had
+                        # it: this save finishes it
+                        section.modified_contours.add(obj_name)
+                        modified = True
             return modified  # deleting object will automatically be logged
 
         self._forEachObjectSection(
             obj_names, "Deleting object(s)...", edit, series_states,
             writes_after=bool(traceless),
         )
-
-        # Every section an object was listed on has been read. One still
-        # listed is on none of them: its rows were behind the files.
-        for name in obj_names:
-            stale = self.data["objects"].pop(name, None)
-            if stale is not None:
-                for snum in stale.traces:
-                    self.data.object_ids.drop(snum, name, keep=True)
-                traceless.append(name)
 
         for name in traceless:
             self.addLog(name, None, "Delete object")

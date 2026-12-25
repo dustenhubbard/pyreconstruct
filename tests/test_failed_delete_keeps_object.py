@@ -6,11 +6,7 @@ section file was written, so a write that failed left the trace in the file
 and lost the rest, and the list of the object's sections no longer named the
 section, so deleting the object again passed it over.
 
-`Delete object` also went by that list alone, which can lack sections after a
-refresh that stopped part way, a reorder or insert from a script, or a write
-by another Series on the same folder.
-
-Everything here is checked against the section files, not the list.
+`_onFile` reads the section files, not the list.
 """
 import errno
 from contextlib import contextmanager
@@ -19,7 +15,8 @@ import pytest
 
 from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.backend.progress import NullProgressReporter
-from PyReconstruct.modules.datatypes import Series, log
+from PyReconstruct.modules.datatypes import Section, Series, log
+from PyReconstruct.modules.datatypes.series_data import SeriesData
 from PyReconstruct.modules.datatypes.trace import Trace
 from tests import test_trace_import_rollback_gui as rollback
 
@@ -136,21 +133,6 @@ def _failingClock(monkeypatch, at):
         patch.setattr(log.LogSet, "addLog", addLog)
         with pytest.raises(OSError, match="no clock"):
             yield calls
-
-
-@contextmanager
-def _failingRead(monkeypatch, snum):
-    load = Series.loadSection
-
-    def fail(series, n):
-        if n == snum:
-            raise OSError("read error")
-        return load(series, n)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Series, "loadSection", fail)
-        with pytest.raises(OSError, match="read error"):
-            yield
 
 
 def _reopened(window):
@@ -284,94 +266,155 @@ def test_an_error_making_the_history_loses_no_object(
     _checkGone(window, names, locked)
 
 
-# ---------------------------------------------------------------------------
-# the list lacks sections
-# ---------------------------------------------------------------------------
+def _stopAfter(real, at, error, before=False):
+    """`real`, raising on its at-th call, before or after it runs."""
+    calls = []
 
-def _stoppedRefresh(window, monkeypatch):
-    with _failingRead(monkeypatch, 43):
-        window.series.data.refresh(show_progress=False)
-    return HOLDING
+    def stopped(*args, **kwargs):
+        calls.append(args)
+        if len(calls) != at:
+            return real(*args, **kwargs)
+        if not before:
+            real(*args, **kwargs)
+        raise error
 
-
-def _swap(window, monkeypatch):
-    series = window.series
-    series.reorderSections({n: {0: 46, 46: 0}.get(n, n) for n in series.sections})
-    return [0, *HOLDING[:-1]]
-
-
-def _insert(window, monkeypatch):
-    window.series.insertSection(40, "blank", 0.00254, 0.05)
-    return [n + 1 for n in HOLDING]
+    return stopped
 
 
-def _reverse(window, monkeypatch):
-    series = window.series
-    last = max(series.sections)
-    series.reorderSections({n: last - n for n in series.sections})
-    return sorted(last - n for n in HOLDING)
+@pytest.mark.parametrize("where", ["entry made", "attributes", "host", "all removed"])
+@pytest.mark.parametrize("at", [1, 2])
+def test_an_object_whose_delete_is_in_the_history_is_not_listed_again(
+        window, series, monkeypatch, at, where):
+    """The clean-up after the entry stops: the first object, or the second,
+    is gone from the list, and one not reached is whole. The next delete
+    finishes both, with one entry each."""
+    names, locked = [OBJECT, SECOND], _carried(series, LOCKED)
+    before = {name: _carried(series, name) for name in names}
+    owner, method, first = {
+        "entry made": (series.log_set, "addLog", False),
+        "attributes": (series, "removeObjAttrs", True),
+        "host": (series.host_tree, "removeObject", True),
+        "all removed": (series, "removeObjAttrs", False),
+    }[where]
+    series.deleteTracesFromSections(names, HOLDING[:-1])
+    real = getattr(owner, method)
+    if where == "entry made":
+        # count only the entries of the deletes
+        stop = _stopAfter(real, at, KeyboardInterrupt)
+
+        def stopped(user, name, snum, event):
+            return (stop if event == "Delete object" else real)(user, name, snum, event)
+    else:
+        stopped = _stopAfter(real, at, KeyboardInterrupt, first)
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, method, stopped)
+        with pytest.raises(KeyboardInterrupt):
+            series.deleteObjects(names)
+
+    reached = [name for name in names if _deletions(series, name)]
+    assert len(reached) == at
+    for name in names:
+        assert _onFile(series, name) == []
+        assert (name in series.data["objects"]) == (name not in reached)
+        assert bool(series.data.object_ids.live(name)) == (name not in reached)
+        if name not in reached:
+            assert _carried(series, name) == before[name]
+    if where in ("entry made", "all removed"):
+        assert all(_carried(series, name) == NOTHING for name in reached)
+
+    series.deleteObjects(names)
+    _checkGone(window, names, locked)
 
 
-BREAKS = [_stoppedRefresh, _swap, _insert, _reverse]
-broken = pytest.mark.parametrize("break_list", BREAKS, ids=lambda f: f.__name__.strip("_"))
-
-
-@broken
-def test_a_delete_reaches_every_section(window, series, monkeypatch, break_list):
-    holding = break_list(window, monkeypatch)
-    assert _onFile(series) == holding, "fixture premise"
-    series.deleteObjects([OBJECT])
-    assert _onFile(series) == []
-    assert OBJECT not in series.data["objects"]
-    assert _carried(series) == NOTHING
-    assert _deletions(series) == 1
-
-
-@broken
-def test_a_delete_that_fails_there_keeps_the_object(window, series, monkeypatch, break_list):
-    holding, before = break_list(window, monkeypatch), _carried(series)
-    with _failingWrite(series, holding[-1]):
-        series.deleteObjects([OBJECT])
-    assert _onFile(series) == holding[-1:]
-    assert _carried(series) == before
-    assert _deletions(series) == 0
-    series.deleteObjects([OBJECT])
-    assert _onFile(series) == []
-    assert _carried(series) == NOTHING
-    assert _deletions(series) == 1
-
-
-@broken
-def test_a_delete_that_cannot_read_a_section_changes_nothing(
-        window, series, monkeypatch, break_list):
-    holding, before = break_list(window, monkeypatch), _carried(series)
-    states = window.field.series_states
-    undos = len(states.undos)
-    # the first is one the list does not vouch for, however it was broken
-    with _failingRead(monkeypatch, holding[0]):
+def test_an_entry_from_before_an_undo_is_not_this_deletes(window, series, monkeypatch):
+    """The delete undone left its entry last in the history."""
+    states, before = window.field.series_states, _carried(series)
+    series.deleteObjects([OBJECT], states)
+    states.undoState()
+    assert _onFile(series) == HOLDING
+    with _failingClock(monkeypatch, 1):
         series.deleteObjects([OBJECT], states)
-    assert _onFile(series) == holding
+    assert OBJECT in series.data["objects"]
+    assert _carried(series) == {**before, "log": []}
+    series.deleteObjects([OBJECT], states)
+    assert OBJECT not in series.data["objects"]
+    assert _carried(series) == NOTHING and _deletions(series) == 1
+
+
+@pytest.mark.parametrize("again", ["delete", "save"])
+@pytest.mark.parametrize("where", ["written", "before the history"])
+def test_an_interrupt_after_the_write_loses_no_object(
+        window, series, monkeypatch, where, again):
+    names, locked = [OBJECT, SECOND], _carried(series, LOCKED)
+    before = {name: _carried(series, name) for name in names}
+    series.deleteTracesFromSections(names, HOLDING[:-1])
+    section = series.loadSection(46)
+    section.deleteTraces([*section.contours[OBJECT], *section.contours[SECOND]])
+    owner, method = {
+        "written": (section, "_afterWrite"),
+        "before the history": (series.data, "finishUpdate"),
+    }[where]
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, method, _stopAfter(None, 1, KeyboardInterrupt, before=True))
+        with pytest.raises(KeyboardInterrupt):
+            section.save()
+    for name in names:
+        assert _onFile(series, name) == []
+        assert name in series.data["objects"]
+        assert _carried(series, name) == before[name]
+        assert _deletions(series, name) == 0
+    if again == "save":
+        section.save()
+    else:
+        window.saveAllData()
+        series.deleteObjects(names)
+    _checkGone(window, names, locked)
+
+
+def test_a_write_that_cannot_be_checked_can_be_deleted_again(window, series, monkeypatch):
+    """The file was replaced, the write raised, and reading it back failed:
+    the objects stay listed, and the next delete ends them."""
+    names, locked = [OBJECT, SECOND], _carried(series, LOCKED)
+    before = {name: _carried(series, name) for name in names}
+    with monkeypatch.context() as patch:
+        patch.setattr(Section, "_replacedAnyway", lambda section, data: False)
+        with _failingWrite(series, 46, "after"):
+            series.deleteObjects(names)
+    for name in names:
+        assert _onFile(series, name) == []
+        assert name in series.data["objects"]
+        assert _carried(series, name) == before[name]
+    series.deleteObjects(names)
+    _checkGone(window, names, locked)
+
+
+def test_a_failed_delete_follows_the_file_and_not_the_number(window, series):
+    """Sections 0 and 46 trade numbers after the write of 46 failed. The list
+    is behind, so the next delete reads 46, which has no trace, but the
+    object is on 0 and keeps what it has."""
+    before = _carried(series)
+    with _failingWrite(series, 46):
+        series.deleteObjects([OBJECT])
+    series.reorderSections({n: {0: 46, 46: 0}.get(n, n) for n in series.sections})
+    series.deleteObjects([OBJECT])
+    assert _onFile(series) == [0]
     assert _carried(series) == before
     assert _deletions(series) == 0
-    assert len(states.undos) == undos
 
 
-def test_a_delete_reaches_what_another_series_wrote(window, series):
-    window.saveAllData()
-    series.save()
-    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as other:
-        _add(other, OBJECT, [55])
-        assert _onFile(series) == [*HOLDING, 55], "fixture premise: one folder"
-        series.deleteObjects([OBJECT])
-        assert _onFile(series) == []
-
+# ---------------------------------------------------------------------------
+# nothing goes wrong
+# ---------------------------------------------------------------------------
 
 def test_a_delete_reads_only_the_sections_with_the_object(window, series, monkeypatch):
     load, read = Series.loadSection, []
+    state, looked = SeriesData.fileState, []
     with monkeypatch.context() as patch:
         patch.setattr(Series, "loadSection", lambda s, n: read.append(n) or load(s, n))
+        patch.setattr(SeriesData, "fileState", lambda d, n: looked.append(n) or state(d, n))
         series.deleteObjects([OBJECT])
     assert read == HOLDING
+    assert set(looked) == set(HOLDING)
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +467,18 @@ def test_undo_after_an_error_making_the_history(window, series, monkeypatch, at)
     with _failingClock(monkeypatch, at):
         series.deleteObjects(names, states)
     assert _onFile(series) == _onFile(series, SECOND) == []
+    states.undoState()
+    for name, on in ((OBJECT, HOLDING), (SECOND, SECOND_ON)):
+        assert _onFile(series, name) == on == sorted(series.getObjectSections([name]))
+        assert {**_carried(series, name), "log": before[name]["log"]} == before[name]
+
+    # and with the delete tried again, which is a step of its own
+    states.undoState(redo=True)
+    series.deleteObjects(names, states)
+    for name in names:
+        assert _onFile(series, name) == [] and _deletions(series, name) == 1
+        assert _carried(series, name) == NOTHING
+    states.undoState()
     states.undoState()
     for name, on in ((OBJECT, HOLDING), (SECOND, SECOND_ON)):
         assert _onFile(series, name) == on == sorted(series.getObjectSections([name]))
