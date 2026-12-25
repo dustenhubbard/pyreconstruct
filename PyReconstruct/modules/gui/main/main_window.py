@@ -1288,6 +1288,8 @@ class MainWindow(QMainWindow):
                 "The image names were not changed."
             )
             return False
+        if refuseWhileHeld(self.field):
+            return False
         dialog = MatchImageNamesDialog(self, series, series_names, match, zarr_dir)
         if not dialog.exec():
             return False
@@ -1351,6 +1353,8 @@ class MainWindow(QMainWindow):
         # Finder meanwhile closes that series and opens another in its place
         if series is not self.series:
             notify(f"{series.name} was closed, so its image names were not changed.")
+            return False
+        if refuseWhileHeld(self.field):
             return False
 
         # the loop reloads every section from disk and field.reload() swaps the
@@ -2858,6 +2862,9 @@ class MainWindow(QMainWindow):
             Params:
                 jser_fp (str): the filepath for the series to import from
         """
+        if refuseWhileHeld(self.field):
+            return
+
         if jser_fp is None:
             jser_fp = FileDialog.get(
                 "file",
@@ -2909,6 +2916,9 @@ class MainWindow(QMainWindow):
             Params:
                 tforms_file (str): the filepath for the transforms file
         """
+        if refuseWhileHeld(self.field):
+            return
+
         self.saveAllData()
         # get file from user
         if tforms_fp is None:
@@ -2969,6 +2979,8 @@ class MainWindow(QMainWindow):
             Params:
                 swift_fp (str): the filepath for the transforms file
         """
+        if refuseWhileHeld(self.field):
+            return
 
         self.saveAllData()
         
@@ -4224,6 +4236,9 @@ class MainWindow(QMainWindow):
     
     def modifyAlignments(self):
         """Open dialog to modify alignments."""
+        if refuseWhileHeld(self.field):
+            return
+
         self.saveAllData()
         
         alignments = list(self.field.section.tforms.keys())
@@ -4508,8 +4523,6 @@ class MainWindow(QMainWindow):
 
     def changeBCProfiles(self):
         """Open dialog to modify and change brightness/contrast profiles."""
-        self.saveAllData()
-        
         bc_profiles = list(self.field.section.bc_profiles.keys())
 
         response, confirmed = BCProfilesDialog(
@@ -4528,6 +4541,12 @@ class MainWindow(QMainWindow):
                 if k != v:
                     modified = True
                     break
+            if modified:
+                # not before the dialog: picking a profile reads no section
+                # file, so it works while a section is held
+                if refuseWhileHeld(self.field):
+                    return
+                self.saveAllData()
             if modified and profile_name is not None:
                 # The profile picked with the edit ("" is a name; None is no
                 # pick) is checked as the edit leaves the displayed section's
@@ -5189,6 +5208,9 @@ class MainWindow(QMainWindow):
                     selected label ids.
         """
         if not self.field.zarr_layer or not self.field.zarr_layer.is_labels:
+            return
+
+        if refuseWhileHeld(self.field):
             return
 
         # get necessary data
@@ -6383,6 +6405,9 @@ class MainWindow(QMainWindow):
             sections = list(self.series.sections.keys())
         if not sections:
             return
+        # whichever are chosen: every section gets the profile
+        if refuseWhileHeld(self.field):
+            return
         chosen = sorted(sections)
         if len(chosen) == len(self.series.sections):
             which = "every section"
@@ -6999,7 +7024,7 @@ class MainWindow(QMainWindow):
         so a Finder open is refused until the last section is written.
         """
         # acts across the series, outside the ROI box too
-        if self.field.refuseWhileRoiBox():
+        if self.field.refuseWhileRoiBox() or refuseWhileHeld(self.field):
             return
 
         zarr_fp = FileDialog.get(
@@ -7063,14 +7088,13 @@ class MainWindow(QMainWindow):
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""
 
-        # the reload below reads the sections from their files, so an edit
-        # not yet written there (a trace just drawn) has to be written first
-        self.saveAllData()
-
         group_viz = self.series.groups_visibility
         group_viz[group] = not group_viz[group]
 
-        self.field.reload()
+        # no section file changes, so none is read again, and this works
+        # while a section is held
+        self.field.redrawGroups()
+        self.seriesModified(True)
     
     def saveFieldView(self, save_to_file=False) -> None:
         """Export mainwindow to clipboard."""
