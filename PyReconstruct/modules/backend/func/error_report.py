@@ -5,10 +5,13 @@ Kept free of Qt so both the GUI error hook and the Qt-free data model
 copyable dialog. Every function here must never raise -- a report builder that
 throws while handling an error would mask the original problem.
 """
+import getpass
+import os
 import platform
 import re
 import sys
 import traceback as _traceback
+import unicodedata
 from typing import Optional
 from urllib.parse import quote as _quote
 
@@ -70,6 +73,191 @@ def build_error_report_from_exception(err: BaseException) -> str:
     return build_error_report(type(err), err, getattr(err, "__traceback__", None))
 
 
+# What a link may show of a path. A report in a link leaves the computer, and
+# the GitHub form is public. The error window, its copy button and the log keep
+# the full text.
+#
+# What each line of a report is. In a grouped exception a line starts with a
+# drawn "|" or "+". Headings stay as they are. Any line that fits nothing here is
+# part of a message.
+_LINE = re.compile(
+    r"""(?P<tree> *[|+] |)(?:"""
+    r"""(?P<heading>PyReconstruct (?:error|diagnostic) report"""
+    r"""|(?:Exception Group )?Traceback \(most recent call last\):"""
+    r"""|The above exception was the direct cause of the following exception:"""
+    r"""|During handling of the above exception, another exception occurred:"""
+    r"""| *[+-]+ [\d.]+ -+)$"""
+    r"""|(?P<label>Version|Platform|Python| {2}\[Previous line repeated \d+ more times?)(?=[:\]])"""
+    r"""| {2}File "(?P<path>.*)"(?P<where>, line \d+(?:, in \S+)?)$"""
+    r"""|(?P<within> {2}|$)|(?P<type>[\w.<>]+)(?=:|$))"""
+)
+# A path separator is either slash, doubled each time a message quotes a path.
+# Every repeat below has a limit where it could make a huge message slow.
+_SEP = r"[\\/]{1,8}"
+# A file of PyReconstruct's own, from its package folder on. In a message the
+# path before it has no spaces, so the words around it stay.
+_OWN = r"""PyReconstruct[\\/]+((?:modules|assets)[\\/][^\s"']*|\w+\.py\b)"""
+_OWN_PATH = re.compile(rf"(?:.*[\\/])?{_OWN}", re.IGNORECASE)
+_OWN_IN_TEXT = re.compile(
+    rf"""(?<![^\s"'(=\[,])(?:(?:[a-z]:)?[\\/](?:[^\s"'(=\[,:]*[\\/])?)?{_OWN}""", re.IGNORECASE
+)
+# A file of Python's library: below its folder, alone in a packaged build, or
+# built in ("<frozen runpy>").
+_LIBRARY_PATH = re.compile(r"(.*[\\/](?:Lib|python3\.\d+)[\\/]|<frozen |)((\w+)[\w\\/.]*>?)")
+# Any account's home folder, on any system: a full path, or further down one (a
+# mounted disk, a server), where only the name goes. In a message a name may
+# have three words if a separator follows, or else one, so the reason stays.
+_START = r"(?<![\w.~-])(?:[a-z]:)?"
+_HOME = rf"(?:(?P<start>{_START})|)(?P<base>{_SEP}(?:users|home|documents and settings){_SEP})"
+_HOME_IN_PATH = re.compile(rf"{_HOME}[^\\/]+", re.IGNORECASE)
+_NAME_WORD = r"""(?:[^\\/\s"'<>|:*?]|'(?=\w))+"""
+_HOME_IN_TEXT = re.compile(
+    rf"""{_HOME}(?:{_NAME_WORD}(?:(?<![,;])[ ]{_NAME_WORD}){{0,2}}(?=[\\/])|[^\\/\s"'<>|:*?,;)\]}}]+)""",
+    re.IGNORECASE,
+)
+# A relative path has no separator before its first folder, and "read/write" is
+# not a path. So the text has to say that it is one: a message that always names
+# a file, an error of the system's, or a file ending with no space before it.
+_NAMES_A_FILE = r"""(?:(?<=Could not read image: )|(?<=cannot identify image file ['"]))"""
+_SYSTEM_ERROR = re.compile(r"\[(?:Errno|WinError) \d+\] .*")
+_FILE_ENDING = (
+    r"""[\\/][^\s"'<>|:*?,;()]{0,200}"""
+    r"\.(?:bmp|csv|jpe?g|jser|json|png|py|ser|svg|tiff?|txt|xml|zarr)(?!\w)"
+)
+# Account names that are also words of a report. In a message these stay,
+# because without them it no longer says what went wrong.
+_WORDS = frozenset(
+    # Python's messages: "'list' object has no attribute", "No such file"
+    "argument attribute bool bytes dict directory exception exceptions false file "
+    "float function index list module name none object range string true tuple type "
+    "value "
+    # PyReconstruct's messages
+    "contour image pyreconstruct read section series trace write "
+    # the line that names the system
+    "linux macos windows".split()
+)
+
+
+def _own_homes_and_names() -> tuple:
+    """This account's home folder and name, each in every form we can look up."""
+    home = os.path.expanduser("~")
+    homes, names = {home, os.path.realpath(home)}, set()
+    names.update(os.environ.get(key, "") for key in ("USER", "LOGNAME", "USERNAME"))
+    try:
+        names.add(getpass.getuser())
+    except Exception:
+        pass  # an account with no name
+    homes = [re.split(_SEP, unicodedata.normalize("NFC", path)) for path in homes]
+    homes = [[part for part in parts if part and not part.endswith(":")] for parts in homes]
+    homes = sorted(filter(None, homes), key=len, reverse=True)
+    names = {unicodedata.normalize("NFC", name) for name in names}
+    names.update(parts[-1] for parts in homes)
+    return homes, sorted(names - {""}, key=len, reverse=True)
+
+
+def _text_cleaner():
+    """A function that takes home folders and this account's name out of a text."""
+    homes, names = _own_homes_and_names()
+    homes = "|".join(_SEP.join(map(re.escape, parts)) for parts in homes)
+    own_home = re.compile(rf"{_START}{_SEP}(?:{homes})(?![\w-]|\.\w)", re.IGNORECASE)
+    # Windows also has a short form of a long name: "zebrafinch" is ZEBRAF~1.
+    short = [re.escape(re.sub(r"[ .]", "", name)[:6]) + r"~\d+" for name in names]
+    # Counted in bytes: two or three letters of a script like Chinese are
+    # already a whole name, not a word.
+    alone = [
+        re.escape(name) for name in names
+        if len(name.encode("utf-8", "replace")) >= 4
+        and not name.isdigit() and name.lower() not in _WORDS
+    ]
+    own_name = re.compile(
+        rf"(?<=[\\/])(?:{'|'.join(map(re.escape, names))})(?![\w-]|\.\w)"
+        rf"|(?<![^\W_])(?:{'|'.join(alone + short)})(?![^\W_])",
+        re.IGNORECASE,
+    )
+    # The first folder of a relative path, by what shows that it is one.
+    first = f"(?:{'|'.join(map(re.escape, names))})"
+    first_of_path = re.compile(rf"^{first}(?=[\\/])", re.IGNORECASE)
+    first_in_system_error = re.compile(rf"""(?<=[:>] ['"]){first}(?=[\\/"'])""", re.IGNORECASE)
+    first_in_text = re.compile(
+        rf"""{_NAMES_A_FILE}{first}(?=[\\/])|(?<![^\s"'(=\[,]){first}(?={_FILE_ENDING})""",
+        re.IGNORECASE,
+    )
+
+    def clean(text, is_path=False):
+        if homes:
+            text = own_home.sub("~", text)
+        text = (_HOME_IN_PATH if is_path else _HOME_IN_TEXT).sub(
+            lambda m: f"{m['base']}USER" if m["start"] is None else "~", text)
+        if not names:
+            return text
+        if is_path:
+            text = first_of_path.sub("USER", text)
+        else:
+            text = _SYSTEM_ERROR.sub(lambda m: first_in_system_error.sub("USER", m[0]), text)
+            text = first_in_text.sub("USER", text)
+        return own_name.sub("USER", text)
+
+    return clean
+
+
+def _own_file(path: str) -> str:
+    return "PyReconstruct/" + re.sub(_SEP, "/", path)
+
+
+def _clean_path(path: str, clean) -> str:
+    """The path of a traceback's file line. Our own files and Python's stay named."""
+    if own := _OWN_PATH.fullmatch(path):
+        return _own_file(own[1])
+    library = _LIBRARY_PATH.fullmatch(path)
+    if library and library[3] in sys.stdlib_module_names:
+        return clean(library[1], is_path=True) + library[2]
+    return clean(path, is_path=True)
+
+
+def _clean_message(text: str, clean) -> str:
+    """Any other text. A path to a file of our own in it stays named."""
+    parts = _OWN_IN_TEXT.split(text)  # every second part is an own file
+    parts[::2] = map(clean, parts[::2])
+    parts[1::2] = map(_own_file, parts[1::2])
+    return "".join(parts)
+
+
+def _without_names(text: str) -> str:
+    """``text`` with no home folder and without this account's name, for a link.
+
+    PyReconstruct's own files start at ``PyReconstruct/``, a home folder
+    becomes ``~``, and the name becomes ``USER``. The name goes where it is a
+    whole folder after a separator, or the first folder of a relative path that
+    the text shows to be one. Elsewhere it stays if it is only digits, shorter
+    than four bytes or in ``_WORDS``. A traceback's own words, its line numbers and
+    the type of each exception stay. Never raises: "" when the text can't be
+    cleaned, so that the link goes out without it.
+    """
+    try:
+        clean = _text_cleaner()
+        # An accented letter can be one character or two. Compare one spelling.
+        text = unicodedata.normalize("NFC", text)
+        done, at, start = [], 0, 0
+        type_next = False  # the next line that is not indented names an exception
+        for line in text.split("\n"):
+            match = _LINE.match(line)
+            kind = match and match.lastgroup
+            if kind == "where":
+                kept = f'{match["tree"]}  File "{_clean_path(match["path"], clean)}"{match["where"]}'
+            elif kind in ("heading", "label") or kind == "type" and type_next:
+                kept = match[0]
+            else:
+                kept = None
+            if kept is not None:
+                done += [_clean_message(text[at:start], clean), kept]
+                at = start + match.end()
+            type_next = kind == "heading" or type_next and kind in ("label", "where", "within")
+            start += len(line) + 1
+        return "".join(done) + _clean_message(text[at:], clean)
+    except Exception:
+        return ""
+
+
 # The issue forms' prefillable field (.github/ISSUE_TEMPLATE/bug.yml and
 # feature.yml both declare a textarea with this id). GitHub fills a form
 # field from a query parameter of the same name.
@@ -85,11 +273,11 @@ def prefilled_issue_url(form_url: str) -> str:
     hand.
     """
     try:
-        lines = _context_lines()
-        if not lines:
+        setup = _without_names("\n".join(_context_lines()))
+        if not setup:
             return form_url
         joiner = "&" if "?" in form_url else "?"
-        return f"{form_url}{joiner}{ISSUE_FORM_SETUP_FIELD}={_quote(chr(10).join(lines), safe='')}"
+        return f"{form_url}{joiner}{ISSUE_FORM_SETUP_FIELD}={_quote(setup, safe='')}"
     except Exception:
         return form_url
 
@@ -131,12 +319,14 @@ def _fit_report(prefix: str, report: str, max_chars: int, encode) -> Optional[st
 def issue_url_for_report(form_url: str, report: str) -> str:
     """The bug form with the setup field prefilled and ``report`` in the error field.
 
+    The report goes in without home folders or user names (``_without_names``).
     Keeps the link under ``ISSUE_URL_MAX_CHARS`` by cutting the middle of the
     report (see ``_fit_report``). Never raises: on any failure the setup-only
     link comes back, and failing that the plain form.
     """
     try:
         base = prefilled_issue_url(form_url)
+        report = _without_names(report)
         if not report:
             return base
         joiner = "&" if "?" in base else "?"
@@ -167,13 +357,15 @@ def mailto_for_report(address: str, report: str) -> str:
     """A mailto link to ``address`` with ``report`` as the body.
 
     The subject is the report's first line ("PyReconstruct error report" or
-    "PyReconstruct diagnostic report"). The body is cut in the middle the same
-    way as the bug form's, to stay under ``MAILTO_MAX_CHARS``. Never raises: on
-    any failure, or with a report too long to cut down, the mail comes back
-    with the subject alone, and failing that the bare address.
+    "PyReconstruct diagnostic report"). Both go in without home folders or user
+    names (``_without_names``). The body is cut in the middle the same way as
+    the bug form's, to stay under ``MAILTO_MAX_CHARS``. Never raises: with a
+    report too long to cut down the mail comes back with the subject alone, and
+    on any failure it is the bare address.
     """
     base = f"mailto:{address}"
     try:
+        report = _without_names(report)
         if not report:
             return base
         subject = report.splitlines()[0].strip() or "PyReconstruct report"
