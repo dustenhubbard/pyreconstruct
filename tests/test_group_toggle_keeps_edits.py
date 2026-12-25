@@ -1,9 +1,9 @@
 """Toggling a group under `View` > `Groups` keeps unsaved edits.
 
-`MainWindow.toggleGroupViz` reloads the field, and the reload reads each
-section from its file. A trace drawn since the section was last written lived
-only in memory, so the toggle threw it away, and a save after that wrote the
-section without it.
+`MainWindow.toggleGroupViz` used to reload the field from the section files. A
+trace drawn since the section was last written lived only in memory, so the
+toggle threw it away, and a save after that wrote the section without it. The
+toggle now redraws the sections already open.
 """
 import pytest
 

@@ -439,8 +439,8 @@ def test_a_zarrs_image_names_are_not_shown_on_a_held_copy(
 
 
 def _shown(window, name):
-    """Whether the field draws the object's traces on the section shown."""
-    window.field.generateView()
+    """Whether the field draws the object's traces on the section shown.
+    Nothing is redrawn here: _toggle and _paged checked the picture."""
     traces = window.field.section.contours[name]
     assert traces
     shown = {window.field.section_layer.trace_visibile_p(t) for t in traces}
@@ -448,14 +448,35 @@ def _shown(window, name):
     return shown.pop()
 
 
+def _redrawn(window):
+    """The field's picture, which another redraw must leave as it is."""
+    field = window.field
+    picture = field.field_pixmap.toImage()
+    field.generateView()
+    assert field.field_pixmap.toImage() == picture
+    return picture
+
+
 def _toggle(window):
-    getattr(window, f"{GROUP}_viz_act").trigger()
+    """The menu action alone changes the picture and the check mark."""
+    field, action = window.field, getattr(window, f"{GROUP}_viz_act")
+    before, marked = field.field_pixmap.toImage(), action.isChecked()
+    action.trigger()
+    assert action.isChecked() is not marked
+    assert field.field_pixmap.toImage() != before
+    _redrawn(window)
+
+
+def _paged(window, snum):
+    window.changeSection(snum)
+    _redrawn(window)
 
 
 def _marked(window):
-    window.checkActions()
     marked = getattr(window, f"{GROUP}_viz_act").isChecked()
     assert marked is window.series.groups_visibility[GROUP]
+    window.checkActions()
+    assert getattr(window, f"{GROUP}_viz_act").isChecked() is marked
     return marked
 
 
@@ -484,14 +505,14 @@ def test_a_group_is_hidden_and_shown_on_a_held_copy(
     assert _marked(window) is False
     assert not _shown(window, names[here]) and _shown(window, outside)
     assert [t.name for t in field.section.selected_traces] == [outside]
-    window.changeSection(there)
+    _paged(window, there)
     assert not _shown(window, names[there])
 
     # shown again from the other section, and both follow
     _toggle(window)
     assert _marked(window) is True
     assert _shown(window, names[there])
-    window.changeSection(here)
+    _paged(window, here)
     assert _shown(window, names[here])
 
     # hidden, and still hidden on the section read again
@@ -516,9 +537,11 @@ def test_hiding_a_group_backs_out_an_open_scissors_cut(
     _tool(window, SCISSORS, [pix[0]])
     assert field.is_scissoring and field.is_line_tracing
 
-    _toggle(window)
+    # the trace being cut is off the picture already
+    getattr(window, f"{GROUP}_viz_act").trigger()
 
     assert raised[1:] == []
+    _redrawn(window)
     assert not field.is_scissoring and not field.is_line_tracing
     assert not _shown(window, OTHER)
     assert _marked(window) is False
