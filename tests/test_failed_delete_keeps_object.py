@@ -8,6 +8,7 @@ section, so deleting the object again passed it over.
 
 `_onFile` reads the section files, not the list.
 """
+import builtins
 import errno
 from contextlib import contextmanager
 
@@ -15,7 +16,7 @@ import pytest
 
 from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.backend.progress import NullProgressReporter
-from PyReconstruct.modules.datatypes import Section, Series, log
+from PyReconstruct.modules.datatypes import Series, log
 from PyReconstruct.modules.datatypes.series_data import SeriesData
 from PyReconstruct.modules.datatypes.trace import Trace
 from tests import test_trace_import_rollback_gui as rollback
@@ -383,21 +384,166 @@ def test_an_interrupt_after_the_write_loses_no_object(
     _checkGone(window, names, locked)
 
 
-def test_a_write_that_cannot_be_checked_can_be_deleted_again(window, series, monkeypatch):
-    """The file was replaced, the write raised, and reading it back failed:
-    the objects stay listed, and the next delete ends them."""
-    names, locked = [OBJECT, SECOND], _carried(series, LOCKED)
-    before = {name: _carried(series, name) for name in names}
+# ---------------------------------------------------------------------------
+# a write nobody can check
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def _uncheckedWrite(monkeypatch, series, snum, replaced=True, seen=False):
+    """The write of section snum raises, with its file replaced or not, and
+    the file cannot be read back. Its state can be looked at if `seen`."""
+    path = series.loadSection(snum).filepath
+    replace, read, state = atomic_io.replace_with_retry, builtins.open, SeriesData.fileState
+    failed = []
+
+    def replaceOnce(src, dst, *args, **kwargs):
+        if dst != path:
+            return replace(src, dst, *args, **kwargs)
+        if replaced:
+            replace(src, dst, *args, **kwargs)
+        failed.append(snum)
+        raise OSError(errno.EIO, "disk error")
+
+    def openFile(file, *args, **kwargs):
+        if failed and file == path:
+            raise OSError(errno.EIO, "read error")
+        return read(file, *args, **kwargs)
+
+    def fileState(data, n):
+        return None if failed and n == snum and not seen else state(data, n)
+
     with monkeypatch.context() as patch:
-        patch.setattr(Section, "_replacedAnyway", lambda section, data: False)
-        with _failingWrite(series, 46, "after"):
-            series.deleteObjects(names)
+        patch.setattr(atomic_io, "replace_with_retry", replaceOnce)
+        patch.setattr(builtins, "open", openFile)
+        patch.setattr(SeriesData, "fileState", fileState)
+        with pytest.raises(OSError, match="disk error"):
+            yield
+
+
+def _checkListed(series, names):
+    """The list has every section with a trace, and an object with traces has
+    all it had."""
     for name in names:
-        assert _onFile(series, name) == []
-        assert name in series.data["objects"]
-        assert _carried(series, name) == before[name]
+        on = set(_onFile(series, name))
+        assert on <= series.getObjectSections([name])
+        assert not on or name == RENAMED or _carried(series, name)["hosts"] == [HOST]
+        assert not on or series.getAttr(name, "comment")
+
+
+RENAMED = "renamed_object"
+TAKE = {
+    "delete": lambda s, n: s.deleteObjects([OBJECT, SECOND]),
+    "delete here": lambda s, n: s.deleteTracesFromSections([OBJECT, SECOND], [n]),
+    "delete all traces": lambda s, n: s.deleteAllTraces(OBJECT),
+    "rename": lambda s, n: s.editObjectAttributes([OBJECT], name=RENAMED),
+    "rename onto another": lambda s, n: s.editObjectAttributes([OBJECT], name=SECOND),
+    "split": lambda s, n: s.splitObject(OBJECT),
+}
+
+
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced", "not replaced"])
+@pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
+@pytest.mark.parametrize("take", list(TAKE))
+def test_a_write_nobody_can_check_leaves_no_trace_unlisted(
+        window, series, monkeypatch, take, snum, replaced):
+    """The list names what the section had and what it was given, and trying
+    again clears what the file lacks."""
+    locked = _carried(series, LOCKED)
+    with _uncheckedWrite(monkeypatch, series, snum, replaced):
+        TAKE[take](series, snum)
+    names = [n for n in (OBJECT, SECOND, RENAMED) if n in series.data["objects"]]
+    _checkListed(series, names)
+    assert OBJECT in names
+
+    TAKE[take](series, snum)
+    if take == "delete here":
+        for name in (OBJECT, SECOND):
+            assert snum not in _onFile(series, name)
+            assert sorted(series.getObjectSections([name])) == _onFile(series, name)
+    else:
+        assert OBJECT not in series.data["objects"] and _onFile(series) == []
+        assert _carried(series) == NOTHING and _deletions(series) == 1
+    _checkListed(series, [SECOND, RENAMED])
+    series.deleteObjects([OBJECT, SECOND, RENAMED])
+    _checkGone(window, [OBJECT, SECOND], locked)
+    assert _onFile(series, RENAMED) == []
+
+
+@pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
+def test_a_written_file_is_known_by_its_state(window, series, monkeypatch, snum):
+    """It cannot be read, but it is the file just written."""
+    names, locked = [OBJECT, SECOND], _carried(series, LOCKED)
+    with _uncheckedWrite(monkeypatch, series, snum, seen=True):
+        series.deleteObjects(names)
+    for name in names:
+        assert sorted(series.getObjectSections([name])) == _onFile(series, name)
+        assert _deletions(series, name) == (snum == 46)
     series.deleteObjects(names)
     _checkGone(window, names, locked)
+
+
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced", "not replaced"])
+def test_a_name_given_in_a_write_nobody_can_check_is_a_new_object(
+        window, series, monkeypatch, replaced):
+    """It is listed, so it has an id, and trying again keeps that one."""
+    with _uncheckedWrite(monkeypatch, series, 40, replaced):
+        TAKE["rename"](series, 40)
+    given = set(series.data.object_ids.live(RENAMED))
+    assert given
+    TAKE["rename"](series, 40)
+    assert series.data.object_ids.live(RENAMED) == given
+
+
+def test_the_error_of_the_write_is_the_one_raised(window, series, monkeypatch):
+    """The write raised after replacing the file, and then the history cannot
+    be made. The object stays, and the next delete finishes it."""
+    before, locked = _carried(series), _carried(series, LOCKED)
+    series.deleteTracesFromSections([OBJECT], HOLDING[:-1])
+    real = log.LogSet.addLog
+
+    def addLog(logs, user, name, snum, event):
+        if event == "Delete object":
+            raise OSError("no clock")
+        return real(logs, user, name, snum, event)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(log.LogSet, "addLog", addLog)
+        with _uncheckedWrite(monkeypatch, series, 46, seen=True):
+            series.deleteObjects([OBJECT])
+    assert _onFile(series) == [] and _carried(series) == before
+    series.deleteObjects([OBJECT])
+    _checkGone(window, [OBJECT], locked)
+
+
+@pytest.mark.parametrize("snum", [40, 46], ids=["first", "last"])
+@pytest.mark.parametrize("how", ["saveAs", "move"])
+def test_a_delete_is_finished_after_the_series_moves(
+        window, series, monkeypatch, tmp_path, how, snum):
+    names, locked = [OBJECT, SECOND], _carried(series, LOCKED)
+    with _uncheckedWrite(monkeypatch, series, snum):
+        series.deleteObjects(names)
+    getattr(series, how)(str(tmp_path / "elsewhere.jser"))
+    series.deleteObjects(names)
+    for name in names:
+        assert _onFile(series, name) == [] and name not in series.data["objects"]
+        assert _carried(series, name) == NOTHING and _deletions(series, name) == 1
+    assert _carried(series, LOCKED) == locked
+
+
+def test_a_failed_write_puts_the_sections_back_in_order(window, series):
+    with _failingWrite(series, 40):
+        series.deleteObjects([OBJECT])
+    assert list(series.data["objects"][OBJECT].traces) == HOLDING
+
+
+def test_the_first_error_is_the_one_raised(window, series, monkeypatch):
+    """The history cannot be made, and neither can the store's rebuild."""
+    series.deleteTracesFromSections([OBJECT], HOLDING[:-1])
+    section = series.loadSection(46)
+    section.deleteTraces([*section.contours[OBJECT]])
+    monkeypatch.setattr(section, "_rebuildColumnarStoreForSave", _stopAfter(None, 1, ValueError, before=True))
+    with _failingClock(monkeypatch, 1):
+        section.save()
 
 
 def test_a_failed_delete_follows_the_file_and_not_the_number(window, series):
@@ -409,6 +555,27 @@ def test_a_failed_delete_follows_the_file_and_not_the_number(window, series):
         series.deleteObjects([OBJECT])
     series.reorderSections({n: {0: 46, 46: 0}.get(n, n) for n in series.sections})
     series.deleteObjects([OBJECT])
+    assert _onFile(series) == [0]
+    assert _carried(series) == before
+    assert _deletions(series) == 0
+
+
+def test_an_object_that_may_be_in_an_unread_file_is_kept(window, series, monkeypatch):
+    """As above, and the file with the trace cannot be read."""
+    before = _carried(series)
+    with _failingWrite(series, 46):
+        series.deleteObjects([OBJECT])
+    series.reorderSections({n: {0: 46, 46: 0}.get(n, n) for n in series.sections})
+    load = Series.loadSection
+
+    def loadSection(series, n):
+        if n == 0:
+            raise OSError(errno.EIO, "read error")
+        return load(series, n)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Series, "loadSection", loadSection)
+        series.deleteObjects([OBJECT])
     assert _onFile(series) == [0]
     assert _carried(series) == before
     assert _deletions(series) == 0
@@ -426,7 +593,7 @@ def test_a_delete_reads_only_the_sections_with_the_object(window, series, monkey
         patch.setattr(SeriesData, "fileState", lambda d, n: looked.append(n) or state(d, n))
         series.deleteObjects([OBJECT])
     assert read == HOLDING
-    assert set(looked) == set(HOLDING)
+    assert sorted(looked) == sorted(HOLDING * 2)
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +619,20 @@ def test_undo_after_a_failed_delete_brings_everything_back(window, series, snum,
     assert _onFile(series) == [] and _deletions(series) == 1
     states.undoState()
     assert _onFile(series) == HOLDING
+    assert _carried(series) == {**before, "log": []}
+
+
+@pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
+def test_undo_after_a_write_nobody_can_check(window, series, monkeypatch, snum):
+    """The delete is finished at the second try. Each try is one step."""
+    states, before = window.field.series_states, _carried(series)
+    with _uncheckedWrite(monkeypatch, series, snum):
+        series.deleteObjects([OBJECT], states)
+    series.deleteObjects([OBJECT], states)
+    assert _onFile(series) == [] and _carried(series) == NOTHING
+    for _ in range(2):
+        states.undoState()
+    assert _onFile(series) == HOLDING == sorted(series.getObjectSections([OBJECT]))
     assert _carried(series) == {**before, "log": []}
 
 

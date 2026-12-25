@@ -3556,6 +3556,51 @@ class Series():
             if edit(section):
                 section.save()
 
+    def _clearerOfUnheld(self, names):
+        """A check for a pass that takes traces of these objects away.
+
+        Called with each section before its edit, it marks the objects the
+        list has on the section while the section has no trace of them, and
+        returns True if it marked any: saving the section then clears them
+        from the list, and ends one that was on no other section
+        (SeriesData.updateSection). A save that stopped can leave such a name
+        (SeriesData.putBack, finishUpdate).
+
+        An object that a file may have on a section the list lacks it on (a
+        script renumbered the sections) is not marked: it would end with a
+        trace left. Those files are read only once a name is to be marked.
+        """
+        astray = None
+
+        def mark(section) -> bool:
+            nonlocal astray
+            objects = self.data["objects"]
+            gone = {
+                name for name in names
+                if not section.contours.get(name)
+                and name in objects and objects[name].isOn(section.n)
+            }
+            if gone and astray is None:
+                astray = self._objectsAstray(names)
+            gone -= astray or set()
+            section.modified_contours |= gone
+            return bool(gone)
+
+        return mark
+
+    def _objectsAstray(self, names) -> set:
+        """The objects a section file has, or may have, where the list lacks
+        them. All of them if one of the files to look in cannot be read."""
+        objects, found = self.data["objects"], set()
+        for snum in self.data.uncertainSections():
+            unlisted = [n for n in names if n not in objects or not objects[n].isOn(snum)]
+            try:
+                contours = self.loadSection(snum).contours if unlisted else {}
+            except Exception:
+                return set(names)
+            found.update(n for n in unlisted if contours.get(n))
+        return found
+
     def remapStoredAlignments(self, alignment_dict : dict):
         """Follow renames and clear deletes in stored alignment attributes.
 
@@ -4488,9 +4533,10 @@ class Series():
             if name not in self.data["objects"] and self._keepsObject(name)
         ]
         groups_before = set(self.object_groups.getGroupList())
+        clear_unheld = self._clearerOfUnheld(obj_names)
 
         def edit(section):
-            modified = False
+            modified = clear_unheld(section)
             with section.oneEdit("deleteObjects"):
                 for obj_name in obj_names:
                     if obj_name in section.contours:
@@ -4507,11 +4553,6 @@ class Series():
                         for trace in list(section.contours[obj_name]):
                             section.removeTrace(trace)
                         del(section.contours[obj_name])
-                        modified = True
-                    elif self.data.deletionUnfinished(obj_name, section.n):
-                        # an earlier delete stopped before the history had
-                        # it: this save finishes it
-                        section.modified_contours.add(obj_name)
                         modified = True
             return modified  # deleting object will automatically be logged
 
@@ -4744,6 +4785,7 @@ class Series():
         names = set(names)
         chosen = set(section_numbers)
         holding = chosen & self.getObjectSections(names)
+        clear_unheld = self._clearerOfUnheld(names)
         deleted_from = []
 
         for snum, section in self.enumerateSections(
@@ -4751,7 +4793,7 @@ class Series():
             series_states=series_states,
             section_numbers=sorted(holding)
         ):
-            modified = False
+            modified = clear_unheld(section)
             with section.oneEdit("deleteTracesFromSections"):
                 for name in names:
                     if name in section.contours:
@@ -4777,7 +4819,11 @@ class Series():
                 trace_name (str): the name of the traces to delete
                 tags (set): the tags to check to delete
         """
+        clear_unheld = self._clearerOfUnheld([trace_name])
+
         def edit(section):
+            if clear_unheld(section):
+                return True
             if trace_name not in section.contours:
                 return False
             contour = section.contours[trace_name]
@@ -4864,6 +4910,9 @@ class Series():
 
         ## Modify object on every section
         attrs_migrated = False
+        clear_unheld = self._clearerOfUnheld(
+            [obj_name for obj_name in obj_names if name and obj_name != name]
+        )
         section_numbers = self.getObjectSections(obj_names)
         for snum, section in self.enumerateSections(
             message="Modifying object(s)...",
@@ -4897,12 +4946,16 @@ class Series():
                 continue
 
             traces = []
+            unheld = clear_unheld(section)
             
             for obj_name in obj_names:
                 
                 if obj_name in section.contours:
                     traces += section.contours[obj_name].getTraces()
                     
+            if unheld and not traces:
+                section.save()
+
             if traces:
                 
                 section.editTraceAttributes(
@@ -9194,6 +9247,7 @@ class Series():
         n = 1
         digits = len(str(self.data.getCount(name)))
         new_names = set()
+        clear_unheld = self._clearerOfUnheld([name])
 
         ## Get original obj attrs
         alignment, obj_groups, host = self.objects.getSourceAttrs(name)
@@ -9204,7 +9258,9 @@ class Series():
             section_numbers=self.getObjectSections([name]),
             writes_after=True,
         ):
-            if name in section.contours:
+            if clear_unheld(section):
+                section.save()
+            elif name in section.contours:
                 traces = section.contours[name].getTraces()
                 for trace in traces:
                     section.removeTrace(trace, log_event=False)

@@ -1793,7 +1793,7 @@ class Section():
             # once anything in the series is edited it does so on every step. A
             # section whose file already holds these bytes is not written again:
             # reading the file to compare costs far less than writing it.
-            state = self.series.data.fileState(self.n)
+            state = was = self.series.data.fileState(self.n)
             if not self._fileHolds(data):
                 writing = data
                 self._writeFile(data)
@@ -1807,8 +1807,6 @@ class Section():
             # Preserve Profile reads to put the section in its undo step, and
             # a pass and the field see the section as written.
             if writing is None or not self._replacedAnyway(writing):
-                if update is not None:
-                    self.series.data.putBack(update)
                 if profiles is not None:
                     self.series.data["sections"][self.n]["bc_profiles"] = profiles
                     if writing is not None:
@@ -1816,6 +1814,20 @@ class Section():
                         # same: each series Undo and Redo reads it again
                         # (Series.recheckBCProfiles).
                         markBCProfilesUnconfirmed(self.series, self.n)
+                if update is not None:
+                    # the state of the file there tells which one it is,
+                    # where its bytes could not
+                    series_data = self.series.data
+                    try:
+                        if writing is None or series_data.sameFile(self.n, was):
+                            series_data.putBack(update)
+                        elif series_data.sameFile(self.n, self._written_state):
+                            series_data.finishUpdate(update)
+                        else:
+                            series_data.putBack(update, either=True)
+                    except BaseException:
+                        # the write's error is the one raised
+                        raise error
                 raise
             try:
                 self._afterWrite(writing, self._written_state, update)
@@ -1890,21 +1902,28 @@ class Section():
                 update (SectionUpdate): what the save changed in the series
                     data, if it did
         """
-        try:
-            if update is not None:
+        if update is not None:
+            try:
                 self.series.data.finishUpdate(update)
-        finally:
-            # the file is written, whether or not the history could be made
-            self.series.data.fileHolds(self, state)
+            except BaseException as error:
+                # the file is written, though the history could not be made
+                try:
+                    self._afterWrite(data, state)
+                except BaseException:
+                    # the history's error is the one raised
+                    raise error
+                raise
 
-            self._rebuildColumnarStoreForSave()
+        self.series.data.fileHolds(self, state)
 
-            # before the hook below: a field copy it reloads gets these same ids
-            self._recordSavedTraceIDs(data)
+        self._rebuildColumnarStoreForSave()
 
-            # inside a pass over the section files, the field refreshes its own
-            # copies of this section from the file now (Series.passWroteSection)
-            self.series.passWroteSection(self)
+        # before the hook below: a field copy it reloads gets these same ids
+        self._recordSavedTraceIDs(data)
+
+        # inside a pass over the section files, the field refreshes its own
+        # copies of this section from the file now (Series.passWroteSection)
+        self.series.passWroteSection(self)
 
     def _replacedAnyway(self, data : bytes) -> bool:
         """True if a write of these bytes that raised replaced the file anyway.

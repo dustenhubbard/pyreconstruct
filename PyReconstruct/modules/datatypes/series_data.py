@@ -233,10 +233,6 @@ class TraceColumns():
 
 class ObjectData():
 
-    # the file of the section a delete took the object's last trace from,
-    # while the object is still listed (SeriesData.deletionUnfinished)
-    unfinished : Optional[str] = None
-
     def __init__(self, columns : Optional[TraceColumns] = None, start : int = 0, stop : int = 0):
         """Create an object data object.
 
@@ -755,7 +751,6 @@ class SeriesData():
                         update.removed[name] = True
                         if traces is not None:
                             obj_data.traces[section.n] = traces
-                            obj_data.unfinished = self.series.sections.get(section.n)
             if named is not None:
                 self.read_from[section.n] = named
 
@@ -770,7 +765,7 @@ class SeriesData():
         Section.save calls this once the file is written: until then the file
         holds the objects deleted. Each stays listed and whole until its
         deletion is in the history. If that raises, it and those after it
-        wait for the next save or delete (deletionUnfinished).
+        wait for the next save or delete (Series._clearerOfUnheld).
         """
         snum, objects, ids = update.snum, self.data["objects"], self.object_ids
 
@@ -825,28 +820,32 @@ class SeriesData():
                 ## Remove object from object attributes dicts
                 self.series.removeObjAttrs(name)
 
-    def deletionUnfinished(self, name : str, snum : int) -> bool:
-        """Whether a delete of an object's last trace, on this section, may
-        have reached the file and not the history: the object is still listed
-        on it. A section is known by its file, as a script can renumber the
-        sections and leave the list behind."""
-        obj_data = self.data["objects"].get(name)
-        return (
-            obj_data is not None and obj_data.unfinished is not None
-            and obj_data.isOn(snum) and obj_data.unfinished == self.series.sections.get(snum)
-        )
-
-    def putBack(self, update : SectionUpdate):
+    def putBack(self, update : SectionUpdate, either : bool = False):
         """Put back the traces an update changed, for a save whose write
-        failed: the file still holds what the objects had."""
-        objects = self.data["objects"]
+        failed: the file still holds what the objects had.
+
+            Params:
+                update (SectionUpdate): what the update changed
+                either (bool): True if the file may hold what was written
+                    instead. The section then lists the objects it had and
+                    those it was given: the list may name too much, which the
+                    next delete clears (Series._clearerOfUnheld), and never
+                    too little, which would leave traces behind.
+        """
+        objects, snum = self.data["objects"], update.snum
         for name, (existed, traces) in update.before.items():
+            if either and name in objects and snum in objects[name].traces:
+                continue
             if not existed:
                 objects.pop(name, None)
             elif traces is None:
-                objects[name].clearSection(update.snum)
+                objects[name].clearSection(snum)
             else:
-                objects[name].traces[update.snum] = traces
+                ## in its place, in section order
+                objects[name].traces = dict(sorted({**objects[name].traces, snum: traces}.items()))
+        if either:
+            update.removed = {}
+            self.finishUpdate(update)
 
     def addOpenedSection(self, section):
         """Add a section an open loaded (`loadForOpen`): a `Section`, or the
