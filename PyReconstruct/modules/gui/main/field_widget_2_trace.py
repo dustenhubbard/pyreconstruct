@@ -2032,7 +2032,13 @@ class FieldWidgetTrace(FieldWidgetBase):
                 scroll_pos = vscroll.value()
             
             else:
-                selected_ztraces = self.section.selected_ztraces.copy()
+                # the field selects points: name each z-trace once, in the
+                # order selected, and leave out any that is gone or that a
+                # new one of the same name replaced
+                selected_ztraces = list(dict.fromkeys(
+                    ztrace.name for ztrace, _ in self.section.selected_ztraces
+                    if self.series.ztraces.get(ztrace.name) is ztrace
+                ))
             
             # check that conditions are met
             if not selected_ztraces:
@@ -2049,6 +2055,15 @@ class FieldWidgetTrace(FieldWidgetBase):
             
             # reset the scroll bar position if applicable
             if vscroll: vscroll.setValue(scroll_pos)
+
+            # a z-trace that is gone or replaced is no longer selected, on
+            # either section the field holds: an arrow key would move it unseen
+            for section in (self.section, self.b_section):
+                if section is not None:
+                    section.selected_ztraces = [
+                        (ztrace, i) for ztrace, i in section.selected_ztraces
+                        if self.series.ztraces.get(ztrace.name) is ztrace
+                    ]
 
             # call to update ztraces
             self.table_manager.updateZtraces()
