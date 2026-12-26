@@ -266,11 +266,11 @@ def test_x_is_refused_when_none_of_the_object_is_drawn(
     assert len(field_notices) == 1
 
 
-# The ROI box draws only the traces inside it. Select all also selects
-# hidden traces, so the last selected trace can be a hidden one inside the
-# box whose only shown sibling is outside it. Focus mode then has nothing it
-# draws to select: it must refuse, as with Hide all, rather than start with
-# nothing selected and the previous object on the clipboard.
+# The ROI box draws only the traces inside it. The last selected trace can be
+# a hidden one inside the box whose only shown sibling is outside it. Focus
+# mode then has nothing it draws to select: it must refuse, as with Hide all,
+# rather than start with nothing selected and the previous object on the
+# clipboard. Select all leaves a hidden trace out, so the test adds it.
 
 def _square(section, name, x, hidden):
     trace = Trace(name, (255, 0, 0), True)
@@ -337,6 +337,9 @@ def test_x_after_select_all_with_the_roi_box_edits_only_a_drawn_trace(
     QApplication.processEvents()
     window.checkActions()
     assert not field.hide_trace_layer and not field.show_all_traces
+    if inside == "hidden":
+        assert not any(t.hidden for t in section.selected_traces)
+        section.selected_traces.append(section.contours["z"][0])
     last = section.selected_traces[-1]
     assert (last.name, last.hidden) == ("z", inside == "hidden")
     selected = {id(t) for t in section.selected_traces}
@@ -361,7 +364,7 @@ def test_x_after_select_all_with_the_roi_box_edits_only_a_drawn_trace(
 
     if inside == "hidden":
         # X is refused and changes nothing. Right Arrow then moves the
-        # selection Select all made, as it does without X; a Cmd+click
+        # whole selection, as it does without X; a Cmd+click
         # (Ctrl+click on Windows/Linux) only deselects.
         step = 0.1 if edit == "nudge" else 0
         expected = sorted(

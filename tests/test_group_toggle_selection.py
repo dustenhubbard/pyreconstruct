@@ -118,7 +118,7 @@ def test_the_hidden_group_is_deselected_on_both_sections_when_show_all_ends(wind
 
 
 def test_without_show_all_only_drawn_traces_stay_selected_on_both_sections(window):
-    """Select all takes the trace hidden on its own too."""
+    """The trace hidden on its own is deselected too."""
     field = window.field
     action = _group(window, "other")
     there = field.b_section.n
