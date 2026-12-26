@@ -2446,7 +2446,7 @@ def test_a_fractional_color_does_not_stop_a_visit_to_a_flag(
 
 
 def test_hiding_in_place_without_the_repair_really_drifts(real_section, capsys):
-    """An in-place hide from outside `Section` drifts -- naming `hidden`.
+    """A direct write to `hidden` leaves the store stale until the next save.
 
     These are the writes `findFlag` made before it went through
     `Section.setTraceAttribute`, with no repair after them. Reported by the

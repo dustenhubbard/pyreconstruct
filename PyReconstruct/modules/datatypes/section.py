@@ -2110,8 +2110,8 @@ class Section():
     # What the two primitives do NOT cover is the mutators that write a trace
     # attribute in place and never leave the contour: `setTraceAttribute`,
     # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`,
-    # `findFlag` and the series-wide hide and show go through -- one
-    # `setAttribute` per value -- and `setMag`, which rewrites every trace's
+    # `findFlag` and the series-wide hide and show go through, one
+    # `setAttribute` per value, and `setMag`, which rewrites every trace's
     # coordinates through `Trace.magScale`, one `setCoordinates` each plus a
     # transform change, checked once for the batch because a whole-section
     # rewrite is one mutation. Those get their own hooks. The `tform` setter
@@ -3375,9 +3375,10 @@ class Section():
         """Write a trace's flag or tags in place, on the trace and its row.
 
         The trace keeps its place in its contour, its row in the store and its
-        id. The trace, its row and modified_contours change together, so a
-        reader that runs before the next save gets the new value from either
-        copy. Logging and the selection stay with the caller.
+        id. The trace and its row change together, so a reader that runs
+        before the next save gets the new value from either copy. The trace's
+        name is added to modified_contours unless `mark` is False. Logging and
+        the selection stay with the caller.
 
             Params:
                 trace (Trace): the trace to change; the section must hold it
@@ -3390,9 +3391,10 @@ class Section():
                     not stop there: one that writes many sections and saves
                     each one, or one with more edits to make after this. The
                     next save compares the store.
-                mark (bool): False leaves the trace's name out of
-                    modified_contours, so undo and the object data do not take
-                    this write as a change
+                mark (bool): False does not add the trace's name to
+                    modified_contours. It does not hide the write: a name
+                    already there stays, and the next edit of that contour or
+                    a refresh of the whole section picks up the new value
         """
         setattr(trace, attribute, value)
         self._dualWriteAttribute(trace, attribute, value, check)

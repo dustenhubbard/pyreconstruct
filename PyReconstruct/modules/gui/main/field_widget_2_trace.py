@@ -418,9 +418,9 @@ class FieldWidgetTrace(FieldWidgetBase):
             flag_cname = flag.name[flag.name.find("_")+1:]
             for cname, contour in self.section.contours.items():
                 for trace in contour:
-                    # mark=False: a visit to a flag is not recorded as a change
-                    # to these contours. check=False: a row that differed
-                    # before must not stop the visit halfway
+                    # mark=False: the visit itself marks no contour as
+                    # changed. check=False: a row that differed before must
+                    # not stop the visit halfway
                     self.section.setTraceAttribute(
                         trace, "hidden", cname != flag_cname,
                         check=False, mark=False
