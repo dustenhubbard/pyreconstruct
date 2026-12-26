@@ -1506,10 +1506,16 @@ class MousePalette():
             return
                
         # run the widget
-        response, confirmed = TracePaletteDialog(self.mainwindow, self.series).exec()
+        before = self.series.palette_traces
+        dialog = TracePaletteDialog(self.mainwindow, self.series)
+        response, confirmed = dialog.exec()
         if not confirmed:
             return
-        
+
+        # without this, closing the series dropped the edits with no question
+        if self.series.palette_traces is not before:
+            self.mainwindow.seriesModified(True)
+
         # the dialog can make a palette of another length current, by
         # switching to its tab or by removing the current one
         self.series.clampPaletteIndex()

@@ -1,0 +1,818 @@
+"""The table in `Edit all palettes...`: select, copy, paste, fill down, undo.
+
+The dialog runs for real. Only its modal loop is replaced, by the steps a
+person would take and then a press of `OK` (the `edit_palettes` fixture).
+"""
+import json
+import shutil
+
+import pytest
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDialog, QMessageBox
+
+from PyReconstruct.modules.datatypes import Series, Trace
+from PyReconstruct.modules.datatypes.trace import convertMode
+from PyReconstruct.modules.gui.dialog.palette_table import (
+    COLOR, COLUMNS, FILL_CONDITION, FILL_MODE, LOCKED, NAME, RADIUS, SHAPE, TAGS,
+    PaletteModel, blockText, cellText, filledNames, pasted, withCellText,
+)
+from PyReconstruct.modules.gui.dialog.trace_palette import TracePaletteDialog
+
+SQUARE = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+
+
+def _button(name="b", color=(1, 2, 3), tags=(), radius=1):
+    t = Trace(name, color)
+    t.points = list(SQUARE)
+    t.tags = set(tags)
+    t.fill_mode = ("none", "none")
+    t.resize(radius)
+    return t
+
+
+# ---------------------------------------------------------------------------
+# fill down on names
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("names, filled", [
+    # the last number goes up and keeps its zeros
+    (["d10_plen_01", "x", "y"], ["d10_plen_01", "d10_plen_02", "d10_plen_03"]),
+    (["d10_plen_09", "x"], ["d10_plen_09", "d10_plen_10"]),
+    (["d_099", "x", "x"], ["d_099", "d_100", "d_101"]),
+    (["d_99", "x"], ["d_99", "d_100"]),
+    (["sp7_head", "x"], ["sp7_head", "sp8_head"]),
+    (["d{01}", "x"], ["d{01}", "d{02}"]),
+    # the first two of three or more set the step
+    (["d10_plen_02", "d10_plen_04", "x", "x"],
+     ["d10_plen_02", "d10_plen_04", "d10_plen_06", "d10_plen_08"]),
+    (["d_10", "d_08", "x"], ["d_10", "d_08", "d_06"]),
+    (["d_10", "d_9", "x"], ["d_10", "d_9", "d_8"]),
+    # two buttons: the second is the one to fill
+    (["d10_plen_01", "d10_plen_05"], ["d10_plen_01", "d10_plen_02"]),
+    # not a pair: another text, another number, the same name
+    (["d10_plen_01", "d10_axon_03", "x"], ["d10_plen_01", "d10_plen_02", "d10_plen_03"]),
+    (["d10_plen_01", "d11_plen_01", "x"], ["d10_plen_01", "d10_plen_02", "d10_plen_03"]),
+    (["d_01", "d_01", "x"], ["d_01", "d_02", "d_03"]),
+    # no number: copied as it is
+    (["spine", "x", "y"], ["spine", "spine", "spine"]),
+    (["a$+", "x"], ["a$+", "a$+"]),
+])
+def test_filled_names(names, filled):
+    assert filledNames(names) == filled
+
+
+def test_a_step_below_zero_is_refused():
+    with pytest.raises(ValueError, match="below 0"):
+        filledNames(["d_03", "d_01", "x"])
+
+
+# ---------------------------------------------------------------------------
+# cells as text
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tags", [
+    set(), {"axon"}, {"axon", "spine"}, {"a,b", "c"}, {" padded"}, {"[x"}, {'say "hi"'}, {"[" * 2000},
+])
+def test_tags_survive_their_text(tags):
+    text = cellText(_button(tags=tags), TAGS)
+    assert withCellText(_button(tags={"old"}), TAGS, text).tags == tags
+
+
+@pytest.mark.parametrize("column", range(len(COLUMNS)))
+def test_the_text_a_cell_has_changes_nothing(column):
+    button = _button("n", tags={"a"}, radius=0.123456789)
+    assert withCellText(button, column, cellText(button, column)) is button
+
+
+@pytest.mark.parametrize("column, text", [
+    (NAME, ""), (NAME, "   "),
+    (COLOR, ""), (COLOR, "1 2"), (COLOR, "1 2 256"), (COLOR, "-1 2 3"), (COLOR, "red"),
+    (SHAPE, ""), (SHAPE, "0 0; 5 0; 5 9"),
+    (FILL_MODE, "Solid"), (FILL_MODE, ""), (FILL_CONDITION, "transparent"),
+    (RADIUS, ""), (RADIUS, "0.5"),
+])
+def test_a_cell_refuses_text_it_cannot_hold(column, text):
+    with pytest.raises(ValueError):
+        withCellText(_button(), column, text)
+
+
+def test_a_new_cell_leaves_the_old_button_alone():
+    old = _button("n", tags={"a"})
+    row = old.getList()
+    for column, text in (
+        (NAME, "m"), (COLOR, "9 9 9"), (TAGS, "b"),
+        (FILL_MODE, "solid"), (FILL_CONDITION, "always"),
+    ):
+        assert withCellText(old, column, text) is not old
+    assert old.getList() == row
+
+
+def test_a_shape_off_center_stays_there():
+    old = _button()
+    old.points = [(x + 100, y) for x, y in old.points]
+    points = list(old.points)
+    assert withCellText(old, NAME, "m").points == points
+    assert withCellText(old, SHAPE, cellText(old, SHAPE)) is old
+    assert old.points == points
+
+
+@pytest.mark.parametrize("column", range(len(COLUMNS)))
+def test_a_fill_from_an_old_series_can_be_copied(column):
+    """Its style is None, which is drawn as solid."""
+    old = _button("n")
+    old.fill_mode = convertMode(7)
+    assert old.fill_mode == (None, "selected")
+    text = cellText(old, column)
+    assert withCellText(old, column, text) is old
+    assert cellText(withCellText(_button("m"), column, text), column) == text
+    assert [cellText(old, c) for c in (FILL_MODE, FILL_CONDITION)] == ["solid", "selected"]
+
+
+def test_a_name_with_a_space_or_a_comma_gets_an_underscore():
+    assert withCellText(_button(), NAME, "d10 plen,01").name == "d10_plen_01"
+
+
+def test_a_row_with_a_long_shape_can_be_pasted():
+    source = _button("long")
+    source.points = [(i / 7, (i * i) % 97 / 3) for i in range(8000)]
+    columns = range(len(COLUMNS))
+    text = blockText((source,), [0], columns)
+    assert len(text) > 131072  # csv's own limit
+    (new,), left = pasted((_button(),), [0], columns, text)
+    assert new.name == "long" and new.points == _button().points and left
+
+
+# from a few points that are not a shape to numbers too large to square
+NO_SHAPE = [
+    [],
+    [(0.5, 0.2)] * 4,
+    [(0.5000004, 0.2)] * 4,  # has a radius above 0: the centroid is rounded
+    [(1e99, 0), (1e99, 1e-200), (1e99, -1e-200)],
+    [(1e200, 0), (0, 1e200), (-1e200, 0)],
+    [(1e308, 0), (-1e308, 0), (0, 1e308)],
+    [(float("inf"), 0), (0, 1), (1, 1)],
+    [(float("nan"), 0), (0, 1), (1, 1)],
+]
+
+
+@pytest.mark.parametrize("points", NO_SHAPE)
+def test_a_stamp_that_cannot_be_drawn_has_an_empty_shape_cell(qapp, points):
+    stamp = _button()
+    stamp.points = points
+    model = PaletteModel((stamp,))
+    for column in range(len(COLUMNS)):
+        for role in (Qt.DisplayRole, Qt.EditRole, Qt.ToolTipRole, Qt.DecorationRole):
+            shown = model.data(model.index(0, column), role)
+            if (column, role) == (SHAPE, Qt.DecorationRole):
+                assert shown is None
+
+
+def test_a_stamp_of_any_size_can_be_shown(qapp):
+    """The shape is scaled to an icon, which divides by its size."""
+    drawn = 0
+    for trace in Series.getDefaultPaletteTraces():
+        points = trace.points
+        for exponent in range(-200, 300, 3):
+            trace.points = [(x * 10.0 ** exponent, y * 10.0 ** exponent) for x, y in points]
+            model = PaletteModel((trace,))
+            assert model.data(model.index(0, RADIUS), Qt.DisplayRole) is not None
+            drawn += model.data(model.index(0, SHAPE), Qt.DecorationRole) is not None
+    assert drawn > 0
+
+
+# ---------------------------------------------------------------------------
+# the dialog
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def edit_palettes(real_series, qtbot, monkeypatch):
+    """Open the dialog on the series, take `steps(dialog)`, press `OK`."""
+    def run(steps, ok=True):
+        def exec_(dialog):
+            dialog.show()
+            dialog.activateWindow()
+            QApplication.processEvents()
+            steps(dialog)
+            box = dialog.findChild(QDialogButtonBox)
+            QTest.mouseClick(
+                box.button(QDialogButtonBox.Ok if ok else QDialogButtonBox.Cancel),
+                Qt.LeftButton,
+            )
+            assert not dialog.isVisible(), dialog.message.text()
+            return dialog.result()
+        monkeypatch.setattr(QDialog, "exec", exec_)
+        dialog = TracePaletteDialog(None, real_series)
+        qtbot.addWidget(dialog)
+        return dialog.exec()[1]
+    return run
+
+
+def _select(dialog, top, left, bottom=None, right=None):
+    table = dialog.currentTable()
+    model = table.model()
+    bottom = top if bottom is None else bottom
+    right = left if right is None else right
+    table.setCurrentIndex(model.index(top, left))
+    table.selectionModel().select(
+        QItemSelection(model.index(top, left), model.index(bottom, right)),
+        QItemSelectionModel.ClearAndSelect,
+    )
+    table.setFocus()
+
+
+def _type(dialog, row, column, text, key=Qt.Key_Return):
+    table = dialog.currentTable()
+    table.setFocus()
+    table.setCurrentIndex(table.model().index(row, column))
+    table.edit(table.currentIndex())
+    editor = table.delegate.open_editor
+    editor.selectAll()
+    QTest.keyClicks(editor, text)
+    if key is not None:
+        QTest.keyClick(editor, key)
+        QApplication.processEvents()  # Qt reads the cell once the key is done
+
+
+def _names(series):
+    return [t.name for t in series.palette_traces[series.palette_index[0]]]
+
+
+def _rows(series):
+    """Every palette as a save writes it."""
+    return json.dumps({
+        name: [t.getList() for t in rows] for name, rows in series.palette_traces.items()
+    })
+
+
+pytestmark = pytest.mark.gui
+
+
+def test_ok_with_no_edit_leaves_every_button_as_it_was(real_series, edit_palettes):
+    """The fields without a column included. OK used to rebuild each button
+    from the cells, closed and shown."""
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    rows[2].closed, rows[2].hidden, rows[2].negative = False, True, True
+    rows[3].tags = {"a,b"}
+    rows[4].points = [(x + 5, y) for x, y in rows[4].points]
+    palettes, before = real_series.palette_traces, _rows(real_series)
+
+    assert edit_palettes(lambda d: None)
+
+    assert real_series.palette_traces is palettes
+    assert _rows(real_series) == before
+
+
+def test_an_edit_changes_only_its_own_cell(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    rows[2].closed, rows[2].hidden = False, True
+    before = [t.getList() for t in rows]
+
+    assert edit_palettes(lambda d: _type(d, 2, NAME, "d10_plen_01"))
+
+    after = [t.getList() for t in real_series.palette_traces[real_series.palette_index[0]]]
+    before[2][0] = "d10_plen_01"
+    assert after == before
+
+
+def test_type_a_name_and_fill_it_down(real_series, edit_palettes):
+    rest = _names(real_series)[5:]
+
+    def steps(dialog):
+        _type(dialog, 0, NAME, "d10_plen_01")
+        _select(dialog, 0, NAME, 4)
+        QTest.keyClick(dialog.currentTable(), Qt.Key_D, Qt.ControlModifier)
+
+    assert edit_palettes(steps)
+    assert _names(real_series) == [f"d10_plen_0{i}" for i in range(1, 6)] + rest
+
+
+def test_fill_down_copies_the_other_columns(real_series, edit_palettes):
+    points = [t.points for t in real_series.palette_traces[real_series.palette_index[0]]]
+
+    def steps(dialog):
+        _type(dialog, 1, NAME, "sp1")
+        _type(dialog, 1, TAGS, "spine")
+        _select(dialog, 1, NAME, 3, RADIUS)
+        dialog.fill_act.trigger()
+        assert "Shape and Stamp Radius did not change" in dialog.message.text()
+
+    assert edit_palettes(steps)
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    assert [t.name for t in rows[1:4]] == ["sp1", "sp2", "sp3"]
+    for column in (COLOR, TAGS, FILL_MODE, FILL_CONDITION):
+        assert len({cellText(t, column) for t in rows[1:4]}) == 1, COLUMNS[column]
+    assert rows[2].tags == {"spine"} and rows[2].tags is not rows[1].tags
+    assert [t.points for t in rows] == points
+
+
+def test_copy_rows_and_paste_them_lower(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, TAGS, "axon, spine")
+        _type(dialog, 1, NAME, "second")
+        _select(dialog, 0, NAME, 1, RADIUS)
+        QTest.keyClick(dialog.currentTable(), Qt.Key_C, Qt.ControlModifier)
+        _select(dialog, 6, NAME)
+        QTest.keyClick(dialog.currentTable(), Qt.Key_V, Qt.ControlModifier)
+        assert "Shape and Stamp Radius did not change" in dialog.message.text()
+        assert dialog.undo_stack.count() == 3
+
+    old = real_series.palette_traces[real_series.palette_index[0]]
+    old[0].points = list(SQUARE)
+    points = [t.points for t in old]
+    assert edit_palettes(steps)
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    for source, copy in ((0, 6), (1, 7)):
+        for column in range(len(COLUMNS)):
+            if column not in LOCKED:
+                assert cellText(rows[copy], column) == cellText(rows[source], column)
+        assert rows[copy] is not rows[source]
+    assert [t.points for t in rows] == points
+
+
+def test_a_paste_with_the_same_shape_says_nothing(real_series, edit_palettes):
+    def steps(dialog):
+        _select(dialog, 0, NAME, 0, RADIUS)
+        dialog.copy_act.trigger()
+        dialog.paste_act.trigger()
+        assert not dialog.message.text().strip()
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
+
+
+@pytest.mark.parametrize("column", LOCKED)
+def test_shape_and_stamp_radius_are_not_edited_here(real_series, edit_palettes, column):
+    def steps(dialog):
+        table = dialog.currentTable()
+        index = table.model().index(0, column)
+        hint = "Right-click a palette button"
+        assert not index.flags() & Qt.ItemIsEditable
+        assert hint in index.data(Qt.ToolTipRole)
+        _select(dialog, 0, column)
+        QTest.keyClick(table, Qt.Key_Return)
+        assert hint in dialog.message.text()
+        dialog.say("")
+        at = table.visualRect(index).center()
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=at)
+        QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=at)
+        assert hint in dialog.message.text()
+        QTest.keyClicks(table, "5")
+        assert table.delegate.open_editor is None
+        dialog.say("")
+        QGuiApplication.clipboard().setText("0 0; 1 0; 1 1" if column == SHAPE else "0.5")
+        dialog.paste_act.trigger()
+        assert hint in dialog.message.text()
+        dialog.say("")
+        _select(dialog, 0, column, 1)
+        dialog.fill_act.trigger()
+        assert hint in dialog.message.text()
+        assert not dialog.undo_act.isEnabled()
+
+    palettes = real_series.palette_traces
+    palettes[real_series.palette_index[0]][1].points = [(x / 9, y) for x, y in SQUARE]
+    before = _rows(real_series)
+    # and the click on OK closes at once
+    assert edit_palettes(steps)
+    assert real_series.palette_traces is palettes
+    assert _rows(real_series) == before
+
+
+def test_one_copied_color_fills_the_selected_cells(real_series, edit_palettes):
+    def steps(dialog):
+        QGuiApplication.clipboard().setText("10, 20, 30")
+        _select(dialog, 3, COLOR, 9)
+        dialog.paste_act.trigger()
+
+    assert edit_palettes(steps)
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    assert [tuple(t.color) == (10, 20, 30) for t in rows[:11]] == [False] * 3 + [True] * 7 + [False]
+
+
+def test_names_from_a_spreadsheet(real_series, edit_palettes):
+    def steps(dialog):
+        QGuiApplication.clipboard().setText("d1\r\nd2\r\n")
+        _select(dialog, 0, NAME)
+        dialog.paste_act.trigger()
+
+    assert edit_palettes(steps)
+    assert _names(real_series)[:2] == ["d1", "d2"]
+
+
+@pytest.mark.parametrize("text", ["axon\r\n\r\nspine\r\n", "axon\n\nspine"])
+def test_a_spreadsheet_column_with_an_empty_cell(real_series, edit_palettes, text):
+    """The empty cell is a blank line there."""
+    name = real_series.palette_index[0]
+    real_series.palette_traces[name][1].tags = {"old"}
+
+    def steps(dialog):
+        QGuiApplication.clipboard().setText(text)
+        _select(dialog, 0, TAGS)
+        dialog.paste_act.trigger()
+
+    assert edit_palettes(steps)
+    assert [t.tags for t in real_series.palette_traces[name][:3]] == [{"axon"}, set(), {"spine"}]
+
+
+@pytest.mark.parametrize("text, row, column, why", [
+    ("a\nb\nc", -2, NAME, "past the end"),
+    ("a\t1 2 3", 0, RADIUS, "past the end"),
+    ("9 9 9\nred", 0, COLOR, "Row 2, Color"),
+    ("a\nb\tc", 0, NAME, "different numbers of cells"),
+    ("", 0, NAME, "nothing to paste"),
+    ('"a\nb\nc', 0, NAME, "unmatched quotation mark"),
+    ("a\n ", 0, NAME, "Row 2, Name"),
+])
+def test_a_paste_that_does_not_fit_changes_nothing(
+    real_series, edit_palettes, text, row, column, why
+):
+    palettes, before = real_series.palette_traces, _rows(real_series)
+
+    def steps(dialog):
+        QGuiApplication.clipboard().setText(text)
+        _select(dialog, row % len(dialog.currentPalette().rows), column)
+        dialog.paste_act.trigger()
+        assert why in dialog.message.text()
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
+    assert real_series.palette_traces is palettes
+    assert _rows(real_series) == before
+
+
+def test_a_fill_that_a_row_cannot_hold_names_its_cell(real_series, edit_palettes):
+    real_series.palette_traces[real_series.palette_index[0]][0].name = ""
+
+    def steps(dialog):
+        rows = dialog.currentPalette().rows
+        _select(dialog, 0, NAME, 2)
+        dialog.fill_act.trigger()
+        assert dialog.message.text() == (
+            "Row 2, Name: A button needs a name. Nothing was filled.")
+        assert dialog.currentPalette().rows == rows
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
+
+
+def test_a_stamp_with_no_shape_is_shown_and_kept(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    for trace, points in zip(rows, NO_SHAPE[1:4]):
+        trace.points = points
+
+    def steps(dialog):
+        dialog.grab()
+        _type(dialog, 0, NAME, "kept")
+
+    assert edit_palettes(steps)
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    assert rows[0].name == "kept"
+    assert [t.points for t in rows[:3]] == NO_SHAPE[1:4]
+
+
+def test_saved_buttons_keep_their_shape_and_size(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, NAME, "d10_plen_01")
+        _select(dialog, 0, NAME, 5, RADIUS)
+        dialog.fill_act.trigger()
+        dialog.copy_act.trigger()
+        _select(dialog, 8, NAME)
+        dialog.paste_act.trigger()
+
+    name, path = real_series.palette_index[0], real_series.jser_fp
+    before = [t.getList()[1:3] for t in real_series.palette_traces[name]]
+    assert edit_palettes(steps)
+    real_series.save()
+    real_series.saveJser()
+    reopened = Series.openJser(str(shutil.copy(path, path + ".copy.jser")))
+    try:
+        rows = reopened.palette_traces[name]
+        assert [t.name for t in rows[8:14]] == [f"d10_plen_0{i}" for i in range(1, 7)]
+        assert [t.getList()[1:3] for t in rows] == before
+    finally:
+        reopened.close()
+
+
+def test_a_selection_with_a_hole_is_not_a_block(real_series, edit_palettes):
+    def steps(dialog):
+        QGuiApplication.clipboard().setText("kept")
+        _select(dialog, 0, NAME)
+        table = dialog.currentTable()
+        table.selectionModel().select(
+            table.model().index(1, COLOR), QItemSelectionModel.Select)
+        dialog.copy_act.trigger()
+        assert "one rectangle" in dialog.message.text()
+        assert QGuiApplication.clipboard().text() == "kept"
+
+    assert edit_palettes(steps)
+
+
+def test_undo_and_redo_go_step_by_step(real_series, edit_palettes):
+    original = _names(real_series)
+
+    def steps(dialog):
+        def shown():
+            return [t.name for t in dialog.currentPalette().rows]
+        table = dialog.currentTable()
+        _type(dialog, 0, NAME, "d_01")
+        typed = shown()
+        _select(dialog, 0, NAME, 3)
+        dialog.fill_act.trigger()
+        filled = shown()
+        assert filled[:4] == ["d_01", "d_02", "d_03", "d_04"]
+        QTest.keyClick(table, Qt.Key_Z, Qt.ControlModifier)
+        assert shown() == typed
+        QTest.keyClick(table, Qt.Key_Z, Qt.ControlModifier)
+        assert shown() == original
+        assert not dialog.undo_act.isEnabled()
+        dialog.redo_act.trigger()
+        dialog.redo_act.trigger()
+        assert shown() == filled
+        assert not dialog.redo_act.isEnabled()
+
+    assert edit_palettes(steps)
+    assert _names(real_series)[:4] == ["d_01", "d_02", "d_03", "d_04"]
+
+
+def test_undoing_everything_is_no_change(real_series, edit_palettes):
+    palettes = real_series.palette_traces
+
+    def steps(dialog):
+        _type(dialog, 0, NAME, "d_01")
+        dialog.undo_act.trigger()
+
+    assert edit_palettes(steps)
+    assert real_series.palette_traces is palettes
+
+
+def test_undo_brings_back_a_removed_palette(real_series, edit_palettes, monkeypatch):
+    first = real_series.palette_index[0]
+    token = real_series.paletteToken(first)
+    before = _names(real_series)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("second", True))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Ok)
+
+    def steps(dialog):
+        dialog.addPalette()
+        assert dialog.currentPalette().name == "second"
+        dialog.removePalette(0)
+        assert [p.name for p in dialog.palettes] == ["second"]
+        dialog.undo_act.trigger()
+        assert dialog.currentPalette().name == first
+
+    assert edit_palettes(steps)
+    assert list(real_series.palette_traces) == [first, "second"]
+    assert real_series.palette_index[0] == first
+    assert _names(real_series) == before
+    assert real_series.paletteToken(first) == token
+
+
+def test_cancel_changes_nothing(real_series, edit_palettes):
+    palettes, before = real_series.palette_traces, _rows(real_series)
+    assert not edit_palettes(lambda d: _type(d, 0, NAME, "d_01"), ok=False)
+    assert real_series.palette_traces is palettes
+    assert _rows(real_series) == before
+
+
+def test_ok_takes_the_text_in_an_open_cell(real_series, edit_palettes):
+    assert edit_palettes(lambda d: _type(d, 0, NAME, "open", key=None))
+    assert _names(real_series)[0] == "open"
+
+
+def test_a_click_on_ok_stops_at_a_refused_cell_once(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, NAME, " ", key=None)
+        QTest.mouseClick(
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok), Qt.LeftButton)
+        assert dialog.isVisible()
+        assert "needs a name" in dialog.message.text()
+
+    palettes = real_series.palette_traces
+    assert edit_palettes(steps)
+    assert real_series.palette_traces is palettes
+
+
+def test_a_cell_refused_by_a_click_on_another_tab_says_why(
+    real_series, edit_palettes, monkeypatch
+):
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("second", True))
+
+    def steps(dialog):
+        dialog.addPalette()
+        dialog.tab_widget.setCurrentIndex(0)
+        _type(dialog, 0, NAME, " ", key=None)
+        bar = dialog.tab_widget.tabBar()
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
+        QApplication.processEvents()
+        assert dialog.currentPalette().name == "second"
+        assert "needs a name" in dialog.message.text()
+
+    # and the first click on OK closes
+    assert edit_palettes(steps)
+
+
+def _type_open(dialog):
+    """Type a name in row 1 and leave its cell open."""
+    _type(dialog, 0, NAME, "open_01", key=None)
+    assert dialog.currentTable().delegate.open_editor is not None
+
+
+@pytest.mark.parametrize("command, landed", [
+    # undo takes back the open text itself, so it must have landed
+    ("undo", ["first_01"]),
+    ("copy", ["open_01"]),
+    ("paste", ["pasted"]),
+    ("fill", ["open_01"]),
+    ("rename", ["open_01"]),
+    ("add", ["open_01"]),
+    ("remove", ["open_01"]),
+])
+def test_a_command_takes_the_text_in_an_open_cell_first(
+    real_series, edit_palettes, monkeypatch, command, landed
+):
+    name = real_series.palette_index[0]
+    real_series.palette_traces["other"] = Series.getDefaultPaletteTraces()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("new", True))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
+    steps_taken = []
+
+    def steps(dialog):
+        first = next(p.key for p in dialog.palettes if p.name == name)
+        other = next(i for i, p in enumerate(dialog.palettes) if p.name == "other")
+        _type(dialog, 0, NAME, "first_01")
+        QGuiApplication.clipboard().setText("pasted")
+        _type_open(dialog)
+        {
+            "undo": dialog.undo_act.trigger,
+            "copy": dialog.copy_act.trigger,
+            "paste": dialog.paste_act.trigger,
+            "fill": dialog.fill_act.trigger,
+            "rename": lambda: dialog.renamePalette(dialog.tab_widget.currentIndex()),
+            "add": dialog.addPalette,
+            "remove": lambda: dialog.removePalette(other),
+        }[command]()
+        # read here: OK takes an open cell too
+        steps_taken.append(dialog.undo_stack.count())
+        if command == "add":
+            # the cell's own step comes before it, not after
+            assert dialog.undo_stack.undoText() == "Add palette"
+        steps_taken.extend(p.rows[0].name for p in dialog.palettes if p.key == first)
+
+    edit_palettes(steps)
+    # first_01 and open_01 are a step each, and four commands add one
+    count = 3 if command in ("paste", "rename", "add", "remove") else 2
+    assert steps_taken == [count, *landed]
+    if command == "copy":
+        assert QGuiApplication.clipboard().text() == "open_01\n"
+
+
+def test_redo_with_an_open_cell_keeps_the_typed_text(real_series, edit_palettes):
+    """The text is a new change, so there is nothing left to redo."""
+    def steps(dialog):
+        _type(dialog, 0, NAME, "first_01")
+        dialog.undo_act.trigger()
+        _type_open(dialog)
+        dialog.redo()
+        assert dialog.currentPalette().rows[0].name == "open_01"
+        assert not dialog.redo_act.isEnabled()
+
+    edit_palettes(steps)
+    assert _names(real_series)[0] == "open_01"
+
+
+def test_a_refused_cell_left_with_enter_does_not_hold_ok(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, NAME, " ")
+        assert "needs a name" in dialog.message.text()
+
+    assert edit_palettes(steps)
+
+
+def test_enter_in_the_table_edits_the_cell(real_series, edit_palettes):
+    def steps(dialog):
+        _select(dialog, 2, NAME)
+        QTest.keyClick(dialog.currentTable(), Qt.Key_Return)
+        assert dialog.isVisible()
+        assert dialog.currentTable().delegate.open_editor is not None
+
+    assert edit_palettes(steps)
+
+
+def test_a_cell_left_by_a_click_on_another_tab_stays_in_its_palette(
+    real_series, edit_palettes, monkeypatch
+):
+    first = real_series.palette_index[0]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("second", True))
+
+    def steps(dialog):
+        dialog.addPalette()
+        dialog.tab_widget.setCurrentIndex(0)
+        _type(dialog, 0, NAME, "mine", key=None)
+        bar = dialog.tab_widget.tabBar()
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
+        QApplication.processEvents()
+        assert dialog.currentPalette().name == "second"
+
+    assert edit_palettes(steps)
+    assert real_series.palette_traces[first][0].name == "mine"
+    assert "mine" not in [t.name for t in real_series.palette_traces["second"]]
+
+
+def test_a_dropdown_pick_is_one_edit(real_series, edit_palettes):
+    def steps(dialog):
+        table = dialog.currentTable()
+        table.edit(table.model().index(0, FILL_MODE))
+        box = table.delegate.open_editor
+        box.setCurrentText("solid")
+        box.activated.emit(box.currentIndex())
+        assert table.delegate.open_editor is None
+
+    assert edit_palettes(steps)
+    trace = real_series.palette_traces[real_series.palette_index[0]][0]
+    assert tuple(trace.fill_mode) == ("solid", "none")
+
+
+def test_a_dropdown_left_without_a_pick_keeps_an_old_fill(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    rows[0].fill_mode = convertMode(7)
+    before = _rows(real_series)
+
+    def steps(dialog):
+        table = dialog.currentTable()
+        _select(dialog, 0, FILL_MODE)
+        QTest.keyClick(table, Qt.Key_Return)
+        QApplication.processEvents()
+        box = table.delegate.open_editor
+        assert box.currentText() == "solid"
+        QTest.keyClick(box.view(), Qt.Key_Escape)
+        QApplication.processEvents()
+        _select(dialog, 1, NAME)
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
+    assert _rows(real_series) == before
+
+
+def test_fill_down_from_an_old_fill(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    rows[0].fill_mode = convertMode(7)
+
+    def steps(dialog):
+        _select(dialog, 0, FILL_MODE, 2, FILL_CONDITION)
+        dialog.fill_act.trigger()
+
+    assert edit_palettes(steps)
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    assert [tuple(t.fill_mode) for t in rows[:3]] == [
+        (None, "selected"), ("solid", "selected"), ("solid", "selected")
+    ]
+
+
+def test_a_color_cell_uses_its_dialog(real_series, edit_palettes, monkeypatch):
+    from PyReconstruct.modules.gui.dialog import palette_table
+
+    def pick(button):
+        button.picked = True
+        button.setColor((7, 8, 9))
+    monkeypatch.setattr(palette_table.ColorButton, "selectColor", pick)
+
+    def steps(dialog):
+        table = dialog.currentTable()
+        table.setCurrentIndex(table.model().index(0, COLOR))
+        QTest.keyClick(table, Qt.Key_Return)
+
+    assert edit_palettes(steps)
+    assert real_series.palette_traces[real_series.palette_index[0]][0].color == (7, 8, 9)
+
+
+def test_the_editor_shows_the_rows_a_dev_build_hides(real_series, qtbot):
+    name = real_series.palette_index[0]
+    real_series.palette_traces[name] += Series.getDefaultPaletteTraces()
+    dialog = TracePaletteDialog(None, real_series)
+    qtbot.addWidget(dialog)
+    assert dialog.currentTable().model().rowCount() == 40
+
+
+# ---------------------------------------------------------------------------
+# in the main window
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("edit", [True, False])
+def test_an_edit_marks_the_series_modified(main_window, monkeypatch, edit):
+    """Without it, closing the series dropped the new names and never asked."""
+    mw = main_window
+    mw.seriesModified(False)
+
+    def exec_(dialog):
+        if edit:
+            table = dialog.currentTable()
+            table.model().setData(table.model().index(0, NAME), "d10_plen_01")
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(QDialog, "exec", exec_)
+    mw.mouse_palette.modifyAllPaletteButtons()
+
+    assert mw.series.modified is edit
+    assert (mw.mouse_palette.palette_buttons[0].trace.name == "d10_plen_01") is edit

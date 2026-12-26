@@ -1,7 +1,6 @@
 """Palette edits preserve buttons and reject radii that cannot define a stamp."""
 
 import pytest
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QInputDialog
 
 from PyReconstruct.modules.gui.dialog import trace as trace_dialog
@@ -36,14 +35,9 @@ def test_renaming_palette_to_current_tab_text_keeps_buttons(
     monkeypatch.setattr(
         QInputDialog, "getText", lambda *a, **k: ("current_tab_text", True)
     )
-    qtbot.mouseClick(
-        dialog.tab_widget,
-        Qt.RightButton,
-        pos=dialog.tab_widget.tabBar().tabRect(
-            dialog.tab_widget.currentIndex()
-        ).center(),
-    )
-    assert "current_tab_text" in dialog.inputs
+    bar = dialog.tab_widget.tabBar()
+    bar.customContextMenuRequested.emit(bar.tabRect(bar.currentIndex()).center())
+    assert bar.tabText(bar.currentIndex()) == "current_tab_text"
 
     _, confirmed = dialog.exec()
 
@@ -61,30 +55,6 @@ def test_renaming_palette_to_current_tab_text_keeps_buttons(
         [t.getRadius() for t in before], abs=1e-7
     )
     assert series.paletteToken("current_tab_text") == token
-
-
-@pytest.mark.parametrize("radius", ["nan", "inf", "-inf", "1e309", "0", "-1"])
-def test_all_palettes_reject_bad_radius_before_any_palette_changes(
-    qtbot, real_series, monkeypatch, press_ok, radius
-):
-    series = real_series
-    palettes = series.palette_traces
-    before = {name: [list(t.points) for t in traces] for name, traces in palettes.items()}
-    index = list(series.palette_index)
-    dialog = trace_palette.TracePaletteDialog(None, series)
-    qtbot.addWidget(dialog)
-    notices = []
-    monkeypatch.setattr(trace_palette, "notify", notices.append)
-    # Use the last radius so a valid earlier row cannot be committed first.
-    dialog.inputs[index[0]][-1].widget.setText(radius)
-
-    _, confirmed = dialog.exec()
-
-    assert not confirmed
-    assert notices
-    assert series.palette_traces is palettes
-    assert series.palette_index == index
-    assert {name: [list(t.points) for t in traces] for name, traces in palettes.items()} == before
 
 
 @pytest.mark.parametrize("radius", ["nan", "inf", "-inf", "1e309", "0", "-1"])

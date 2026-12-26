@@ -1,266 +1,411 @@
-from math import isfinite
+from dataclasses import dataclass, replace
+from functools import partial
+from itertools import count
+from typing import Optional
 
-from PySide6.QtWidgets import (
-    QInputDialog,
-    QToolButton,
-    QMessageBox,
-    QWidget
-)
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QUndoCommand, QUndoStack
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QTabWidget,
+    QToolButton,
+    QVBoxLayout,
+)
 
-from PyReconstruct.modules.datatypes import Series, Trace
-from PyReconstruct.modules.datatypes.trace import copyObjDefaults
+from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.gui.utils import notify
 
-from .quick_dialog import QuickTabDialog, getLayout
+from .palette_table import (
+    LOCKED_HINT, PaletteTable, blockText, filledDown, pasted
+)
+
+LOCKED_LEFT = f"Shape and Stamp Radius did not change. {LOCKED_HINT}"
 
 
-def parseTags(text : str):
-    """Split the text of a Tags cell into a list of tags.
-
-    The cell is edited in place, so a partial delete routinely leaves a stray
-    separator behind: taking "spine" out of "axon, spine" leaves "axon, ", and
-    an untagged trace starts out as "". Splitting on ", " alone turned both of
-    those into an empty tag, because "".split(", ") is [""], and that empty tag
-    was then written to the palette and offered in the tag filters. Split on the
-    comma itself, strip each piece, and drop what is left empty, so deleting
-    part of the text does what it looks like it does.
-
-        Params:
-            text (str): the contents of the Tags cell
-        Returns:
-            (list) the tags, in the order they were entered
-    """
-    return [tag.strip() for tag in text.split(",") if tag.strip()]
+@dataclass(frozen=True)
+class PaletteTab:
+    """One palette as the editor holds it. Frozen: an edit makes a new one, so
+    undo can keep the old one."""
+    key : int             # which tab, whatever its name is now
+    name : str
+    token : Optional[str] # Series.paletteToken; None for a palette added here
+    rows : tuple          # the button traces, never changed in place
 
 
-class TracePaletteDialog(QuickTabDialog):
+class PaletteChange(QUndoCommand):
+    """Every palette before and after one change."""
+
+    def __init__(self, dialog, before : tuple, after : tuple, key : int, text : str):
+        super().__init__(text)
+        self.dialog, self.before, self.after, self.key = dialog, before, after, key
+        self.done = False
+
+    def redo(self):
+        # The first time, the change itself, leaves the tabs alone: a click on
+        # another tab ends the edit in this one. Later, show what came back.
+        self.dialog.showPalettes(self.after, self.key if self.done else None)
+        self.done = True
+
+    def undo(self):
+        self.dialog.showPalettes(self.before, self.key)
+
+
+class TracePaletteDialog(QDialog):
 
     def __init__(self, parent, series : Series):
-        """Create a multi-tabbed trace palette dialog."""
+        """Create the editor for every trace palette, one tab each."""
+        super().__init__(parent)
+        self.setWindowTitle("Trace Palette")
         self.series = series
-        structures = {}
-        # Each row's object defaults (fork #419). This dialog rebuilds every
-        # palette from its cells on OK, and the cells hold no defaults, so they
-        # ride here under the tab's current name and follow renames/removals.
-        self.obj_defaults = {}
-        # and each palette's identity token (Series.paletteToken), carried the
-        # same way; a tab added here has none and gets a new one on OK
-        self.palette_tokens = {}
-        for name, palette in self.series.palette_traces.items():
-            structures[name] = self.getStructure(palette)
-            self.obj_defaults[name] = [copyObjDefaults(t.obj_defaults) for t in palette]
-            self.palette_tokens[name] = self.series.paletteToken(name)
-        
-        QuickTabDialog.__init__(self, parent, structures, "Trace Palette", grid=True)
+        self.keys = count()
+        self.tables = {}  # tab key -> its PaletteTable
+        self.refusal = False  # True when an open cell did not take its text
+        self.undo_stack = QUndoStack(self)
+        self.original = tuple(
+            PaletteTab(next(self.keys), name, series.paletteToken(name), tuple(rows))
+            for name, rows in series.palette_traces.items()
+        )
+        self.palettes = ()
 
-        # set up the tab widget
-        self.tab_widget.mousePressEvent = self.editTab  # allow tabs to be edited
-
-        for index in range(self.tab_widget.count()):  # select the current tab widget
-            if self.tab_widget.tabText(index) == self.series.palette_index[0]:
-                self.tab_widget.setCurrentIndex(index)
-                break
-        
-        # allow tabs to be added
+        self.tab_widget = QTabWidget(self)
+        # right-click a tab to rename it
+        bar = self.tab_widget.tabBar()
+        bar.setContextMenuPolicy(Qt.CustomContextMenu)
+        bar.customContextMenuRequested.connect(
+            lambda pos: self.renamePalette(bar.tabAt(pos))
+        )
+        self.tab_widget.tabCloseRequested.connect(self.removePalette)
         self.add_bttn = QToolButton(self)
-        self.add_bttn.setText('+')
+        self.add_bttn.setText("+")
+        self.add_bttn.setToolTip("Add a palette")
         font = self.add_bttn.font()
         font.setBold(True)
         self.add_bttn.setFont(font)
-        self.tab_widget.setCornerWidget(self.add_bttn)
         self.add_bttn.clicked.connect(self.addPalette)
+        self.tab_widget.setCornerWidget(self.add_bttn)
 
-        # allow tabs to be removed
-        if self.tab_widget.count() > 1:
-            self.tab_widget.setTabsClosable(True)
-        else:
-            self.tab_widget.setTabsClosable(False)
-        self.tab_widget.tabCloseRequested.connect(self.removePalette)
-    
-    def getStructure(self, trace_list : list):
-        """Create a dialog from a trace list.
-        
+        self.createActions()
+        # plain buttons, not a QToolBar: that one crashed when the dialog was
+        # deleted, as its actions went first
+        toolbar = QHBoxLayout()
+        for act in (self.undo_act, self.redo_act, *self.table_actions):
+            button = QToolButton(self)
+            button.setDefaultAction(act)
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+
+        # why the last paste, fill or edit was refused
+        self.message = QLabel(" ", self)
+        self.message.setTextFormat(Qt.PlainText)
+        self.message.setWordWrap(True)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(toolbar)
+        layout.addWidget(self.tab_widget)
+        layout.addWidget(self.message)
+        layout.addWidget(buttons)
+
+        self.showPalettes(self.original)
+        for index, palette in enumerate(self.palettes):
+            if palette.name == series.palette_index[0]:
+                self.tab_widget.setCurrentIndex(index)
+        self.tab_widget.currentChanged.connect(self.tabChanged)
+        room = self.screen().availableGeometry()
+        self.resize(min(860, room.width() * 9 // 10), min(760, room.height() * 4 // 5))
+        table = self.currentTable()
+        if table is not None:
+            table.setFocus()
+
+    def createActions(self):
+        """Create the toolbar's actions. Their keys work in this dialog only."""
+        def action(text, keys, slot):
+            act = QAction(text, self)
+            act.setShortcuts(QKeySequence.keyBindings(keys) if isinstance(
+                keys, QKeySequence.StandardKey) else [QKeySequence(keys)])
+            shown = act.shortcut().toString(QKeySequence.NativeText)
+            act.setToolTip(f"{text} ({shown})")
+            act.triggered.connect(slot)
+            self.addAction(act)
+            return act
+
+        self.undo_act = action("Undo", QKeySequence.StandardKey.Undo, self.undo)
+        self.redo_act = action("Redo", QKeySequence.StandardKey.Redo, self.redo)
+        for act, signal in (
+            (self.undo_act, self.undo_stack.canUndoChanged),
+            (self.redo_act, self.undo_stack.canRedoChanged),
+        ):
+            act.setEnabled(False)
+            signal.connect(act.setEnabled)
+        self.copy_act = action("Copy", QKeySequence.StandardKey.Copy, self.copyCells)
+        self.paste_act = action("Paste", QKeySequence.StandardKey.Paste, self.pasteCells)
+        # the key spreadsheets use; it does not reach the main window from here
+        self.fill_act = action("Fill down", "Ctrl+D", self.fillDown)
+        self.table_actions = [self.copy_act, self.paste_act, self.fill_act]
+
+    # -----------------------------------------------------------------------
+    # the palettes on show
+    # -----------------------------------------------------------------------
+
+    def showPalettes(self, palettes : tuple, key : int = None):
+        """Make the tabs and tables show these palettes, in this order.
+
             Params:
-                trace_list (list): the list of traces to create the dialog
+                palettes (tuple): the PaletteTabs to show
+                key (int): the key of the tab to bring to the front, if it is
+                    one of them
         """
-        structure = [["Name", "Color", "Shape", "Tags", "Fill Mode", "Fill Condition", "Stamp Radius"]]
-        for t in trace_list:
-            t_copy = t.copy()
-            t_copy.resize(1)
-            shape = t_copy.points
-            entry = [
-                (True, "text", t.name),
-                (True, "color", t.color),
-                (True, "shape", shape),
-                # sorted because t.tags is a set: the cell would otherwise list
-                # the same tags in a different order every time it is opened
-                ("text", ", ".join(sorted(t.tags))),
-                (True, "combo", ["none", "transparent", "solid"], t.fill_mode[0]),
-                (True, "combo", ["none", "selected", "unselected", "always"], t.fill_mode[1]),
-                (True, "float", round(t.getRadius(), 7))
-            ]
-            structure.append(entry)
-        return structure
-    
-    def editTab(self, event):
-        """Overwritten from QTabWidget: allows user to edit tab names."""
-        super().mousePressEvent(event)
+        self.palettes = palettes
+        tabs = self.tab_widget
+        for index, palette in enumerate(palettes):
+            table = self.tables.get(palette.key)
+            if table is None:
+                table = PaletteTable(palette.rows, self)
+                table.setContextMenuPolicy(Qt.ActionsContextMenu)
+                table.addActions(self.table_actions)
+                # by key: a cell left by a click on another tab is read once
+                # that tab is on show
+                table.model().edited.connect(partial(self.changeRows, palette.key))
+                table.model().refused.connect(partial(self.cellRefused, table))
+                table.locked.connect(partial(self.say, LOCKED_HINT))
+                table.selectionModel().currentChanged.connect(self.forgetRefusal)
+                self.tables[palette.key] = table
+            at = tabs.indexOf(table)
+            if at == -1:
+                tabs.insertTab(index, table, "")
+            elif at != index:
+                tabs.tabBar().moveTab(at, index)
+            # a tab's text reads & as a mnemonic; the name itself is in palettes
+            tabs.setTabText(index, palette.name.replace("&", "&&"))
+            table.model().setRows(palette.rows)
+        while tabs.count() > len(palettes):
+            tabs.removeTab(tabs.count() - 1)
+        tabs.setTabsClosable(len(palettes) > 1)
+        for index, palette in enumerate(palettes):
+            if palette.key == key:
+                tabs.setCurrentIndex(index)
 
-        if event.buttons() == Qt.RightButton:
-            index = self.tab_widget.tabBar().tabAt(event.pos())
-            text = self.tab_widget.tabText(index)
-            if not text:
-                return
+    def currentPalette(self) -> PaletteTab:
+        return self.palettes[self.tab_widget.currentIndex()]
 
-            new_text, confirmed = QInputDialog.getText(
-                self,
-                "Rename",
-                "Enter new palette name:",
-                text=text
-            )
-            if not confirmed or not new_text or new_text == text:
-                return
-            
-            if new_text in self.inputs:
-                notify("Palette name already exists.")
-                return
+    def currentTable(self) -> PaletteTable:
+        return self.tab_widget.currentWidget()
 
-            # iterate to preserve order
-            new_inputs = {}
-            for key in self.inputs:
-                if key == text:
-                    new_inputs[new_text] = self.inputs[text]
-                else:
-                    new_inputs[key] = self.inputs[key]
-            self.inputs = new_inputs
-            if text in self.obj_defaults:
-                self.obj_defaults[new_text] = self.obj_defaults.pop(text)
-            if text in self.palette_tokens:
-                self.palette_tokens[new_text] = self.palette_tokens.pop(text)
+    def change(self, palettes, key : int, text : str):
+        """Make a change that undo can take back."""
+        palettes = tuple(palettes)
+        self.say("")
+        if palettes != self.palettes:
+            self.undo_stack.push(PaletteChange(self, self.palettes, palettes, key, text))
 
-            self.tab_widget.setTabText(index, new_text)
-    
-    def addPalette(self):
-        """Add a palette."""
-        new_text, confirmed = QInputDialog.getText(
-            self,
-            "New palette",
-            "Enter new palette name:"
+    def changeRows(self, key : int, rows : tuple, text : str):
+        """Change the buttons of one palette."""
+        self.change(
+            (replace(p, rows=rows) if p.key == key else p for p in self.palettes),
+            key, text
         )
-        if not confirmed or not new_text:
-            return
-        
-        if new_text in self.inputs:
-            notify("This palette name already exists.")
-            return
 
-        structure = self.getStructure(Series.getDefaultPaletteTraces())
-        layout, inputs = getLayout(self, structure, grid=True)
-        self.inputs[new_text] = inputs
+    def say(self, text : str):
+        """Show a line under the table. A space keeps its height when empty."""
+        self.message.setText(text or " ")
 
-        w = QWidget(self)
-        w.setLayout(layout)
-        self.tab_widget.addTab(w, new_text)
+    # -----------------------------------------------------------------------
+    # editing cells
+    # -----------------------------------------------------------------------
 
-        if self.tab_widget.count() > 1:
-            self.tab_widget.setTabsClosable(True)
+    def cellRefused(self, table : PaletteTable, reason : str):
+        # the click that left the cell may be on OK: do not close over it
+        self.refusal = table.delegate.isLeaving()
+        self.say(reason)
+
+    def tabChanged(self, _):
+        # a cell refused as this tab was clicked: keep the reason on show, and
+        # let the next click on OK through
+        if self.refusal:
+            self.refusal = False
         else:
-            self.tab_widget.setTabsClosable(False)
-    
-    def removePalette(self, index):
-        """Remove a palette."""
-        text = self.tab_widget.tabText(index)
+            self.say("")
+
+    def forgetRefusal(self, *_):
+        self.refusal = False
+
+    def finishEdit(self) -> bool:
+        """Take what is typed in an open cell.
+
+            Returns:
+                (bool): False if the cell refused it, now or as it lost focus
+                    to the button just clicked
+        """
+        table = self.currentTable()
+        if table is not None:
+            table.delegate.finish()
+        refused, self.refusal = self.refusal, False
+        return not refused
+
+    def undo(self):
+        if self.finishEdit():
+            self.say("")
+            self.undo_stack.undo()
+
+    def redo(self):
+        if self.finishEdit():
+            self.say("")
+            self.undo_stack.redo()
+
+    def selectedBlock(self):
+        """The selected rows and columns, or None once the user is told why."""
+        if not self.finishEdit():
+            return None
+        block = self.currentTable().selectedBlock()
+        if block is None:
+            self.say("Select one rectangle of cells first.")
+        return block
+
+    def copyCells(self):
+        """Copy the selected cells as text."""
+        block = self.selectedBlock()
+        if block is not None:
+            self.say("")
+            QGuiApplication.clipboard().setText(
+                blockText(self.currentPalette().rows, *block)
+            )
+
+    def pasteCells(self):
+        """Paste copied cells at the selection."""
+        block = self.selectedBlock()
+        if block is None:
+            return
+        try:
+            rows, left = pasted(
+                self.currentPalette().rows, *block, QGuiApplication.clipboard().text()
+            )
+        except ValueError as e:
+            self.say(str(e))
+            return
+        self.changeRows(self.currentPalette().key, rows, "Paste")
+        if left:
+            self.say(LOCKED_LEFT)
+
+    def fillDown(self):
+        """Fill the selected cells from the top selected row."""
+        block = self.selectedBlock()
+        if block is None:
+            return
+        if len(block[0]) < 2:
+            self.say("Select the cell to copy and the cells below it to fill.")
+            return
+        try:
+            rows, left = filledDown(self.currentPalette().rows, *block)
+        except ValueError as e:
+            self.say(str(e))
+            return
+        self.changeRows(self.currentPalette().key, rows, "Fill down")
+        if left:
+            self.say(LOCKED_LEFT)
+
+    # -----------------------------------------------------------------------
+    # tabs
+    # -----------------------------------------------------------------------
+
+    def askName(self, title : str, text : str = "", keep : str = None):
+        """Ask for a palette name no other palette has.
+
+            Params:
+                keep (str): the name the palette has now
+            Returns:
+                (str): the name, or None if there is nothing to do
+        """
+        name, confirmed = QInputDialog.getText(
+            self, title, "Enter new palette name:", text=text
+        )
+        if not confirmed or not name or name == keep:
+            return None
+        if any(p.name == name for p in self.palettes):
+            notify("This palette name already exists.")
+            return None
+        return name
+
+    def renamePalette(self, index : int):
+        """Rename the palette of a tab."""
+        if index < 0 or not self.finishEdit():
+            return
+        palette = self.palettes[index]
+        name = self.askName("Rename", palette.name, keep=palette.name)
+        if name:
+            self.change(
+                (replace(p, name=name) if p is palette else p for p in self.palettes),
+                palette.key, "Rename palette"
+            )
+
+    def addPalette(self):
+        """Add a palette with the default buttons."""
+        if not self.finishEdit():
+            return
+        name = self.askName("New palette")
+        if name:
+            new = PaletteTab(
+                next(self.keys), name, None, tuple(Series.getDefaultPaletteTraces())
+            )
+            self.change(self.palettes + (new,), new.key, "Add palette")
+            self.tab_widget.setCurrentWidget(self.tables[new.key])
+
+    def removePalette(self, index : int):
+        """Remove the palette of a tab."""
+        if not self.finishEdit():
+            return
+        palette = self.palettes[index]
         response = QMessageBox.warning(
             self,
             "Remove Palette",
-            f"WARNING: Are you sure you would like to remove {text}?",
+            f"WARNING: Are you sure you would like to remove {palette.name}?",
             QMessageBox.Ok,
             QMessageBox.Cancel
         )
-        if not response == QMessageBox.Ok:
-            return
-        
-        del(self.inputs[text])
-        self.obj_defaults.pop(text, None)
-        self.palette_tokens.pop(text, None)
-        self.tab_widget.removeTab(index)
+        if response == QMessageBox.Ok:
+            self.change(
+                (p for p in self.palettes if p is not palette),
+                palette.key, "Remove palette"
+            )
 
-        if self.tab_widget.count() > 1:
-            self.tab_widget.setTabsClosable(True)
-        else:
-            self.tab_widget.setTabsClosable(False)
+    # -----------------------------------------------------------------------
+    # OK
+    # -----------------------------------------------------------------------
+
+    def accept(self):
+        """Close, unless a cell still open holds text it cannot take."""
+        if self.finishEdit():
+            super().accept()
 
     def exec(self):
-        """Run the dialog."""
-        response, confirmed = super().exec()
-        if not confirmed:
+        """Run the dialog and write the palettes to the series on OK."""
+        if not super().exec():
             return None, False
-
-        # A stamp radius must be positive BEFORE anything is written: zero
-        # collapses a palette trace onto its centroid and a negative mirrors
-        # it, silently, on OK (found 2026-08-28). TraceDialog rejects the
-        # same input; this dialog had no equivalent check.
-        for inputs in response.values():
-            for i in range(6, len(inputs), 7):
-                if not isfinite(inputs[i]) or inputs[i] <= 0:
-                    notify(
-                        "Every stamp radius must be a finite, positive number. "
-                        "Nothing was changed."
-                    )
-                    return None, False
 
         # a palette with no buttons has nothing to select, and showing it
         # crashed the mouse palette
-        for palette_name, inputs in response.items():
-            if not inputs:
+        for palette in self.palettes:
+            if not palette.rows:
                 notify(
-                    f"The palette {palette_name} has no buttons. "
+                    f"The palette {palette.name} has no buttons. "
                     "Nothing was changed."
                 )
                 return None, False
 
-        # modify the series directly
-        self.series.palette_index[0] = self.tab_widget.tabText(
-            self.tab_widget.currentIndex()
-        )
-        
-        self.series.palette_traces = {}
-        # carried tokens for the tabs that came from the series; a new tab gets
-        # a fresh one from paletteToken on first use
-        self.series.palette_tokens = {
-            name: token for name, token in self.palette_tokens.items()
-            if name in response
-        }
-        for palette_name, inputs in response.items():
-            palette_traces = []
-            defaults = list(self.obj_defaults.get(palette_name, []))
-            while inputs:
-                (
-                    name,
-                    color,
-                    shape,
-                    tags,
-                    fill_mode,
-                    fill_condition,
-                    stamp_radius
-                ) = inputs[:7]
-                inputs = inputs[7:]
-
-                x = [p[0] for p in shape]
-                y = [p[1] for p in shape]
-                tags = parseTags(tags)
-
-                t = Trace.fromList([
-                    name, x, y, color, True, False, False,
-                    (fill_mode, fill_condition), tags
-                ])
-                t.resize(stamp_radius)
-                if defaults:
-                    t.obj_defaults = defaults.pop(0)
-                
-                palette_traces.append(t)
-            
-            self.series.palette_traces[palette_name] = palette_traces
-        
+        self.series.palette_index[0] = self.currentPalette().name
+        if self.palettes != self.original:
+            # A new dict only for a real change: the caller tells from it
+            # whether the series was modified.
+            self.series.palette_traces = {p.name: list(p.rows) for p in self.palettes}
+            # a tab added here has no token and gets one on first use
+            self.series.palette_tokens = {
+                p.name: p.token for p in self.palettes if p.token is not None
+            }
         return None, True

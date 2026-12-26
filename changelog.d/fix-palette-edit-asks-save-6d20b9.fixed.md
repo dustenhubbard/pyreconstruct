@@ -1,0 +1,1 @@
+- **Closing a series asks to save after you edit its palettes.**

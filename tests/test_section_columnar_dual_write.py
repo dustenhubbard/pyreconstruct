@@ -877,9 +877,12 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/gui/dialog/trace.py::TraceDialog.__init__":
         "DETACHED: `ct = trace.copy()` then ct.resize(1), to render the shape "
         "preview; the caller's trace is only read",
-    "modules/gui/dialog/trace_palette.py::TracePaletteDialog.getStructure":
-        "DETACHED: `t_copy = t.copy()` then t_copy.resize(1), same shape "
-        "preview as TraceDialog",
+    "modules/gui/dialog/palette_table.py::unitShape":
+        "DETACHED: `unit = trace.copy()`, then centered and resized to 1, to "
+        "write or draw a palette button's shape; the button is only read",
+    "modules/gui/dialog/palette_table.py::withCellText":
+        "DETACHED: `new = trace.copy()` of a palette button, then one cell of "
+        "the copy is set; the button is only read, and no section holds either",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.copyTracesToSections":
         "DETACHED: `field_trace = trace.copy()` before .points is re-projected",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.cutTrace":
