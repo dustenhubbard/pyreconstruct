@@ -620,9 +620,8 @@ class FieldWidgetTrace(FieldWidgetBase):
                 traces = self.focusEntryTraces(name)
                 if not traces:
                     # What the switch left selected can be a trace the field
-                    # does not draw: a drawing merged into a hidden trace
-                    # keeps its hidden bit, and a box that follows the object
-                    # moves when the drawing ends. Keep only the traces the
+                    # does not draw: a box that follows the object moves
+                    # when the drawing ends. Keep only the traces the
                     # next nudge would move in sight, box included: inside a
                     # field operation the redraw leaves the box rule for later.
                     live = {id(t) for t in self.section.tracesAsList()}

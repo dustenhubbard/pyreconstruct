@@ -772,7 +772,7 @@ REFUSAL = [
 @pytest.mark.parametrize("case", [
     "beside-prior", "alone", "selected-only", "show-all",
 ])
-def test_x_after_a_drawing_merges_into_a_hidden_trace(
+def test_x_after_a_drawing_over_a_hidden_trace(
     main_window, local_series_settings, field_notices, case
 ):
     window = main_window
@@ -796,7 +796,7 @@ def test_x_after_a_drawing_merges_into_a_hidden_trace(
     (hidden,) = section.contours["target"]
     if case == "alone":
         # the only selected trace is a shown one of the object, which the
-        # drawing merges away with the hidden one
+        # drawing merges with
         _click(window, 2)
         shown = _square(section, "target", 6.5, False)
         field.saveState()
@@ -818,33 +818,24 @@ def test_x_after_a_drawing_merges_into_a_hidden_trace(
 
     live = left["traces"]["target"]
     selected = [id(t) for t in left["selected"]]
-    target_rows = lambda rows: [row for row in rows if row[0] == "target"]
-    if case in ("beside-prior", "alone"):
-        # merged into the hidden trace: one outline, hidden, not drawn
-        assert hidden not in live and len(live) == 1 and live[0].hidden
-        assert selected == ([id(prior)] if case == "beside-prior" else [])
-        assert left["entry"] == {
-            "focus": False, "tool": ["Pointer"], "drawing": False,
-            "steps": 1, "clipboard": donor,
-        }
-        assert field_notices == REFUSAL
-        # the merged outline stays where the drawing left it
-        assert target_rows(left["expected"][0]) == target_rows(left["after x"][0])
+    if case == "show-all":
+        # merged, and drawn while Toggle show all is on
+        assert hidden not in live and len(live) == 1
+        focused = live
     else:
-        if case == "selected-only":
-            # not merged: the drawing is a second, shown outline
-            assert hidden in live and len(live) == 2
-            focused = [t for t in live if t is not hidden]
-        else:
-            # merged, and drawn while Toggle show all is on
-            assert hidden not in live and len(live) == 1
-            focused = live
-        assert selected == [id(t) for t in focused]
-        assert left["entry"] == {
-            "focus": "target", "tool": ["Pointer"], "drawing": False,
-            "steps": 1, "clipboard": left["copy"],
-        }
-        assert field_notices == []
+        # not merged with the hidden trace: the drawing is a second, shown
+        # outline, joined with the shown one it covers ("alone")
+        assert hidden in live and len(live) == 2 and hidden.hidden
+        focused = [t for t in live if t is not hidden]
+        assert not focused[0].hidden
+        if case == "alone":
+            assert shown not in live
+    assert selected == [id(t) for t in focused]
+    assert left["entry"] == {
+        "focus": "target", "tool": ["Pointer"], "drawing": False,
+        "steps": 1, "clipboard": left["copy"],
+    }
+    assert field_notices == []
 
 
 @pytest.mark.parametrize("sibling", [False, True])
@@ -981,8 +972,9 @@ def test_x_refused_after_a_drawing_drops_a_deleted_trace(
     QApplication.processEvents()
     _click(window, 8)
 
-    # over the hidden trace, left being drawn
+    # left being drawn, as a hidden trace: X then finds nothing to show
     _draw(window, "target", 5.5, finish=False, y=3)
+    field.tracing_trace.hidden = True
     window.checkActions()
     assert field.is_line_tracing and window.focus_act.isEnabled()
     assert not on_section(gone) and on_section(other)

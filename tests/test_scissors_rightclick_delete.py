@@ -134,6 +134,7 @@ def _run_scissors_cycle(hide_trace_layer, other_hidden, closed):
     ):
         setattr(stub, attr, (lambda *a, **k: None))
     stub.newTrace = types.MethodType(FieldWidgetTrace.newTrace, stub)
+    stub.drawnTraces = lambda traces: []  # read for autoMerge, stubbed above
     stub.dropSelectedOutsideRoiBox = lambda: []  # the ROI box is off
     # what a field interaction keeps for the ROI box's selection rule
     stub.interaction_depth = 0

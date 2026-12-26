@@ -758,8 +758,9 @@ For **Closed Trace** you can also pick a fixed **shape** (freehand **Trace**,
 traces** merges a new closed trace with the closed traces it overlaps, when
 they have the same name and are both positive or both negative. **Only merge
 selected traces** is checked by default, so only selected traces merge; clear
-it to include unselected traces. **Apply rolling average while scribbling**
-smooths a scribbled line when you release the mouse button.
+it to include unselected traces. Hidden traces are left alone unless **Toggle
+show all** is on. **Apply rolling average while scribbling** smooths a scribbled
+line when you release the mouse button.
 
 ![A new closed trace, drawn freehand in orange beside the star.](assets/images/user-guide/06-closed-trace-drawn.png)
 
