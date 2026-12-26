@@ -453,13 +453,16 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##   series.py                hideObjects                 NO LONGER: these three
 ##   series.py                hideAllTraces               hide and show through
 ##   series.py                restoreObjectVisibility     Section.setTraceAttribute
-##   series.py                smoothObject                trace.smooth in place
+##   series.py                smoothObject                NO LONGER: writes points
+##                                                        through
+##                                                        Section.setTraceGeometry
 ##   series.py                combineDuplicateTraces      NO LONGER: merges tags through
 ##                                                        Section.setTraceAttribute
 ##   conversions.py           seriesToLabels group delete contour keys deleted
 ##   field_widget_2_trace.py  findFlag import-conflict    NO LONGER: hides and shows
 ##                                                        through the same
-##   field_widget_2_trace.py  smoothTraces                trace.smooth in place
+##   field_widget_2_trace.py  smoothTraces                NO LONGER: the same as
+##                                                        smoothObject
 ##   field_widget_2_trace.py  cutTrace tag merge          NO LONGER: the same
 ##
 ## READ THE COUNT ABOVE AS A WARNING, NOT AS A RESULT. It has been "five, six,
@@ -490,18 +493,13 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## goes wrong.
 REPAIR_SITES = {
     "modules/backend/func/state_manager.py": "undoState / redoState",
-    "modules/datatypes/series.py": (
-        "smoothObject"
-        # deleteObjects left this list 2026-08-28: it now routes every trace
-        # through removeTrace and deletes only the emptied key. hideObjects,
-        # hideAllTraces, restoreObjectVisibility and combineDuplicateTraces
-        # left it for Section.setTraceAttribute
-    ),
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
-    "modules/gui/main/field_widget_2_trace.py": (
-        "smoothTraces"
-        # cutTrace and findFlag left it for Section.setTraceAttribute
-    ),
+    # series.py left this list: deleteObjects routes every trace through
+    # removeTrace and deletes only the emptied key, hideObjects, hideAllTraces,
+    # restoreObjectVisibility and combineDuplicateTraces write through
+    # Section.setTraceAttribute, and smoothObject through
+    # Section.setTraceGeometry. So did field_widget_2_trace.py: cutTrace and
+    # findFlag use the first, smoothTraces the second.
 }
 
 
@@ -509,7 +507,7 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
     """`Section` still owns every write to the store. The repair is public.
 
     Replaces `test_nothing_outside_section_py_knows_the_harness_exists`, whose
-    assertion is now false: three modules legitimately name
+    assertion is now false: two modules legitimately name
     `resyncColumnarStore`, because always-on made their out-of-class trace and
     contour edits into crashes that only a rebuild can fix.
 
@@ -868,11 +866,6 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/datatypes/series.py::Series.importZtraces":
         "NOT A TRACE: `o_ztrace.magScale(...)` is a Ztrace; the store does not "
         "shadow ztraces",
-    "modules/datatypes/series.py::Series.smoothObject":
-        "REPAIRED: `Trace.smooth` rewrites points in place on traces the "
-        "section holds, then resyncColumnarStore() before its own save(). The "
-        "NINTH site, and a crash on a shipped menu action -- it passed the "
-        "scan because `smooth` was not in TRACE_COLUMN_SETTERS",
     "modules/datatypes/series.py::Series.splitObject":
         "DETACHED: removeTrace, then renames `trace.copy()`, then addTrace",
     "modules/gui/dialog/trace.py::TraceDialog.__init__":
@@ -896,11 +889,6 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.placeGrid":
         "DETACHED: `exc_trace`/`inc_trace` are `ref_trace.copy()` products "
         "used as grid stamps; nothing written is in a section yet",
-    "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.smoothTraces":
-        "REPAIRED: `trace.smooth()` in place on the section's own selection, "
-        "then resyncColumnarStore(). The ELEVENTH site, found by a reviewer as "
-        "a SCAN GAP rather than as a crash: it takes its traces as a parameter "
-        "and named no section at all, so the reach predicate could not see it",
     "modules/gui/main/field_widget_7_view.py::FieldWidgetView.setTracingTrace":
         "DETACHED: `t = trace.copy()` before .name is stripped of increment "
         "characters; the copy becomes the tracing template",
@@ -1038,7 +1026,7 @@ def _namesDerivedFromParameters(function, nodes):
 def _namesDerivedFromSectionTraces(nodes):
     """Local names that hold traces taken off a section's trace lists.
 
-    `FieldWidgetTrace.cutTrace` does
+    `FieldWidgetTrace.cutTrace` did
 
         traces = self.section.selected_traces.copy()
         example_trace = traces[0]
@@ -1137,7 +1125,8 @@ def _reachesTracesThroughASection(nodes, function=None, writes=None):
     other two was a live crash hiding behind its absence.
 
     **Through a section's contours**, the original test: the function itself
-    names `.contours`, `.tracesAsList()` or `.getTraces()`.
+    names `.contours`, `.tracesAsList()`, `.tracesOnSection()` or
+    `.getTraces()`.
 
     **Through its own parameters**: the function is *handed* traces already
     resolved, and writes a store-backed column on one of them. A function of
@@ -1149,8 +1138,8 @@ def _reachesTracesThroughASection(nodes, function=None, writes=None):
     "received as a parameter" has to count as reach.
 
     **Through a section's trace lists** (`SECTION_TRACE_ATTRIBUTES`): the
-    selection, the temp-hide list, the group-hide list. `cutTrace` merges tags
-    in place on `self.section.selected_traces` and satisfies neither of the
+    selection, the temp-hide list, the group-hide list. `cutTrace` merged tags
+    in place on `self.section.selected_traces` and satisfied neither of the
     other two arms. Same class, third hiding place.
 
     The last two arms are deliberately conditioned on the function actually
@@ -1165,7 +1154,7 @@ def _reachesTracesThroughASection(nodes, function=None, writes=None):
         if isinstance(node, ast.Attribute) and node.attr == "contours":
             return ".contours"
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in ("tracesAsList", "getTraces"):
+            if node.func.attr in ("tracesAsList", "tracesOnSection", "getTraces"):
                 return f".{node.func.attr}()"
 
     if function is None or not writes:
@@ -1308,9 +1297,9 @@ def test_no_module_outside_section_py_edits_a_store_backed_trace_column():
 
     So this scans for the shape instead of counting instances: a function
     outside `section.py` that reaches traces through a section
-    (`.contours`, `.tracesAsList()`, `.getTraces()`) **and** writes one of the
-    eight store-backed columns, either by assignment or through `Trace`'s own
-    setters. Every such function must be in `OUT_OF_CLASS_TRACE_EDITS` with a
+    (`.contours`, `.tracesAsList()`, `.tracesOnSection()`, `.getTraces()`)
+    **and** writes one of the eight store-backed columns, either by assignment
+    or through `Trace`'s own setters. Every such function must be in `OUT_OF_CLASS_TRACE_EDITS` with a
     stated reason it is safe.
 
     A new one fails here, at review time, with the file and line in the message
@@ -1404,22 +1393,23 @@ def test_the_edit_scan_catches_a_planted_out_of_class_write(tmp_path):
         f"the edit scan did not catch a planted in-place write: {reported}"
     )
 
-    ## And the setter form.
-    planted.write_text(
-        "def hideEverything(section):\n"
-        "    for trace in section.tracesAsList():\n"
-        "        trace.setHidden(True)\n",
-        encoding="utf-8",
-    )
-    tree = ast.parse(planted.read_text(encoding="utf-8"))
-    qualified, function = _qualifiedFunctions(tree)[0]
-    owned = _nodesOwnedBy(function)
-    writes = _storeBackedColumnWrites(owned, function)
-    assert (
-        _reachesTracesThroughASection(owned, function, writes)
-        == ".tracesAsList()"
-    )
-    assert _writeDescriptions(writes) == ["line 3: .setHidden(...)"]
+    ## And the setter form, through each method that hands out held traces.
+    for call, reach in (
+        ("tracesAsList()", ".tracesAsList()"),
+        ("tracesOnSection(chosen)", ".tracesOnSection()"),
+    ):
+        planted.write_text(
+            "def hideEverything(section):\n"
+            f"    for trace in section.{call}:\n"
+            "        trace.setHidden(True)\n",
+            encoding="utf-8",
+        )
+        tree = ast.parse(planted.read_text(encoding="utf-8"))
+        qualified, function = _qualifiedFunctions(tree)[0]
+        owned = _nodesOwnedBy(function)
+        writes = _storeBackedColumnWrites(owned, function)
+        assert _reachesTracesThroughASection(owned, function, writes) == reach
+        assert _writeDescriptions(writes) == ["line 3: .setHidden(...)"]
 
 
 def test_the_edit_scan_catches_the_two_shapes_that_slipped_past_it(tmp_path):
@@ -2494,14 +2484,16 @@ def _aSmoothableObject(series):
 
 
 def test_smoothing_an_object_leaves_every_touched_section_saveable(real_series):
-    """`Series.smoothObject` -- the NINTH out-of-class edit site.
+    """`Series.smoothObject`, once the NINTH out-of-class edit site.
 
     "Smooth object traces" is a shipped menu action on the object list.
-    `smoothObject` reaches traces through `section.contours`, rewrites `points`
-    in place with `Trace.smooth`, and then calls `section.save()` itself -- so
+    `smoothObject` reaches traces through `section.contours`, rewrote `points`
+    in place with `Trace.smooth`, and then calls `section.save()` itself, so
     the mismatch used to raise inside the operation's own save, aborting a
     multi-section pass partway through and leaving every later section
-    un-smoothed.
+    un-smoothed. It now writes the points through `Section.setTraceGeometry`;
+    `tests/test_trace_point_edits_reach_the_store.py` checks the store before
+    each of those saves.
 
     It survived the static scan that was built to end this whole class, because
     the scan's setter list named two of the nine `Trace` methods that write a
@@ -2522,55 +2514,30 @@ def test_smoothing_an_object_leaves_every_touched_section_saveable(real_series):
         real_series.loadSection(number).save()
 
 
-def test_smoothObject_without_the_repair_really_would_have_drifted(
-    real_series, monkeypatch, capsys
-):
-    """The `smoothObject` repair is load-bearing.
+def test_smoothing_in_place_without_the_repair_really_drifts(real_section, capsys):
+    """`Trace.smooth` on a trace the section holds leaves the store stale.
 
-    `smoothObject` loads its own sections through `enumerateSections`, so the
-    sections it edits are not ones this test can get hold of and prepare first.
-    Neutering the method wholesale would therefore also disable `__init__`'s
-    build, leave every section storeless, and make every check return on its
-    first line -- a false pass shaped exactly like a fix. Written that way, this
-    test reported no drift at all.
-
-    So the patch reverts the REPAIR and not the BUILD: a section's first call --
-    `__init__`'s -- is passed through, and every later one, which is what this
-    fixup added, is dropped.
+    These are the writes `Series.smoothObject` and
+    `FieldWidgetTrace.smoothTraces` made before they went through
+    `Section.setTraceGeometry`, with no repair after them. Reported by the
+    save-time rebuild rather than raised by a save-time comparison.
     """
-    from PyReconstruct.modules.datatypes.section import Section
+    assert real_section._columns is not None, "the store was never built"
+    trace = next(t for t in real_section.tracesAsList() if len(t.points) >= 6)
+    before = list(trace.points)
 
-    name = _aSmoothableObject(real_series)
-    original = Section.resyncColumnarStore
-    built = []
-
-    def onlyTheBuild(self):
-        if self._columns is None:   # __init__'s call: the store must exist
-            original(self)
-            built.append(self.n)
-            return
-        return                      # the repair this fixup added: reverted
-
-    monkeypatch.setattr(Section, "resyncColumnarStore", onlyTheBuild)
+    assert trace.smooth(window=10, spacing=0.004)
+    assert trace.points != before, "no drift was possible"
 
     capsys.readouterr()
-    ## It no longer raises INSIDE the operation, which is the user-visible half
-    ## of the save-time rebuild: `smoothObject` calls `section.save()` in its
-    ## own loop, so the raise used to abort a multi-section pass partway
-    ## through and leave every later section un-smoothed. The pass now
-    ## completes.
-    real_series.smoothObject([name], log_event=False)
+    real_section.save()          # no longer raises: it rebuilds
     message = _driftReports(capsys)
 
-    assert built, (
-        "no section ever built a store, so the check never ran and this would "
-        "have passed for the wrong reason"
-    )
     assert message, "the drift went unreported, so nothing signals the edit"
-    assert "points:" in str(message), (
-        "the drift was caught but not attributed to `points`: "
-        f"{message}"
+    assert "points:" in message, (
+        f"the drift was caught but not attributed to `points`: {message}"
     )
+    real_section._assertColumnsMatchObjectModel("after the rebuild at save")
 
 
 def test_deleting_duplicate_traces_leaves_the_section_saveable(real_section):
@@ -2892,14 +2859,13 @@ def test_a_refused_scalpel_cut_leaves_the_section_saveable(
 def test_smoothing_the_selection_leaves_the_section_saveable(
     main_window, local_series_settings
 ):
-    """`FieldWidgetTrace.smoothTraces`, driven -- the pin for the ELEVENTH site.
+    """`FieldWidgetTrace.smoothTraces`, driven. It was once the ELEVENTH site.
 
     "Smooth traces" is a shipped field action on the selection. `traces` is the
-    section's own selection, not copies, so `Trace.smooth` rewrites `points` in
-    place on traces the section holds, from outside `Section`, where no
-    dual-write hook sees it. `field_interaction` then calls `saveState()` and
-    `generateView()`, neither of which repairs the store, so the drift survives
-    to whichever later `Section.save()` happens first.
+    section's own selection, not copies. `Trace.smooth` rewrote `points` in
+    place on them, from outside `Section`, where no dual-write hook sees it,
+    and a rebuild of the store followed. The points now go through
+    `Section.setTraceGeometry`, so the store is current with no rebuild.
 
     This is the sibling of `Series.smoothObject` and it had no test of any kind
     until now -- deleting its repair left all 5,939 tests green.
@@ -2924,6 +2890,8 @@ def test_smoothing_the_selection_leaves_the_section_saveable(
     ## Baseline: the store agrees before the smooth.
     field.section.save()
     field.section.selected_traces = list(traces)
+    store = field.section._columns
+    ids = [field.section.traceID(t) for t in field.section.tracesAsList()]
 
     ## The real, shipped method.
     field.smoothTraces()
@@ -2934,56 +2902,11 @@ def test_smoothing_the_selection_leaves_the_section_saveable(
         "would have passed for the wrong reason"
     )
 
-    ## The store came with it.
+    ## The store came with it, and it is the same store with the same ids.
+    field.section._assertColumnsMatchObjectModel("after smoothTraces")
+    assert field.section._columns is store, "the smoothing rebuilt the store"
+    assert [field.section.traceID(t) for t in field.section.tracesAsList()] == ids
     field.section.save()
-
-
-@pytest.mark.gui
-def test_smoothTraces_without_the_repair_really_would_have_drifted(
-    main_window, local_series_settings, monkeypatch, capsys
-):
-    """The `smoothTraces` repair is load-bearing, and the drift is in `points`.
-
-    Same shape as `test_smoothObject_without_the_repair_really_would_have_
-    drifted`: the patch reverts the REPAIR and not the BUILD. Neutering
-    `resyncColumnarStore` wholesale would also disable `__init__`'s call, leave
-    the section storeless and make every check return on its first line -- a
-    false pass shaped exactly like a fix. The store is already built by the time
-    the window is up, so patching the bound method on this one section reverts
-    exactly the call this fixup added and nothing else.
-
-    The section is repaired again at the end. Left drifted, it takes the
-    `main_window` fixture's own teardown down with it, which reports as an error
-    beside the pass and buries the result.
-    """
-    local_series_settings(main_window)
-    field = main_window.field
-    section = field.section
-    name = next(
-        c for c in sorted(section.contours, key=str)
-        if section.contours[c]
-        and all(len(t.points) >= 3 for t in section.contours[c])
-    )
-    section.save()
-
-    assert section._columns is not None, "the store was never built"
-    original = type(section).resyncColumnarStore
-    monkeypatch.setattr(section, "resyncColumnarStore", lambda: None)
-
-    section.selected_traces = list(section.contours[name])
-    field.smoothTraces()
-
-    capsys.readouterr()
-    section.save()
-    message = _driftReports(capsys)
-
-    assert message, "the drift went unreported, so nothing signals the edit"
-    assert "points:" in message, (
-        f"the drift was caught but not attributed to `points`: {message}"
-    )
-
-    ## Hand the section back consistent, or teardown's save raises too.
-    original(section)
 
 
 def test_merging_tags_across_a_selection_leaves_the_section_saveable(

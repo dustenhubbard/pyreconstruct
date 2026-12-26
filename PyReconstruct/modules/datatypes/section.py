@@ -233,19 +233,19 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The calls outside this module are, at this writing, four:
+## constantly. The calls outside this module are, at this writing, two:
 ##
 ##     backend/func/state_manager.py    SectionStates._restoreState (rebind)
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
-##     datatypes/series.py              Series.smoothObject         (in place)
-##     gui/main/field_widget_2_trace.py FieldWidgetTrace.smoothTraces (in place)
 ##
 ## `undoState` and `redoState` share the one call in `_restoreState`.
 ## `Series.deleteObjects` was once on this list and no longer needs the
 ## repair: it routes every trace through `removeTrace`. Neither do
 ## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
 ## `findFlag`, which hide and show traces through `setTraceAttribute`, nor
-## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it.
+## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it,
+## nor `Series.smoothObject` and `smoothTraces`, which write points through
+## `setTraceGeometry`.
 ## Read the list as a snapshot. The current one is what a search for
 ## `resyncColumnarStore(` outside this module finds, and the tests that hold
 ## the rule are
@@ -335,8 +335,8 @@ def seriesMag(mags) -> float:
 ##     `_column_rows` keyed on discarded `Trace` objects, so the next hooked
 ##     mutation touching a surviving trace goes through `_rowFor` and raises
 ##     "holds no row for" -- before any save runs.
-##   * an IN-PLACE write (the `hidden` / `smooth` / `mergeTags` / tag-set
-##     sites) leaves one row's value stale, so the next hooked
+##   * an IN-PLACE write (which the `hidden`, `smooth`, `mergeTags` and
+##     tag-set sites made) leaves one row's value stale, so the next hooked
 ##     mutation of that same trace runs `_assertRowMatchesTrace`, which compares
 ##     the whole row, and raises on the column that drifted.
 ##
@@ -2032,6 +2032,20 @@ class Section():
                 trace_list.append(trace)
         return trace_list
     
+    def tracesOnSection(self, traces : list) -> list[Trace]:
+        """Return the given traces that this section holds, in the same order.
+
+        The selection can keep a trace that the section does not hold, when a
+        trace was deleted or the section changed while the mouse button was
+        down on that trace. A command that writes traces one by one would stop
+        there with an error, after changing the traces before it.
+
+            Params:
+                traces (list): the traces to look for
+        """
+        held = set(self.tracesAsList())
+        return [trace for trace in traces if trace in held]
+
     def setAlignLocked(self, align_locked : bool):
         """Set the alignment locked status of the section.
         
@@ -2111,7 +2125,8 @@ class Section():
     # attribute in place and never leave the contour: `setTraceAttribute`,
     # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`,
     # `findFlag` and the series-wide hide and show go through, one
-    # `setAttribute` per value, and `setMag`, which rewrites every trace's
+    # `setAttribute` per value, `setTraceGeometry`, which the two smoothing
+    # commands go through, one `setCoordinates` per trace, and `setMag`, which rewrites every trace's
     # coordinates through `Trace.magScale`, one `setCoordinates` each plus a
     # transform change, checked once for the batch because a whole-section
     # rewrite is one mutation. Those get their own hooks. The `tform` setter
@@ -2626,6 +2641,13 @@ class Section():
             self._columns.setAttribute(row, attribute, value)
         if check:
             self._assertRowMatchesTrace(trace, operation)
+
+    def _dualWriteGeometry(self, trace : Trace):
+        """Mirror an in-place write of one trace's points into the store."""
+        if self._columns is None:
+            return
+        row = self._rowFor(trace, "a points write")
+        self._columns.setCoordinates(row, trace.points)
 
     def _dualWriteAllCoordinates(self, operation : str):
         """Mirror a geometry rewrite that touched every trace on the section.
@@ -3400,6 +3422,27 @@ class Section():
         self._dualWriteAttribute(trace, attribute, value, check)
         if mark:
             self.modified_contours.add(trace.name)
+
+    def setTraceGeometry(self, trace : Trace, points : list):
+        """Replace a trace's points in place, on the trace and its row.
+
+        The trace keeps its place in its contour, its row in the store and its
+        id, at any number of points. The trace and its row change together, so
+        the draw and the hover, which read bounds from the store, get the new
+        ones before the next save. The trace's name is added to
+        modified_contours. Logging and the selection stay with the caller.
+
+        The rest of the row is not compared with the trace, as with
+        `check=False` in setTraceAttribute, since the callers smooth many
+        traces in one command. The next save compares the store.
+
+            Params:
+                trace (Trace): the trace to change; the section must hold it
+                points (list): the new points, which the trace then holds
+        """
+        trace.points = points
+        self._dualWriteGeometry(trace)
+        self.modified_contours.add(trace.name)
 
     def hideOtherTraces(self, keep : list = None, log_event=True):
         """Hide every trace on THIS section except the given ones (the selected
