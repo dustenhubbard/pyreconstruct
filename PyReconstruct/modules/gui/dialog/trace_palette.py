@@ -82,6 +82,7 @@ class TracePaletteDialog(QDialog):
         self.keys = count()
         self.tables = {}  # tab key -> its PaletteTable
         self.refusal = False  # True when an open cell did not take its text
+        self.tab_pressed = False  # True from a press on a tab to its release
         self.undo_stack = QUndoStack(self)
         shown, selected = series.palette_index
         self.original = tuple(
@@ -309,8 +310,10 @@ class TracePaletteDialog(QDialog):
 
             Returns:
                 (bool): False if the cell refused it, now or as it lost focus
-                    to the button just clicked
+                    to the button just clicked, or if a tab is being dragged
         """
+        if self.tabHeld():
+            return False
         self.takeTabOrder()
         table = self.currentTable()
         if table is not None:
@@ -450,10 +453,20 @@ class TracePaletteDialog(QDialog):
         return name
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.MouseButtonRelease:
-            # once the tab bar is done with the release
-            QTimer.singleShot(0, self, self.takeTabOrder)
+        kind = event.type()
+        if kind in (
+            QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseButtonRelease
+        ) and event.button() == Qt.LeftButton:
+            self.tab_pressed = kind != QEvent.MouseButtonRelease
+            if not self.tab_pressed:
+                # once the tab bar is done with the release
+                QTimer.singleShot(0, self, self.takeTabOrder)
         return super().eventFilter(watched, event)
+
+    def tabHeld(self) -> bool:
+        """True while the mouse holds a tab. A command then would split the drag."""
+        # a menu that opens in a drag gets the release instead of the tab bar
+        return self.tab_pressed and bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
 
     def takeTabOrder(self):
         """Put the palettes in the order the tabs were dragged into."""
@@ -468,7 +481,7 @@ class TracePaletteDialog(QDialog):
         """Open the menu of the tab at a place on the tab bar."""
         bar = self.tab_widget.tabBar()
         index = bar.tabAt(pos)
-        if index >= 0:
+        if index >= 0 and not self.tabHeld():
             self.tabMenu(index).popup(bar.mapToGlobal(pos))
 
     def tabMenu(self, index : int) -> QMenu:
