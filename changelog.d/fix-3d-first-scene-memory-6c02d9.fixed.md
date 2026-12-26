@@ -1,2 +1,2 @@
-- **Objects removed from a 3D window's first scene no longer stay in memory.**
-  This includes objects you delete and a scene that a file replaces.
+- **Loading a 3D scene now frees the meshes from the first scene.** Objects you
+  delete from a scene are freed too.

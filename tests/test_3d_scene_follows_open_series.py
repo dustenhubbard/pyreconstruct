@@ -85,7 +85,6 @@ def _viewer(window, monkeypatch):
         mainwindow=window,
         objs=cp.SceneObjectList(),
         selected=[],
-        picker=None,
         saveState=lambda: None,
         add=lambda msh: None,
         remove=lambda msh: None,
