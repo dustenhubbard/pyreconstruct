@@ -76,6 +76,21 @@ class ChangedAfterFailedImport(RuntimeError):
     back was changed, and Section.save did not write it."""
 
 
+class SectionUpdate():
+    """What SeriesData.updateSection changed about the objects of a section:
+    for finishUpdate to record, or for putBack to undo."""
+
+    def __init__(self):
+        self.snum = None
+        # name -> (whether the object existed, its traces on the section)
+        self.before = {}
+        # the names of the objects it created, and of those it took the last
+        # traces from
+        self.added = []
+        self.removed = {}
+        self.log_events = False
+
+
 def sameBCValue(a, b) -> bool:
     """Whether two stored brightness/contrast profile values are the same.
 
@@ -1752,17 +1767,21 @@ class Section():
         # The series data gets this section's brightness/contrast profiles
         # before the write. Their names have to stay as the file has them:
         # Preserve Profile picks a name no section has from them. A write that
-        # fails puts back the profiles the series data had.
+        # fails puts back the profiles the series data had, and the traces.
         cached = self.series.data["sections"].get(self.n) if update_series_data else None
         profiles = None if cached is None else cached["bc_profiles"]
         # the bytes of the write started below, if one is
         writing = None
         # the state of the file written (_writeFile)
         self._written_state = None
+        # what the series data changes about the section's objects. Those it
+        # deletes stay whole until the file is written
+        # (SeriesData.finishUpdate in _afterWrite).
+        update = SectionUpdate() if update_series_data else None
         try:
             # update the series data
             if update_series_data:
-                self.series.data.updateSection(self, update_traces=True)
+                self.series.data.updateSection(self, update_traces=True, update=update)
 
             d = self.getDict()
             # internal hidden working file -- write compact bytes to cut
@@ -1772,7 +1791,7 @@ class Section():
             # once anything in the series is edited it does so on every step. A
             # section whose file already holds these bytes is not written again:
             # reading the file to compare costs far less than writing it.
-            state = self.series.data.fileState(self.n)
+            state = was = self.series.data.fileState(self.n)
             if not self._fileHolds(data):
                 writing = data
                 self._writeFile(data)
@@ -1793,9 +1812,23 @@ class Section():
                         # same: each series Undo and Redo reads it again
                         # (Series.recheckBCProfiles).
                         markBCProfilesUnconfirmed(self.series, self.n)
+                if update is not None:
+                    # the state of the file there tells which one it is,
+                    # where its bytes could not
+                    series_data = self.series.data
+                    try:
+                        if writing is None or series_data.sameFile(self.n, was):
+                            series_data.putBack(update)
+                        elif series_data.sameFile(self.n, self._written_state):
+                            series_data.finishUpdate(update)
+                        else:
+                            series_data.putBack(update, either=True)
+                    except BaseException:
+                        # the write's error is the one raised
+                        raise error
                 raise
             try:
-                self._afterWrite(writing, self._written_state)
+                self._afterWrite(writing, self._written_state, update)
             except BaseException:
                 # the write's error is the one raised
                 raise error
@@ -1856,15 +1889,29 @@ class Section():
         # itself, a point moved below the 7-place rounding, a trace hidden
         # through Section and shown again outside it). Nothing cheaper than
         # the rebuild sees all of those.
-        self._afterWrite(data, state)
+        self._afterWrite(data, state, update)
 
-    def _afterWrite(self, data : bytes, state : Optional[tuple]):
+    def _afterWrite(self, data : bytes, state : Optional[tuple], update : Optional[SectionUpdate] = None):
         """Finish a save once the section file holds these bytes.
 
             Params:
                 data (bytes): the bytes the file holds
                 state (tuple): the state of that file (SeriesData.fileState)
+                update (SectionUpdate): what the save changed in the series
+                    data, if it did
         """
+        if update is not None:
+            try:
+                self.series.data.finishUpdate(update)
+            except BaseException as error:
+                # the file is written, though the history could not be made
+                try:
+                    self._afterWrite(data, state)
+                except BaseException:
+                    # the history's error is the one raised
+                    raise error
+                raise
+
         self.series.data.fileHolds(self, state)
 
         self._rebuildColumnarStoreForSave()
