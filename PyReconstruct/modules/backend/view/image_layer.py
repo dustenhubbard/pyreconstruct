@@ -80,6 +80,9 @@ class ImageLayer():
             # the file is still the one it was read from; else read it now
             self.image = _READ_AHEAD.take(src_path)
             if self.image is None:
+                # or the undrawn B section's image, read once paging paused
+                self.image = _READ_BACK.take(src_path)
+            if self.image is None:
                 self.image = QImage(src_path)
             if self.image.isNull():
                 self.image_found = False
@@ -733,11 +736,25 @@ class _ReadAhead:
 
 
 _READ_AHEAD = _ReadAhead()
+# A second slot for the B section a burst of steps left undrawn, so reading
+# it never replaces the next section's image in _READ_AHEAD
+_READ_BACK = _ReadAhead()
+
+
+def readBack(path : str) -> None:
+    """Start reading the B section's image, for a step back to it."""
+    _READ_BACK.start(path)
+
+
+def dropReadBack() -> None:
+    """Forget the B section's image: the B section is being replaced."""
+    _READ_BACK.drop()
 
 
 def dropReadAhead() -> None:
     """Forget any image read ahead: the series it was for closed or changed."""
     _READ_AHEAD.drop()
+    _READ_BACK.drop()
 
 
 _BYTE_FORMATS = (QImage.Format.Format_Grayscale8, QImage.Format.Format_Indexed8)

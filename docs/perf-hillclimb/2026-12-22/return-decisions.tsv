@@ -1,0 +1,4 @@
+attempt	change	before_ms	after_ms	delta_ms	verdict	reason
+6	Read the previous PNG in a separate slot 75 ms after rendering	179.09	56.64	-122.45	kept	One background read replaced the read on the main thread. Five fresh pairs confirmed the improvement.
+7	Shorten the delay to 20 ms	56.64	59.34	2.70	reverted	No improvement in the settled return or immediate reversal.
+8	Start the 75 ms delay before rendering	56.64	59.71	3.07	reverted	No improvement. The burst took 282 ms at the median.

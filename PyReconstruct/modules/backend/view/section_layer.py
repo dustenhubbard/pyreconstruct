@@ -1,7 +1,7 @@
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtCore import Qt
 
-from .image_layer import ImageLayer
+from .image_layer import ImageLayer, readBack
 from .trace_layer import TraceLayer
 
 from PyReconstruct.modules.datatypes import (
@@ -12,18 +12,49 @@ from PyReconstruct.modules.datatypes import (
 
 class SectionLayer(ImageLayer, TraceLayer):
 
-    def __init__(self, section : Section, series : Series, load_image_layer=True):
+    def __init__(self, section : Section, series : Series, load_image_layer=True, *, defer_image=False):
         """Create the section layer object.
         
             Params:
                 section (Section): the section object for the layer
                 series (Series): the series object
+                defer_image (bool): wait for the first image request on a PNG step
         """
-        if load_image_layer:
+        self._image_pending = load_image_layer and defer_image
+        if self._image_pending:
+            self.is_zarr_file = False  # the menus need the file type on every step
+        elif load_image_layer:
             ImageLayer.__init__(self, section, series)
             
         TraceLayer.__init__(self, section, series)
     
+    def __getattr__(self, name):
+        """A queued PNG step may never draw. Load on the first image request."""
+        if self.__dict__.get("_image_pending") and name in {
+            "image_found", "image", "base_corners", "bw", "bh", "_pixels", "_draw_image",
+        }:
+            self.loadImage()
+            return getattr(self, name)
+        raise AttributeError(name)
+
+    def loadImage(self):
+        super().loadImage()
+        self._image_pending = False
+
+    def readAhead(self, section_num):
+        # Take this section's prefetched image before replacing the one slot.
+        if self._image_pending:
+            self.loadImage()
+        super().readAhead(section_num)
+
+    def readBack(self):
+        """Start reading the pixels this layer has not loaded yet on another
+        thread, for a later draw. Nothing on this layer changes here: the
+        draw takes the image when it loads it (ImageLayer.loadImage)."""
+        # a series moved to a zarr since keeps no PNG to read
+        if self._image_pending and not self.series.src_dir.endswith("zarr"):
+            readBack(self.section.src_fp)
+
     def setGeometry(self, pixmap_dim : tuple, window : list):
         """Set the view size and window, and the scaling they give.
 

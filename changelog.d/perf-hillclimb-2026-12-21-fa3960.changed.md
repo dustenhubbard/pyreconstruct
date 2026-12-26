@@ -1,0 +1,1 @@
+- **Pressing `Page Down` repeatedly is faster with large PNG images.**
