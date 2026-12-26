@@ -4,8 +4,9 @@ These tests describe the two restore paths as they behave today, so the paths
 can share code without anything a user sees changing. Each step checks the
 whole result, not one field of it: the section's traces, the series' z-traces,
 the section's transforms and flags, the names marked modified, the log lines
-written (and their order), the undo and redo stacks, and the columnar store
-resync that closes every restore.
+written (and their order), the undo and redo stacks, and that the contours and
+the transforms go back through `Section`, which keeps the columnar store in
+step.
 
 Two branches of undo are covered separately because they restore traces in
 different ways. With one undo state left, undo replaces the section's contours
@@ -31,7 +32,8 @@ Z_START = [(0.0, 0.0, SNUM), (0.5, 0.5, OTHER)]
 
 
 class Bench:
-    """A section, its states, and a record of every log line and resync."""
+    """A section, its states, and a record of every log line and of every
+    call that puts contours or transforms back."""
 
     def __init__(self, series):
         self.series = series
@@ -51,13 +53,22 @@ class Bench:
 
         series.addLog = add_log
 
-        real_resync = self.section.resyncColumnarStore
+        for name in ("replaceContours", "restoreTransforms"):
+            setattr(self.section, name, self.recorded(name))
 
-        def resync():
-            self.calls.append("resync")
-            real_resync()
+    def recorded(self, name):
+        real = getattr(self.section, name)
 
-        self.section.resyncColumnarStore = resync
+        def call(*args, **kwargs):
+            before = self.section._columns.generation
+            real(*args, **kwargs)
+            self.calls.append(name)
+            # the store holds the section's traces from here on, and a cache
+            # filled before the call knows that it is out of date
+            self.section._assertColumnsMatchObjectModel(name)
+            assert self.section._columns.generation > before
+
+        return call
 
     # -- an edit, recorded the way the field records one --------------------- #
     def edit(self, add=(), ztrace_point=None, tform=None, flag=None):
@@ -140,11 +151,12 @@ def test_undo_with_one_state_restores_traces_ztraces_tforms_and_flags(bench):
     assert bench.section.modified_contours == {"a"}
     assert bench.series.modified_ztraces == {"z1"}
     assert bench.calls == [
+        "replaceContours",
         ("a", SNUM, "Modify trace(s)"),
         ("z1", SNUM, "Modify ztrace"),
+        "restoreTransforms",
         (None, SNUM, "Modify transform (alignment default)"),
         (None, SNUM, "Modify flag(s)"),
-        "resync",
     ]
     assert bench.stacks() == (0, 1)
     assert bench.states.redo_states[-1] is pushed
@@ -171,11 +183,12 @@ def test_redo_after_one_undo_brings_everything_back(bench):
     assert bench.section.modified_contours == {"a"}
     assert bench.series.modified_ztraces == {"z1"}
     assert bench.calls == [
+        "replaceContours",
         ("a", SNUM, "Modify trace(s)"),
         ("z1", SNUM, "Modify ztrace"),
+        "restoreTransforms",
         (None, SNUM, "Modify transform (alignment default)"),
         (None, SNUM, "Modify flag(s)"),
-        "resync",
     ]
     assert bench.stacks() == (1, 0)
     assert bench.states.undo_states[-1] is undone_to
@@ -205,9 +218,10 @@ def test_undo_with_several_states_takes_each_name_from_its_latest_state(bench):
     assert bench.section.modified_contours == {"a"}
     assert bench.series.modified_ztraces == set()
     assert bench.calls == [
+        "replaceContours",
         ("a", SNUM, "Modify trace(s)"),
+        "restoreTransforms",
         (None, SNUM, "Modify transform (alignment default)"),
-        "resync",
     ]
     assert bench.stacks() == (2, 1)
 
@@ -226,10 +240,11 @@ def test_undo_leaves_a_name_no_earlier_state_holds_as_an_empty_contour(bench):
     assert bench.section.modified_contours == {"b"}
     assert bench.series.modified_ztraces == {"z1"}
     assert bench.calls == [
+        "replaceContours",
         ("b", SNUM, "Modify trace(s)"),
         ("z1", SNUM, "Modify ztrace"),
+        "restoreTransforms",
         (None, SNUM, "Modify flag(s)"),
-        "resync",
     ]
     assert bench.stacks() == (1, 2)
 
@@ -245,7 +260,9 @@ def test_redo_walks_forward_through_every_undone_state(bench):
     bench.states.redoState(bench.section, bench.series)
     assert bench.contours() == {"a": [A1]}
     assert bench.ztrace() == Z_START
-    assert bench.calls == [("a", SNUM, "Modify trace(s)"), "resync"]
+    assert bench.calls == [
+        "replaceContours", ("a", SNUM, "Modify trace(s)"), "restoreTransforms",
+    ]
     bench.settle()
 
     bench.states.redoState(bench.section, bench.series)
@@ -253,10 +270,11 @@ def test_redo_walks_forward_through_every_undone_state(bench):
     assert bench.ztrace() == [(9.0, 9.0, SNUM), (0.5, 0.5, OTHER)]
     assert bench.flags() == ["f1"]
     assert bench.calls == [
+        "replaceContours",
         ("b", SNUM, "Modify trace(s)"),
         ("z1", SNUM, "Modify ztrace"),
+        "restoreTransforms",
         (None, SNUM, "Modify flag(s)"),
-        "resync",
     ]
     bench.settle()
 
@@ -266,9 +284,10 @@ def test_redo_walks_forward_through_every_undone_state(bench):
     assert bench.section.modified_contours == {"a"}
     assert bench.series.modified_ztraces == set()
     assert bench.calls == [
+        "replaceContours",
         ("a", SNUM, "Modify trace(s)"),
+        "restoreTransforms",
         (None, SNUM, "Modify transform (alignment default)"),
-        "resync",
     ]
     assert bench.stacks() == (3, 0)
 

@@ -813,8 +813,8 @@ class SectionStates():
         Undo and redo differ only in where the traces and z-traces come from
         (`_restoreUndoTraces`, `_restoreRedoTraces`) and in which way the
         stacks turn. Everything else is this one routine, so a fix to the
-        logging, transforms, flags, modified names or the store resync reaches
-        both directions at once.
+        logging, transforms, flags or modified names reaches both directions
+        at once.
 
             Params:
                 section (Section): the section to restore
@@ -850,8 +850,9 @@ class SectionStates():
         # that state; the times are put back, not stamped anew, so an undo
         # shows the time of the change it returns to
         before = section.tforms
-        section.tforms = target_state.getTforms()
-        section.tform_changed = target_state.getTformChanged()
+        section.restoreTransforms(
+            target_state.getTforms(), target_state.getTformChanged()
+        )
         for alignment, tform in section.tforms.items():
             old = before.get(alignment)
             if old is not None and not old.equals(tform):
@@ -882,18 +883,6 @@ class SectionStates():
         # add modified ztrace names to the series object
         series.modified_ztraces = series.modified_ztraces.union(modified_ztraces)
 
-        # An undo or redo replaces the section's contours from outside
-        # `Section`, either the whole dict at once or one key at a time, so
-        # there is no sequence of row operations for the columnar store's
-        # mutation hooks to have mirrored: the store is left describing exactly
-        # the traces this restore just discarded, and its row map is keyed on
-        # them. Rebuild it from the result. Not optional -- every `Section`
-        # carries a store as of 2026-08-05, and without this the first edit
-        # after an undo raises `ColumnarDualWriteMismatch` in the user's face.
-        # The rebuild at `save()` does not cover this: the edit comes before
-        # the save.
-        section.resyncColumnarStore()
-
     def _restoreUndoTraces(self, section : Section, series : Series):
         """Put back the traces and z-traces the current state changed.
 
@@ -922,7 +911,7 @@ class SectionStates():
             state = self.undo_states[0]
             # restore contours
             modified_contours = self.current_state.getModifiedContours()
-            section.contours = state.getContours()
+            section.replaceContours(state.getContours(), whole=True)
             restored_oids = getattr(state, "oids", {})
             # restore ztraces
             modified_ztraces = self.current_state.getModifiedZtraces()
@@ -948,6 +937,7 @@ class SectionStates():
             last_changed_ztraces = self.current_state.getModifiedZtraces() - ztraces_before.keys()
             modified_contours = last_changed_contours.copy()
             modified_ztraces = self.current_state.getModifiedZtraces()
+            restored_contours = {}
             # each contour's id comes from the state its traces come from
             restored_oids = {}
             for state in reversed(self.undo_states):
@@ -955,7 +945,7 @@ class SectionStates():
                 state_ztraces = state.getZtraces()
                 for contour in last_changed_contours.copy():
                     if contour in state_contours:
-                        section.contours[contour] = state_contours[contour]
+                        restored_contours[contour] = state_contours[contour]
                         state_oids = getattr(state, "oids", {})
                         if contour in state_oids:
                             restored_oids[contour] = state_oids[contour]
@@ -973,7 +963,8 @@ class SectionStates():
             # if the contour was not found (aka it was just created)
             if last_changed_contours:
                 for contour in last_changed_contours:
-                    section.contours[contour] = Contour(contour)
+                    restored_contours[contour] = Contour(contour)
+            section.replaceContours(restored_contours)
 
         restoreObjectIds(series, section, modified_contours, restored_oids)
         restoreKeptIds(series, getattr(self.current_state, "kept_before", {}))
@@ -1008,8 +999,7 @@ class SectionStates():
         state_contours = redo_state.getContours()
         modified_contours = redo_state.getModifiedContours()
         existed = {n for n in state_contours if n in series.data["objects"]}
-        for contour_name in state_contours:
-            section.contours[contour_name] = state_contours[contour_name]
+        section.replaceContours(state_contours)
         restoreObjectIds(
             series, section, state_contours, getattr(redo_state, "oids", {})
         )

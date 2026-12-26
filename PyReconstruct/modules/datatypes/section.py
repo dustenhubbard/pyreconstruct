@@ -233,14 +233,13 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The calls outside this module are, at this writing, two:
+## constantly. The one call outside this module, at this writing:
 ##
-##     backend/func/state_manager.py    SectionStates._restoreState (rebind)
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
 ##
-## `undoState` and `redoState` share the one call in `_restoreState`.
-## `Series.deleteObjects` was once on this list and no longer needs the
-## repair: it routes every trace through `removeTrace`. Neither do
+## Undo and redo (`SectionStates`) were on this list and no longer need the
+## repair: they put their contours back through `replaceContours`. Nor does
+## `Series.deleteObjects`: it routes every trace through `removeTrace`. Nor do
 ## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
 ## `findFlag`, which hide and show traces through `setTraceAttribute`, nor
 ## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it,
@@ -330,8 +329,8 @@ def seriesMag(mags) -> float:
 ## window BETWEEN the out-of-class edit and the next save, and that window is
 ## where most of the sites actually bit, and where drawing and hover read:
 ##
-##   * a REBIND (undo and redo through `_restoreState`, autoseg's group delete
-##     in `exportTraces`) leaves
+##   * a REBIND (autoseg's group delete in `exportTraces`, and undo and redo
+##     before they went through `replaceContours`) leaves
 ##     `_column_rows` keyed on discarded `Trace` objects, so the next hooked
 ##     mutation touching a surviving trace goes through `_rowFor` and raises
 ##     "holds no row for" -- before any save runs.
@@ -921,15 +920,28 @@ class Section():
         Every writer of a section transform comes here (the field's edits
         through the `tform` setter, and the three transform imports), except
         the two that rewrite the whole set: `Series.modifyAlignments`, which
-        moves the stamps with the names, and the undo restore, which restores
-        them. A transform equal to the one it replaces is not a change and is
-        not stamped: undo records a section only when it is modified, and the
-        old matrix is what says it was.
+        moves the stamps with the names, and `restoreTransforms`, which puts
+        both back for an undo or a redo. A transform equal to the one it
+        replaces is not a change and is not stamped: undo records a section
+        only when it is modified, and the old matrix is what says it was.
         """
         old = self.tforms.get(alignment)
         self.tforms[alignment] = new_tform
         if old is None or not old.equals(new_tform):
             self.stampTransformChange(alignment)
+
+    def restoreTransforms(self, tforms, tform_changed : dict):
+        """Put back every alignment's transform and the times they changed.
+
+        For an undo or a redo: the times are put back, not stamped anew.
+
+            Params:
+                tforms (dict): alignment -> its transform
+                tform_changed (dict): alignment -> the time it changed
+        """
+        self.tforms = tforms
+        self.tform_changed = tform_changed
+        self._dualWriteTransformChange()
 
     def stampTransformChange(self, alignment : str, when : Optional[str] = None):
         """Record that `alignment`'s transform on this section changed now."""
@@ -2242,7 +2254,8 @@ class Section():
     def _rebuildColumnarStore(self):
         """Throw the store away and build a new one from the object model.
 
-        The work behind `resyncColumnarStore` (the public repair) and behind
+        The work behind `resyncColumnarStore` (the public repair), behind
+        `replaceContours` (undo and redo) and behind
         `_rebuildColumnarStoreForSave` (the rebuild every `save()` runs). Read
         `resyncColumnarStore`'s docstring for the generation-counter and
         identity-map reasoning, which belongs to this method and is documented
@@ -3443,6 +3456,30 @@ class Section():
         trace.points = points
         self._dualWriteGeometry(trace)
         self.modified_contours.add(trace.name)
+
+    def replaceContours(self, contours : dict, whole=False):
+        """Replace contours with others, in the store too.
+
+        When only some contours are replaced, a name the section has keeps its
+        place and a new name goes to the end. When all are, the order is the
+        order of `contours`. The store is built again from the result. If that
+        raises, the section keeps the contours and the store it had. A trace
+        the section already held keeps its id, and any other trace gets a new
+        one. Tracking, logging and the selection stay with the caller.
+
+            Params:
+                contours (dict): name -> its new Contour, which the section
+                    then holds
+                whole (bool): True to replace all the contours, so that a name
+                    not given is gone
+        """
+        before = self.contours, self._columns, self._column_rows
+        self.contours = contours if whole else {**self.contours, **contours}
+        try:
+            self._rebuildColumnarStore()
+        except BaseException:
+            self.contours, self._columns, self._column_rows = before
+            raise
 
     def hideOtherTraces(self, keep : list = None, log_event=True):
         """Hide every trace on THIS section except the given ones (the selected
