@@ -665,14 +665,15 @@ class TableManager():
         A row names its section by number. Read before a renumbering and
         acted on after it (Delete, a comment, an image source), it reached the
         section that has that number now. Emptied first, a list never shows
-        an old number: rebuilt in a finally, a stop in the renumbering or in
-        the rebuild leaves a list empty or current, never stale.
+        an old number. A stop in the emptying or in the renumbering still
+        starts the rebuild. The rebuild stops at its first error: the lists
+        after it stay empty, but for a Trace List the field has built again
+        with its section.
         """
-        for tables in self.tables.values():
-            for t in tables:
-                if t.table is not None:
-                    t.table.setRowCount(0)
         try:
+            for tables in self.tables.values():
+                for t in tables:
+                    t.clearRows()
             yield
         finally:
             self.recreateTables(refresh_data=True)

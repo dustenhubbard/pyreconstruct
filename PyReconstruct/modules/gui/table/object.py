@@ -673,6 +673,11 @@ class ObjectTableWidget(DataTable):
         """Reload the objects matching this list's filters."""
         self.manager.refreshObjects(self)
 
+    def clearRows(self):
+        """Empty the list (DataTable.clearRows); the rows are the model's."""
+        if self.table is not None:
+            self.model.clear()
+
     def createTable(self):
         """Create the virtualized object list (model + view).
 
