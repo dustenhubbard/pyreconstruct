@@ -1,7 +1,7 @@
 """Hiding and showing across the series writes each section's store directly.
 
 `Series.hideObjects`, `restoreObjectVisibility` and `hideAllTraces` change
-traces through `Section.setTraceAttributes`, which writes the trace, its row in
+traces through `Section.setTraceAttribute`, which writes the trace, its row in
 the columnar store and `modified_contours` together. They used to write the
 trace alone and rebuild the store after it.
 
@@ -9,9 +9,14 @@ The store is checked at the start of each `Section.save`, before the save
 rebuilds it: that is what drawing, hover and export would have read.
 """
 
+import json
+from pathlib import Path
+
 import pytest
 
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
+from PyReconstruct.modules.backend.settings_store import DictSettingsStore
+from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.datatypes.section import Section
 
 
@@ -185,7 +190,8 @@ def test_the_edited_trace_keeps_its_row_and_its_id(series):
     generation = store.generation
     section.clearTracking()
 
-    section.setTraceAttributes(trace, hidden=True, closed=not trace.closed)
+    section.setTraceAttribute(trace, "hidden", True)
+    section.setTraceAttribute(trace, "closed", not trace.closed)
 
     assert section._columns is store
     assert store.generation > generation
@@ -194,7 +200,7 @@ def test_the_edited_trace_keeps_its_row_and_its_id(series):
     assert section.getAllModifiedNames() == {name}
     assert store.getFlag(rows[0], "hidden") is True
     assert store.getFlag(rows[0], "closed") is trace.closed
-    section._assertColumnsMatchObjectModel("setTraceAttributes")
+    section._assertColumnsMatchObjectModel("setTraceAttribute")
 
 
 def test_an_emptied_contour_is_still_named_as_modified(series, monkeypatch):
@@ -220,3 +226,69 @@ def test_an_emptied_contour_is_still_named_as_modified(series, monkeypatch):
     assert len(marked) == 2
     for section in marked:
         assert name in section.modified_contours
+
+
+## A file can hold values the format does not name, and opening keeps them. The
+## store cannot hold a fractional color, so that row differs from its trace
+## before any edit, and a null flag is not the same as no flag given.
+ODD_NAME = "dendrite01"
+
+
+@pytest.fixture
+def openWith(tmp_path):
+    """Open a series whose section 1 has one odd value on the object's first
+    trace, which is visible there and on section 0."""
+    opened = []
+
+    def _open(column, value):
+        data = json.loads(
+            (Path(__file__).parent / "fixtures" / "parity_series.jser").read_text()
+        )
+        rows = [data["sections"][n]["contours"][ODD_NAME][0] for n in (0, 1)]
+        for row in rows:
+            row[5] = False
+        rows[1][column] = value
+        path = tmp_path / "odd.jser"
+        path.write_text(json.dumps(data))
+        series = Series.openJser(str(path))
+        series.setSettingsStore(DictSettingsStore())
+        opened.append(series)
+        return series
+
+    yield _open
+    for series in opened:
+        series.close()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(lambda s: s.hideObjects([ODD_NAME], True), id="hideObjects"),
+        pytest.param(lambda s: s.hideAllTraces(True), id="hideAllTraces"),
+        pytest.param(
+            lambda s: s.restoreObjectVisibility({ODD_NAME: {0: [True], 1: [True]}}),
+            id="restoreObjectVisibility",
+        ),
+    ],
+)
+def test_a_fractional_color_does_not_stop_the_command_partway(openWith, command):
+    series = openWith(2, [1.5, 2, 3])
+
+    command(series)
+
+    traces = [series.loadSection(n).contours[ODD_NAME][0] for n in (0, 1)]
+    assert [t.hidden for t in traces] == [True, True]
+    assert list(traces[1].color) == [1.5, 2, 3]
+
+
+def test_a_null_flag_comes_back_as_it_was(openWith):
+    series = openWith(5, None)
+    series.loadSection(1).save()  # the snapshot then reads the flag as saved
+    snapshot = series.snapshotObjectVisibility([ODD_NAME])
+    assert snapshot[ODD_NAME][1][0] is None
+
+    series.hideObjects([ODD_NAME], True)
+    assert series.restoreObjectVisibility(snapshot)
+
+    assert series.loadSection(1).contours[ODD_NAME][0].hidden is None
+    assert series.snapshotObjectVisibility([ODD_NAME]) == snapshot

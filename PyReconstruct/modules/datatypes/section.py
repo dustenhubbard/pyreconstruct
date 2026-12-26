@@ -246,7 +246,7 @@ def seriesMag(mags) -> float:
 ## `Series.deleteObjects` was once on this list and no longer needs the
 ## repair: it routes every trace through `removeTrace`. Neither do
 ## `Series.hideObjects`, `hideAllTraces` and `restoreObjectVisibility`, which
-## hide and show traces through `setTraceAttributes`. `cutTrace` calls it
+## hide and show traces through `setTraceAttribute`. `cutTrace` calls it
 ## only after merging tags onto traces the cut missed. Read the list as a
 ## snapshot. The current one is what a search for `resyncColumnarStore(`
 ## outside this module finds, and the tests that hold the rule are
@@ -455,38 +455,6 @@ def _traceDifferences(stored : Trace, obj : Trace) -> list:
         )
 
     return differences
-
-
-def _rowAgrees(columns, row : int, trace : Trace) -> bool:
-    """Whether one store row holds what `trace` holds. The fast path.
-
-    `_traceDifferences` turns both copies' points into lists of tuples, which
-    is most of the cost of an edit made one trace at a time over a series. This
-    compares the same eight columns with the points as one array, and answers
-    yes or no. Whatever it does not call equal goes to `_traceDifferences`,
-    which decides and says what differs.
-
-        Params:
-            columns (SectionColumns): the store
-            row (int): the live row mirroring the trace
-            trace (Trace): the trace the section holds
-        Returns:
-            (bool): True when all eight columns agree
-    """
-    stored = columns.getCoordinates(row)
-    points = np.array(trace.points, dtype=np.float64)
-    return (
-        points.shape == stored.shape
-        and bool((points == stored).all())
-        and columns.getName(row) == trace.name
-        and columns.getColor(row) == list(trace.color)
-        and all(
-            columns.getFlag(row, attribute) == bool(getattr(trace, attribute))
-            for attribute in ("closed", "negative", "hidden")
-        )
-        and columns.getFillMode(row) == list(trace.fill_mode)
-        and columns.getTags(row) == set(trace.tags)
-    )
 
 
 ## How many drift complaints a single save is allowed to print. A whole-section
@@ -2141,7 +2109,7 @@ class Section():
     # this harness and is pinned by its tests rather than left as a reading.
     #
     # What the two primitives do NOT cover is the mutators that write a trace
-    # attribute in place and never leave the contour: `setTraceAttributes`,
+    # attribute in place and never leave the contour: `setTraceAttribute`,
     # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`
     # and the series-wide hide and show go through -- one `setAttribute` per
     # value -- and `setMag`, which rewrites every trace's
@@ -2657,13 +2625,17 @@ class Section():
             )
         self._assertRowCountAfter("removeTrace", -1)
 
-    def _dualWriteAttribute(self, trace : Trace, attribute : str, value):
-        """Mirror an in-place scalar attribute write into the store."""
+    def _dualWriteAttribute(self, trace : Trace, attribute : str, value, check=True):
+        """Mirror an in-place scalar attribute write into the store.
+
+        `check=False` skips the row comparison; see `setTraceAttribute`.
+        """
         if self._columns is None:
             return
         operation = f"a {attribute} write"
         self._columns.setAttribute(self._rowFor(trace, operation), attribute, value)
-        self._assertRowMatchesTrace(trace, operation)
+        if check:
+            self._assertRowMatchesTrace(trace, operation)
 
     def _dualWriteAllCoordinates(self, operation : str):
         """Mirror a geometry rewrite that touched every trace on the section.
@@ -2726,8 +2698,6 @@ class Section():
                 ColumnarDualWriteMismatch: on any difference at all
         """
         row = self._rowFor(trace, operation)
-        if _rowAgrees(self._columns, row, trace):
-            return
         differences = _traceDifferences(self._columns.materializeTrace(row), trace)
         if differences:
             raise ColumnarDualWriteMismatch(
@@ -3409,8 +3379,8 @@ class Section():
         for trace in to_select:
             self.addSelectedTrace(trace)
 
-    def setTraceAttributes(self, trace : Trace, hidden : Optional[bool] = None, closed : Optional[bool] = None):
-        """Hide or show a trace on this section, or close or open it, in place.
+    def setTraceAttribute(self, trace : Trace, attribute : str, value, check=True):
+        """Write one of a trace's flags in place, on the trace and its row.
 
         The trace keeps its place in its contour, its row in the store and its
         id. The trace, its row and modified_contours change together, so a
@@ -3419,15 +3389,18 @@ class Section():
 
             Params:
                 trace (Trace): the trace to change; the section must hold it
-                hidden (bool): True to hide it, None to leave it as it is
-                closed (bool): True to close it, None to leave it as it is
+                attribute (str): "hidden" or "closed"
+                value (bool): the new value
+                check (bool): False leaves out the comparison of the whole row
+                    with the trace. It is for a command that writes many
+                    sections and saves each one, which compares the store
+                    then. The row can also differ from the start: a color
+                    read as 1.5 is stored as 1, and raising on it would stop
+                    the command with some sections already saved.
         """
-        for attribute, value in (("hidden", hidden), ("closed", closed)):
-            if value is None:
-                continue
-            setattr(trace, attribute, value)
-            self._dualWriteAttribute(trace, attribute, value)
-            self.modified_contours.add(trace.name)
+        setattr(trace, attribute, value)
+        self._dualWriteAttribute(trace, attribute, value, check)
+        self.modified_contours.add(trace.name)
 
     def hideOtherTraces(self, keep : list = None, log_event=True):
         """Hide every trace on THIS section except the given ones (the selected
@@ -3456,7 +3429,7 @@ class Section():
             if trace in keep_set or trace.hidden:
                 continue
             modified = True
-            self.setTraceAttributes(trace, hidden=True)
+            self.setTraceAttribute(trace, "hidden", True)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
 
@@ -3482,7 +3455,7 @@ class Section():
 
         for trace in traces:
             modified = True
-            self.setTraceAttributes(trace, hidden=hide)
+            self.setTraceAttribute(trace, "hidden", hide)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
         
@@ -3565,7 +3538,7 @@ class Section():
 
         for trace in traces:
             modified = True
-            self.setTraceAttributes(trace, closed=closed)
+            self.setTraceAttribute(trace, "closed", closed)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
         
@@ -3584,7 +3557,7 @@ class Section():
             hidden = trace.hidden
             if hidden:
                 modified = True
-                self.setTraceAttributes(trace, hidden=False)
+                self.setTraceAttribute(trace, "hidden", False)
                 if log_event:
                     self._addLog(trace.name, "Modify trace(s)")
         

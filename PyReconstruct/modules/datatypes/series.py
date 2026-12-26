@@ -6734,7 +6734,7 @@ class Series():
                 if name in section.contours:
                     contour = section.contours[name]
                     for trace in contour:
-                        section.setTraceAttributes(trace, hidden=hide)
+                        section.setTraceAttribute(trace, "hidden", hide, check=False)
                         modified = True
                     # an emptied contour counts as modified too
                     section.modified_contours.add(name)
@@ -6837,7 +6837,9 @@ class Series():
                 contour = section.contours[name]
                 for i, hidden in enumerate(flags[:len(contour)]):
                     if contour[i].hidden != hidden:
-                        section.setTraceAttributes(contour[i], hidden=hidden)
+                        section.setTraceAttribute(
+                            contour[i], "hidden", hidden, check=False
+                        )
                         modified = True
             if modified:
                 section.save()
@@ -6866,7 +6868,7 @@ class Series():
             writes_after=log_event,
         ):
             for trace in section.tracesAsList():
-                section.setTraceAttributes(trace, hidden=hidden)
+                section.setTraceAttribute(trace, "hidden", hidden, check=False)
             # an emptied contour counts as modified too
             for name in section.contours:
                 section.modified_contours.add(name)
