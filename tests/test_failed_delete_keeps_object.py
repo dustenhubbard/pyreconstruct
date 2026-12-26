@@ -10,6 +10,7 @@ section, so deleting the object again passed it over.
 """
 import builtins
 import errno
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -634,6 +635,104 @@ def test_undo_after_a_write_nobody_can_check(window, series, monkeypatch, snum):
         states.undoState()
     assert _onFile(series) == HOLDING == sorted(series.getObjectSections([OBJECT]))
     assert _carried(series) == {**before, "log": []}
+
+
+def _inFile(series, n):
+    """Every trace in the file of section n, by name, read from the file."""
+    with open(series.loadSection(n).filepath, encoding="utf-8") as f:
+        contours = json.load(f)["contours"]
+    return {name: traces for name, traces in contours.items() if traces}
+
+
+def _inHistory(states, n):
+    """Every trace on section n as its undo history has it now, by name."""
+    held = {}
+    for state in [*states[n].undo_states, states[n].current_state]:
+        held.update(state.getContours())
+    # through JSON, as in the file: a tuple is a list there
+    return json.loads(json.dumps({
+        name: [trace.getList(include_name=False) for trace in contour]
+        for name, contour in held.items() if len(contour)
+    }))
+
+
+@pytest.mark.parametrize("how", ["replaced", "not replaced", "edited before"])
+@pytest.mark.parametrize("again", ["same", "delete"])
+@pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
+@pytest.mark.parametrize("take", ["rename", "rename onto another", "split"])
+def test_undo_and_redo_after_a_new_name_nobody_can_check(
+        window, series, monkeypatch, take, snum, again, how):
+    """The new name took the traces in a write nobody can check, and the
+    command is run again, or the old name is deleted. Undo and Redo of that
+    second step move every trace, and the files, the history and the list
+    agree each time."""
+    states = window.field.series_states
+    run = {
+        "delete": lambda: series.deleteObjects([OBJECT], states),
+        "rename": lambda: series.editObjectAttributes(
+            [OBJECT], name=RENAMED, series_states=states),
+        "rename onto another": lambda: series.editObjectAttributes(
+            [OBJECT], name=SECOND, series_states=states),
+        "split": lambda: series.splitObject(OBJECT, states),
+    }
+    if how == "edited before":
+        series.editObjectAttributes([OBJECT, SECOND], color=(1, 2, 3), series_states=states)
+    start = {n: _inFile(series, n) for n in HOLDING}
+    with _uncheckedWrite(monkeypatch, series, snum, how != "not replaced"):
+        run[take]()
+    run[take if again == "same" else "delete"]()
+    end = {n: _inFile(series, n) for n in HOLDING}
+    # the first try's sections before the write that raised are its own step
+    undone = {n: end[n] if n < snum else start[n] for n in HOLDING}
+
+    def check(expected):
+        for n in HOLDING:
+            assert _inFile(series, n) == expected[n]
+            assert not states[n].initialized or _inHistory(states, n) == expected[n]
+        for name in {name for n in HOLDING for name in (*start[n], *end[n])}:
+            on = {n for n in HOLDING if name in expected[n]}
+            listed = series.getObjectSections([name]) & set(HOLDING)
+            # a name given in a write that did not happen may stay listed
+            assert on <= listed if how == "not replaced" else on == listed
+
+    check(end)
+    for _ in range(2):
+        states.undoState()
+        check(undone)
+        states.undoState(redo=True)
+        check(end)
+    for redo, expected in ((False, undone), (False, start), (True, undone), (True, end)):
+        states.undoState(redo=redo)
+        check(expected)
+
+
+@pytest.mark.parametrize("again", ["same", "delete"])
+@pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
+def test_undo_after_a_new_name_nobody_can_check_leaves_other_traces(
+        window, series, monkeypatch, snum, again):
+    """A script added a trace, and recolored a copy of the object, with no
+    undo step. They aren't part of the rename, so Undo and Redo leave them."""
+    states = window.field.series_states
+    series.copyObjects([OBJECT], states)
+    series.editObjectAttributes([OBJECT, SECOND], color=(1, 2, 3), series_states=states)
+    copy = f"{OBJECT}_copy"
+    _add(series, "from_a_script", [snum])
+    series.editObjectAttributes([copy], color=(4, 5, 6))
+    others = {name: _inFile(series, snum)[name] for name in ("from_a_script", copy)}
+    with _uncheckedWrite(monkeypatch, series, snum):
+        series.editObjectAttributes([OBJECT], name=RENAMED, series_states=states)
+    if again == "same":
+        series.editObjectAttributes([OBJECT], name=RENAMED, series_states=states)
+    else:
+        series.deleteObjects([OBJECT], states)
+    end = _inFile(series, snum)
+    assert end[RENAMED] and OBJECT not in end
+    for redo in (False, True, False, True):
+        states.undoState(redo=redo)
+        now = _inFile(series, snum)
+        assert {name: now[name] for name in others} == others
+        assert (RENAMED in now) == redo and (OBJECT in now) != redo
+    assert _inFile(series, snum) == end
 
 
 def test_undo_of_a_delete_finished_at_the_second_try(window, series):

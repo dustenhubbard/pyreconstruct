@@ -3556,7 +3556,7 @@ class Series():
             if edit(section):
                 section.save()
 
-    def _clearerOfUnheld(self, names):
+    def _clearerOfUnheld(self, names, series_states=None):
         """A check for a pass that takes traces of these objects away.
 
         Called with each section before its edit, it marks the objects the
@@ -3569,6 +3569,11 @@ class Series():
         An object that a file may have on a section the list lacks it on (a
         script renumbered the sections) is not marked: it would end with a
         trace left. Those files are read only once a name is to be marked.
+
+        With undo states, the names that took the traces are marked too, if
+        the section's undo history doesn't have them there: the write that
+        gave them the traces raised (a rename, a split), so it got no undo
+        step. The step of this pass then holds them, and Redo puts them back.
         """
         astray = None
 
@@ -3584,6 +3589,17 @@ class Series():
                 astray = self._objectsAstray(names)
             gone -= astray or set()
             section.modified_contours |= gone
+            if gone and series_states:
+                states, held = series_states[section], {}
+                for state in [*states.undo_states, states.current_state]:
+                    held.update(state.getContours())
+                points = lambda trace: trace.getList(include_name=False)[:2]
+                taken = [points(trace) for name in gone for trace in held.get(name, ())]
+                section.modified_contours |= {
+                    name for name, contour in section.contours.items()
+                    if len(contour) > len(held.get(name, ()))
+                    and any(points(trace) in taken for trace in contour)
+                }
             return bool(gone)
 
         return mark
@@ -4534,7 +4550,7 @@ class Series():
             if name not in self.data["objects"] and self._keepsObject(name)
         ]
         groups_before = set(self.object_groups.getGroupList())
-        clear_unheld = self._clearerOfUnheld(obj_names)
+        clear_unheld = self._clearerOfUnheld(obj_names, series_states)
 
         def edit(section):
             modified = clear_unheld(section)
@@ -4786,7 +4802,7 @@ class Series():
         names = set(names)
         chosen = set(section_numbers)
         holding = chosen & self.getObjectSections(names)
-        clear_unheld = self._clearerOfUnheld(names)
+        clear_unheld = self._clearerOfUnheld(names, series_states)
         deleted_from = []
 
         for snum, section in self.enumerateSections(
@@ -4820,7 +4836,7 @@ class Series():
                 trace_name (str): the name of the traces to delete
                 tags (set): the tags to check to delete
         """
-        clear_unheld = self._clearerOfUnheld([trace_name])
+        clear_unheld = self._clearerOfUnheld([trace_name], series_states)
 
         def edit(section):
             if clear_unheld(section):
@@ -4912,7 +4928,8 @@ class Series():
         ## Modify object on every section
         attrs_migrated = False
         clear_unheld = self._clearerOfUnheld(
-            [obj_name for obj_name in obj_names if name and obj_name != name]
+            [obj_name for obj_name in obj_names if name and obj_name != name],
+            series_states,
         )
         section_numbers = self.getObjectSections(obj_names)
         for snum, section in self.enumerateSections(
@@ -9248,7 +9265,7 @@ class Series():
         n = 1
         digits = len(str(self.data.getCount(name)))
         new_names = set()
-        clear_unheld = self._clearerOfUnheld([name])
+        clear_unheld = self._clearerOfUnheld([name], series_states)
 
         ## Get original obj attrs
         alignment, obj_groups, host = self.objects.getSourceAttrs(name)
