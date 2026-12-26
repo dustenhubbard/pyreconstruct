@@ -1078,6 +1078,18 @@ def restoreZtraceOnSection(orig_ztrace : Ztrace, new_ztrace : Ztrace, snum : int
         restored_points
     )
 
+def paletteButton(series : Series, token : str, index : int):
+    """The trace at a place in the palette with this token, or None.
+
+    Found by token so a renamed tab still matches and a new palette under the
+    old name does not."""
+    for name, other in getattr(series, "palette_tokens", {}).items():
+        if other == token:
+            palette = series.palette_traces.get(name, [])
+            return palette[index] if 0 <= index < len(palette) else None
+    return None
+
+
 def applyColumnChange(trace, remove=None, add=None) -> bool:
     """Change one custom column value on a palette button, only if the button
     still holds what the change expects.
@@ -1147,6 +1159,7 @@ class SeriesState():
         # empty for every other kind of series state.
         self.palette_changes = []
         self.palette_changes_applied = True
+        self.palette_untaken = set()  # removals with no value to take
         # section number : the section's mag before this state's action.
         # Populated only by a magnification change (FieldWidget.setMag).
         self.mags = {}
@@ -1206,6 +1219,7 @@ class SeriesState():
         button edit made after this one."""
         self.palette_changes = list(changes)
         self.palette_changes_applied = True
+        self.palette_untaken = set()
 
     def swapPaletteChanges(self, series : Series):
         """Undo or redo the recorded button changes, whichever is due. Each
@@ -1213,27 +1227,22 @@ class SeriesState():
         if not getattr(self, "palette_changes", None):
             return
 
-        tokens = getattr(series, "palette_tokens", {})
-        by_token = {token: name for name, token in tokens.items()}
-
-        def button(token, index):
-            """The button at this place in the palette the change was made
-            in, found by token so a renamed tab still matches and a new
-            palette under the old name does not."""
-            name = by_token.get(token)
-            palette = series.palette_traces.get(name, []) if name else []
-            return palette[index] if 0 <= index < len(palette) else None
-
         if self.palette_changes_applied:
-            for token, index, before, after in reversed(self.palette_changes):
-                trace = button(token, index)
-                if trace is not None:
+            for change in reversed(self.palette_changes):
+                token, index, before, after = change
+                trace = paletteButton(series, token, index)
+                # only a value this step took off the button goes back on
+                if trace is not None and change not in self.palette_untaken:
                     applyColumnChange(trace, remove=after, add=before)
         else:
-            for token, index, before, after in self.palette_changes:
-                trace = button(token, index)
+            self.palette_untaken = set()
+            for change in self.palette_changes:
+                token, index, before, after = change
+                trace = paletteButton(series, token, index)
                 if trace is not None:
-                    applyColumnChange(trace, remove=before, add=after)
+                    done = applyColumnChange(trace, remove=before, add=after)
+                    if after is None and not done:
+                        self.palette_untaken.add(change)
         self.palette_changes_applied = not self.palette_changes_applied
 
     def recordBCProfiles(self, snum : int, before : dict, after : dict):
@@ -1693,6 +1702,29 @@ class SeriesStates():
         newest series state. Called right after the edit."""
         if self.undos and changes:
             self.undos[-1].recordPaletteChanges(changes)
+
+    def movePaletteButtons(self, moved : dict):
+        """Follow buttons the palette editor moved, so an undo or redo still
+        changes the button it was recorded for, and the copies of it. A
+        removed button's changes are dropped.
+
+            Params:
+                moved (dict): palette token -> {old place: [(new place, True
+                    if a copy of the button is there)]}
+        """
+        for state in self.undos + self.redos:
+            changes, untaken = [], set()
+            for change in state.palette_changes:
+                token, place, before, after = change
+                places = [(place, False)]
+                if token in moved:
+                    places = moved[token].get(place, [])
+                for new, copied in places:
+                    changes.append((token, new, before, after))
+                    # a value removed before the copy was made was never its own
+                    if change in state.palette_untaken or (copied and after is None):
+                        untaken.add(changes[-1])
+            state.palette_changes, state.palette_untaken = changes, untaken
 
     def addSectionUndo(self, snum : int):
         """Flag the section's latest undo state as part of the most recent series undo.

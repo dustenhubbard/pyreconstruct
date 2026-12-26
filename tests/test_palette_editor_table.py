@@ -12,6 +12,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDialog, QMessageBox
 
+from PyReconstruct.modules.constants import build_flavor
 from PyReconstruct.modules.datatypes import Series, Trace
 from PyReconstruct.modules.datatypes.trace import convertMode
 from PyReconstruct.modules.gui.dialog.palette_table import (
@@ -19,6 +20,8 @@ from PyReconstruct.modules.gui.dialog.palette_table import (
     PaletteModel, blockText, cellText, filledNames, pasted, withCellText,
 )
 from PyReconstruct.modules.gui.dialog.trace_palette import TracePaletteDialog
+
+from test_palette_object_defaults import _square
 
 SQUARE = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
 
@@ -481,6 +484,8 @@ def test_saved_buttons_keep_their_shape_and_size(real_series, edit_palettes):
         dialog.paste_act.trigger()
 
     name, path = real_series.palette_index[0], real_series.jser_fp
+    for row in (1, 8):  # a radius unlike the one copied onto it
+        real_series.palette_traces[name][row].resize(0.2)
     before = [t.getList()[1:3] for t in real_series.palette_traces[name]]
     assert edit_palettes(steps)
     real_series.save()
@@ -627,12 +632,15 @@ def _type_open(dialog):
     ("rename", ["open_01"]),
     ("add", ["open_01"]),
     ("remove", ["open_01"]),
+    ("add buttons", ["open_01"]),
+    ("remove buttons", ["d2"]),
 ])
 def test_a_command_takes_the_text_in_an_open_cell_first(
     real_series, edit_palettes, monkeypatch, command, landed
 ):
     name = real_series.palette_index[0]
     real_series.palette_traces["other"] = Series.getDefaultPaletteTraces()
+    real_series.palette_traces[name][1].name = "d2"
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("new", True))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
     steps_taken = []
@@ -651,6 +659,8 @@ def test_a_command_takes_the_text_in_an_open_cell_first(
             "rename": lambda: dialog.renamePalette(dialog.tab_widget.currentIndex()),
             "add": dialog.addPalette,
             "remove": lambda: dialog.removePalette(other),
+            "add buttons": dialog.add_act.trigger,
+            "remove buttons": dialog.remove_act.trigger,
         }[command]()
         # read here: OK takes an open cell too
         steps_taken.append(dialog.undo_stack.count())
@@ -660,8 +670,8 @@ def test_a_command_takes_the_text_in_an_open_cell_first(
         steps_taken.extend(p.rows[0].name for p in dialog.palettes if p.key == first)
 
     edit_palettes(steps)
-    # first_01 and open_01 are a step each, and four commands add one
-    count = 3 if command in ("paste", "rename", "add", "remove") else 2
+    # first_01 and open_01 are a step each, and the commands that change something add one
+    count = 2 if command in ("undo", "copy", "fill") else 3
     assert steps_taken == [count, *landed]
     if command == "copy":
         assert QGuiApplication.clipboard().text() == "open_01\n"
@@ -786,6 +796,175 @@ def test_a_color_cell_uses_its_dialog(real_series, edit_palettes, monkeypatch):
     assert real_series.palette_traces[real_series.palette_index[0]][0].color == (7, 8, 9)
 
 
+# ---------------------------------------------------------------------------
+# add and remove buttons
+# ---------------------------------------------------------------------------
+
+def test_add_buttons_below_the_selection_and_undo(real_series, edit_palettes):
+    before = _names(real_series)
+    seen = []
+
+    def steps(dialog):
+        _select(dialog, 1, NAME, 2, NAME)
+        dialog.add_act.trigger()
+        # the new rows are selected, ready to fill down
+        seen.append(dialog.currentTable().selectedRows())
+        dialog.undo_act.trigger()
+        seen.append(len(dialog.currentPalette().rows))
+        dialog.redo_act.trigger()
+
+    edit_palettes(steps)
+    assert seen == [[3, 4], len(before)]
+    assert _names(real_series) == before[:3] + before[1:3] + before[3:]
+
+
+def test_an_added_button_is_its_own_trace(real_series, edit_palettes):
+    def steps(dialog):
+        _select(dialog, 0, NAME)
+        dialog.add_act.trigger()
+
+    edit_palettes(steps)
+    first, second = real_series.palette_traces[real_series.palette_index[0]][:2]
+    assert first.getList() == second.getList()
+    assert first is not second and first.points is not second.points
+    assert first.tags is not second.tags
+
+
+def test_added_buttons_can_be_numbered_in_one_go(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, NAME, "d10_plen_01")
+        for last in (0, 1):
+            _select(dialog, 0, NAME, last, NAME)
+            dialog.add_act.trigger()
+        _select(dialog, 0, NAME, 3, NAME)
+        dialog.fill_act.trigger()
+
+    edit_palettes(steps)
+    assert _names(real_series)[:4] == [f"d10_plen_0{n}" for n in (1, 2, 3, 4)]
+
+
+def test_remove_every_selected_row_with_a_gap(real_series, edit_palettes):
+    before = _names(real_series)
+
+    def steps(dialog):
+        _select(dialog, 0, NAME)
+        table = dialog.currentTable()
+        table.selectionModel().select(
+            table.model().index(3, RADIUS), QItemSelectionModel.Select
+        )
+        dialog.remove_act.trigger()
+
+    edit_palettes(steps)
+    assert _names(real_series) == before[1:3] + before[4:]
+
+
+def test_the_last_buttons_cannot_all_go(real_series, edit_palettes):
+    before = _rows(real_series)
+    said = []
+
+    def steps(dialog):
+        dialog.currentTable().selectAll()
+        dialog.remove_act.trigger()
+        said.append(dialog.message.text())
+
+    edit_palettes(steps)
+    assert "at least one" in said[0]
+    assert _rows(real_series) == before
+
+
+@pytest.mark.parametrize("place, removed, now", [
+    (5, [0, 1], 3),     # buttons before it went: it moves up
+    (5, [7], 5),        # one after it: it stays
+    (5, [5], 5),        # it went: the next one takes its place
+    (19, [18, 19], 17), # it was the last: the new last one
+])
+def test_the_selected_button_stays_selected(
+    real_series, edit_palettes, place, removed, now
+):
+    real_series.palette_index[1] = place
+
+    def steps(dialog):
+        _select(dialog, removed[0], NAME, removed[-1], NAME)
+        dialog.remove_act.trigger()
+
+    edit_palettes(steps)
+    assert real_series.palette_index[1] == now
+
+
+def test_added_buttons_count_when_the_selected_one_goes(real_series, edit_palettes):
+    real_series.palette_index[1] = 5
+    after = _names(real_series)[6]
+
+    def steps(dialog):
+        _select(dialog, 0, NAME, 1, NAME)
+        dialog.add_act.trigger()
+        _select(dialog, 7, NAME)
+        dialog.remove_act.trigger()
+
+    edit_palettes(steps)
+    assert real_series.palette_index[1] == 7
+    assert _names(real_series)[7] == after
+
+
+def test_a_new_copy_can_take_the_place_of_the_selected_button(real_series, edit_palettes):
+    """It is the next button in the table, also after undo and redo."""
+    real_series.palette_index[1] = 5
+
+    def steps(dialog):
+        _select(dialog, 5, NAME)
+        dialog.add_act.trigger()
+        _type(dialog, 6, NAME, "replacement")
+        _select(dialog, 5, NAME)
+        dialog.remove_act.trigger()
+        dialog.undo_act.trigger()
+        assert dialog.currentPalette().selected == 5
+        assert dialog.currentPalette().rows[5].name != "replacement"
+        dialog.redo_act.trigger()
+
+    edit_palettes(steps)
+    assert real_series.palette_index[1] == 5
+    assert _names(real_series)[5] == "replacement"
+
+
+def test_an_added_button_above_moves_the_selected_one(real_series, edit_palettes):
+    real_series.palette_index[1] = 5
+    edit_palettes(lambda dialog: (_select(dialog, 0, NAME), dialog.add_act.trigger()))
+    assert real_series.palette_index[1] == 6
+
+
+def test_a_dev_build_says_which_buttons_it_leaves_off(
+    real_series, edit_palettes, monkeypatch
+):
+    name = real_series.palette_index[0]
+    real_series.palette_traces[name] += Series.getDefaultPaletteTraces()[:10]
+    monkeypatch.setattr(build_flavor, "is_dev_build", lambda: True)
+    said = []
+
+    def steps(dialog):
+        said.append(dialog.message.text())
+        _select(dialog, 20, NAME, 29, NAME)
+        dialog.remove_act.trigger()
+        said.append(dialog.message.text())
+
+    edit_palettes(steps)
+    assert said[0].startswith("Buttons 21 to 30 are copies of the default buttons")
+    assert said[1] == " "
+    assert len(_names(real_series)) == 20
+
+
+def test_a_dev_build_can_remove_the_first_palette(
+    real_series, edit_palettes, monkeypatch
+):
+    first = real_series.palette_index[0]
+    for name in ("second", "third"):
+        real_series.palette_traces[name] = Series.getDefaultPaletteTraces()
+    monkeypatch.setattr(build_flavor, "is_dev_build", lambda: True)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
+    edit_palettes(lambda dialog: dialog.removePalette(0))
+    assert list(real_series.palette_traces) == ["second", "third"]
+    assert first not in real_series.palette_traces
+
+
 def test_the_editor_shows_the_rows_a_dev_build_hides(real_series, qtbot):
     name = real_series.palette_index[0]
     real_series.palette_traces[name] += Series.getDefaultPaletteTraces()
@@ -816,3 +995,336 @@ def test_an_edit_marks_the_series_modified(main_window, monkeypatch, edit):
 
     assert mw.series.modified is edit
     assert (mw.mouse_palette.palette_buttons[0].trace.name == "d10_plen_01") is edit
+
+
+def _edit_in_window(mw, monkeypatch, steps):
+    def exec_(dialog):
+        steps(dialog)
+        dialog.accept()
+        return dialog.result()
+
+    with monkeypatch.context() as m:
+        m.setattr(QDialog, "exec", exec_)
+        mw.mouse_palette.modifyAllPaletteButtons()
+
+
+def _keep_buttons(count):
+    def steps(dialog):
+        last = len(dialog.currentPalette().rows) - 1
+        _select(dialog, count, NAME, last, NAME)
+        dialog.remove_act.trigger()
+    return steps
+
+
+def test_a_short_palette_in_the_window(main_window, monkeypatch):
+    """Number keys past its end do nothing, and a reset fills it again."""
+    mw = main_window
+    mw.mouse_palette.activatePaletteButton(1)
+    _edit_in_window(mw, monkeypatch, _keep_buttons(3))
+    assert len(mw.mouse_palette.palette_buttons) == 3
+
+    mw.mouse_palette.activatePaletteButton(7)
+    mw.mouse_palette.modifyPaletteButton(7)
+    assert mw.series.palette_index[1] == 1
+    assert [b.isChecked() for b in mw.mouse_palette.palette_buttons] == [False, True, False]
+
+    mw.mouse_palette.resetPalette()
+    default = Series.getDefaultPaletteTraces()
+    assert len(mw.mouse_palette.palette_buttons) == len(default)
+    assert _names(mw.series) == [t.name for t in default]
+    assert mw.field.tracing_trace.name == default[1].name
+
+
+def test_undo_of_a_column_edit_finds_the_moved_button(main_window, monkeypatch):
+    """It is recorded by place, and adding or removing buttons moves them."""
+    mw = main_window
+    series, states = mw.series, mw.field.series_states
+    token = series.paletteToken(series.palette_index[0])
+    states.addState()
+    states.recordPaletteChanges([(token, 2, "a", "b"), (token, 4, "c", "d")])
+
+    def steps(dialog):
+        _select(dialog, 4, NAME)
+        dialog.remove_act.trigger()
+        _select(dialog, 0, NAME, 1, NAME)
+        dialog.add_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, steps)
+    assert states.undos[-1].palette_changes == [(token, 4, "a", "b")]
+
+
+def _column_values(series):
+    """The custom column values of each button, or None."""
+    return [
+        (t.obj_defaults or {}).get("user_columns")
+        for t in series.palette_traces[series.palette_index[0]]
+    ]
+
+
+def _column_edit(mw, edit):
+    """A custom column edit as the object list makes it."""
+    states = mw.field.series_states
+    states.addState()
+    edit(mw.series)
+    states.recordPaletteChanges(mw.series.palette_column_changes)
+
+
+def _rename_stage(series):
+    series.editUserCol("Stage", "Phase", ["draft"], log_event=False)
+
+
+def _remove_stage(series):
+    series.removeUserCol("Stage", log_event=False)
+
+
+@pytest.fixture
+def stage_window(main_window, local_series_settings):
+    """The main window with a custom column whose value button 3 holds."""
+    local_series_settings(main_window)
+    series = main_window.series
+    main_window.mouse_palette.activatePaletteButton(2)
+    series.addUserCol("Stage", ["draft"], log_event=False)
+    series.palette_traces[series.palette_index[0]][2].obj_defaults = {
+        "user_columns": {"Stage": "draft"}}
+    return main_window
+
+
+def _copy_button(row, keep=True):
+    """Copy a button, and a copy of that copy; then maybe remove the button."""
+    def steps(dialog):
+        for r in (row, row + 1):
+            _select(dialog, r, NAME)
+            dialog.add_act.trigger()
+        if not keep:
+            _select(dialog, row, NAME)
+            dialog.remove_act.trigger()
+    return steps
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_undo_of_a_column_rename_reaches_a_copied_button(stage_window, monkeypatch, keep):
+    """Or the copy kept a value for a column that is gone, and gave it to the
+    objects of a later column with that name."""
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    _edit_in_window(mw, monkeypatch, _copy_button(2, keep))
+    count = 3 if keep else 2
+
+    for column, redo in (("Stage", False), ("Phase", True), ("Stage", False)):
+        mw.field.seriesUndo(redo=redo)
+        assert list(series.user_columns) == [column]
+        values = _column_values(series)
+        assert values[2:2 + count] == [{column: "draft"}] * count
+        assert not any(values[:2] + values[2 + count:])
+        assert mw.field.tracing_trace.obj_defaults == {"user_columns": {column: "draft"}}
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_redo_of_a_column_removal_reaches_a_copied_button(stage_window, monkeypatch, keep):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _remove_stage)
+    mw.field.seriesUndo()
+    _edit_in_window(mw, monkeypatch, _copy_button(2, keep))
+    count = 3 if keep else 2
+
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
+    assert mw.field.tracing_trace.obj_defaults is None
+    mw.field.seriesUndo()
+    assert _column_values(series)[2:2 + count] == [{"Stage": "draft"}] * count
+
+
+def test_a_copy_does_not_get_a_value_removed_before_it_was_made(stage_window, monkeypatch):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    _column_edit(mw, lambda s: s.removeUserCol("Phase", log_event=False))
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+
+    for column, redo in (("Phase", False), ("Stage", False), ("Phase", True)):
+        mw.field.seriesUndo(redo=redo)
+        values = _column_values(series)
+        assert values[2] == {column: "draft"}
+        assert not any(values[:2] + values[3:])
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
+
+
+@pytest.mark.parametrize("edits", [
+    [lambda s: s.editUserCol("Stage", "Phase", ["final"], log_event=False)],
+    [_rename_stage, lambda s: s.editUserCol("Phase", "Phase", ["final"], log_event=False)],
+], ids=["one edit", "two edits"])
+def test_a_copy_without_the_value_gets_no_dropped_option(
+    stage_window, monkeypatch, edits
+):
+    """The column was renamed and lost the option the button had. A copy that
+    took over only the rename got the lost option when it was redone."""
+    mw, series = stage_window, stage_window.series
+    for edit in edits:
+        _column_edit(mw, edit)
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+    for _ in edits:
+        mw.field.seriesUndo()
+    rows = series.palette_traces[series.palette_index[0]]
+    assert _column_values(series)[2:5] == [{"Stage": "draft"}, None, None]
+
+    rows[3].obj_defaults = {"user_columns": {"Stage": "draft"}}  # picked by hand
+    for _ in edits:
+        mw.field.seriesUndo(redo=True)
+    assert series.user_columns == {"Phase": ["final"]}
+    assert not any("Phase" in (values or {}) for values in _column_values(series))
+
+
+def _set_values(series, places, values):
+    """Pick custom column values on buttons by hand."""
+    rows = series.palette_traces[series.palette_index[0]]
+    for place in places:
+        rows[place].obj_defaults = {"user_columns": dict(values)} if values else None
+
+
+@pytest.mark.parametrize("drops", [[["final"]], [["final", "draft"], ["final"]]],
+                         ids=["one edit", "two edits"])
+def test_a_copy_loses_a_dropped_option_on_redo(stage_window, monkeypatch, drops):
+    """The option was dropped, offered again and picked before the copy was
+    made. A redo of the drop left it on the copy, and in the saved file."""
+    mw, series = stage_window, stage_window.series
+    both = ["final", "draft"]
+    for options in [*drops, both]:
+        name, = series.user_columns
+        _column_edit(mw, lambda s: s.editUserCol(name, "Phase", options, log_event=False))
+    _set_values(series, [2], {"Phase": "draft"})
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+
+    def add_above(dialog):
+        _select(dialog, 0, NAME)
+        dialog.add_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, add_above)  # the three are now at 3 to 5
+    _set_values(series, [3, 4, 5], {})
+    for _ in [*drops, both]:
+        mw.field.seriesUndo()
+    assert _column_values(series)[4:6] == [None, None]
+    _set_values(series, [3, 4, 5], {"Stage": "draft"})
+    for _ in drops:
+        mw.field.seriesUndo(redo=True)
+    assert series.user_columns == {"Phase": ["final"]}
+    assert not any(_column_values(series))
+
+    # a copy that lost the value to the redo gets it back from the undo
+    for _ in drops:
+        mw.field.seriesUndo()
+    assert _column_values(series)[3:6] == [{"Stage": "draft"}] * 3
+    for _ in drops:
+        mw.field.seriesUndo(redo=True)
+
+    series.palette_traces[series.palette_index[0]][4].name = "from_the_copy"
+    mw.seriesModified(True)
+    mw.saveToJser()
+    mw.openSeries(jser_fp=series.jser_fp)
+    assert mw.series is not series
+    series = mw.series
+    assert not any(_column_values(series))
+    series.editUserCol("Phase", "Phase", both, log_event=False)
+    mw.mouse_palette.activatePaletteButton(4)
+    mw.field.newTrace(
+        _square(series), mw.field.tracing_trace,
+        points_as_pix=False, reduce_points=False, log_event=False)
+    assert "from_the_copy" in mw.field.section.contours
+    assert not series.getAttr("from_the_copy", "user_columns")
+
+
+def test_undo_does_not_bring_back_a_value_the_user_cleared(stage_window):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _remove_stage)
+    mw.field.seriesUndo()
+    _set_values(series, [2], {})
+    mw.field.seriesUndo(redo=True)
+    mw.field.seriesUndo()
+    assert series.user_columns == {"Stage": ["draft"]}
+    assert not any(_column_values(series))
+
+
+def test_a_copy_that_replaces_another_button_keeps_its_own_history(
+    stage_window, monkeypatch
+):
+    mw, series = stage_window, stage_window.series
+    series.user_columns["Stage"] = ["draft", "final"]
+    rows = series.palette_traces[series.palette_index[0]]
+    rows[3].obj_defaults = {"user_columns": {"Stage": "final"}}
+    _column_edit(mw, lambda s: s.editUserCol(
+        "Stage", "Phase", ["draft", "final"], log_event=False))
+
+    def steps(dialog):
+        _select(dialog, 2, NAME)
+        dialog.add_act.trigger()
+        _select(dialog, 4, NAME)
+        dialog.remove_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, steps)
+    mw.field.seriesUndo()
+    assert _column_values(series)[2:4] == [{"Stage": "draft"}] * 2
+
+
+@pytest.mark.parametrize("undone", [0, 2])
+def test_a_copy_follows_two_edits_of_its_value(stage_window, monkeypatch, undone):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    _column_edit(mw, lambda s: s.editUserCol("Phase", "Level", ["draft"], log_event=False))
+    for _ in range(undone):
+        mw.field.seriesUndo()
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+
+    names = ["Stage", "Phase", "Level"]
+    if not undone:
+        for name in reversed(names[:2]):
+            mw.field.seriesUndo()
+            assert _column_values(series)[2:4] == [{name: "draft"}] * 2
+    for name in names[1:]:
+        mw.field.seriesUndo(redo=True)
+        assert _column_values(series)[2:4] == [{name: "draft"}] * 2
+
+
+def test_redo_of_a_column_removal_finds_the_moved_button(stage_window, monkeypatch):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _remove_stage)
+    mw.field.seriesUndo()
+
+    def steps(dialog):
+        _select(dialog, 0, NAME)
+        dialog.add_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, steps)
+    assert _column_values(series)[3] == {"Stage": "draft"}
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
+    assert mw.field.tracing_trace.obj_defaults is None
+
+
+@pytest.mark.parametrize("count", [3, 20, 22])
+def test_undo_after_a_reset_leaves_the_default_buttons_alone(
+    main_window, local_series_settings, monkeypatch, count
+):
+    """The value a column removal took goes back to a button the reset kept,
+    not to a default button now in its place."""
+    mw = main_window
+    local_series_settings(mw)
+    series, states = mw.series, mw.field.series_states
+    rows = series.palette_traces[series.palette_index[0]]
+    rows += [rows[0].copy(), rows[1].copy()]
+    mw.mouse_palette.reset()
+    if count < 22:
+        _edit_in_window(mw, monkeypatch, _keep_buttons(count))
+    rows = series.palette_traces[series.palette_index[0]]
+    stage = {"user_columns": {"Stage": "draft"}}
+    series.addUserCol("Stage", ["draft"], log_event=False)
+    for trace in (rows[1], rows[-1]):
+        trace.obj_defaults = {"user_columns": {"Stage": "draft"}}
+    states.addState()
+    series.removeUserCol("Stage", log_event=False)
+    states.recordPaletteChanges(series.palette_column_changes)
+
+    mw.resetTracePalette()
+    mw.field.seriesUndo()
+    rows = series.palette_traces[series.palette_index[0]]
+    kept = [21] if count == 22 else []
+    assert [i for i, t in enumerate(rows) if t.obj_defaults == stage] == kept
+    assert len(rows) == max(count, 20)

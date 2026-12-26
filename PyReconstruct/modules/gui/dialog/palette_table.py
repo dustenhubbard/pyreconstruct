@@ -15,7 +15,10 @@ import io
 import json
 import re
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, QSize, Qt,
+    QTimer, Signal
+)
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QHeaderView, QStyledItemDelegate, QTableView
@@ -517,6 +520,31 @@ class PaletteTable(QTableView):
         if not cells or len(cells) != len(rows) * len(columns):
             return None
         return rows, columns
+
+    def selectedRows(self) -> list:
+        """The rows with a selected cell, top to bottom."""
+        return sorted({i.row() for i in self.selectedIndexes()})
+
+    def selectRows(self, first : int, last : int):
+        """Select whole rows and bring them into view."""
+        model, columns = self.model(), len(COLUMNS) - 1
+        self.setCurrentIndex(model.index(first, NAME))
+        self.selectionModel().select(
+            QItemSelection(model.index(first, 0), model.index(last, columns)),
+            QItemSelectionModel.ClearAndSelect
+        )
+        self.scrollTo(model.index(last, NAME))
+
+    def showRows(self, rows : tuple):
+        """Show these buttons. When their number changes Qt drops the
+        selection, so select the cell that was current, or the last row."""
+        current = self.currentIndex()
+        row, column = current.row(), current.column()
+        self.model().setRows(rows)
+        if not self.currentIndex().isValid() and rows:
+            self.setCurrentIndex(self.model().index(
+                min(max(row, 0), len(rows) - 1), max(column, 0)
+            ))
 
     def keyPressEvent(self, event):
         """Enter edits the cell. Left to Qt, it presses OK on Windows and

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import count
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QUndoCommand, QUndoStack
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from PyReconstruct.modules.constants import build_flavor
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.gui.utils import notify
 
@@ -27,6 +28,12 @@ from .palette_table import (
 LOCKED_LEFT = f"Shape and Stamp Radius did not change. {LOCKED_HINT}"
 
 
+class Origin(NamedTuple):
+    """The button in the series that a row is, or is a copy of."""
+    place : int
+    copied : bool = False
+
+
 @dataclass(frozen=True)
 class PaletteTab:
     """One palette as the editor holds it. Frozen: an edit makes a new one, so
@@ -35,6 +42,9 @@ class PaletteTab:
     name : str
     token : Optional[str] # Series.paletteToken; None for a palette added here
     rows : tuple          # the button traces, never changed in place
+    origins : tuple = ()  # each row's Origin, None if it has none
+    # the row of the button selected in the series, None if in another palette
+    selected : Optional[int] = None
 
 
 class PaletteChange(QUndoCommand):
@@ -66,8 +76,13 @@ class TracePaletteDialog(QDialog):
         self.tables = {}  # tab key -> its PaletteTable
         self.refusal = False  # True when an open cell did not take its text
         self.undo_stack = QUndoStack(self)
+        shown, selected = series.palette_index
         self.original = tuple(
-            PaletteTab(next(self.keys), name, series.paletteToken(name), tuple(rows))
+            PaletteTab(
+                next(self.keys), name, series.paletteToken(name), tuple(rows),
+                tuple(Origin(place) for place in range(len(rows))),
+                selected if name == shown and selected < len(rows) else None
+            )
             for name, rows in series.palette_traces.items()
         )
         self.palettes = ()
@@ -93,7 +108,10 @@ class TracePaletteDialog(QDialog):
         # plain buttons, not a QToolBar: that one crashed when the dialog was
         # deleted, as its actions went first
         toolbar = QHBoxLayout()
-        for act in (self.undo_act, self.redo_act, *self.table_actions):
+        for act in (
+            self.undo_act, self.redo_act, self.copy_act, self.paste_act,
+            self.fill_act, self.add_act, self.remove_act
+        ):
             button = QToolButton(self)
             button.setDefaultAction(act)
             toolbar.addWidget(button)
@@ -119,6 +137,7 @@ class TracePaletteDialog(QDialog):
             if palette.name == series.palette_index[0]:
                 self.tab_widget.setCurrentIndex(index)
         self.tab_widget.currentChanged.connect(self.tabChanged)
+        self.say("")
         room = self.screen().availableGeometry()
         self.resize(min(860, room.width() * 9 // 10), min(760, room.height() * 4 // 5))
         table = self.currentTable()
@@ -127,13 +146,16 @@ class TracePaletteDialog(QDialog):
 
     def createActions(self):
         """Create the toolbar's actions. Their keys work in this dialog only."""
-        def action(text, keys, slot):
+        def action(text, keys, slot, tip=""):
             act = QAction(text, self)
+            act.triggered.connect(slot)
+            if keys is None:
+                act.setToolTip(tip)
+                return act
             act.setShortcuts(QKeySequence.keyBindings(keys) if isinstance(
                 keys, QKeySequence.StandardKey) else [QKeySequence(keys)])
             shown = act.shortcut().toString(QKeySequence.NativeText)
             act.setToolTip(f"{text} ({shown})")
-            act.triggered.connect(slot)
             self.addAction(act)
             return act
 
@@ -149,7 +171,20 @@ class TracePaletteDialog(QDialog):
         self.paste_act = action("Paste", QKeySequence.StandardKey.Paste, self.pasteCells)
         # the key spreadsheets use; it does not reach the main window from here
         self.fill_act = action("Fill down", "Ctrl+D", self.fillDown)
-        self.table_actions = [self.copy_act, self.paste_act, self.fill_act]
+        self.add_act = action(
+            "Add buttons", None, self.addButtons,
+            "Add a copy of each selected button below the selection"
+        )
+        self.remove_act = action(
+            "Remove buttons", None, self.removeButtons,
+            "Remove the button of every selected row"
+        )
+        apart = QAction(self)
+        apart.setSeparator(True)
+        self.table_actions = [
+            self.copy_act, self.paste_act, self.fill_act, self.add_act,
+            apart, self.remove_act
+        ]
 
     # -----------------------------------------------------------------------
     # the palettes on show
@@ -185,7 +220,7 @@ class TracePaletteDialog(QDialog):
                 tabs.tabBar().moveTab(at, index)
             # a tab's text reads & as a mnemonic; the name itself is in palettes
             tabs.setTabText(index, palette.name.replace("&", "&&"))
-            table.model().setRows(palette.rows)
+            table.showRows(palette.rows)
         while tabs.count() > len(palettes):
             tabs.removeTab(tabs.count() - 1)
         tabs.setTabsClosable(len(palettes) > 1)
@@ -202,20 +237,41 @@ class TracePaletteDialog(QDialog):
     def change(self, palettes, key : int, text : str):
         """Make a change that undo can take back."""
         palettes = tuple(palettes)
-        self.say("")
         if palettes != self.palettes:
             self.undo_stack.push(PaletteChange(self, self.palettes, palettes, key, text))
+        self.say("")
 
-    def changeRows(self, key : int, rows : tuple, text : str):
-        """Change the buttons of one palette."""
+    def changeRows(self, key : int, rows : tuple, text : str, **moved):
+        """Change the buttons of one palette. Pass `origins` and `selected`
+        when a button is added or removed."""
         self.change(
-            (replace(p, rows=rows) if p.key == key else p for p in self.palettes),
+            (
+                replace(p, rows=rows, **moved) if p.key == key else p
+                for p in self.palettes
+            ),
             key, text
         )
 
     def say(self, text : str):
         """Show a line under the table. A space keeps its height when empty."""
-        self.message.setText(text or " ")
+        self.message.setText(text or self.hiddenNote() or " ")
+
+    def hiddenNote(self) -> str:
+        """Which rows a Dev build leaves off the mouse palette."""
+        # the table on show: while tabs move, palettes is already ahead of them
+        table = self.currentTable()
+        if table is None or not build_flavor.is_dev_build():
+            return ""
+        # imported here: the palette package imports this one
+        from PyReconstruct.modules.gui.palette.default_rows import shownButtonCount
+        rows = table.model().rows
+        shown = shownButtonCount(rows)
+        if shown == len(rows):
+            return ""
+        return (
+            f"Buttons {shown + 1} to {len(rows)} are copies of the default buttons. "
+            "The palette does not show them."
+        )
 
     # -----------------------------------------------------------------------
     # editing cells
@@ -252,13 +308,13 @@ class TracePaletteDialog(QDialog):
 
     def undo(self):
         if self.finishEdit():
-            self.say("")
             self.undo_stack.undo()
+            self.say("")
 
     def redo(self):
         if self.finishEdit():
-            self.say("")
             self.undo_stack.redo()
+            self.say("")
 
     def selectedBlock(self):
         """The selected rows and columns, or None once the user is told why."""
@@ -311,6 +367,57 @@ class TracePaletteDialog(QDialog):
         if left:
             self.say(LOCKED_LEFT)
 
+    def addButtons(self):
+        """Add a copy of each selected button below the last of them."""
+        if not self.finishEdit():
+            return
+        table, palette = self.currentTable(), self.currentPalette()
+        selected = table.selectedRows()
+        if not selected:
+            self.say("Select the button to copy first.")
+            return
+        at = selected[-1] + 1
+        # each its own trace: two buttons sharing one would change together
+        copies = tuple(palette.rows[r].copy() for r in selected)
+        origins = tuple(
+            origin and origin._replace(copied=True)
+            for origin in (palette.origins[r] for r in selected)
+        )
+        self.changeRows(
+            palette.key,
+            palette.rows[:at] + copies + palette.rows[at:],
+            "Add buttons",
+            origins=palette.origins[:at] + origins + palette.origins[at:],
+            selected=None if palette.selected is None
+            else palette.selected + len(copies) * (palette.selected >= at)
+        )
+        table.selectRows(at, at + len(copies) - 1)
+
+    def removeButtons(self):
+        """Remove the button of every selected row."""
+        if not self.finishEdit():
+            return
+        table, palette = self.currentTable(), self.currentPalette()
+        selected = set(table.selectedRows())
+        if not selected:
+            self.say("Select the buttons to remove first.")
+            return
+        kept = [r for r in range(len(palette.rows)) if r not in selected]
+        if not kept:
+            self.say("A palette needs at least one button. Nothing was removed.")
+            return
+        self.changeRows(
+            palette.key,
+            tuple(palette.rows[r] for r in kept),
+            "Remove buttons",
+            origins=tuple(palette.origins[r] for r in kept),
+            # if it goes, the next button left takes its place, or the last one
+            selected=None if palette.selected is None
+            else min(sum(r < palette.selected for r in kept), len(kept) - 1)
+        )
+        row = min(min(selected), len(kept) - 1)
+        table.selectRows(row, row)
+
     # -----------------------------------------------------------------------
     # tabs
     # -----------------------------------------------------------------------
@@ -351,9 +458,8 @@ class TracePaletteDialog(QDialog):
             return
         name = self.askName("New palette")
         if name:
-            new = PaletteTab(
-                next(self.keys), name, None, tuple(Series.getDefaultPaletteTraces())
-            )
+            rows = tuple(Series.getDefaultPaletteTraces())
+            new = PaletteTab(next(self.keys), name, None, rows, (None,) * len(rows))
             self.change(self.palettes + (new,), new.key, "Add palette")
             self.tab_widget.setCurrentWidget(self.tables[new.key])
 
@@ -384,8 +490,27 @@ class TracePaletteDialog(QDialog):
         if self.finishEdit():
             super().accept()
 
+    def movedButtons(self) -> dict:
+        """Where the buttons and their copies went in each palette that had
+        some added or removed, for SeriesStates.movePaletteButtons."""
+        before = {p.key: p.origins for p in self.original}
+        moved = {}
+        for palette in self.palettes:
+            if palette.origins == before.get(palette.key, palette.origins):
+                continue
+            places = moved[palette.token] = {}
+            for place, origin in enumerate(palette.origins):
+                if origin is not None:
+                    places.setdefault(origin.place, []).append((place, origin.copied))
+        return moved
+
     def exec(self):
-        """Run the dialog and write the palettes to the series on OK."""
+        """Run the dialog and write the palettes to the series on OK.
+
+            Returns:
+                (dict): movedButtons(), or None if nothing was written
+                (bool): True if the user pressed OK
+        """
         if not super().exec():
             return None, False
 
@@ -399,7 +524,10 @@ class TracePaletteDialog(QDialog):
                 )
                 return None, False
 
-        self.series.palette_index[0] = self.currentPalette().name
+        current = self.currentPalette()
+        self.series.palette_index[0] = current.name
+        if current.selected is not None:
+            self.series.palette_index[1] = current.selected
         if self.palettes != self.original:
             # A new dict only for a real change: the caller tells from it
             # whether the series was modified.
@@ -408,4 +536,4 @@ class TracePaletteDialog(QDialog):
             self.series.palette_tokens = {
                 p.name: p.token for p in self.palettes if p.token is not None
             }
-        return None, True
+        return self.movedButtons(), True
