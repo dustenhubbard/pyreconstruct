@@ -20,7 +20,11 @@ from PySide6.QtWidgets import (
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.gui.utils import notify
 
-from .palette_table import PaletteTable, blockText, filledDown, pasted
+from .palette_table import (
+    LOCKED_HINT, PaletteTable, blockText, filledDown, pasted
+)
+
+LOCKED_LEFT = f"Shape and Stamp Radius did not change. {LOCKED_HINT}"
 
 
 @dataclass(frozen=True)
@@ -171,6 +175,7 @@ class TracePaletteDialog(QDialog):
                 # that tab is on show
                 table.model().edited.connect(partial(self.changeRows, palette.key))
                 table.model().refused.connect(partial(self.cellRefused, table))
+                table.locked.connect(partial(self.say, LOCKED_HINT))
                 table.selectionModel().currentChanged.connect(self.forgetRefusal)
                 self.tables[palette.key] = table
             at = tabs.indexOf(table)
@@ -279,13 +284,15 @@ class TracePaletteDialog(QDialog):
         if block is None:
             return
         try:
-            rows = pasted(
+            rows, left = pasted(
                 self.currentPalette().rows, *block, QGuiApplication.clipboard().text()
             )
         except ValueError as e:
             self.say(str(e))
             return
         self.changeRows(self.currentPalette().key, rows, "Paste")
+        if left:
+            self.say(LOCKED_LEFT)
 
     def fillDown(self):
         """Fill the selected cells from the top selected row."""
@@ -296,11 +303,13 @@ class TracePaletteDialog(QDialog):
             self.say("Select the cell to copy and the cells below it to fill.")
             return
         try:
-            rows = filledDown(self.currentPalette().rows, *block)
+            rows, left = filledDown(self.currentPalette().rows, *block)
         except ValueError as e:
             self.say(str(e))
             return
         self.changeRows(self.currentPalette().key, rows, "Fill down")
+        if left:
+            self.say(LOCKED_LEFT)
 
     # -----------------------------------------------------------------------
     # tabs

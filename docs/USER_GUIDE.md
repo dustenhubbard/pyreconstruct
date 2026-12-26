@@ -857,8 +857,10 @@ palettes…** (`Cmd+Shift+P`, or the **☰** button) opens them all, one tab eac
 Each palette is a table with a row for each preset, in button order. Nothing
 changes in the series until you press **OK**.
 
-- Double-click a cell to edit it, or press `Enter`. **Color** and **Shape**
-  open a dialog.
+- Double-click a cell to edit it, or press `Enter`. **Color** opens a dialog.
+- **Shape** and **Stamp Radius** are shown but can't be changed here, and
+  **Paste** and **Fill down** leave them as they are. To change them,
+  right-click the preset in the palette.
 - Drag or `Shift`-click to select a rectangle of cells.
 - **Copy** (`Cmd+C`) and **Paste** (`Cmd+V`) work within a palette, between
   palettes and with a spreadsheet. A paste starts at the top left of the

@@ -5,7 +5,6 @@ from PySide6.QtWidgets import QDialog, QInputDialog
 
 from PyReconstruct.modules.gui.dialog import trace as trace_dialog
 from PyReconstruct.modules.gui.dialog import trace_palette
-from PyReconstruct.modules.gui.dialog.palette_table import RADIUS
 
 pytestmark = pytest.mark.gui
 
@@ -56,30 +55,6 @@ def test_renaming_palette_to_current_tab_text_keeps_buttons(
         [t.getRadius() for t in before], abs=1e-7
     )
     assert series.paletteToken("current_tab_text") == token
-
-
-@pytest.mark.parametrize("radius", ["nan", "inf", "-inf", "1e309", "0", "-1", "1e-8", "x", ""])
-def test_all_palettes_reject_bad_radius_before_any_palette_changes(
-    qtbot, real_series, press_ok, radius
-):
-    series = real_series
-    palettes = series.palette_traces
-    before = {name: [list(t.points) for t in traces] for name, traces in palettes.items()}
-    index = list(series.palette_index)
-    dialog = trace_palette.TracePaletteDialog(None, series)
-    qtbot.addWidget(dialog)
-    # type into the last radius and press OK with the cell still open
-    table = dialog.currentTable()
-    table.edit(table.model().index(len(palettes[index[0]]) - 1, RADIUS))
-    table.delegate.open_editor.setText(radius)
-
-    _, confirmed = dialog.exec()
-
-    assert not confirmed
-    assert "radius must be a finite, positive number" in dialog.message.text()
-    assert series.palette_traces is palettes
-    assert series.palette_index == index
-    assert {name: [list(t.points) for t in traces] for name, traces in palettes.items()} == before
 
 
 @pytest.mark.parametrize("radius", ["nan", "inf", "-inf", "1e309", "0", "-1"])

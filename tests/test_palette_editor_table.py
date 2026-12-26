@@ -4,9 +4,6 @@ The dialog runs for real. Only its modal loop is replaced, by the steps a
 person would take and then a press of `OK` (the `edit_palettes` fixture).
 """
 import json
-import random
-import shutil
-from collections import Counter
 
 import pytest
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt
@@ -17,13 +14,10 @@ from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDia
 from PyReconstruct.modules.datatypes import Series, Trace
 from PyReconstruct.modules.datatypes.trace import convertMode
 from PyReconstruct.modules.gui.dialog.palette_table import (
-    COLOR, COLUMNS, FILL_CONDITION, FILL_MODE, NAME, RADIUS, SHAPE, TAGS,
-    PaletteModel, _fits, blockText, cellText, filledDown, filledNames, pasted,
-    unitShape, withCellText,
+    COLOR, COLUMNS, FILL_CONDITION, FILL_MODE, LOCKED, NAME, RADIUS, SHAPE, TAGS,
+    PaletteModel, blockText, cellText, filledNames, pasted, withCellText,
 )
-from PyReconstruct.modules.gui.dialog.shapes import shapeToIcon
 from PyReconstruct.modules.gui.dialog.trace_palette import TracePaletteDialog
-from PyReconstruct.modules.gui.palette.buttons import PaletteButton
 
 SQUARE = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
 
@@ -94,10 +88,9 @@ def test_the_text_a_cell_has_changes_nothing(column):
 @pytest.mark.parametrize("column, text", [
     (NAME, ""), (NAME, "   "),
     (COLOR, ""), (COLOR, "1 2"), (COLOR, "1 2 256"), (COLOR, "-1 2 3"), (COLOR, "red"),
-    (SHAPE, ""), (SHAPE, "1 2"), (SHAPE, "1 2; 1 2"), (SHAPE, "0 0; nan 1"), (SHAPE, "circle"),
-    (SHAPE, "0 0; 1e200 0"), (SHAPE, "0 0; 1e-200 0"),
+    (SHAPE, ""), (SHAPE, "0 0; 5 0; 5 9"),
     (FILL_MODE, "Solid"), (FILL_MODE, ""), (FILL_CONDITION, "transparent"),
-    (RADIUS, "0"), (RADIUS, "nan"), (RADIUS, "1e200"), (RADIUS, "6e-8"),
+    (RADIUS, ""), (RADIUS, "0.5"),
 ])
 def test_a_cell_refuses_text_it_cannot_hold(column, text):
     with pytest.raises(ValueError):
@@ -108,201 +101,20 @@ def test_a_new_cell_leaves_the_old_button_alone():
     old = _button("n", tags={"a"})
     row = old.getList()
     for column, text in (
-        (NAME, "m"), (COLOR, "9 9 9"), (SHAPE, "0 0; 5 0; 5 9"), (TAGS, "b"),
-        (FILL_MODE, "solid"), (FILL_CONDITION, "always"), (RADIUS, "4"),
+        (NAME, "m"), (COLOR, "9 9 9"), (TAGS, "b"),
+        (FILL_MODE, "solid"), (FILL_CONDITION, "always"),
     ):
         assert withCellText(old, column, text) is not old
     assert old.getList() == row
 
 
-def test_a_new_shape_keeps_the_radius():
-    new = withCellText(_button(radius=0.25), SHAPE, "0 0; 5 0; 5 9")
-    assert len(new.points) == 3
-    assert new.getRadius() == pytest.approx(0.25)
-
-
-def _drawnAfterASave(trace):
-    """Whether its button draws the whole saved trace. A button is four radii wide."""
-    trace = Trace.fromList(trace.getList())
-    reach = max(abs(v) for point in trace.points for v in point)
-    if reach > 2 * trace.getRadius():
-        return False  # painting it could end the process
-    button = PaletteButton(None, None)
-    button.resize(30, 30)
-    button.setTrace(trace)
-    image = button.grab().toImage()
-    return any(
-        image.pixelColor(x, y).getRgb()[:3] == tuple(trace.color)
-        for x in range(image.width()) for y in range(image.height())
-    )
-
-
-@pytest.mark.parametrize("column, text", [
-    (SHAPE, "0 0; 1 0; 1 1; 0 1"),
-    (SHAPE, "1000000000 0; 1000000001 0"),
-    (RADIUS, "0.5"),
-    (RADIUS, "1e-7"),
-])
-def test_an_edited_shape_is_drawn_inside_its_button(qapp, column, text):
-    old = _button()
-    old.points = [(x + 100, y) for x, y in old.points]
-    assert _drawnAfterASave(withCellText(old, column, text))
-
-
-def _wrong(trace, radius):
-    """What is wrong with an edited button, as it is now or after a save."""
-    for t in (trace, Trace.fromList(trace.getList())):
-        if len(set(t.points)) < 2:
-            return "a single point"
-        if abs(t.getRadius() - radius) > radius / 50 + 3e-7:
-            return f"radius {t.getRadius()}"
-        if max(abs(v) for point in t.points for v in point) > 2 * t.getRadius():
-            return "outside its button"
-        shapeToIcon(unitShape(t), 18)
-    return None
-
-
-def _crosses(points):
-    """Whether two sides of the polygon cross."""
-    def side(a, b, c):
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-    sides = list(zip(points, points[1:] + points[:1]))
-    return any(
-        side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
-        for i, (a, b) in enumerate(sides) for c, d in sides[i + 2:]
-    )
-
-
-def _sweep(count, seed):
-    """Set random shapes and radii by each route.
-
-    Yields (route, whether the shape crosses itself, the radius, the new
-    button or None if the edit was refused).
-    """
-    rng = random.Random(seed)
-    circle = Series.getDefaultPaletteTraces()[0]
-    columns = range(len(COLUMNS))
-    for i in range(count):
-        flat = rng.choice([1, 1, 1e-3])
-        off = rng.choice([0, 0, 1, 1000])
-        points = [
-            (rng.gauss(0, 1) + off, rng.gauss(0, 1) * flat)
-            for _ in range(rng.choice([3, 4, 5, 8]))
-        ]
-        radius = float(f"{10 ** rng.uniform(-7, 1):.3g}")
-        source = circle.copy()
-        source.points = points
-        target = circle.copy()
-        target.resize(10 ** rng.uniform(-3, 0))
-        route = ("radius", "shape", "paste", "fill")[i % 4]
-        try:
-            if route == "radius":
-                new = withCellText(source, RADIUS, str(radius))
-            elif route == "shape":
-                target.resize(radius)
-                new = withCellText(target, SHAPE, cellText(source, SHAPE))
-            elif route == "paste":
-                line = [cellText(source, c) for c in columns]
-                line[RADIUS] = str(radius)
-                new, = pasted((target,), [0], [0], "\t".join(line))
-            else:
-                source.resize(radius)
-                radius = float(cellText(source, RADIUS))
-                new = filledDown((source, target), [0, 1], [SHAPE, RADIUS])[1]
-        except ValueError:
-            new = None
-        yield route, _crosses(points), radius, new
-
-
-def test_a_shape_fits_only_with_its_size_and_place():
-    good = _button(radius=2)
-    assert _fits(good, 2) and not _fits(good, 2.1)
-    for points in (
-        [(x + 1, y) for x, y in good.points],
-        good.points[:3] + [(float("nan"), 0)],
-        good.points[:3] + [(float("inf"), 0)],
-        [(2, 0)] * 4,
-    ):
-        bad = good.copy()
-        bad.points = points
-        assert not _fits(bad, 2), points
-
-
-def test_random_edits_come_out_right_or_not_at_all(qapp):
-    landed = Counter()
-    for route, crosses, radius, new in _sweep(1200, seed=1004):
-        if new is not None:
-            assert _wrong(new, radius) is None, (route, radius, new.points)
-        elif not crosses and radius >= 0.01:
-            pytest.fail(f"refused an ordinary shape: {route}, {radius}")
-        landed[route, new is not None] += 1
-    assert all(landed[route, True] > 200 for route in ("radius", "shape", "paste", "fill"))
-
-
-@pytest.mark.parametrize("radius", ["1e-7", "1e-6", "1e-5", "1e-4", "0.001", "0.01", "0.1", "10"])
-def test_the_default_shapes_can_be_any_size(qapp, radius):
-    for trace in Series.getDefaultPaletteTraces():
-        assert _wrong(withCellText(trace, RADIUS, radius), float(radius)) is None
-
-
-@pytest.mark.parametrize("column", [SHAPE, RADIUS])
-def test_a_huge_stamp_is_drawn_or_refused(qapp, column):
-    landed = Counter()
-    for exponent in range(1, 309):
-        for trace in Series.getDefaultPaletteTraces():
-            text = f"3e{exponent}"
-            if column == SHAPE:
-                text = f"{text} 0; 0 {text}; -{text} 0; 0 -{text}"
-            try:
-                new = withCellText(trace, column, text)
-            except ValueError:
-                landed["refused"] += 1
-                continue
-            radius = trace.getRadius() if column == SHAPE else float(text)
-            assert _wrong(new, radius) is None, text
-            landed["drawn"] += 1
-    assert landed["refused"] and landed["drawn"]
-
-
-def test_a_shape_off_center_stays_there_until_it_is_edited():
+def test_a_shape_off_center_stays_there():
     old = _button()
     old.points = [(x + 100, y) for x, y in old.points]
     points = list(old.points)
     assert withCellText(old, NAME, "m").points == points
     assert withCellText(old, SHAPE, cellText(old, SHAPE)) is old
     assert old.points == points
-
-
-@pytest.mark.parametrize("command", ["paste", "fill"])
-def test_a_row_takes_its_shape_and_radius_together(qapp, command):
-    """The cross can be saved at its own size, but not at the circle's."""
-    circle, cross = (Series.getDefaultPaletteTraces()[i] for i in (0, 3))
-    target = withCellText(circle, RADIUS, "6e-8")
-    with pytest.raises(ValueError):
-        withCellText(target, SHAPE, cellText(cross, SHAPE))
-    columns = range(len(COLUMNS))
-    if command == "paste":
-        new, = pasted((target,), [0], [0], blockText((cross,), [0], columns))
-    else:
-        new = filledDown((cross, target), [0, 1], columns)[1]
-    assert cellText(new, RADIUS) == cellText(cross, RADIUS)
-    assert len(set(Trace.fromList(new.getList()).points)) == len(cross.points)
-    assert _drawnAfterASave(new)
-
-
-@pytest.mark.parametrize("radius", ["0", "1e200"])
-def test_a_pasted_row_with_a_bad_radius_names_that_cell(radius):
-    source = withCellText(_button("a", radius=2), SHAPE, "0 0; 5 0; 5 9")
-    row = blockText((source,), [0], range(len(COLUMNS)))
-    assert "\t2.0" in row
-    with pytest.raises(ValueError, match="Row 1, Stamp Radius: "):
-        pasted((_button(),), [0], [0], row.replace("\t2.0", f"\t{radius}"))
-
-
-def test_the_smallest_radius_is_saved_as_a_shape():
-    row = withCellText(_button(), RADIUS, "1e-7").getList()
-    assert Trace.fromList(row).getRadius() > 0
 
 
 @pytest.mark.parametrize("column", range(len(COLUMNS)))
@@ -321,12 +133,52 @@ def test_a_name_with_a_space_or_a_comma_gets_an_underscore():
     assert withCellText(_button(), NAME, "d10 plen,01").name == "d10_plen_01"
 
 
-def test_a_long_shape_can_be_pasted():
-    n = 8000
-    text = "; ".join(f"{i / 7!r} {(i * i) % 97 / 3!r}" for i in range(n))
+def test_a_row_with_a_long_shape_can_be_pasted():
+    source = _button("long")
+    source.points = [(i / 7, (i * i) % 97 / 3) for i in range(8000)]
+    columns = range(len(COLUMNS))
+    text = blockText((source,), [0], columns)
     assert len(text) > 131072  # csv's own limit
-    new, = pasted((_button(),), [0], [SHAPE], text)
-    assert len(new.points) == n
+    (new,), left = pasted((_button(),), [0], columns, text)
+    assert new.name == "long" and new.points == _button().points and left
+
+
+# from a few points that are not a shape to numbers too large to square
+NO_SHAPE = [
+    [],
+    [(0.5, 0.2)] * 4,
+    [(0.5000004, 0.2)] * 4,  # has a radius above 0: the centroid is rounded
+    [(1e99, 0), (1e99, 1e-200), (1e99, -1e-200)],
+    [(1e200, 0), (0, 1e200), (-1e200, 0)],
+    [(1e308, 0), (-1e308, 0), (0, 1e308)],
+    [(float("inf"), 0), (0, 1), (1, 1)],
+    [(float("nan"), 0), (0, 1), (1, 1)],
+]
+
+
+@pytest.mark.parametrize("points", NO_SHAPE)
+def test_a_stamp_that_cannot_be_drawn_has_an_empty_shape_cell(qapp, points):
+    stamp = _button()
+    stamp.points = points
+    model = PaletteModel((stamp,))
+    for column in range(len(COLUMNS)):
+        for role in (Qt.DisplayRole, Qt.EditRole, Qt.ToolTipRole, Qt.DecorationRole):
+            shown = model.data(model.index(0, column), role)
+            if (column, role) == (SHAPE, Qt.DecorationRole):
+                assert shown is None
+
+
+def test_a_stamp_of_any_size_can_be_shown(qapp):
+    """The shape is scaled to an icon, which divides by its size."""
+    drawn = 0
+    for trace in Series.getDefaultPaletteTraces():
+        points = trace.points
+        for exponent in range(-200, 300, 3):
+            trace.points = [(x * 10.0 ** exponent, y * 10.0 ** exponent) for x, y in points]
+            model = PaletteModel((trace,))
+            assert model.data(model.index(0, RADIUS), Qt.DisplayRole) is not None
+            drawn += model.data(model.index(0, SHAPE), Qt.DecorationRole) is not None
+    assert drawn > 0
 
 
 # ---------------------------------------------------------------------------
@@ -436,39 +288,94 @@ def test_type_a_name_and_fill_it_down(real_series, edit_palettes):
 
 
 def test_fill_down_copies_the_other_columns(real_series, edit_palettes):
+    points = [t.points for t in real_series.palette_traces[real_series.palette_index[0]]]
+
     def steps(dialog):
         _type(dialog, 1, NAME, "sp1")
         _type(dialog, 1, TAGS, "spine")
-        _type(dialog, 1, RADIUS, "0.5")
         _select(dialog, 1, NAME, 3, RADIUS)
         dialog.fill_act.trigger()
+        assert "Shape and Stamp Radius did not change" in dialog.message.text()
 
     assert edit_palettes(steps)
     rows = real_series.palette_traces[real_series.palette_index[0]]
     assert [t.name for t in rows[1:4]] == ["sp1", "sp2", "sp3"]
-    for column in range(COLOR, RADIUS + 1):
+    for column in (COLOR, TAGS, FILL_MODE, FILL_CONDITION):
         assert len({cellText(t, column) for t in rows[1:4]}) == 1, COLUMNS[column]
     assert rows[2].tags == {"spine"} and rows[2].tags is not rows[1].tags
-    assert rows[2].getRadius() == pytest.approx(0.5)
+    assert [t.points for t in rows] == points
 
 
 def test_copy_rows_and_paste_them_lower(real_series, edit_palettes):
     def steps(dialog):
         _type(dialog, 0, TAGS, "axon, spine")
+        _type(dialog, 1, NAME, "second")
         _select(dialog, 0, NAME, 1, RADIUS)
         QTest.keyClick(dialog.currentTable(), Qt.Key_C, Qt.ControlModifier)
         _select(dialog, 6, NAME)
         QTest.keyClick(dialog.currentTable(), Qt.Key_V, Qt.ControlModifier)
+        assert "Shape and Stamp Radius did not change" in dialog.message.text()
+        assert dialog.undo_stack.count() == 3
 
+    old = real_series.palette_traces[real_series.palette_index[0]]
+    old[0].points = list(SQUARE)
+    points = [t.points for t in old]
     assert edit_palettes(steps)
     rows = real_series.palette_traces[real_series.palette_index[0]]
     for source, copy in ((0, 6), (1, 7)):
         for column in range(len(COLUMNS)):
-            if column != SHAPE:
+            if column not in LOCKED:
                 assert cellText(rows[copy], column) == cellText(rows[source], column)
         assert rows[copy] is not rows[source]
-        assert [c for p in rows[copy].points for c in p] == pytest.approx(
-            [c for p in rows[source].points for c in p], abs=1e-6)
+    assert [t.points for t in rows] == points
+
+
+def test_a_paste_with_the_same_shape_says_nothing(real_series, edit_palettes):
+    def steps(dialog):
+        _select(dialog, 0, NAME, 0, RADIUS)
+        dialog.copy_act.trigger()
+        dialog.paste_act.trigger()
+        assert not dialog.message.text().strip()
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
+
+
+@pytest.mark.parametrize("column", LOCKED)
+def test_shape_and_stamp_radius_are_not_edited_here(real_series, edit_palettes, column):
+    def steps(dialog):
+        table = dialog.currentTable()
+        index = table.model().index(0, column)
+        hint = "Right-click a palette button"
+        assert not index.flags() & Qt.ItemIsEditable
+        assert hint in index.data(Qt.ToolTipRole)
+        _select(dialog, 0, column)
+        QTest.keyClick(table, Qt.Key_Return)
+        assert hint in dialog.message.text()
+        dialog.say("")
+        at = table.visualRect(index).center()
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=at)
+        QTest.mouseDClick(table.viewport(), Qt.LeftButton, pos=at)
+        assert hint in dialog.message.text()
+        QTest.keyClicks(table, "5")
+        assert table.delegate.open_editor is None
+        dialog.say("")
+        QGuiApplication.clipboard().setText("0 0; 1 0; 1 1" if column == SHAPE else "0.5")
+        dialog.paste_act.trigger()
+        assert hint in dialog.message.text()
+        dialog.say("")
+        _select(dialog, 0, column, 1)
+        dialog.fill_act.trigger()
+        assert hint in dialog.message.text()
+        assert not dialog.undo_act.isEnabled()
+
+    palettes = real_series.palette_traces
+    palettes[real_series.palette_index[0]][1].points = [(x / 9, y) for x, y in SQUARE]
+    before = _rows(real_series)
+    # and the click on OK closes at once
+    assert edit_palettes(steps)
+    assert real_series.palette_traces is palettes
+    assert _rows(real_series) == before
 
 
 def test_one_copied_color_fills_the_selected_cells(real_series, edit_palettes):
@@ -514,7 +421,7 @@ def test_a_spreadsheet_column_with_an_empty_cell(real_series, edit_palettes, tex
     ("a\nb\tc", 0, NAME, "different numbers of cells"),
     ("", 0, NAME, "nothing to paste"),
     ('"a\nb\nc', 0, NAME, "unmatched quotation mark"),
-    ("1\n1e200", 0, RADIUS, "Row 2, Stamp Radius"),
+    ("a\n ", 0, NAME, "Row 2, Name"),
 ])
 def test_a_paste_that_does_not_fit_changes_nothing(
     real_series, edit_palettes, text, row, column, why
@@ -533,105 +440,34 @@ def test_a_paste_that_does_not_fit_changes_nothing(
     assert _rows(real_series) == before
 
 
-def _reopened(series):
-    """The palette rows after a save, each with its icon and button drawn."""
-    path, palette = series.jser_fp, series.palette_index[0]
-    series.save()
-    series.saveJser()
-    copy = Series.openJser(str(shutil.copy(path, path + ".copy.jser")))
-    try:
-        rows = copy.palette_traces[palette]
-        model = PaletteModel(tuple(rows))
-        for r, trace in enumerate(rows):
-            icon = model.data(model.index(r, SHAPE), Qt.DecorationRole)
-            shape = len(set(trace.points)) > 1
-            assert (icon is not None) == shape
-            assert not shape or _drawnAfterASave(trace)
-        dialog = TracePaletteDialog(None, copy)
-        dialog.show()
-        dialog.grab()
-        dialog.close()
-        return rows
-    finally:
-        copy.close()
-
-
-# shapes whose loops nearly cancel out, so their centroid can jump far away
-@pytest.mark.parametrize("points, radius", [
-    ("0 0; 10 10; 10 0; 0 11", "1e-7"),  # one point after a save
-    ("0 0; 5 7; 5 0; 0 8", "0.01"),  # three times too large
-])
-def test_a_pasted_row_that_comes_out_wrong_is_refused(
-    real_series, edit_palettes, points, radius
-):
-    def steps(dialog):
-        rows = dialog.currentPalette().rows
-        QGuiApplication.clipboard().setText(f"n\t1 2 3\t{points}\t\tnone\tnone\t{radius}")
-        _select(dialog, 0, NAME)
-        dialog.paste_act.trigger()
-        assert "Row 1, Stamp Radius: A button can't save or draw" in dialog.message.text()
-        assert dialog.currentPalette().rows == rows
-        _type(dialog, 1, NAME, "kept")
-
-    before = real_series.palette_traces[real_series.palette_index[0]][0].getList()
-    assert edit_palettes(steps)
-    rows = _reopened(real_series)
-    assert rows[1].name == "kept"
-    assert rows[0].getList() == before
-
-
-def test_a_radius_that_moves_the_stamp_off_its_button_is_refused(real_series, edit_palettes):
-    trace = real_series.palette_traces[real_series.palette_index[0]][0]
-    trace.points = [
-        (-0.0004, -0.000425), (0.0004, 0.000375), (0.0004, -0.000425), (-0.0004, 0.000475)
-    ]
-    points = list(trace.points)
-
-    def steps(dialog):
-        _type(dialog, 0, RADIUS, "0.013631")
-        assert "save or draw" in dialog.message.text()
-        assert dialog.currentPalette().rows[0].points == points
-        _type(dialog, 1, NAME, "kept")
-
-    assert edit_palettes(steps)
-    assert _reopened(real_series)[0].points == points
-
-
 def test_a_fill_that_a_row_cannot_hold_names_its_cell(real_series, edit_palettes):
-    palette = real_series.palette_traces[real_series.palette_index[0]]
-    palette[0].resize(0.013631)
-    palette[2].points = [
-        (-0.0004, -0.000425), (0.0004, 0.000375), (0.0004, -0.000425), (-0.0004, 0.000475)
-    ]
+    real_series.palette_traces[real_series.palette_index[0]][0].name = ""
 
     def steps(dialog):
         rows = dialog.currentPalette().rows
-        _select(dialog, 0, RADIUS, 2, RADIUS)
+        _select(dialog, 0, NAME, 2)
         dialog.fill_act.trigger()
-        text = dialog.message.text()
-        assert text.startswith("Row 3, Stamp Radius: A button can't save or draw")
-        assert text.endswith("Nothing was filled.")
+        assert dialog.message.text() == (
+            "Row 2, Name: A button needs a name. Nothing was filled.")
         assert dialog.currentPalette().rows == rows
         assert not dialog.undo_act.isEnabled()
 
     assert edit_palettes(steps)
 
 
-def test_a_stamp_saved_as_one_point_has_no_shape(real_series, edit_palettes):
-    trace = real_series.palette_traces[real_series.palette_index[0]][0]
-    trace.points = [(0.5000004, 0.2)] * 4
-    assert trace.getRadius() > 0  # the centroid is rounded
-    model = PaletteModel((trace,))
-    assert model.data(model.index(0, SHAPE), Qt.DecorationRole) is None
-    with pytest.raises(ValueError, match="Pick a shape"):
-        withCellText(trace, RADIUS, "0.1")
+def test_a_stamp_with_no_shape_is_shown_and_kept(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    for trace, points in zip(rows, NO_SHAPE[1:4]):
+        trace.points = points
 
     def steps(dialog):
         dialog.grab()
-        _type(dialog, 1, NAME, "kept")
+        _type(dialog, 0, NAME, "kept")
 
     assert edit_palettes(steps)
-    assert _reopened(real_series)[0].points == trace.points
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    assert rows[0].name == "kept"
+    assert [t.points for t in rows[:3]] == NO_SHAPE[1:4]
 
 
 def test_a_selection_with_a_hole_is_not_a_block(real_series, edit_palettes):
@@ -722,11 +558,11 @@ def test_ok_takes_the_text_in_an_open_cell(real_series, edit_palettes):
 
 def test_a_click_on_ok_stops_at_a_refused_cell_once(real_series, edit_palettes):
     def steps(dialog):
-        _type(dialog, 0, RADIUS, "-1", key=None)
+        _type(dialog, 0, NAME, " ", key=None)
         QTest.mouseClick(
             dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok), Qt.LeftButton)
         assert dialog.isVisible()
-        assert "positive number" in dialog.message.text()
+        assert "needs a name" in dialog.message.text()
 
     palettes = real_series.palette_traces
     assert edit_palettes(steps)
@@ -741,12 +577,12 @@ def test_a_cell_refused_by_a_click_on_another_tab_says_why(
     def steps(dialog):
         dialog.addPalette()
         dialog.tab_widget.setCurrentIndex(0)
-        _type(dialog, 0, RADIUS, "-1", key=None)
+        _type(dialog, 0, NAME, " ", key=None)
         bar = dialog.tab_widget.tabBar()
         QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(1).center())
         QApplication.processEvents()
         assert dialog.currentPalette().name == "second"
-        assert "positive number" in dialog.message.text()
+        assert "needs a name" in dialog.message.text()
 
     # and the first click on OK closes
     assert edit_palettes(steps)
@@ -823,8 +659,8 @@ def test_redo_with_an_open_cell_keeps_the_typed_text(real_series, edit_palettes)
 
 def test_a_refused_cell_left_with_enter_does_not_hold_ok(real_series, edit_palettes):
     def steps(dialog):
-        _type(dialog, 0, RADIUS, "-1")
-        assert "positive number" in dialog.message.text()
+        _type(dialog, 0, NAME, " ")
+        assert "needs a name" in dialog.message.text()
 
     assert edit_palettes(steps)
 
@@ -909,27 +745,21 @@ def test_fill_down_from_an_old_fill(real_series, edit_palettes):
     ]
 
 
-def test_color_and_shape_cells_use_their_dialogs(real_series, edit_palettes, monkeypatch):
+def test_a_color_cell_uses_its_dialog(real_series, edit_palettes, monkeypatch):
     from PyReconstruct.modules.gui.dialog import palette_table
 
     def pick(button):
         button.picked = True
         button.setColor((7, 8, 9))
     monkeypatch.setattr(palette_table.ColorButton, "selectColor", pick)
-    monkeypatch.setattr(palette_table.ShapesDialog, "exec", lambda self: (SQUARE, True))
 
     def steps(dialog):
         table = dialog.currentTable()
-        for column in (COLOR, SHAPE):
-            table.setCurrentIndex(table.model().index(0, column))
-            QTest.keyClick(table, Qt.Key_Return)
+        table.setCurrentIndex(table.model().index(0, COLOR))
+        QTest.keyClick(table, Qt.Key_Return)
 
-    old = real_series.palette_traces[real_series.palette_index[0]][0]
     assert edit_palettes(steps)
-    new = real_series.palette_traces[real_series.palette_index[0]][0]
-    assert new.color == (7, 8, 9)
-    assert len(new.points) == 4
-    assert new.getRadius() == pytest.approx(old.getRadius())
+    assert real_series.palette_traces[real_series.palette_index[0]][0].color == (7, 8, 9)
 
 
 def test_the_editor_shows_the_rows_a_dev_build_hides(real_series, qtbot):

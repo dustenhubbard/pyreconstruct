@@ -2,7 +2,8 @@
 
 Each cell has a text form (cellText). Typing, copying, pasting and filling all
 read and write that text, so a block copied here can be pasted into a
-spreadsheet, edited there, and pasted back.
+spreadsheet, edited there, and pasted back. Shape and Stamp Radius are only
+shown and copied: right-click a palette button to change them.
 
 A row is the button's own Trace. An edit puts a changed copy in its place, and
 a row nobody edits stays the very same object, so saving writes it back as it
@@ -13,7 +14,6 @@ import csv
 import io
 import json
 import re
-from math import isfinite
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
@@ -25,12 +25,16 @@ from PyReconstruct.modules.datatypes import Trace
 from PyReconstruct.modules.datatypes.trace import normalizeObjectName
 
 from .color_button import ColorButton
-from .shapes import ShapesDialog, shapeToIcon
+from .shapes import shapeToIcon
 
 COLUMNS = (
     "Name", "Color", "Shape", "Tags", "Fill Mode", "Fill Condition", "Stamp Radius"
 )
 NAME, COLOR, SHAPE, TAGS, FILL_MODE, FILL_CONDITION, RADIUS = range(len(COLUMNS))
+
+# These two change in the dialog of one palette button, not in the table.
+LOCKED = (SHAPE, RADIUS)
+LOCKED_HINT = "Right-click a palette button to change its shape or stamp radius."
 
 OPTIONS = {
     FILL_MODE: ("none", "transparent", "solid"),
@@ -88,16 +92,29 @@ def tagsText(tags) -> str:
 def unitShape(trace : Trace) -> list:
     """The trace's points centered on the origin with a radius of 1.
 
-    Empty for a trace with no shape. One point stored several times is no
-    shape either, though getRadius can be above 0 for it.
+    Empty for a trace with no shape, or with points too large to calculate
+    with.
     """
-    if len(set(trace.points)) < 2 or not trace.getRadius():
+    try:
+        if len(set(trace.points)) < 2 or not trace.getRadius():
+            return []
+        unit = trace.copy()
+        unit.centerAtOrigin()
+        unit.resize(1)
+    except ArithmeticError:
         return []
-    unit = trace.copy()
-    unit.centerAtOrigin()
-    unit.resize(1)
-    # at a very large size, scaling can round all the points to one
-    return unit.points if len(set(unit.points)) > 1 else []
+    return unit.points
+
+
+def _shapeIcon(trace):
+    """The icon of the Shape cell, or None if the shape cannot be drawn."""
+    try:
+        return shapeToIcon(unitShape(trace), SWATCH.height())
+    except (ArithmeticError, ValueError):
+        # An error here would end the program, as Qt asks for the icon. No
+        # points, points that round to one, and points that are not finite
+        # all end up here.
+        return None
 
 
 def cellText(trace : Trace, column : int) -> str:
@@ -111,7 +128,10 @@ def cellText(trace : Trace, column : int) -> str:
     if column == TAGS:
         return tagsText(trace.tags)
     if column == RADIUS:
-        return str(round(trace.getRadius(), 7)) if trace.points else ""
+        try:
+            return str(round(trace.getRadius(), 7)) if trace.points else ""
+        except OverflowError:
+            return ""
     value = trace.fill_mode[column - FILL_MODE]
     return value if value in OPTIONS[column] else DRAWN_AS[column]
 
@@ -126,78 +146,13 @@ def _parseColor(text):
     return color
 
 
-def _parseShape(text):
-    try:
-        points = [tuple(float(v) for v in pair.split()) for pair in text.split(";")]
-    except ValueError:
-        points = []
-    if (
-        not points
-        or any(len(p) != 2 or not all(isfinite(v) for v in p) for p in points)
-        or len(set(points)) < 2
-    ):
-        raise ValueError("A shape can only be pasted from another Shape cell.")
-    return points
-
-
-def _parseRadius(text):
-    try:
-        radius = float(text)
-    except ValueError:
-        radius = 0
-    if not isfinite(radius) or round(radius, 7) <= 0:
-        raise ValueError("A stamp radius must be a finite, positive number.")
-    return radius
-
-
-def _fits(trace, radius):
-    """Whether the trace is a shape with this radius that lies on its button.
-
-    A button draws the points where they are, around the origin, and is four
-    radii wide. A coordinate that is not finite fails the comparisons.
-    """
-    size = trace.getRadius()
-    # 1%, and two units of the last decimal a save keeps: rounding can move
-    # both the farthest point and the centroid by most of one
-    slack = radius / 100 + 2e-7
-    return (
-        len(unitShape(trace)) > 1
-        and abs(size - radius) <= slack
-        and all(abs(v) <= size + slack for point in trace.points for v in point)
-    )
-
-
-def _resize(trace, radius):
-    """Center the trace and give it a radius, if the result can be saved and drawn.
-
-    Trace finds the centroid of a very small area another way, so near that
-    size the center or the radius of a shape can come out wrong. Such a result
-    is refused, as it is now or as it will be read from the saved file.
-    """
-    try:
-        # twice, because the centroid can move when the size changes
-        for _ in range(2):
-            trace.centerAtOrigin()
-            trace.resize(radius)
-        saved = trace.copy()
-        saved.points = [(round(x, 7), round(y, 7)) for x, y in trace.points]
-        fits = _fits(trace, radius) and _fits(saved, radius)
-    except ArithmeticError:  # too large or too small to calculate with
-        fits = False
-    if not fits:
-        raise ValueError("A button can't save or draw a stamp of this shape and size.")
-
-
-def withCellText(trace : Trace, column : int, text : str, resized : bool = False) -> Trace:
+def withCellText(trace : Trace, column : int, text : str) -> Trace:
     """The trace with one cell set from its text form.
 
         Params:
             trace (Trace): the button
             column (int): the column of the cell
             text (str): the new text of the cell
-            resized (bool): True if the Stamp Radius cell is set next. A new
-                shape then comes in with a radius of 1, not with the radius
-                of the shape it replaces.
         Returns:
             (Trace): a changed copy, or the same object if the text is the
                 text the cell already has
@@ -216,16 +171,10 @@ def withCellText(trace : Trace, column : int, text : str, resized : bool = False
         new.name = name
     elif column == COLOR:
         new.color = _parseColor(text)
-    elif column == SHAPE:
-        new.points = _parseShape(text)
-        _resize(new, trace.getRadius() if unitShape(trace) and not resized else 1)
     elif column == TAGS:
         new.tags = set(parseTags(text))
-    elif column == RADIUS:
-        radius = _parseRadius(text)
-        if not unitShape(trace):
-            raise ValueError("Pick a shape before you set the stamp radius.")
-        _resize(new, radius)
+    elif column in LOCKED:
+        raise ValueError(LOCKED_HINT)
     else:
         if text not in OPTIONS[column]:
             choices = ", ".join(OPTIONS[column])
@@ -290,27 +239,33 @@ def filledNames(names : list) -> list:
 
 
 def filledDown(rows : tuple, selected : list, columns : list) -> tuple:
-    """The rows with the selected cells filled from the top selected row.
+    """Fill the selected cells from the top selected row.
 
+        Returns:
+            (tuple, bool): the new rows, and whether a cell of a locked column
+                kept a value of its own
         Raises:
             ValueError: if the names cannot be numbered or a cell cannot hold
                 its value. Nothing is filled then.
     """
-    new = list(rows)
+    new, left = list(rows), False
     for column in columns:
         texts = [cellText(rows[r], column) for r in selected]
+        if column in LOCKED:
+            left = left or len(set(texts)) > 1
+            continue
         if column == NAME:
             texts = filledNames(texts)
         else:
             texts = [texts[0]] * len(texts)
         for r, text in zip(selected, texts):
             try:
-                new[r] = withCellText(new[r], column, text, RADIUS in columns)
+                new[r] = withCellText(new[r], column, text)
             except ValueError as e:
                 raise ValueError(
                     f"Row {r + 1}, {COLUMNS[column]}: {e} Nothing was filled."
                 ) from None
-    return tuple(new)
+    return tuple(new), left
 
 
 def blockText(rows : tuple, selected : list, columns : list) -> str:
@@ -323,12 +278,15 @@ def blockText(rows : tuple, selected : list, columns : list) -> str:
 
 
 def pasted(rows : tuple, selected : list, columns : list, text : str) -> tuple:
-    """The rows with copied text pasted into the selected cells.
+    """Paste copied text into the selected cells.
 
     The text goes in at the top left of the selection. If the selection is a
     whole number of copies of it, every copy is filled, so one color can be
     pasted onto ten buttons.
 
+        Returns:
+            (tuple, bool): the new rows, and whether a cell of a locked column
+                kept a value of its own
         Raises:
             ValueError: if the text does not fit or a cell cannot hold its
                 part of it. Nothing is pasted then.
@@ -362,17 +320,20 @@ def pasted(rows : tuple, selected : list, columns : list, text : str) -> tuple:
             raise ValueError(
                 "The copied cells reach past the end of the table. Nothing was pasted."
             )
-    new = list(rows)
+    new, left = list(rows), False
     for i, r in enumerate(selected):
         for j, c in enumerate(columns):
             cell = block[i % height][j % width]
+            if c in LOCKED:
+                left = left or cell.strip() != cellText(new[r], c)
+                continue
             try:
-                new[r] = withCellText(new[r], c, cell, RADIUS in columns)
+                new[r] = withCellText(new[r], c, cell)
             except ValueError as e:
                 raise ValueError(
                     f"Row {r + 1}, {COLUMNS[c]}: {e} Nothing was pasted."
                 ) from None
-    return tuple(new)
+    return tuple(new), left
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +390,7 @@ class PaletteModel(QAbstractTableModel):
 
     def flags(self, index):
         flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
-        if index.column() not in (COLOR, SHAPE):  # these two open a dialog
+        if index.column() not in (COLOR, *LOCKED):  # a dialog sets the color
             flags |= Qt.ItemIsEditable
         return flags
 
@@ -444,10 +405,11 @@ class PaletteModel(QAbstractTableModel):
         if role == Qt.DecorationRole and column == COLOR:
             return _swatch(trace.color)
         if role == Qt.DecorationRole and column == SHAPE:
-            shape = unitShape(trace)
-            return shapeToIcon(shape, SWATCH.height()) if shape else None
+            return _shapeIcon(trace)
         if role in (Qt.ToolTipRole, Qt.AccessibleTextRole) and column == COLOR:
             return ", ".join(str(c) for c in trace.color)
+        if role == Qt.ToolTipRole and column in LOCKED:
+            return LOCKED_HINT
         return None
 
     def setData(self, index, text, role=Qt.EditRole):
@@ -517,6 +479,9 @@ class PaletteDelegate(QStyledItemDelegate):
 
 class PaletteTable(QTableView):
 
+    # someone tried to edit a cell of a locked column
+    locked = Signal()
+
     def __init__(self, rows : tuple, parent=None):
         """Create the table of one palette."""
         super().__init__(parent)
@@ -559,7 +524,7 @@ class PaletteTable(QTableView):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             index = self.currentIndex()
             if index.isValid() and self.state() != QAbstractItemView.EditingState:
-                if index.column() in (COLOR, SHAPE):
+                if index.column() in (COLOR, *LOCKED):
                     self.pickCell(index)
                 else:
                     self.edit(index)
@@ -568,7 +533,8 @@ class PaletteTable(QTableView):
         super().keyPressEvent(event)
 
     def pickCell(self, index):
-        """Open the color or shape dialog for a cell of that column."""
+        """Open the color dialog for a cell of that column, or say that a
+        locked cell can't be edited."""
         trace = self.model().rows[index.row()]
         if index.column() == COLOR:
             # the button is never shown: it holds the color dialog
@@ -578,9 +544,5 @@ class PaletteTable(QTableView):
             if button.picked:
                 self.model().setData(index, " ".join(str(c) for c in button.getColor()))
             button.deleteLater()
-        elif index.column() == SHAPE:
-            points, confirmed = ShapesDialog(self).exec()
-            if confirmed:
-                picked = Trace("shape", (0, 0, 0))
-                picked.points = list(points)
-                self.model().setData(index, cellText(picked, SHAPE))
+        elif index.column() in LOCKED:
+            self.locked.emit()
