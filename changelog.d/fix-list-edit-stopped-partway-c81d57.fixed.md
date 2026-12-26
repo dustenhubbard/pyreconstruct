@@ -1,2 +1,1 @@
-- **A flag or object edit from a list that fails partway is no longer lost when you close.**
-  If nothing changed, Redo still works.
+- **Closing after a failed read in the Flag List asks to save the flags already changed.**

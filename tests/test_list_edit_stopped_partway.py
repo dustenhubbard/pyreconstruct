@@ -100,6 +100,18 @@ def _fail_save(m, snum, writes=False):
     m.setattr(Section, "save", failing)
 
 
+def _fail_after_replace(m, snum):
+    """Stop a save once the file is replaced and before the pass is told."""
+    record = Section._recordSavedTraceIDs
+
+    def failing(section, *args, **kwargs):
+        if section.n == snum:
+            _stop(snum)
+        return record(section, *args, **kwargs)
+
+    m.setattr(Section, "_recordSavedTraceIDs", failing)
+
+
 def _stop(snum):
     raise Stopped(snum)
 
@@ -147,15 +159,17 @@ def test_a_resolution_that_writes_nothing_keeps_redo(
 
 
 @CHANGES
-@pytest.mark.parametrize("fault", ["read", "save", "after the write"])
+@pytest.mark.parametrize("fault", ["read", "save", "after the write", "replaced"])
 def test_a_resolution_that_stops_partway_keeps_what_it_wrote(
         window, gui_dialogs, main_window_dialogs, errors, monkeypatch, fault, change):
     table, shift = _start(window, gui_dialogs, change, FLAGS)
-    failing = shift + (5 if fault == "after the write" else 7)
+    failing = shift + (7 if fault in ("read", "save") else 5)
     _select(table, ["a", "b"])
     with monkeypatch.context() as m:
         if fault == "read":
             _fail_read(window, m, failing)
+        elif fault == "replaced":
+            _fail_after_replace(m, failing)
         else:
             _fail_save(m, failing, writes=fault == "after the write")
         table.resolve_act.trigger()
@@ -175,7 +189,7 @@ def test_a_resolution_that_stops_partway_keeps_what_it_wrote(
 
 
 @CHANGES
-@pytest.mark.parametrize("fault", ["read", "after the write"])
+@pytest.mark.parametrize("fault", ["read", "after the write", "replaced"])
 def test_closing_after_a_resolution_that_stopped_asks_to_save(
         window, gui_dialogs, main_window_dialogs, errors, monkeypatch, fault, change):
     table, shift = _start(window, gui_dialogs, change, FLAGS)
@@ -183,6 +197,8 @@ def test_closing_after_a_resolution_that_stopped_asks_to_save(
     with monkeypatch.context() as m:
         if fault == "read":
             _fail_read(window, m, 7 + shift)
+        elif fault == "replaced":
+            _fail_after_replace(m, 5 + shift)
         else:
             _fail_save(m, 5 + shift, writes=True)
         table.resolve_act.trigger()
@@ -261,7 +277,9 @@ def _run(window, monkeypatch, gui_dialogs, table, command, shift, writes):
     with monkeypatch.context() as m:
         if command in COMMANDS:
             _select(table, ["a"])
-            if writes:
+            if writes == "replaced":
+                _fail_after_replace(m, 5 + shift)
+            elif writes:
                 _fail_save(m, 5 + shift, writes=True)
             else:
                 _fail_read(window, m, 5 + shift)
@@ -287,8 +305,10 @@ def _run(window, monkeypatch, gui_dialogs, table, command, shift, writes):
 
 
 @CHANGES
-@pytest.mark.parametrize("writes", [False, True], ids=["before", "after"])
-@pytest.mark.parametrize("command", [*COMMANDS, *OBJECT_COMMANDS])
+@pytest.mark.parametrize("command, writes", [
+    *((c, w) for c in [*COMMANDS, *OBJECT_COMMANDS] for w in (False, True)),
+    *((c, "replaced") for c in COMMANDS),
+])
 def test_a_command_that_stops_leaves_undo_and_redo_right(
         window, gui_dialogs, main_window_dialogs, edited, errors, monkeypatch,
         local_series_settings, command, writes, change):
@@ -314,12 +334,95 @@ def test_a_command_that_stops_leaves_undo_and_redo_right(
     before = state()
     _run(window, monkeypatch, gui_dialogs, table, command, shift, writes)
     assert [type(e) for e in errors] == [Stopped]
-    assert (state() != before) == writes
-    assert series.modified == writes
-    assert _undo_redo(window) == (writes, not writes)
+    changed = bool(writes)
+    assert (state() != before) == changed
+    assert series.modified == changed
+    assert _undo_redo(window) == (changed, not changed)
     if writes:
         window.undo_act.trigger()
         assert state() == before
     else:
         assert window.field.series_states.undos == []
         assert _redo_brings_the_flag(window)
+
+
+@CHANGES
+def test_a_flag_no_longer_in_the_file_leaves_redo(
+        window, gui_dialogs, main_window_dialogs, errors, change):
+    """Its row goes from the list. Nothing else changes."""
+    table, shift = _start(window, gui_dialogs, change, FLAGS)
+    section = window.series.loadSection(5 + shift)
+    section.removeFlag(section.flags[0])
+    section.save()
+    assert ("a", False) in [r[1:] for r in _rows(table)]
+    _select(table, ["a"])
+    table.delete_act.trigger()
+
+    assert errors == []
+    assert [r[1:] for r in _rows(table)] == [("b", False)]
+    assert not window.series.modified
+    assert window.field.series_states.undos == []
+    assert _undo_redo(window) == (False, True)
+    assert _redo_brings_the_flag(window)
+
+
+@pytest.fixture
+def column_on_button(window, gui_dialogs, local_series_settings):
+    """A categorical column that the current palette button has a value for.
+
+        Returns:
+            (tuple): the button, its value, and the open Object List
+    """
+    series = local_series_settings(window)
+    series.addUserCol(COLUMN, ["a", "b"])
+    name, index = series.palette_index
+    button = series.palette_traces[name][index]
+    value = {"user_columns": {COLUMN: "a"}}
+    button.obj_defaults = {"user_columns": {COLUMN: "a"}}
+    window.changeTracingTrace(button)
+    table, _ = _start(window, gui_dialogs, "none", [], "object")
+    return button, value, table
+
+
+def test_a_column_delete_that_stops_at_its_log_entry_keeps_the_button_value(
+        window, gui_dialogs, main_window_dialogs, errors, monkeypatch, column_on_button):
+    button, value, table = column_on_button
+    series, field = window.series, window.field
+
+    def defaults():
+        return button.obj_defaults, field.tracing_trace.obj_defaults
+
+    assert defaults() == (value, value)
+    with monkeypatch.context() as m:
+        m.setattr(series, "addLog", lambda *a, **k: _stop("log"))
+        OBJECT_COMMANDS["Delete categorical column"](table, gui_dialogs)
+
+    assert [type(e) for e in errors] == [Stopped]
+    assert COLUMN not in series.user_columns
+    assert defaults() == (None, None)
+    assert series.modified
+    window.undo_act.trigger()
+    assert COLUMN in series.user_columns
+    assert defaults() == (value, value)
+    window.redo_act.trigger()
+    assert COLUMN not in series.user_columns
+    assert defaults() == (None, None)
+
+
+def test_a_column_delete_that_changes_nothing_records_no_earlier_change(
+        window, gui_dialogs, main_window_dialogs, errors, monkeypatch, column_on_button):
+    button, value, table = column_on_button
+    series = window.series
+    # what an earlier column edit left behind
+    series.addUserCol("earlier", ["x"])
+    button.obj_defaults["user_columns"]["earlier"] = "x"
+    series.removeUserCol("earlier")
+    assert series.palette_column_changes
+    with monkeypatch.context() as m:
+        m.setattr(series, "removeUserCol", lambda *a, **k: _stop("column"))
+        OBJECT_COMMANDS["Delete categorical column"](table, gui_dialogs)
+
+    assert [type(e) for e in errors] == [Stopped]
+    assert button.obj_defaults == value
+    assert window.field.series_states.undos == []
+    assert _undo_redo(window) == (False, True)

@@ -282,12 +282,11 @@ class DataTable(QDockWidget):
 
     @contextmanager
     def undoStep(self):
-        """One undo step for an edit of the series data, however it ends.
+        """One undo step for an edit of the series data.
 
-        An edit that raises before it changes anything leaves Undo and Redo
-        as they were. One that raises after a change keeps its step and marks
-        the series modified, so closing asks to save it. The edit's own error
-        is the one raised.
+        If the edit raises before it changes the objects, groups or columns,
+        Undo and Redo go back to what they were. If it raises after, its step
+        stays and the series is marked modified, so closing asks to save it.
         """
         states = self.series_states
         kept = states.keepRedo()

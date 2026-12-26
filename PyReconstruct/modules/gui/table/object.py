@@ -1216,9 +1216,15 @@ class ObjectTableWidget(DataTable):
             return
         
         with self.undoStep():
-            self.series.removeUserCol(response[0])
-            self.series_states.recordPaletteChanges(self.series.palette_column_changes)
-            self.mainwindow.field.syncTracingDefaults()
+            # emptied here too, so an error before removeUserCol does it
+            # leaves no earlier edit's changes to record
+            self.series.palette_column_changes = []
+            try:
+                self.series.removeUserCol(response[0])
+            finally:
+                # the palette buttons it had changed by then, also on an error
+                self.series_states.recordPaletteChanges(self.series.palette_column_changes)
+                self.mainwindow.field.syncTracingDefaults()
 
             self.manager.updateObjCols()
             self.mainwindow.seriesModified(True)

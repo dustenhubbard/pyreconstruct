@@ -367,12 +367,12 @@ class FlagTableWidget(DataTable):
     def _editSections(self, section_numbers, message : str, edit, show_progress=True):
         """Change flags on the sections given, as one undo step.
 
-        However the pass ends, the history, the list and the field are left
-        with what the section files have. If no section was written, the step
-        is taken back and Redo comes back. If one was, the step stays and the
-        series is marked modified, so closing asks to save it. The error that
-        stopped the pass is the one raised, also if this fails too. A series
-        opened during the pass is left alone.
+        The series is marked modified as soon as one section is written. If
+        an error stops the pass before that, the step is taken back and Redo
+        comes back. If it stops the pass later, the step stays with the
+        sections written, and the list and the field are brought up to date
+        with them. An error in that work is dropped if another came first.
+        A series opened during the pass is left alone.
 
             Params:
                 section_numbers (iterable): the sections to go through
@@ -394,6 +394,15 @@ class FlagTableWidget(DataTable):
             series_states=states,
             section_numbers=section_numbers,
         )
+
+        def noteWritten():
+            # a save can raise after it replaced the file and before it told
+            # the pass (Section._afterWrite). A file that is still the one
+            # the save wrote is a section written.
+            if section is not None and not listed:
+                state = getattr(section, "_written_state", None)
+                if self.series.data.sameFile(section.n, state):
+                    self.series.passWroteSection(section)
 
         def settle():
             nonlocal written
@@ -417,13 +426,16 @@ class FlagTableWidget(DataTable):
                 listed = False
                 if edit(section):
                     section.save()
+                    if not written and self.showsOpenSeries():
+                        # before the next progress update
+                        self.mainwindow.seriesModified(True)
                     written = True
                     self.manager.updateFlags(section)
                 listed = True
         except BaseException as e:
             error = e
 
-        for finish in (sections.close, settle, updateList, updateField):
+        for finish in (noteWritten, sections.close, settle, updateList, updateField):
             try:
                 finish()
             except BaseException as e:
@@ -487,12 +499,17 @@ class FlagTableWidget(DataTable):
             flags_dict[snum].append(flag)
 
         def delete(section):
+            removed_any = False
             for delete_flag in flags_dict[section.n]:
                 for section_flag in section.flags.copy():
                     if section_flag.equals(delete_flag):
                         section.removeFlag(section_flag)
+                        removed_any = True
                         break
-            return True
+            if not removed_any:
+                # the file no longer has the flags: only their rows go
+                self.manager.updateFlags(section)
+            return removed_any
 
         self._editSections(flags_dict, "Deleting flag(s)...", delete)
 

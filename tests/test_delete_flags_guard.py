@@ -14,9 +14,13 @@ from PyReconstruct.modules.gui.table import flag as flagmod
 
 
 def _stub(selected):
-    rec = {"enum": 0, "reload": 0, "modified": []}
+    rec = {"enum": 0, "reload": 0, "modified": [], "saved": []}
 
-    section = types.SimpleNamespace(n=0, flags=[], save=lambda: None)
+    # the section holds the flags selected
+    section = types.SimpleNamespace(
+        n=0, flags=list(selected), save=lambda: rec["saved"].append(list(section.flags))
+    )
+    section.removeFlag = section.flags.remove
 
     def one_section():
         yield 0, section
@@ -58,10 +62,13 @@ def test_delete_flags_no_selection_is_noop():
 
 def test_delete_flags_with_selection_proceeds():
     # a non-empty selection still runs the delete path (behavior preserved)
-    stub, rec = _stub([types.SimpleNamespace(snum=0)])
+    flag = types.SimpleNamespace(snum=0)
+    flag.equals = lambda other: other is flag
+    stub, rec = _stub([flag])
 
     flagmod.FlagTableWidget.deleteFlags(stub)
 
     assert rec["enum"] == 1
+    assert rec["saved"] == [[]], "the flag must be gone from the section saved"
     assert rec["reload"] == 1
-    assert rec["modified"] == [True]
+    assert set(rec["modified"]) == {True}
