@@ -417,23 +417,14 @@ class FieldWidgetTrace(FieldWidgetBase):
         if flag.name.startswith("import-conflict_") and not held:
             flag_cname = flag.name[flag.name.find("_")+1:]
             for cname, contour in self.section.contours.items():
-                if cname == flag_cname:
-                    for trace in contour:
-                        trace.hidden = False
-                else:
-                    for trace in contour:
-                        trace.hidden = True
-            # `hidden` is written on the trace in place, from outside
-            # `Section`, so no dual-write hook saw it and the columnar store
-            # still holds the old flags. Rebuild from the result. Not optional
-            # -- every `Section` carries a store and `hidden` is one of the
-            # eight columns it mirrors. Without this, clicking an
-            # import-conflict flag drifts the store on an ordinary user path
-            # (import traces -> conflict flags -> click one), and the next edit
-            # to one of these traces raises `ColumnarDualWriteMismatch` at the
-            # user. The next SAVE no longer does -- it rebuilds the store and
-            # logs the drift instead -- but the edit usually comes first.
-            self.section.resyncColumnarStore()
+                for trace in contour:
+                    # mark=False: the visit itself marks no contour as
+                    # changed. check=False: a row that differed before must
+                    # not stop the visit halfway
+                    self.section.setTraceAttribute(
+                        trace, "hidden", cname != flag_cname,
+                        check=False, mark=False
+                    )
 
         # set the selected flags: only a flag the field draws
         if self.flagDrawn(flag):
