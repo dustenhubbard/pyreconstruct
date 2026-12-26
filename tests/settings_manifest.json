@@ -27,6 +27,7 @@
     "backup_time": "bool",
     "backup_time_str": "str",
     "backup_user": "bool",
+    "bc_edit_in_place": "bool",
     "blend_act": "str",
     "changealignment_act": "str",
     "changetform_act": "str",

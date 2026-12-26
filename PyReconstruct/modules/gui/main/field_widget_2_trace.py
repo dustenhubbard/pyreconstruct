@@ -1015,13 +1015,32 @@ class FieldWidgetTrace(FieldWidgetBase):
             return
         for group in hidden:
             viz[group] = True
-        # traces_group_hide was filled when each section loaded; rebuild it for
-        # the groups still hidden, on both the shown section and the one the
-        # A/B flicker swaps back in without reloading
+        self.applyGroupVisibility()
+
+    def applyGroupVisibility(self):
+        """Hide the traces of the groups now hidden, and no others.
+
+        traces_group_hide was filled when each section loaded; it is rebuilt
+        on both the shown section and the one the A/B flicker swaps back in
+        without reloading.
+        """
         for section in (self.section, getattr(self, "b_section", None)):
             if section is not None:
                 section.traces_group_hide = []
-                section.setGroupVisibility(viz)
+                section.setGroupVisibility(self.series.groups_visibility)
+
+    def redrawGroups(self):
+        """Redraw after a group is shown or hidden from the Groups menu.
+
+        An open scissors cut is backed out first, so the trace being cut is
+        hidden or shown with its group. A trace no longer drawn is deselected;
+        Show all draws every one, and deselects the hidden ones when it ends.
+        """
+        self.cancelOpenScissorsCut()
+        self.applyGroupVisibility()
+        if not self.show_all_traces:
+            self.deselectUnshownTraces()
+        self.generateView()
 
     def syncTracingDefaults(self):
         """Copy the current palette button's object defaults onto the tracing

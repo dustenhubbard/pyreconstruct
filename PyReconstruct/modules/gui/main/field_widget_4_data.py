@@ -179,6 +179,9 @@ class FieldWidgetData(FieldWidgetObject):
     def prepareProfileAdjustment(self, kind):
         """Preserve a profile before its first adjustment in this open series.
 
+        With the option bc_edit_in_place on, a brightness/contrast profile is
+        changed without asking, and nothing is preserved.
+
         Every change to the section's transform or brightness/contrast comes
         here first, so a held copy refuses it here (refuseHeldSection).
 
@@ -190,6 +193,10 @@ class FieldWidgetData(FieldWidgetObject):
         alignment = kind == "alignment"
         series = self.series
         if series.isWelcomeSeries():
+            return True
+        if not alignment and series.getOption("bc_edit_in_place"):
+            # Not noted in profile_adjustments: no backup was made, so with
+            # the option off again the next change asks.
             return True
         current = series.alignment if alignment else series.bc_profile
         profiles = self.section.tforms if alignment else self.section.bc_profiles
