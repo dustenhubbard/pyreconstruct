@@ -345,6 +345,41 @@ class VPlotter(vedo.Plotter):
             self.remove(msh)
             raise
 
+    def makeScaleCubes(self, cube_dicts : list) -> list:
+        """Make scale cubes and draw them in the window, not in the scene's
+        list yet. An error leaves none of them there.
+
+            Params:
+                cube_dicts (list): each cube's attributes; None for a new one
+            Returns:
+                (list): the scene objects, for listScaleCube
+        """
+        made = []
+        try:
+            for attrs_dict in cube_dicts:
+                color = (150, 150, 150)
+                sc_mesh = vedo.Cube(side=1, c=color)
+                sc_mesh.lw(5)
+                name = attrs_dict["name"] if attrs_dict else "Scale Cube"
+                cube = SceneObject(sc_mesh, self.series, name, "scale_cube", color, 1)
+                if attrs_dict:
+                    cube.setColor(attrs_dict["color"])
+                    cube.setAlpha(attrs_dict["alpha"])
+                    cube.applyTform(attrs_dict["tform"])
+                else:
+                    pos = self.camera.GetFocalPoint()  # get the approx center of the scene
+                    cube.translate(*pos)
+                self.draw(sc_mesh)
+                made.append(cube)
+        except BaseException:
+            self.remove([cube.msh for cube in made])
+            raise
+        return made
+
+    def listScaleCube(self, cube) -> "SceneObject":
+        """Put a cube from makeScaleCubes in the scene's list."""
+        return self.objs.add(cube.msh, self.series, cube.name, cube.type, cube.color, cube.alpha)
+
     def createScaleCube(self, attrs_dict=None, save_state=False):
         """Create the scale cube in the 3D scene.
 
@@ -352,22 +387,22 @@ class VPlotter(vedo.Plotter):
                 attrs_dict (dict): the cube's attributes; None for a new one
                 save_state (bool): True if undo state should be saved
         """
-        sc_mesh = vedo.Cube(side=1, c=(150, 150, 150))
-        sc_mesh.lw(5)
         # drawn before it is listed or takes a step: an error leaves neither
-        self.draw(sc_mesh)
+        cube, = self.makeScaleCubes([attrs_dict])
         if save_state: self.saveState()
-        name = attrs_dict["name"] if attrs_dict else "Scale Cube"
-        sc_scene_obj = self.objs.add(sc_mesh, self.series, name, "scale_cube", (150, 150, 150), 1)
-        if attrs_dict:
-            sc_scene_obj.setColor(attrs_dict["color"])
-            sc_scene_obj.setAlpha(attrs_dict["alpha"])
-            sc_scene_obj.applyTform(attrs_dict["tform"])
-        else:
-            pos = self.camera.GetFocalPoint()  # get the approx center of the scene
-            sc_scene_obj.translate(*pos)
-        
-        return sc_scene_obj
+        return self.listScaleCube(cube)
+
+    def close(self):
+        """Close the plotter, without a scene that loadScene set aside."""
+        # they go while there is a renderer to let go of them: the closed
+        # window would keep the hidden meshes
+        listed = [obj.msh for obj in self.objs.values()]
+        hidden = [o for o in self.objects if isinstance(o, vedo.Mesh) and o not in listed]
+        self.remove(hidden)
+        # showFirst lists a mesh's actor beside it
+        actors = [msh.actor for msh in hidden]
+        self.objects = [o for o in self.objects if o not in actors]
+        return super().close()
 
     def mouseMoveEvent(self, event):
         """Called when mouse is moved -- display coordinates."""
@@ -1867,16 +1902,20 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         self.undo_states.append(self.saveScene(return_dict=True))
         self.redo_states = []
         
-    def loadState(self, save_state : dict, opened : tuple):
+    def loadState(self, save_state : dict, opened : tuple, cubes : list):
         """Load a previous scene state.
         
             Params:
                 save_state (dict): the state to load--exactly what is exported by saveScene
                 opened (tuple): the objects and z-traces to add from the open
                     series (broughtBack, settled by settleAdd)
+                cubes (list): the state's scale cubes, drawn (makeScaleCubes);
+                    they take the place of the scene's
         """
-        ## Track IDs found in file
-        checked_ids = set()
+        ## Track IDs found in file, and those of its scale cubes, listed first
+        ## so that an error below leaves none drawn that isn't in the scene
+        checked_ids = {self.plt.listScaleCube(cube).id for cube in cubes}
+        if cubes: self.plt.checkScaleCube()
 
         ## Check objects and ztraces
         series_objs_to_add = {}
@@ -1900,18 +1939,6 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             if obj_id not in checked_ids:
                 scene_obj = self.plt.objs[obj_id]
                 self.plt.removeSceneObj(scene_obj)
-                
-        ## Check scale cubes
-        for sc_dict in save_state["scale_cubes"]:
-            sc_id = sc_dict["id"]
-            checked_ids.add(sc_id)
-            # create scale cube if not in scene
-            if sc_id not in self.plt.objs.keys():
-                self.plt.toggleScaleCube(True, sc_dict, save_state=False)
-                # directly modify otherwise
-            else:
-                sc_obj = self.plt.objs[sc_id]
-                sc_obj.setAttrs(sc_dict, self.series)
                 
         ## Add removed objects back to scene
         objs, ztraces = opened
@@ -2003,6 +2030,8 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             return
 
         current_state = self.saveScene(return_dict=True)
+        # drawn before the scene or either stack changes: an error leaves both
+        cubes = self.plt.makeScaleCubes(state["scene_objects"]["scale_cubes"])
         if redo:
             state = self.redo_states.pop()
             self.undo_states.append(current_state)
@@ -2010,7 +2039,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             state = self.undo_states.pop()
             self.redo_states.append(current_state)
             
-        self.loadState(state["scene_objects"], settled)
+        self.loadState(state["scene_objects"], settled, cubes)
         self.plt.render()
         
     def setStep(self):

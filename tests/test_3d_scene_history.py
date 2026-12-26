@@ -9,9 +9,11 @@ whether anything in it could be built.
 Driven through the real menus and the real 3D window, with only its drawing
 off, under both store settings.
 """
+import gc
 import json
 import os
 import shutil
+import weakref
 
 import pytest
 
@@ -731,6 +733,90 @@ def test_a_cube_that_fails_from_the_menu_changes_nothing(
     _still_steps(viewer)
 
 
+def _cubes(viewer):
+    return viewer.plt.objs.getType("scale_cube")
+
+
+@pytest.mark.parametrize("fault", ["making it", "drawing it"])
+@pytest.mark.parametrize("way", ["undo", "redo"])
+@pytest.mark.parametrize("step", ["hide the cube", "move an object", "remove an object"])
+def test_a_cube_that_fails_keeps_the_step(
+        drawn, monkeypatch, real_3d, step, way, fault):  # noqa: F811  (fixture)
+    """The cube of an Undo or Redo step can't be made or drawn: the same
+    meshes, both histories and the box stay, one error, and the same command
+    then works. Undo draws the cube of every step again."""
+    drawn.addTo3D([MINE, OTHER])
+    viewer = drawn.viewer
+    states = [_shown(viewer)]
+    shown_again = [_toggle] if (way, step) == ("redo", "hide the cube") else []
+    for act in [_toggle, STEPS[step], *shown_again]:
+        act(drawn, viewer, monkeypatch)
+        states.append(_shown(viewer))
+    act = viewer.undo_act
+    if way == "redo":
+        act = viewer.redo_act
+        viewer.undo_act.trigger()
+
+    def now():
+        return ([(o.id, id(o.msh)) for o in viewer.plt.objs.values()], _shown(viewer),
+                viewer.undo_states[:], viewer.redo_states[:],
+                viewer.togglesc_act.isChecked(), list(viewer.plt.selected))
+
+    before, (undone, redone) = now(), _steps(viewer)
+    with monkeypatch.context() as patch:
+        CUBE_FAILS[fault](patch)
+        act.trigger()
+
+    assert len(real_3d) == 1 and "no build" in real_3d[0]
+    assert now() == before and _only_what_is_listed(viewer)
+
+    act.trigger()
+
+    wanted = 1 if way == "undo" else len(states) - 1
+    assert _shown(viewer) == states[wanted] and len(real_3d) == 1
+    assert _steps(viewer) == ((undone - 1, redone + 1) if way == "undo"
+                              else (undone + 1, redone - 1))
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+
+
+def test_a_second_cube_that_fails_keeps_the_step(
+        drawn, scene, monkeypatch, real_3d):  # noqa: F811  (fixture)
+    """A step with two scale cubes and an object, the second cube of which
+    can't be made: the first isn't left in the window."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    for _ in range(2):
+        scene.plt.toggleScaleCube(True)
+    _cubes(scene)[0].setColor((1, 2, 3))
+    _cubes(scene)[1].setAlpha(0.5)
+    _cubes(scene)[1].translate(4, 5, 6)
+    whole = _shown(scene)
+    scene.plt.selectAll()
+    scene.plt.removeSelected()
+    assert _names(scene) == [] and _steps(scene) == (3, 0)
+    cube, made = custom_plotter.vedo.Cube, []
+
+    def second_fails(*a, **k):
+        made.append(1)
+        if len(made) == 2:
+            raise RuntimeError("no build")
+        return cube(*a, **k)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(custom_plotter.vedo, "Cube", second_fails)
+        scene.undo_act.trigger()
+
+    assert len(real_3d) == 1 and made == [1, 1]
+    real_3d.clear()
+    assert _names(scene) == [] and _steps(scene) == (3, 0)
+    assert _checked(scene) and _only_what_is_listed(scene)
+
+    scene.undo_act.trigger()
+
+    assert _shown(scene) == whole and _steps(scene) == (2, 1)
+    assert _checked(scene) and _only_what_is_listed(scene)
+
+
 def test_the_old_scene_is_hidden_while_a_file_is_built(
         drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
     """Nothing of the open scene shows beside the file's objects, and none of
@@ -856,18 +942,18 @@ def test_an_empty_scene_file_still_empties_the_scene(
     assert real_3d == []
 
 
-def test_a_window_closed_during_the_load_stays_closed(
-        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
-    """Closed while a file is loaded into an open scene: nothing is put
-    back into it, and no error."""
+def _closed_during_a_load(window, monkeypatch, tmp_path):
+    """The 3D window with an open scene, closed while a file is loaded. Also
+    a call for each of its meshes, and for what VTK draws of it, that returns
+    None once that is gone."""
     import threading
 
     from PySide6.QtCore import QTimer
+    from vtkmodules.vtkCommonCore import vtkWeakReference
 
     from PyReconstruct.modules.gui.popup import custom_plotter
 
-    errors = _errors(monkeypatch)
-    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    viewer = _with_everything(window, monkeypatch, tmp_path)
     build, done = custom_plotter.generateVolumes, threading.Event()
 
     def close():
@@ -880,11 +966,34 @@ def test_a_window_closed_during_the_load_stays_closed(
         assert done.wait(30)
         return result
 
-    monkeypatch.setattr(custom_plotter, "generateVolumes", building)
+    path = _saved_scene(window, tmp_path, [OTHER])
+    old = []
+    for obj in viewer.plt.objs.values():
+        old.append(weakref.ref(obj.msh))
+        for part in (obj.msh.actor, obj.msh.dataset):
+            ref = vtkWeakReference()
+            ref.Set(part)
+            old.append(ref.Get)
+    with monkeypatch.context() as patch:
+        patch.setattr(custom_plotter, "generateVolumes", building)
+        _load_3d_scene(window, monkeypatch, path)
+    return viewer, old
 
-    _load_3d_scene(drawn, monkeypatch, _saved_scene(drawn, tmp_path, [OTHER]))
 
-    assert viewer.is_closed and _3d_windows() == [] and _names(viewer) == []
+def test_a_window_closed_during_the_load_stays_closed(
+        drawn, monkeypatch, tmp_path, real_3d, qapp):  # noqa: F811  (fixture)
+    """Closed while a file is loaded into an open scene: nothing is put
+    back into it, no error, and none of its meshes is kept, however often."""
+    errors, kept = _errors(monkeypatch), []
+
+    for _ in range(3):
+        viewer, old = _closed_during_a_load(drawn, monkeypatch, tmp_path)
+
+        assert viewer.is_closed and _3d_windows() == [] and _names(viewer) == []
+        kept += old
+        qapp.processEvents()
+        gc.collect()
+        assert len(old) == 9 and [ref for ref in kept if ref() is not None] == []
     assert real_3d == [] and errors == []
 
 
