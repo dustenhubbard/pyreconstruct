@@ -590,13 +590,11 @@ class FieldWidgetTrace(FieldWidgetBase):
             if self.section.selected_traces:
 
                 # Focus mode needs one of the object's traces to edit. With
-                # none of them drawn (Hide all keeps a selection; Select all
-                # takes a hidden trace inside the ROI box whose shown
-                # siblings are outside it), it would start with nothing
-                # selected: the next arrow key would move the section, and a
-                # focus-mode click would give a trace the previous focused
-                # object's name. So it is refused before the tool, a drag,
-                # the selection, focus or the clipboard changes.
+                # none of them drawn (Hide all keeps a selection), it would
+                # start with nothing selected: the next arrow key would move
+                # the section, and a focus-mode click would give a trace the
+                # previous focused object's name. So it is refused before the
+                # tool, a drag, the selection, focus or the clipboard changes.
                 name = self.section.selected_traces[-1].name
                 if not self.focusEntryTraces(name):
                     notify(FOCUS_NOTHING_SHOWN)
@@ -693,10 +691,15 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.generateView(generate_image=False)
     
     def selectAllTraces(self):
+        """Select every trace the field shows, and nothing else."""
         # disable if trace layer is hidden
         if self.hide_trace_layer:
             return
         self.section.selectAllTraces()
+        # a selected trace that isn't drawn would move unseen with an arrow key
+        self.section.selected_traces = self.drawnTraces(
+            self.section.selected_traces
+        )
         self.generateView(generate_image=False)
 
     def invertTraceSelection(self):

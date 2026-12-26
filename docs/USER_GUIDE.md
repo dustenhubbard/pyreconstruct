@@ -942,7 +942,8 @@ last. For z-traces, choose **Ztrace ▸ Edit z-trace attributes…**.
 
 Also in the field menu:
 
-- **Select all traces** (`Cmd+A`) / **Deselect all traces** (`Cmd+D`).
+- **Select all traces** (`Cmd+A`) / **Deselect all traces** (`Cmd+D`). Hidden
+  traces are left out unless **Toggle show all** is on.
 - The **View** submenu has toggles; most put a colored border on the field:
     - **Toggle hide all** (`H`, red border) hides every trace, and **Toggle
       show all** (`A`, green border) shows every trace, hidden ones too.
