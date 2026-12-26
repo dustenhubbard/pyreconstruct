@@ -1,8 +1,10 @@
-"""An import puts the merged contours in both sections' columnar stores.
+"""An import leaves both sections' columnar stores in step with their traces.
 
 `Section.importTraces` merges on copies of the contours, then replaces those of
-both sections with `Section.replaceContours`. `save` rebuilds the store, so each
-test here reads it as the import hands the section to `save`.
+both sections with `Section.replaceContours`. The section gets the merge. The
+other one keeps its own traces, scaled to this magnification. `save` rebuilds
+the store, so these tests read the stores before it, and the tests of an import
+that fails check that it never got to `save`.
 """
 
 import pytest
@@ -84,7 +86,7 @@ def _state(section):
     )
 
 
-def test_both_stores_hold_the_merge_before_the_save(section, other, at_save):
+def test_both_stores_are_in_step_before_the_save(section, other, at_save):
     ours, theirs = _ids(section), _ids(other)
     generations = section._columns.generation, other._columns.generation
 
@@ -135,21 +137,24 @@ def test_a_contour_taken_whole_is_not_shared_with_the_other_section(section, oth
 
 
 def test_a_merge_that_stops_keeps_the_contours_and_the_store(section, other, at_save, monkeypatch):
-    merge, merged = Contour.importTraces, []
+    # the names come in set order: stop after the last, whichever it is
+    names, merged = {*section.contours, *other.contours}, set()
+    merge = Contour.importTraces
 
-    def stopsAtTheThird(self, *args, **kwargs):
-        if len(merged) == 2:
+    def stopsAfterTheLast(self, *args, **kwargs):
+        conflicts = merge(self, *args, **kwargs)
+        merged.add(self.name)
+        if merged == names:
             raise RuntimeError("stopped")
-        merged.append(self.name)
-        return merge(self, *args, **kwargs)
+        return conflicts
 
-    monkeypatch.setattr(Contour, "importTraces", stopsAtTheThird)
+    monkeypatch.setattr(Contour, "importTraces", stopsAfterTheLast)
     before = _state(section), _state(other)
 
     with pytest.raises(RuntimeError, match="stopped"):
         section.importTraces(other)
 
-    assert len(merged) == 2 and not at_save
+    assert merged == names and not at_save
     assert (_state(section), _state(other)) == before
 
 

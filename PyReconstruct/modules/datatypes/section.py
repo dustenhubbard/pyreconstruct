@@ -2209,9 +2209,9 @@ class Section():
         """Build (or rebuild) the parallel store from the object model.
 
         The public repair for a section whose traces or contours were edited
-        from outside this class, and the only way a store is ever created.
-        `__init__` calls it once per section, and the out-of-class edit sites
-        (listed in the module header) call it after they are done.
+        from outside this class. `__init__` calls it once per section, and the
+        out-of-class edit sites (listed in the module header) call it after they
+        are done.
 
         The work itself is `_rebuildColumnarStore`, which this delegates to and
         which `save()` reaches independently through its own rebuild. The split
@@ -3814,9 +3814,11 @@ class Section():
     ):
         """Import the traces from another section.
 
-        If the merge stops or a store cannot be built, this section keeps its
-        contours and its store. Tags merged and points scaled before that stay
-        changed on the traces, so the caller must not go on with either section.
+        If the merge stops, or a store cannot be built before the save, this
+        section keeps the contours and the store it had. Tags merged, points
+        scaled and flags added by then stay. An error in the save comes after
+        the section has the result. After any error the caller must not go on
+        with either section.
         
             Params:
                 other (Section): the section with traces to import
@@ -4032,8 +4034,8 @@ class Section():
             
             if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
 
-        ## The other section too: its traces were scaled above, and it has an
-        ## empty contour for each name that only this section had
+        ## The other section keeps its own traces. Those of the names merged were
+        ## scaled above, and each merged name it lacked has an empty contour
         other.replaceContours(o_contours, whole=True)
         self.replaceContours(contours, whole=True)
 

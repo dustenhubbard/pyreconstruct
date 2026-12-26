@@ -928,7 +928,7 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/datatypes/contour.py::Contour.importTraces.addDuplicate":
         "REPAIRED by its only caller: `Section.importTraces` is the sole "
         "caller of `Contour.importTraces`, and it ends in `replaceContours()` "
-        "on both sections, which builds each store from the merged traces",
+        "on both sections, which builds each store from its section's traces",
     "modules/datatypes/series.py::Series.copyObjects":
         "DETACHED: renames `trace.copy()`, then addTrace",
     "modules/datatypes/series.py::Series.repairSelfCrossingTraces":
@@ -2182,7 +2182,7 @@ def test_the_check_reports_every_divergent_field_not_only_the_first(real_section
 
 
 def test_resyncing_repairs_a_corrupted_store(real_section):
-    """The escape hatch the import path uses, and its only guarantee.
+    """The escape hatch for an edit from outside `Section`, and its only guarantee.
 
     `resyncColumnarStore` throws the store away and rebuilds it from the object
     model, so it *cannot* report a divergence that happened before it ran. That
