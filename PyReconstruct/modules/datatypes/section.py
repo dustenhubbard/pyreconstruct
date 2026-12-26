@@ -2146,14 +2146,10 @@ class Section():
     # generation counter; the store's own docstring says why that must not be
     # skipped even though nothing this slice does reads the counter.
     #
-    # `importTraces` is the one method here that replaces whole contour trace
-    # *lists* rather than going through any of the above: `Contour.importTraces`
-    # rebinds `self.traces` outright, and the history shortcut swaps one Contour
-    # object for another. There is no sequence of per-row mutations to mirror, so
-    # the store is rebuilt from the object model at the end of it instead of
-    # pretending to have tracked it. That is honest but limited, and the limit is
-    # worth stating plainly: the consistency check proves nothing about the
-    # inside of an import. Modelling an import as store operations is later work.
+    # `importTraces` goes through none of the above. It merges on copies of the
+    # contours and hands the result to `replaceContours`, which builds the store
+    # from it. There are no per-row changes to mirror, so the consistency check
+    # says nothing about the inside of an import.
     #
     # Paths that edit a section's traces or contours from OUTSIDE this class are
     # the reason always-on was more than deleting an `if`. Under the gate they
@@ -2213,10 +2209,9 @@ class Section():
         """Build (or rebuild) the parallel store from the object model.
 
         The public repair for a section whose traces or contours were edited
-        from outside this class, and the only way a store is ever created.
-        `__init__` calls it once per section, and the import path and the
-        out-of-class edit sites (listed in the module header) call it after
-        they are done.
+        from outside this class. `__init__` calls it once per section, and the
+        out-of-class edit sites (listed in the module header) call it after they
+        are done.
 
         The work itself is `_rebuildColumnarStore`, which this delegates to and
         which `save()` reaches independently through its own rebuild. The split
@@ -2255,7 +2250,7 @@ class Section():
         """Throw the store away and build a new one from the object model.
 
         The work behind `resyncColumnarStore` (the public repair), behind
-        `replaceContours` (undo and redo) and behind
+        `replaceContours` (undo, redo and import) and behind
         `_rebuildColumnarStoreForSave` (the rebuild every `save()` runs). Read
         `resyncColumnarStore`'s docstring for the generation-counter and
         identity-map reasoning, which belongs to this method and is documented
@@ -2533,7 +2528,7 @@ class Section():
             ## round-trips) while costing the user the rest of the session.
             ##
             ## The check itself is NOT weakened: `resyncColumnarStore`, the
-            ## import path and every section load still raise on it, and
+            ## import and every section load still raise on it, and
             ## `test_building_a_store_still_checks_the_row_arity` still pins
             ## that. What changed is only that `save()` stopped being one of
             ## the places it can crash.
@@ -2578,17 +2573,6 @@ class Section():
         nobody can retrieve would not be a signal.
         """
         print(f"WARNING: {message}", file=sys.stderr)
-
-    def _dualWriteResync(self):
-        """Rebuild the store, if there is one.
-
-        The `__new__`-tolerant form. `resyncColumnarStore` is the one callers
-        outside this class use, because a caller that has a real `Section` in
-        its hand wants a rebuild rather than a silent skip.
-        """
-        if self._columns is None:
-            return
-        self.resyncColumnarStore()
 
     def _rowFor(self, trace : Trace, operation : str) -> int:
         """The store row mirroring `trace`, or raise saying it has none."""
@@ -3829,6 +3813,12 @@ class Section():
             dt_str : str=None
     ):
         """Import the traces from another section.
+
+        If the merge stops, or a store cannot be built before the save, this
+        section keeps the contours and the store it had. Tags merged, points
+        scaled and flags added by then stay. An error in the save comes after
+        the section has the result. After any error the caller must not go on
+        with either section.
         
             Params:
                 other (Section): the section with traces to import
@@ -3849,7 +3839,12 @@ class Section():
         if group_filters:
 
             other_groups = other.series.object_groups.getGroupDict()
-        
+
+        ## The merge works on copies. Both sections get the result at the end,
+        ## each with its store (replaceContours)
+        contours = self.contours.copy()
+        o_contours = other.contours.copy()
+
         for cname in all_contour_names:
 
             if not passesFilters(cname, regex_filters):
@@ -3872,19 +3867,18 @@ class Section():
             ## Flag as modified
             self.modified_contours.add(cname)
 
-            ## Create empty contour if does not exist
-            if cname not in self.contours:
-                self.contours[cname] = Contour(cname, [])
-                
-            if cname not in other.contours:
-                other.contours[cname] = Contour(cname, [])
+            ## Copy the contour, or create an empty one if it does not exist
+            contours[cname] = Contour(cname, [*contours.get(cname, ())])
+
+            if cname not in o_contours:
+                o_contours[cname] = Contour(cname, [])
             
             ## Adjust contours in other series to match current series mag
             mags_match = abs(other.mag - self.mag) <= 1e-8
 
             if not mags_match:
                 
-                for trace in other.contours[cname]:
+                for trace in o_contours[cname]:
                     trace.magScale(other.mag, self.mag)
 
             # Check the histories to find which contour has been modified since
@@ -3923,8 +3917,8 @@ class Section():
                     # neither -- the current series', which the two contours are
                     # being assumed to already agree on
                     take_other = modified_since_diverge[1]
-                    keeper = other.contours[cname] if take_other else self.contours[cname]
-                    donor = self.contours[cname] if take_other else other.contours[cname]
+                    keeper = o_contours[cname] if take_other else contours[cname]
+                    donor = contours[cname] if take_other else o_contours[cname]
 
                     # the traces the shortcut would destroy outright
                     orphans = tracesWithoutCounterpart(donor, keeper)
@@ -3944,7 +3938,7 @@ class Section():
                         history_orphans = orphans
                     else:
                         if take_other:
-                            self.contours[cname] = other.contours[cname]
+                            contours[cname] = Contour(cname, o_contours[cname].getTraces())
                         if orphans:
                             # a removal recorded by a human is being propagated;
                             # it is allowed to destroy work, but never silently
@@ -3955,15 +3949,15 @@ class Section():
                                 if take_other else
                                 "this series' history records it as deliberately removed",
                             )
-                        if self.contours[cname].isEmpty(): del(self.contours[cname])  # remove contour from self if empty
+                        if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
                         continue
 
             # import the contour
             ## self.mag, not other.mag: the loop above has already brought the
             ## other series' traces onto this section's magnification with
             ## Trace.magScale, so the comparison happens entirely in these units.
-            conflict_traces_s, conflict_traces_o = self.contours[cname].importTraces(
-                other.contours[cname], threshold, keep_above, self.mag
+            conflict_traces_s, conflict_traces_o = contours[cname].importTraces(
+                o_contours[cname], threshold, keep_above, self.mag
             )
 
             # A history shortcut was declined above because it would have
@@ -3982,7 +3976,7 @@ class Section():
 
             # if one or both series have no conflicts, no need to flag them or check for favor below the threshold
             if not conflict_traces_s or not conflict_traces_o:
-                if self.contours[cname].isEmpty(): del(self.contours[cname])  # remove contour from self if empty
+                if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
                 continue
 
             # iterate through conflict pool and favor the requested traces
@@ -4003,7 +3997,7 @@ class Section():
                         ## trace", and this site deletes a trace on the answer.
                         if trace1.overlaps(trace2, threshold=0, open_curve=False):
                             traces2.remove(trace2)
-                            self.contours[cname].remove(trace2)
+                            contours[cname].remove(trace2)
                             removed_by_policy.append(trace2)
                 # clear favored traces, as they will never be conflicts
                 traces1.clear()
@@ -4038,24 +4032,12 @@ class Section():
                     x, y = trace.getCentroid()
                     self.flags.append(Flag(f"import-conflict_{trace.name}", x, y, self.n, trace.color))
             
-            if self.contours[cname].isEmpty(): del(self.contours[cname])  # remove contour from self if empty
+            if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
 
-        # An import rebinds whole contour trace lists rather than going through
-        # addTrace/removeTrace, so there is no sequence of row operations to
-        # mirror. Rebuild the store from the result instead of pretending it was
-        # tracked -- which is honest but limited, and the limit is worth stating
-        # plainly: the consistency check proves nothing about the inside of an
-        # import, only that the two agree once it returns. Modelling an import
-        # as store operations is later work.
-        #
-        # `other` is rebuilt too, because the mag loop above rewrote ITS traces'
-        # coordinates in place and the loop over `other.contours` above created
-        # empty contours on it. `_dualWriteResync` on both rather than
-        # `resyncColumnarStore`, because either side may be a `Section.__new__`
-        # stand-in that never built a store, and inventing one here would turn a
-        # deliberate test shortcut into a construction error.
-        self._dualWriteResync()
-        other._dualWriteResync()
+        ## The other section keeps its own traces. Those of the names merged were
+        ## scaled above, and each merged name it lacked has an empty contour
+        other.replaceContours(o_contours, whole=True)
+        self.replaceContours(contours, whole=True)
 
         self.save()
 
