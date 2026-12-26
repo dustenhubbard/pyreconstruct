@@ -96,7 +96,8 @@ def unitShape(trace : Trace) -> list:
     unit = trace.copy()
     unit.centerAtOrigin()
     unit.resize(1)
-    return unit.points
+    # at a very large size, scaling can round all the points to one
+    return unit.points if len(set(unit.points)) > 1 else []
 
 
 def cellText(trace : Trace, column : int) -> str:
@@ -289,7 +290,12 @@ def filledNames(names : list) -> list:
 
 
 def filledDown(rows : tuple, selected : list, columns : list) -> tuple:
-    """The rows with the selected cells filled from the top selected row."""
+    """The rows with the selected cells filled from the top selected row.
+
+        Raises:
+            ValueError: if the names cannot be numbered or a cell cannot hold
+                its value. Nothing is filled then.
+    """
     new = list(rows)
     for column in columns:
         texts = [cellText(rows[r], column) for r in selected]
@@ -298,7 +304,12 @@ def filledDown(rows : tuple, selected : list, columns : list) -> tuple:
         else:
             texts = [texts[0]] * len(texts)
         for r, text in zip(selected, texts):
-            new[r] = withCellText(new[r], column, text, RADIUS in columns)
+            try:
+                new[r] = withCellText(new[r], column, text, RADIUS in columns)
+            except ValueError as e:
+                raise ValueError(
+                    f"Row {r + 1}, {COLUMNS[column]}: {e} Nothing was filled."
+                ) from None
     return tuple(new)
 
 

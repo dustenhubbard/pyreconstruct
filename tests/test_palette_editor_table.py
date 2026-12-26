@@ -246,6 +246,25 @@ def test_the_default_shapes_can_be_any_size(qapp, radius):
         assert _wrong(withCellText(trace, RADIUS, radius), float(radius)) is None
 
 
+@pytest.mark.parametrize("column", [SHAPE, RADIUS])
+def test_a_huge_stamp_is_drawn_or_refused(qapp, column):
+    landed = Counter()
+    for exponent in range(1, 309):
+        for trace in Series.getDefaultPaletteTraces():
+            text = f"3e{exponent}"
+            if column == SHAPE:
+                text = f"{text} 0; 0 {text}; -{text} 0; 0 -{text}"
+            try:
+                new = withCellText(trace, column, text)
+            except ValueError:
+                landed["refused"] += 1
+                continue
+            radius = trace.getRadius() if column == SHAPE else float(text)
+            assert _wrong(new, radius) is None, text
+            landed["drawn"] += 1
+    assert landed["refused"] and landed["drawn"]
+
+
 def test_a_shape_off_center_stays_there_until_it_is_edited():
     old = _button()
     old.points = [(x + 100, y) for x, y in old.points]
@@ -576,6 +595,26 @@ def test_a_radius_that_moves_the_stamp_off_its_button_is_refused(real_series, ed
 
     assert edit_palettes(steps)
     assert _reopened(real_series)[0].points == points
+
+
+def test_a_fill_that_a_row_cannot_hold_names_its_cell(real_series, edit_palettes):
+    palette = real_series.palette_traces[real_series.palette_index[0]]
+    palette[0].resize(0.013631)
+    palette[2].points = [
+        (-0.0004, -0.000425), (0.0004, 0.000375), (0.0004, -0.000425), (-0.0004, 0.000475)
+    ]
+
+    def steps(dialog):
+        rows = dialog.currentPalette().rows
+        _select(dialog, 0, RADIUS, 2, RADIUS)
+        dialog.fill_act.trigger()
+        text = dialog.message.text()
+        assert text.startswith("Row 3, Stamp Radius: A button can't save or draw")
+        assert text.endswith("Nothing was filled.")
+        assert dialog.currentPalette().rows == rows
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
 
 
 def test_a_stamp_saved_as_one_point_has_no_shape(real_series, edit_palettes):
