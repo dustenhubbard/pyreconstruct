@@ -39,7 +39,8 @@ OPTIONS = {
 
 # How a value outside the options is shown. A palette from an old .ser file can
 # hold a style of None. A .ser export writes it as solid, and the field draws it
-# as solid, except that it is see-through while its trace is highlighted.
+# as solid, except that the standard highlight of a selected trace leaves it
+# see-through.
 DRAWN_AS = {FILL_MODE: "solid", FILL_CONDITION: "unselected"}
 
 _LAST_NUMBER = re.compile(r"([0-9]+)[^0-9]*\Z")
@@ -85,8 +86,12 @@ def tagsText(tags) -> str:
 
 
 def unitShape(trace : Trace) -> list:
-    """The trace's points centered on the origin with a radius of 1."""
-    if not trace.points or not trace.getRadius():
+    """The trace's points centered on the origin with a radius of 1.
+
+    Empty for a trace with no shape. One point stored several times is no
+    shape either, though getRadius can be above 0 for it.
+    """
+    if len(set(trace.points)) < 2 or not trace.getRadius():
         return []
     unit = trace.copy()
     unit.centerAtOrigin()
@@ -144,42 +149,54 @@ def _parseRadius(text):
     return radius
 
 
+def _fits(trace, radius):
+    """Whether the trace is a shape with this radius that lies on its button.
+
+    A button draws the points where they are, around the origin, and is four
+    radii wide. A coordinate that is not finite fails the comparisons.
+    """
+    size = trace.getRadius()
+    # 1%, and two units of the last decimal a save keeps: rounding can move
+    # both the farthest point and the centroid by most of one
+    slack = radius / 100 + 2e-7
+    return (
+        len(unitShape(trace)) > 1
+        and abs(size - radius) <= slack
+        and all(abs(v) <= size + slack for point in trace.points for v in point)
+    )
+
+
 def _resize(trace, radius):
     """Center the trace and give it a radius, if the result can be saved and drawn.
 
-    A palette button draws the points where they are, so a shape far from the
-    origin lands outside the button, or too far away to be drawn at all.
+    Trace finds the centroid of a very small area another way, so near that
+    size the center or the radius of a shape can come out wrong. Such a result
+    is refused, as it is now or as it will be read from the saved file.
     """
     try:
-        # twice: a very small area gets its centroid from another formula, and
-        # for a shape that crosses itself the two can be far apart
+        # twice, because the centroid can move when the size changes
         for _ in range(2):
             trace.centerAtOrigin()
             trace.resize(radius)
-        # a save keeps 7 decimals of each coordinate, so a tiny shape would be
-        # saved as a point
         saved = trace.copy()
         saved.points = [(round(x, 7), round(y, 7)) for x, y in trace.points]
-        # a button is four radii wide
-        reach = 2 * saved.getRadius()
-        fits = reach > 0 and all(
-            isfinite(v) and abs(v) <= reach for point in saved.points for v in point
-        )
+        fits = _fits(trace, radius) and _fits(saved, radius)
     except ArithmeticError:  # too large or too small to calculate with
         fits = False
     if not fits:
         raise ValueError("A button can't save or draw a stamp of this shape and size.")
 
 
-def withCellText(trace : Trace, column : int, text : str, radius_text : str = None) -> Trace:
+def withCellText(trace : Trace, column : int, text : str, resized : bool = False) -> Trace:
     """The trace with one cell set from its text form.
 
         Params:
             trace (Trace): the button
             column (int): the column of the cell
             text (str): the new text of the cell
-            radius_text (str): the text its Stamp Radius cell gets next, if
-                any. A new shape takes that size, not the size it replaces.
+            resized (bool): True if the Stamp Radius cell is set next. A new
+                shape then comes in with a radius of 1, not with the radius
+                of the shape it replaces.
         Returns:
             (Trace): a changed copy, or the same object if the text is the
                 text the cell already has
@@ -200,18 +217,12 @@ def withCellText(trace : Trace, column : int, text : str, radius_text : str = No
         new.color = _parseColor(text)
     elif column == SHAPE:
         new.points = _parseShape(text)
-        radius = trace.getRadius() if trace.points else 0
-        if radius_text is not None:
-            try:
-                radius = _parseRadius(radius_text)
-            except ValueError:
-                radius = 1  # the Stamp Radius cell is refused next
-        _resize(new, radius or 1)
+        _resize(new, trace.getRadius() if unitShape(trace) and not resized else 1)
     elif column == TAGS:
         new.tags = set(parseTags(text))
     elif column == RADIUS:
         radius = _parseRadius(text)
-        if not trace.points or not trace.getRadius():
+        if not unitShape(trace):
             raise ValueError("Pick a shape before you set the stamp radius.")
         _resize(new, radius)
     else:
@@ -280,7 +291,6 @@ def filledNames(names : list) -> list:
 def filledDown(rows : tuple, selected : list, columns : list) -> tuple:
     """The rows with the selected cells filled from the top selected row."""
     new = list(rows)
-    radius = cellText(rows[selected[0]], RADIUS) if RADIUS in columns else None
     for column in columns:
         texts = [cellText(rows[r], column) for r in selected]
         if column == NAME:
@@ -288,7 +298,7 @@ def filledDown(rows : tuple, selected : list, columns : list) -> tuple:
         else:
             texts = [texts[0]] * len(texts)
         for r, text in zip(selected, texts):
-            new[r] = withCellText(new[r], column, text, radius)
+            new[r] = withCellText(new[r], column, text, RADIUS in columns)
     return tuple(new)
 
 
@@ -343,10 +353,10 @@ def pasted(rows : tuple, selected : list, columns : list, text : str) -> tuple:
             )
     new = list(rows)
     for i, r in enumerate(selected):
-        cells = {c: block[i % height][j % width] for j, c in enumerate(columns)}
-        for c, cell in cells.items():
+        for j, c in enumerate(columns):
+            cell = block[i % height][j % width]
             try:
-                new[r] = withCellText(new[r], c, cell, cells.get(RADIUS))
+                new[r] = withCellText(new[r], c, cell, RADIUS in columns)
             except ValueError as e:
                 raise ValueError(
                     f"Row {r + 1}, {COLUMNS[c]}: {e} Nothing was pasted."
