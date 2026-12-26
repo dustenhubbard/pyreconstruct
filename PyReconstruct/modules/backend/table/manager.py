@@ -666,8 +666,9 @@ class TableManager():
         acted on after it (Delete, a comment, an image source), it reached the
         section that has that number now. Emptied first, a list never shows
         an old number. A stop in the emptying or in the renumbering still
-        rebuilds every list. A stop in the rebuild leaves the lists after it
-        empty, never stale.
+        starts the rebuild. The rebuild stops at its first error: the lists
+        after it stay empty, but for a Trace List the field has built again
+        with its section.
         """
         try:
             for tables in self.tables.values():

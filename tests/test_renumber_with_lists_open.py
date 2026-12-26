@@ -62,8 +62,6 @@ def lists(window):
     window.seriesModified(True)
 
     manager = window.field.table_manager
-    # the Object Lists between the others: one that stops the emptying leaves
-    # lists before it emptied and lists after it not
     opened = {}
     for kind in ("section", "object", "trace", "ztrace", "flag"):
         window.field.openList(kind)
@@ -273,7 +271,8 @@ def test_a_stop_in_the_change(
 @pytest.mark.parametrize("name", ["section", "object", "flag"])
 def test_a_stop_in_the_rebuild_of_one_list(
         window, gui_dialogs, errors, lists, command, name, monkeypatch):
-    """No list keeps a row from before: each is rebuilt or empty."""
+    """The lists before it are rebuilt and those after it empty, but for the
+    Trace List."""
     def stop(*args, **kwargs):
         raise RuntimeError("stopped")
 
@@ -283,13 +282,17 @@ def test_a_stop_in_the_rebuild_of_one_list(
 
     assert [str(e) for e in errors] == ["stopped"]
     after = shown(lists)
-    assert after[name] == []
     expected = newly_built(window, lists)
-    for other, on_show in after.items():
-        assert on_show in ([], expected[other]), other
-    if name == "flag":
-        # the last kind to be rebuilt
-        assert all(on_show for n, on_show in after.items() if n != "flag")
+    order = ["object", "filtered", "trace", "section", "ztrace", "flag"]
+    assert sorted(order) == sorted(after)
+    rebuilt = set(order[:order.index(name)])
+    if command != "delete":
+        # the field builds the Trace List itself, when it loads the section
+        # under its new number
+        rebuilt.add("trace")
+    for other in order:
+        assert after[other] == (expected[other] if other in rebuilt else []), other
+        assert expected[other], other
 
 
 @pytest.mark.parametrize("command", ["above", "reorder", "delete"])
@@ -297,7 +300,7 @@ def test_a_stop_in_the_rebuild_of_one_list(
 def test_a_stop_before_the_first_list_is_rebuilt(
         window, gui_dialogs, errors, lists, command, where, monkeypatch):
     """The rebuild saves first, then reads the sections. With either failed
-    the lists stay empty."""
+    the lists stay empty, but for the Trace List."""
     data = window.series.data
     changed = []
     after_change = Series.saveAfterRenumbering
@@ -325,8 +328,12 @@ def test_a_stop_before_the_first_list_is_rebuilt(
     after = shown(lists)
     # the field builds the Trace List itself, when it loads the section
     # under its new number
-    assert bool(after.pop("trace")) == (command != "delete")
+    trace = after.pop("trace")
     assert not any(after.values())
+    if command == "delete":
+        assert trace == []
+    else:
+        assert trace == newly_built(window, lists)["trace"] != []
 
 
 @pytest.mark.parametrize("object_lists", [True, False])
