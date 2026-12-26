@@ -927,9 +927,8 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "only casefolded export filename strings, with no trace or store edit",
     "modules/datatypes/contour.py::Contour.importTraces.addDuplicate":
         "REPAIRED by its only caller: `Section.importTraces` is the sole "
-        "caller of `Contour.importTraces`, and it ends in `_dualWriteResync()` "
-        "on both sections precisely because the merge rebinds trace lists and "
-        "mergeTags edits tags in place",
+        "caller of `Contour.importTraces`, and it ends in `replaceContours()` "
+        "on both sections, which builds each store from the merged traces",
     "modules/datatypes/series.py::Series.copyObjects":
         "DETACHED: renames `trace.copy()`, then addTrace",
     "modules/datatypes/series.py::Series.repairSelfCrossingTraces":
@@ -1924,9 +1923,9 @@ def test_importTraces_rebuilds_the_store_from_the_result(real_series):
     """The one path that replaces contour lists wholesale instead of mutating.
 
     `Contour.importTraces` rebinds `self.traces` outright, so there is no
-    sequence of row operations to mirror and the store is rebuilt from the
-    object model afterwards. Stated as a limit in the source and pinned here:
-    what is guaranteed is that the two agree once the import returns.
+    sequence of row operations to mirror, and `replaceContours` builds the store
+    from the result. What is guaranteed is that the two agree once the import
+    returns.
     """
     numbers = sorted(real_series.sections)
     keeper = _busiest([real_series.loadSection(n) for n in numbers])
@@ -3425,10 +3424,8 @@ def test_a_no_op_rebuild_does_not_re_identify_an_unchanged_trace(real_section):
 
     It used not to: a trace that nothing touched came out of a rebuild under a
     new id, because the rebuild issued fresh ids instead of carrying the old
-    ones. `resyncColumnarStore()` is reached from fourteen call sites -- undo,
-    redo, six in `series.py`, autoseg, three in the field widget,
-    `Section.__init__` and `_dualWriteResync` -- and `save()` rebuilds as well,
-    so that re-identification ran several times a second.
+    ones. Every undo, redo, import and save rebuilds the store, so that
+    re-identification ran several times a second.
 
     An id is a birth certificate. Re-minting one makes "the same trace,
     edited" indistinguishable from "a different trace" to anything that later
