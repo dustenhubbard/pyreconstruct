@@ -352,7 +352,7 @@ class VPlotter(vedo.Plotter):
             Params:
                 cube_dicts (list): each cube's attributes; None for a new one
             Returns:
-                (list): the scene objects, for listScaleCube
+                (list): the scene objects, for listScaleCube or swapScaleCubes
         """
         made = []
         try:
@@ -379,6 +379,26 @@ class VPlotter(vedo.Plotter):
     def listScaleCube(self, cube) -> "SceneObject":
         """Put a cube from makeScaleCubes in the scene's list."""
         return self.objs.add(cube.msh, self.series, cube.name, cube.type, cube.color, cube.alpha)
+
+    def swapScaleCubes(self, cubes : list) -> set:
+        """Put cubes from makeScaleCubes in the scene in place of its own.
+        The window is drawn again only once all of them are swapped.
+
+            Params:
+                cubes (list): the scene objects; empty for no cube
+            Returns:
+                (set): the IDs of the new cubes
+        """
+        old = self.objs.getType("scale_cube")
+        new_ids = {self.listScaleCube(cube).id for cube in cubes}
+        self.remove([cube.msh for cube in old])
+        for cube in old:
+            self.objs.remove(cube)
+        if old or cubes: self.checkScaleCube()
+        if any(cube in self.selected for cube in old):
+            self.selected = [o for o in self.selected if o not in old]
+            self.updateSelected()  # renders
+        return new_ids
 
     def createScaleCube(self, attrs_dict=None, save_state=False):
         """Create the scale cube in the 3D scene.
@@ -1910,30 +1930,38 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 opened (tuple): the objects and z-traces to add from the open
                     series (broughtBack, settled by settleAdd)
                 cubes (list): the state's scale cubes, drawn (makeScaleCubes);
-                    they take the place of the scene's
+                    they take the place of the scene's once its objects are
+                    updated. An error before that takes them away
         """
-        ## Track IDs found in file, and those of its scale cubes, listed first
-        ## so that an error below leaves none drawn that isn't in the scene
-        checked_ids = {self.plt.listScaleCube(cube).id for cube in cubes}
-        if cubes: self.plt.checkScaleCube()
+        ## Track IDs found in file
+        checked_ids = set()
 
         ## Check objects and ztraces
         series_objs_to_add = {}
-        for series_fp, oz_dict in save_state["series_fps"].items():
-            series_objs_to_add[series_fp] = to_add = {"objects" : [], "ztraces": []}
-            for data_type, scene_obj_list in oz_dict.items():
-                for scene_obj_dict in scene_obj_list:
-                    obj_id = scene_obj_dict["id"]
-                    checked_ids.add(obj_id)
-                    ##  Track objects not in scene
-                    if obj_id not in self.plt.objs.keys():
-                        to_add[data_type].append(scene_obj_dict.copy())
-                        ## Directly modify object otherwise
-                        ## Things that can change: color, alpha, and tform
-                    else:
-                        scene_obj = self.plt.objs[obj_id]
-                        scene_obj.setAttrs(scene_obj_dict, self.series)
-                        
+        try:
+            for series_fp, oz_dict in save_state["series_fps"].items():
+                series_objs_to_add[series_fp] = to_add = {"objects" : [], "ztraces": []}
+                for data_type, scene_obj_list in oz_dict.items():
+                    for scene_obj_dict in scene_obj_list:
+                        obj_id = scene_obj_dict["id"]
+                        checked_ids.add(obj_id)
+                        ##  Track objects not in scene
+                        if obj_id not in self.plt.objs.keys():
+                            to_add[data_type].append(scene_obj_dict.copy())
+                            ## Directly modify object otherwise
+                            ## Things that can change: color, alpha, and tform
+                        else:
+                            scene_obj = self.plt.objs[obj_id]
+                            scene_obj.setAttrs(scene_obj_dict, self.series)
+        except BaseException as error:
+            try:
+                self.plt.remove([cube.msh for cube in cubes])
+            finally:
+                raise error  # this one, also if the cubes can't be taken away
+
+        ## Swap the scale cubes before a removal below draws the window again
+        checked_ids |= self.plt.swapScaleCubes(cubes)
+
         ## Remove objects not found in save state
         for obj_id in set(self.plt.objs.keys()):
             if obj_id not in checked_ids:

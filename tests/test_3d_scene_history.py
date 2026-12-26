@@ -817,6 +817,117 @@ def test_a_second_cube_that_fails_keeps_the_step(
     assert _checked(scene) and _only_what_is_listed(scene)
 
 
+FLAT = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 1]]
+
+
+def _a_step_that_stops_at_an_object(window, monkeypatch, tmp_path, way):
+    """A loaded scene with a cube and an object flattened in its file, which
+    can't be moved back: the viewer, and the command whose step tries it."""
+    path = _file(window, tmp_path, {window.series.jser_fp: [MINE]}, cube=True)
+    with open(path) as f:
+        scene = json.load(f)
+    scene["scene_objects"]["series_fps"][window.series.jser_fp]["objects"][0]["tform"] = FLAT
+    with open(path, "w") as f:
+        json.dump(scene, f)
+    _load_3d_scene(window, monkeypatch, path)
+    viewer = window.viewer
+    if way == "undo":
+        _move(MINE)(window, viewer, monkeypatch)
+        return viewer, viewer.undo_act
+    _move(CUBE)(window, viewer, monkeypatch)
+    viewer.undo_act.trigger()
+    # moved without a step: no step of the program leads a Redo here
+    viewer.plt.objs.getType("object")[0].translate(3, 0, 0)
+    return viewer, viewer.redo_act
+
+
+@pytest.mark.parametrize("way", ["undo", "redo"])
+def test_a_step_that_stops_at_an_object_keeps_one_cube(
+        drawn, monkeypatch, tmp_path, real_3d, way):  # noqa: F811  (fixture)
+    """An object of the step can't be moved back: the scene, the window, a
+    file saved then and the scene opened from it have the one cube."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    viewer, act = _a_step_that_stops_at_an_object(drawn, monkeypatch, tmp_path, way)
+    before, cubes = _shown(viewer), _cubes(viewer)
+
+    act.trigger()
+
+    assert real_3d == ["LinAlgError: Singular matrix"]
+    assert _cubes(viewer) == cubes and len(cubes) == 1 and _shown(viewer) == before
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+    saved = str(tmp_path / "saved.json")
+    monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: saved)
+    viewer.saveScene()
+    with open(saved) as f:
+        assert len(json.load(f)["scene_objects"]["scale_cubes"]) == 1
+    assert viewer.loadScene(saved)
+    assert _names(viewer) == [CUBE, MINE] and _shown(viewer) == before
+    assert _only_what_is_listed(viewer) and len(real_3d) == 1
+
+
+def test_a_cube_that_stays_after_a_failed_step_does_not_hide_the_error(
+        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """Taking the step's cube away fails too: the first error is shown."""
+    viewer, act = _a_step_that_stops_at_an_object(drawn, monkeypatch, tmp_path, "undo")
+    tried = []
+
+    def remove(*things, **k):
+        tried.append(things)
+        raise RuntimeError("no removal")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(viewer.plt, "remove", remove)
+        act.trigger()
+
+    assert len(tried) == 1 and real_3d == ["LinAlgError: Singular matrix"]
+
+
+@pytest.mark.parametrize("cubes", [1, 2])
+@pytest.mark.parametrize("way", ["undo", "redo"])
+def test_no_redraw_of_a_step_shows_its_cube_twice(
+        drawn, monkeypatch, real_3d, way, cubes):  # noqa: F811  (fixture)
+    """Everything is selected and an object goes away: each redraw has the
+    scene's cubes, no more and no fewer, whichever is taken out first."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    drawn.addTo3D([MINE])
+    viewer, plt = drawn.viewer, drawn.viewer.plt
+    for _ in range(cubes):
+        plt.toggleScaleCube(True)
+    render, seen = plt.render, []
+
+    def renders(*a, **k):
+        seen.append(sum(_is_drawn(viewer, m) for m in plt.objects
+                        if getattr(m, "name", None) == "Cube"))
+        return render(*a, **k)
+
+    for first in ("object", "scale_cube"):
+        types = {}
+
+        class InOrder(set):
+            def __iter__(self):
+                return iter(sorted(super().__iter__(), key=lambda i: types.get(i) != first))
+
+        viewer.addToScene([OTHER], [])
+        if way == "redo":
+            _remove(OTHER)(drawn, viewer, monkeypatch)
+            viewer.undo_act.trigger()
+        plt.selectAll()
+        types.update({i: o.type for i, o in plt.objs.items()})
+        seen.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(custom_plotter, "set", InOrder, raising=False)
+            patch.setattr(plt, "render", renders)
+            (viewer.undo_act if way == "undo" else viewer.redo_act).trigger()
+
+        assert set(seen) == {cubes}, first
+        assert _names(viewer) == [CUBE] * cubes + [MINE]
+        assert [o.name for o in plt.selected] == [MINE]
+        assert _checked(viewer) and _only_what_is_listed(viewer)
+    assert real_3d == []
+
+
 def test_the_old_scene_is_hidden_while_a_file_is_built(
         drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
     """Nothing of the open scene shows beside the file's objects, and none of
