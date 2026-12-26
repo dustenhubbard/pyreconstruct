@@ -181,6 +181,7 @@ class AllOptionsDialog(QDialog):
                 ["theme"],
                 ["palette_layout"],
                 ["scale_bar"],
+                ["brightness/contrast"],
                 ["show_ztraces"],
                 ["show_flags"],
                 ["fill_opacity"],
@@ -579,6 +580,18 @@ class AllOptionsDialog(QDialog):
                 lambda checked: checked and self._previewSelectedStyle()
             )
         self._glowSlider().valueChanged.connect(self._previewSelectedStyle)
+
+        # brightness/contrast changes in the current profile (the key is also
+        # the group's title)
+        structure = [
+            [("check", ("Change the current profile without asking or saving a backup",
+                        self.series.getOption("bc_edit_in_place", use_defaults)))],
+        ]
+        def getOptions(response):
+            return {
+                "bc_edit_in_place": response[0][0][1],
+            }
+        self.addOptionWidget("brightness/contrast", structure, getOptions)
 
         # find_zoom
         structure = [
