@@ -772,11 +772,19 @@ class MousePalette():
     def resetPalette(self):
         """Reset the palette to the default traces."""
         traces = Series.getDefaultPaletteTraces()
+        name = self.series.palette_index[0]
+        # an older column edit must not be undone on a default button; buttons
+        # past the defaults stay
+        self.mainwindow.field.series_states.movePaletteButtons({
+            self.series.paletteToken(name): {
+                place: place
+                for place in range(len(traces), len(self.series.palette_traces[name]))
+            }
+        })
         if len(self.palette_buttons) >= len(traces):
             self.modifyPalette(traces)
             return
         # a shorter palette gets its missing buttons back
-        name = self.series.palette_index[0]
         self.series.palette_traces[name] = traces
         self.reset()
         self.mainwindow.changeTracingTrace(self.selectedTrace())

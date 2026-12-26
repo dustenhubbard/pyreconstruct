@@ -904,6 +904,26 @@ def test_added_buttons_count_when_the_selected_one_goes(real_series, edit_palett
     assert _names(real_series)[7] == after
 
 
+def test_a_new_copy_can_take_the_place_of_the_selected_button(real_series, edit_palettes):
+    """It is the next button in the table, also after undo and redo."""
+    real_series.palette_index[1] = 5
+
+    def steps(dialog):
+        _select(dialog, 5, NAME)
+        dialog.add_act.trigger()
+        _type(dialog, 6, NAME, "replacement")
+        _select(dialog, 5, NAME)
+        dialog.remove_act.trigger()
+        dialog.undo_act.trigger()
+        assert dialog.currentPalette().selected == 5
+        assert dialog.currentPalette().rows[5].name != "replacement"
+        dialog.redo_act.trigger()
+
+    edit_palettes(steps)
+    assert real_series.palette_index[1] == 5
+    assert _names(real_series)[5] == "replacement"
+
+
 def test_an_added_button_above_moves_the_selected_one(real_series, edit_palettes):
     real_series.palette_index[1] = 5
     edit_palettes(lambda dialog: (_select(dialog, 0, NAME), dialog.add_act.trigger()))
@@ -1029,3 +1049,34 @@ def test_undo_of_a_column_edit_finds_the_moved_button(main_window, monkeypatch):
 
     _edit_in_window(mw, monkeypatch, steps)
     assert states.undos[-1].palette_changes == [(token, 4, "a", "b")]
+
+
+@pytest.mark.parametrize("count", [3, 20, 22])
+def test_undo_after_a_reset_leaves_the_default_buttons_alone(
+    main_window, local_series_settings, monkeypatch, count
+):
+    """The value a column removal took goes back to a button the reset kept,
+    not to a default button now in its place."""
+    mw = main_window
+    local_series_settings(mw)
+    series, states = mw.series, mw.field.series_states
+    rows = series.palette_traces[series.palette_index[0]]
+    rows += [rows[0].copy(), rows[1].copy()]
+    mw.mouse_palette.reset()
+    if count < 22:
+        _edit_in_window(mw, monkeypatch, _keep_buttons(count))
+    rows = series.palette_traces[series.palette_index[0]]
+    stage = {"user_columns": {"Stage": "draft"}}
+    series.addUserCol("Stage", ["draft"], log_event=False)
+    for trace in (rows[1], rows[-1]):
+        trace.obj_defaults = {"user_columns": {"Stage": "draft"}}
+    states.addState()
+    series.removeUserCol("Stage", log_event=False)
+    states.recordPaletteChanges(series.palette_column_changes)
+
+    mw.resetTracePalette()
+    mw.field.seriesUndo()
+    rows = series.palette_traces[series.palette_index[0]]
+    kept = [21] if count == 22 else []
+    assert [i for i, t in enumerate(rows) if t.obj_defaults == stage] == kept
+    assert len(rows) == max(count, 20)

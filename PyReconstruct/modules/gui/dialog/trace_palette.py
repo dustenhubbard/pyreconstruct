@@ -38,6 +38,8 @@ class PaletteTab:
     rows : tuple          # the button traces, never changed in place
     # for each row, the place its button has in the series, None if new
     places : tuple = ()
+    # the row of the button selected in the series, None if in another palette
+    selected : Optional[int] = None
 
 
 class PaletteChange(QUndoCommand):
@@ -69,10 +71,12 @@ class TracePaletteDialog(QDialog):
         self.tables = {}  # tab key -> its PaletteTable
         self.refusal = False  # True when an open cell did not take its text
         self.undo_stack = QUndoStack(self)
+        shown, place = series.palette_index
         self.original = tuple(
             PaletteTab(
                 next(self.keys), name, series.paletteToken(name), tuple(rows),
-                tuple(range(len(rows)))
+                tuple(range(len(rows))),
+                place if name == shown and place < len(rows) else None
             )
             for name, rows in series.palette_traces.items()
         )
@@ -232,13 +236,12 @@ class TracePaletteDialog(QDialog):
             self.undo_stack.push(PaletteChange(self, self.palettes, palettes, key, text))
         self.say("")
 
-    def changeRows(self, key : int, rows : tuple, text : str, places : tuple = None):
-        """Change the buttons of one palette. Pass `places` when a button is
-        added or removed."""
+    def changeRows(self, key : int, rows : tuple, text : str, **moved):
+        """Change the buttons of one palette. Pass `places` and `selected`
+        when a button is added or removed."""
         self.change(
             (
-                replace(p, rows=rows, places=p.places if places is None else places)
-                if p.key == key else p
+                replace(p, rows=rows, **moved) if p.key == key else p
                 for p in self.palettes
             ),
             key, text
@@ -375,7 +378,9 @@ class TracePaletteDialog(QDialog):
             palette.key,
             palette.rows[:at] + copies + palette.rows[at:],
             "Add buttons",
-            palette.places[:at] + (None,) * len(copies) + palette.places[at:]
+            places=palette.places[:at] + (None,) * len(copies) + palette.places[at:],
+            selected=None if palette.selected is None
+            else palette.selected + len(copies) * (palette.selected >= at)
         )
         table.selectRows(at, at + len(copies) - 1)
 
@@ -396,7 +401,10 @@ class TracePaletteDialog(QDialog):
             palette.key,
             tuple(palette.rows[r] for r in kept),
             "Remove buttons",
-            tuple(palette.places[r] for r in kept)
+            places=tuple(palette.places[r] for r in kept),
+            # if it goes, the next button left takes its place, or the last one
+            selected=None if palette.selected is None
+            else min(sum(r < palette.selected for r in kept), len(kept) - 1)
         )
         row = min(min(selected), len(kept) - 1)
         table.selectRows(row, row)
@@ -483,22 +491,6 @@ class TracePaletteDialog(QDialog):
             if p.key in counts and p.places != tuple(range(counts[p.key]))
         }
 
-    def followSelectedButton(self):
-        """Keep the same button selected in the series. If it was removed,
-        select the next one, or the last."""
-        name, place = self.series.palette_index
-        current = self.currentPalette()
-        was = next((p for p in self.original if p.key == current.key), None)
-        if was is not None and was.name == name:
-            # one past the end was no button: leave it as it is
-            if place < len(was.rows):
-                self.series.palette_index[1] = next(
-                    (row for row, old in enumerate(current.places)
-                     if old is not None and old >= place),
-                    len(current.rows) - 1
-                )
-        self.series.palette_index[0] = current.name
-
     def exec(self):
         """Run the dialog and write the palettes to the series on OK.
 
@@ -519,7 +511,10 @@ class TracePaletteDialog(QDialog):
                 )
                 return None, False
 
-        self.followSelectedButton()
+        current = self.currentPalette()
+        self.series.palette_index[0] = current.name
+        if current.selected is not None:
+            self.series.palette_index[1] = current.selected
         if self.palettes != self.original:
             # A new dict only for a real change: the caller tells from it
             # whether the series was modified.
