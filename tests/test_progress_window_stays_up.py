@@ -9,6 +9,7 @@ series.
 A window from getProgbar alone can be hidden, as before: two of its callers
 leave it up after some errors, and it would then block the program for good.
 """
+import os
 import sys
 from types import SimpleNamespace
 
@@ -462,6 +463,7 @@ def _resolve_and_close(window, qapp, m, table, snum, fault):
             (list): what the close found: the text of the progress window, and
                 whether the series was marked
     """
+    from PyReconstruct.modules.backend.func import atomic_io
     from PyReconstruct.modules.datatypes import Section
     series, found, scheduled = window.series, [], []
 
@@ -485,11 +487,30 @@ def _resolve_and_close(window, qapp, m, table, snum, fault):
 
         m.setattr(owner, name, stopping)
 
+    def fail_replace(carried_out, new_time):
+        """The disk reports the replace as failed."""
+        real, target = atomic_io.replace_with_retry, os.path.join(
+            series.getwdir(), series.sections[snum])
+
+        def replace(source, path, *args, **kwargs):
+            if path != target or scheduled:
+                return real(source, path, *args, **kwargs)
+            if carried_out:
+                real(source, path, *args, **kwargs)
+            if new_time:
+                os.utime(path, (1, 1))
+            close_soon()
+            raise Stopped("replace")
+
+        m.setattr(atomic_io, "replace_with_retry", replace)
+
     if fault == "not written":
         stop_at(Section, "save")
+    if fault.startswith("reported") or fault == "refused":
+        fail_replace(fault != "refused", "new time" in fault)
     if fault in ("replaced", "replaced, hook"):
         stop_at(Section, "_recordSavedTraceIDs")
-    if fault in ("hook", "replaced, hook"):
+    if fault in ("hook", "replaced, hook", "reported, new time, hook"):
         stop_at(series, "_pass_write_hook")
     if fault == "none":
         update = table.manager.updateFlags
@@ -504,11 +525,17 @@ def _resolve_and_close(window, qapp, m, table, snum, fault):
     return found
 
 
-FAULTS = ["replaced", "hook", "replaced, hook"]
+FAULTS = [
+    "replaced", "hook", "replaced, hook",
+    # the replace, by a disk that carried it out. A new time makes the file
+    # look like another one.
+    "reported", "reported, new time", "reported, new time, hook",
+]
+NOT_WRITTEN = ["not written", "refused"]
 
 
 @pytest.mark.parametrize("change", ["none", "insert"])
-@pytest.mark.parametrize("fault", [*FAULTS, "not written", "none"])
+@pytest.mark.parametrize("fault", [*FAULTS, *NOT_WRITTEN, "none"])
 def test_closing_as_a_failed_flag_edit_ends_asks_to_save(
         window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch,
         fault, change):
@@ -523,7 +550,7 @@ def test_closing_as_a_failed_flag_edit_ends_asks_to_save(
     with monkeypatch.context() as m:
         found = _resolve_and_close(window, qapp, m, table, snum, fault)
 
-    wrote = fault != "not written"
+    wrote = fault not in NOT_WRITTEN
     assert found == [("Modifying flag(s)...", wrote)]
     assert len(errors) == (fault != "none")
     assert asked == [1] * wrote
@@ -537,14 +564,14 @@ def test_closing_as_a_failed_flag_edit_ends_asks_to_save(
 
 
 @pytest.mark.parametrize("change", ["none", "insert"])
-@pytest.mark.parametrize("fault", [*FAULTS, "not written"])
+@pytest.mark.parametrize("fault", [*FAULTS, *NOT_WRITTEN])
 def test_a_close_that_is_canceled_there_leaves_undo_and_redo_right(
         window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch,
         fault, change):
     from PyReconstruct.modules.gui.main import main_window
     window.show()
     table, shift = _start_mixed(window, gui_dialogs, change)
-    series, wrote = window.series, fault != "not written"
+    series, wrote = window.series, fault not in NOT_WRITTEN
     monkeypatch.setattr(main_window, "saveNotify", lambda *a: "cancel")
     series.setProgressReporter(QtProgressReporter)
     with monkeypatch.context() as m:
@@ -557,7 +584,8 @@ def test_a_close_that_is_canceled_there_leaves_undo_and_redo_right(
     (error,) = errors
     assert error.args == ({
         "not written": "save", "hook": "_pass_write_hook",
-    }.get(fault, "_recordSavedTraceIDs"),)
+        "replaced": "_recordSavedTraceIDs", "replaced, hook": "_recordSavedTraceIDs",
+    }.get(fault, "replace"),)
     assert not series.closed
     assert series.modified == wrote
 
@@ -581,3 +609,54 @@ def test_a_close_that_is_canceled_there_leaves_undo_and_redo_right(
     assert _undo_redo(window) == (False, True)
     window.redo_act.trigger()
     assert resolved() == [True, True, False]
+
+
+@pytest.mark.parametrize("fault", ["replaced", "hook", "reported", "reported, new time"])
+def test_the_field_is_told_once_of_a_section_written_before_an_error(
+        window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch, fault):
+    window.show()
+    table, _ = _start_mixed(window, gui_dialogs, "none")
+    series, told = window.series, []
+    series.setProgressReporter(QtProgressReporter)
+    with monkeypatch.context() as m:
+        m.setattr(window, "close", lambda: None)
+        real = series._pass_write_hook
+
+        def hook(section):
+            told.append(section.n)
+            if fault == "hook":
+                raise Stopped("hook")
+            real(section)
+
+        m.setattr(series, "_pass_write_hook", hook)
+        if fault == "hook":
+            table.resolve_act.trigger()
+        else:
+            _resolve_and_close(window, qapp, m, table, 7, fault)
+    assert len(errors) == 1
+    assert told == [7]
+    assert series.modified
+
+
+@pytest.mark.parametrize("fault", [*NOT_WRITTEN, "reported, new time"])
+def test_a_section_an_outer_pass_wrote_does_not_count(
+        window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch, fault):
+    """The flag edit runs inside another pass that has saved the section."""
+    window.show()
+    table, _ = _start_mixed(window, gui_dialogs, "none")
+    series, wrote = window.series, fault not in NOT_WRITTEN
+    series.setProgressReporter(QtProgressReporter)
+    for _, section in series.enumerateSections(show_progress=False, section_numbers=[7]):
+        section.save()
+        (outer,) = series._running_passes
+        assert outer.written
+        with monkeypatch.context() as m:
+            m.setattr(window, "close", lambda: None)
+            found = _resolve_and_close(window, qapp, m, table, 7, fault)
+        assert outer.written
+
+    assert found == [("Modifying flag(s)...", wrote)]
+    assert len(errors) == 1
+    assert series.modified == wrote
+    assert series.loadSection(7).flags[0].resolved == wrote
+    assert _undo_redo(window) == (wrote, not wrote)

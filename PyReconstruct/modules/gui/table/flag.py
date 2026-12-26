@@ -398,16 +398,21 @@ class FlagTableWidget(DataTable):
         )
 
         def noteWritten():
-            # a save can raise after it replaced the file and before it told
-            # the pass (Section._afterWrite). A file that is still the one
-            # the save wrote is a section written.
+            # a save can raise after it replaced the file, before or after it
+            # told the pass (Section._afterWrite). If this pass was not told,
+            # a file that is still the one the save wrote is a section written.
             if section is not None and not listed:
+                told = any(
+                    p.section is section and p.written
+                    for p in self.series._running_passes[-1:]
+                )
                 state = getattr(section, "_written_state", None)
-                if self.series.data.sameFile(section.n, state):
+                if told or self.series.data.sameFile(section.n, state):
                     if self.showsOpenSeries():
                         # before the pass closes its progress window
                         self.mainwindow.seriesModified(True)
-                    self.series.passWroteSection(section)
+                    if not told:
+                        self.series.passWroteSection(section)
 
         def settle():
             nonlocal written
