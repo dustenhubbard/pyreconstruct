@@ -126,6 +126,7 @@ class PaletteTabBar(QTabBar):
             index, target = self.pressed[0], self.targetAt(event.position().toPoint())
             self.endDrag()
             if target is not None:
+                self.setCurrentIndex(index)  # on macOS a press alone does not
                 self.dropped.emit(index, target)
 
     def event(self, event):
@@ -145,7 +146,7 @@ class PaletteTabBar(QTabBar):
             if self.target > self.pressed[0]:
                 line.setLeft(line.right() - 2)
             line.setWidth(3)
-            QPainter(self).fillRect(line, self.palette().highlight())
+            QPainter(self).fillRect(line, self.palette().text())
 
 
 class TracePaletteDialog(QDialog):

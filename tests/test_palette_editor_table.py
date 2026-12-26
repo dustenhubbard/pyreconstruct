@@ -1378,6 +1378,16 @@ def test_the_right_button_leaves_a_drag_alone(three_palettes, edit_palettes):
     assert list(three_palettes.palette_traces) == ["b", "c", "a"]
 
 
+def test_a_dropped_tab_comes_to_the_front(three_palettes, edit_palettes):
+    def steps(dialog):
+        # as on macOS, where a press leaves another tab in front
+        _drag(dialog, 0, 2, lambda: dialog.tab_widget.setCurrentIndex(1))
+        assert dialog.currentPalette().name == "a"
+
+    edit_palettes(steps)
+    assert three_palettes.palette_index[0] == "a"
+
+
 def test_a_line_shows_where_a_tab_will_go(three_palettes, edit_palettes):
     def steps(dialog):
         bar = dialog.tab_widget.tabBar()
