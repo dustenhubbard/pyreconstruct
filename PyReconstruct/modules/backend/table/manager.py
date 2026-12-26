@@ -665,8 +665,9 @@ class TableManager():
         A row names its section by number. Read before a renumbering and
         acted on after it (Delete, a comment, an image source), it reached the
         section that has that number now. Emptied first, a list never shows
-        an old number: rebuilt in a finally, a stop in the renumbering or in
-        the rebuild leaves a list empty or current, never stale.
+        an old number. A stop in the emptying or in the renumbering still
+        rebuilds every list. A stop in the rebuild leaves the lists after it
+        empty, never stale.
         """
         try:
             for tables in self.tables.values():
@@ -674,29 +675,7 @@ class TableManager():
                     t.clearRows()
             yield
         finally:
-            try:
-                self.recreateTables(refresh_data=True)
-            except BaseException:
-                self._rebuildEach()
-                raise
-
-    def _rebuildEach(self):
-        """Rebuild lists one at a time after recreateTables stopped partway.
-
-        One list that can't be built, or a save that failed, must not leave
-        the others empty. A list that fails here stays empty. With no section
-        data to read, every list stays as it is: empty, or already rebuilt.
-        """
-        try:
-            self.series.data.refresh()
-        except Exception:
-            return
-        for tables in self.tables.values():
-            for t in tables:
-                try:
-                    self.recreateTable(t)
-                except Exception:
-                    t.clearRows()
+            self.recreateTables(refresh_data=True)
 
     def updateObjCols(self):
         """Update the columns in the object lists."""

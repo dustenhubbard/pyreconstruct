@@ -8,6 +8,7 @@ Driven with a real window, its real list manager, the real lists and their own
 menu actions. Only the dialogs are answered here.
 """
 import sys
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
@@ -270,18 +271,11 @@ def test_a_stop_in_the_change(
 
 @pytest.mark.parametrize("command", ["above", "reorder", "delete"])
 @pytest.mark.parametrize("name", ["section", "object", "flag"])
-@pytest.mark.parametrize("again", [False, True], ids=["once", "every time"])
 def test_a_stop_in_the_rebuild_of_one_list(
-        window, gui_dialogs, errors, lists, command, name, again, monkeypatch):
-    """The others are rebuilt. The one that failed is too, if it can be."""
-    build = lists[name].createTable
-    calls = []
-
+        window, gui_dialogs, errors, lists, command, name, monkeypatch):
+    """No list keeps a row from before: each is rebuilt or empty."""
     def stop(*args, **kwargs):
-        calls.append(name)
-        if again or len(calls) == 1:
-            raise RuntimeError("stopped")
-        return build(*args, **kwargs)
+        raise RuntimeError("stopped")
 
     with monkeypatch.context() as patch:
         patch.setattr(lists[name], "createTable", stop)
@@ -289,77 +283,91 @@ def test_a_stop_in_the_rebuild_of_one_list(
 
     assert [str(e) for e in errors] == ["stopped"]
     after = shown(lists)
-    if again:
-        assert after.pop(name) == []
+    assert after[name] == []
     expected = newly_built(window, lists)
-    assert after == {n: expected[n] for n in after}
-    assert all(after.values())
+    for other, on_show in after.items():
+        assert on_show in ([], expected[other]), other
+    if name == "flag":
+        # the last kind to be rebuilt
+        assert all(on_show for n, on_show in after.items() if n != "flag")
 
 
 @pytest.mark.parametrize("command", ["above", "reorder", "delete"])
-@pytest.mark.parametrize("name", ["section", "flag"])
-def test_a_list_that_stops_partway_is_left_empty(
-        window, gui_dialogs, errors, lists, command, name, monkeypatch):
-    """Not with some rows filled and the rest blank."""
-    fill = lists[name].setRow
-
-    def stop(container, row, resize=True):
-        if row == 1:
-            raise RuntimeError("stopped")
-        fill(container, row, resize)
-
-    monkeypatch.setattr(lists[name], "setRow", stop)
-    run(window, lists, gui_dialogs, command)
-
-    assert [str(e) for e in errors] == ["stopped"]
-    after = shown(lists)
-    assert after.pop(name) == []
-    assert all(after.values())
-
-
-@pytest.mark.parametrize("command", ["above", "reorder", "delete"])
-@pytest.mark.parametrize("again", [False, True], ids=["once", "every time"])
+@pytest.mark.parametrize("where", ["save", "read"])
 def test_a_stop_before_the_first_list_is_rebuilt(
-        window, gui_dialogs, errors, lists, command, again, monkeypatch):
-    """The rebuild saves first, then reads the sections. With the save failed
-    the lists are rebuilt; with the sections unreadable they stay empty."""
+        window, gui_dialogs, errors, lists, command, where, monkeypatch):
+    """The rebuild saves first, then reads the sections. With either failed
+    the lists stay empty."""
     data = window.series.data
-    refresh, save = data.refresh, window.saveAllData
     changed = []
+    after_change = Series.saveAfterRenumbering
 
     def note(series):
         changed.append(True)
         return after_change(series)
 
-    after_change = Series.saveAfterRenumbering
-    monkeypatch.setattr(Series, "saveAfterRenumbering", note)
-
-    def stop_save():
-        if changed:
-            raise OSError("no space")
-        save()
-
-    def stop_refresh(*args, **kwargs):
-        if changed:
-            raise OSError("no space")
-        refresh(*args, **kwargs)
+    def stopping(act):
+        def stop(*args, **kwargs):
+            if changed:
+                raise OSError("no space")
+            return act(*args, **kwargs)
+        return stop
 
     with monkeypatch.context() as patch:
-        patch.setattr(window, "saveAllData", stop_save)
-        if again:
-            patch.setattr(data, "refresh", stop_refresh)
+        patch.setattr(Series, "saveAfterRenumbering", note)
+        if where == "save":
+            patch.setattr(window, "saveAllData", stopping(window.saveAllData))
+        else:
+            patch.setattr(data, "refresh", stopping(data.refresh))
         run(window, lists, gui_dialogs, command)
 
     assert [str(e) for e in errors] == ["no space"]
     after = shown(lists)
-    if again:
-        # the field builds the Trace List itself, when it loads the section
-        # under its new number
-        assert bool(after.pop("trace")) == (command != "delete")
-        assert not any(after.values())
-        return
-    assert all(after.values())
-    assert after == newly_built(window, lists)
+    # the field builds the Trace List itself, when it loads the section
+    # under its new number
+    assert bool(after.pop("trace")) == (command != "delete")
+    assert not any(after.values())
+
+
+@pytest.mark.parametrize("object_lists", [True, False])
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_section_file_missing_while_the_last_list_fails(
+        window, gui_dialogs, errors, lists, object_lists, missing, monkeypatch):
+    """The rows on show still have their data, so a command on one works."""
+    if not object_lists:
+        for name in ("object", "filtered"):
+            lists.pop(name).close()
+    series = window.series
+    file = Path(series.hidden_dir) / series.sections[1]
+    away = file.with_suffix(".missing")
+
+    def stop():
+        if missing:
+            file.rename(away)
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(lists["flag"], "createTable", stop)
+    try:
+        run(window, lists, gui_dialogs, "delete")
+    finally:
+        if away.exists():
+            away.rename(file)
+
+    assert [str(e) for e in errors] == ["stopped"]
+    table = lists["section"]
+    numbers = [int(r[0][0].split()[0]) for r in rows(table)]
+    assert numbers == sorted(series.sections) == sorted(series.data["sections"])
+    if object_lists:
+        assert {r[0][0] for r in rows(lists["object"])} == \
+            set(series.data["objects"])
+        assert series.data.getStart(OBJECT) is not None
+    # the section whose file was away: No to the question
+    select_section(table, 1)
+    gui_dialogs.undo_warning_accepted = False
+    sections = dict(series.sections)
+    table.delete_act.trigger()
+    assert [str(e) for e in errors] == ["stopped"]
+    assert series.sections == sections
 
 
 @pytest.mark.parametrize("command, refusal", [
