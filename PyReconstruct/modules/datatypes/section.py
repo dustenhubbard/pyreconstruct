@@ -3813,6 +3813,10 @@ class Section():
             dt_str : str=None
     ):
         """Import the traces from another section.
+
+        If the merge stops or a store cannot be built, this section keeps its
+        contours and its store. Tags merged and points scaled before that stay
+        changed on the traces, so the caller must not go on with either section.
         
             Params:
                 other (Section): the section with traces to import
