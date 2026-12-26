@@ -186,3 +186,33 @@ def test_a_successful_cut_is_one_undo_step(knife_field):
     field.mainwindow.undo(redo=True)
     assert snapshot() == after
     assert notices == []
+
+
+@pytest.mark.parametrize("color", [(0, 255, 0), (1.5, 2, 3)])
+def test_the_missed_traces_tags_reach_the_store_without_a_rebuild(
+    knife_field, monkeypatch, color
+):
+    """The store holds a fractional color as whole numbers, so that row differs
+    from its trace before the cut, and the cut must still finish."""
+    field, notices = knife_field
+    first = _square(field, 100.25, tags={"first"})
+    missed = _square(field, 300.25, tags={"second"})
+    missed.color = color
+    section = field.section
+    section.resyncColumnarStore()
+    store, row = section._columns, section._column_rows[missed]
+    trace_id = section.traceID(missed)
+    _select(field, [first, missed])
+    rebuilds = []
+    monkeypatch.setattr(section, "resyncColumnarStore", lambda: rebuilds.append(1))
+
+    assert field.cutTrace([(80, 140), (200, 140)]) is True
+
+    assert rebuilds == []
+    assert section._columns is store
+    assert section._column_rows[missed] == row
+    assert section.traceID(missed) == trace_id
+    assert store.getTags(row) == missed.tags == {"first", "second"}
+    assert missed.color == color
+    assert len(section.contours[NAME]) == 3
+    assert notices == []

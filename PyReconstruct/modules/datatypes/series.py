@@ -6385,7 +6385,6 @@ class Series():
                     positions[id(trace)] = i
 
             used = set()
-            tag_changed = set()
             changed = False
             for choice, plan in section_plans:
                 members = choice[0]["members"]
@@ -6436,14 +6435,17 @@ class Series():
                 new_tags = None
                 if plan["kept"] is not None:
                     kept_trace = found[id(plan["kept"])]
+                    all_tags = set(kept_trace.tags).union(
+                        *(found[id(m)].tags for m in plan["removed"])
+                    )
                     if to_rename:
-                        new_tags = set(kept_trace.tags)
+                        new_tags = all_tags
+                    else:
+                        section.setTraceAttribute(
+                            kept_trace, "tags", all_tags, check=False
+                        )
                     for member in plan["removed"]:
                         trace = found[id(member)]
-                        if to_rename:
-                            new_tags |= trace.tags
-                        else:
-                            kept_trace.mergeTags(trace)
                         if removed is not None:
                             removed.append(
                                 (snum, trace.name, positions[id(trace)])
@@ -6454,8 +6456,6 @@ class Series():
                                 trace.name, snum,
                                 f"Combine duplicate traces (kept '{target}')",
                             )
-                    if not to_rename:
-                        tag_changed.add(kept_trace.name)
                     changed = changed or bool(plan["removed"])
 
                 if to_rename:
@@ -6475,12 +6475,6 @@ class Series():
                 combined.append(choice)
 
             if changed:
-                ## mergeTags rewrote the kept traces' tags in place, outside
-                ## Section: name their contours as modified so the undo state
-                ## records them, and rebuild the columnar store, which no hook
-                ## told about the new tags (see Section.resyncColumnarStore)
-                section.modified_contours.update(tag_changed)
-                section.resyncColumnarStore()
                 # here, not after the pass: a series opened at a later
                 # progress update closes this one, and asks to save it only
                 # if it is marked modified. Before the save, which can stop

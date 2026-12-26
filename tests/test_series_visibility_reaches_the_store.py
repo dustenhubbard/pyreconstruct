@@ -192,6 +192,7 @@ def test_the_edited_trace_keeps_its_row_and_its_id(series):
 
     section.setTraceAttribute(trace, "hidden", True)
     section.setTraceAttribute(trace, "closed", not trace.closed)
+    section.setTraceAttribute(trace, "tags", {"new", "tags"})
 
     assert section._columns is store
     assert store.generation > generation
@@ -200,6 +201,7 @@ def test_the_edited_trace_keeps_its_row_and_its_id(series):
     assert section.getAllModifiedNames() == {name}
     assert store.getFlag(rows[0], "hidden") is True
     assert store.getFlag(rows[0], "closed") is trace.closed
+    assert trace.tags == store.getTags(rows[0]) == {"new", "tags"}
     section._assertColumnsMatchObjectModel("setTraceAttribute")
 
 

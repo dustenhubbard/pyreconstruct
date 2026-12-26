@@ -454,11 +454,12 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##   series.py                hideAllTraces               hide and show through
 ##   series.py                restoreObjectVisibility     Section.setTraceAttribute
 ##   series.py                smoothObject                trace.smooth in place
-##   series.py                combineDuplicateTraces      trace.mergeTags in place
+##   series.py                combineDuplicateTraces      NO LONGER: merges tags through
+##                                                        Section.setTraceAttribute
 ##   conversions.py           seriesToLabels group delete contour keys deleted
 ##   field_widget_2_trace.py  findFlag import-conflict    trace.hidden in place
 ##   field_widget_2_trace.py  smoothTraces                trace.smooth in place
-##   field_widget_2_trace.py  cutTrace tag merge          trace.tags.add in place
+##   field_widget_2_trace.py  cutTrace tag merge          NO LONGER: the same
 ##
 ## READ THE COUNT ABOVE AS A WARNING, NOT AS A RESULT. It has been "five, six,
 ## seven" (the original PR), then "eight" (a reviewer read `findFlag`), then
@@ -489,15 +490,16 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 REPAIR_SITES = {
     "modules/backend/func/state_manager.py": "undoState / redoState",
     "modules/datatypes/series.py": (
-        "smoothObject / combineDuplicateTraces"
+        "smoothObject"
         # deleteObjects left this list 2026-08-28: it now routes every trace
         # through removeTrace and deletes only the emptied key. hideObjects,
-        # hideAllTraces and restoreObjectVisibility left it for
-        # Section.setTraceAttribute
+        # hideAllTraces, restoreObjectVisibility and combineDuplicateTraces
+        # left it for Section.setTraceAttribute
     ),
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
     "modules/gui/main/field_widget_2_trace.py": (
-        "findFlag's import-conflict hide / smoothTraces / cutTrace's tag merge"
+        "findFlag's import-conflict hide / smoothTraces"
+        # cutTrace left it for Section.setTraceAttribute
     ),
 }
 
@@ -852,11 +854,6 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "copy inserted (addTrace), both store-aware",
     "modules/datatypes/series.py::Series.copyTracesToSections":
         "DETACHED: `new_trace = trace.copy()`, re-projected, then addTrace",
-    "modules/datatypes/series.py::Series.combineDuplicateTraces.combineInSection":
-        "REPAIRED: mergeTags in place on the trace kept under its own name, "
-        "then resyncColumnarStore() before its own save(). It reads .contours "
-        "only to note each trace's place for `removed`, and renames through "
-        "editTraceAttributes, which replaces the trace with a renamed copy",
     "modules/datatypes/series.py::Series._mergedDuplicateTrace":
         "DETACHED: writes only `merged = donor.copy()`, which no section "
         "holds until combineInSection adds it with addTrace; the traces it "
@@ -886,13 +883,9 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.copyTracesToSections":
         "DETACHED: `field_trace = trace.copy()` before .points is re-projected",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.cutTrace":
-        "REPAIRED: `example_trace.tags.add(tag)` merges tags in place on "
-        "`section.selected_traces[0]` -- the list is copied, the traces are "
-        "not -- then resyncColumnarStore(). The TWELFTH site. It survived "
-        "even the widened scan until two further gaps were closed: the write "
-        "is an in-place mutation of the column's own container (not an "
-        "assignment and not a Trace method), and the reach is "
-        "`selected_traces`, not `.contours`",
+        "DETACHED: `piece_base = trace.copy()` takes the combined tags before "
+        "newTrace adds each piece. A trace the cut missed gets its tags "
+        "through Section.setTraceAttribute",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.findFlag":
         "REPAIRED: writes .hidden in place on the import-conflict path, then "
         "resyncColumnarStore(). This is the eighth site, and the one this scan "
@@ -2569,13 +2562,10 @@ def test_deleting_duplicate_traces_leaves_the_section_saveable(real_section):
     operation is run on.
 
     Driven at the mechanism: the call, the receiver and the ordering are the
-    operation's own, and this is the test that attributes the drift to `tags`.
-    It does NOT pin the production repair -- deleting
-    `series.py`'s `resyncColumnarStore()` call leaves it green, because it never
-    calls `combineDuplicateTraces`. `test_a_planted_duplicate_pair_is_merged_and_
-    persisted_by_the_real_operation` below is the one that goes red for that,
-    and it is what the "pinned by a test that reverts the repair" claim rests
-    on.
+    operation's as it was, and this is the test that attributes the drift to
+    `tags`. The operation now merges tags through `Section.setTraceAttribute`;
+    `test_a_planted_duplicate_pair_is_merged_and_persisted_by_the_real_operation`
+    below drives it.
     """
     name = next(
         c for c in sorted(real_section.contours, key=str)
@@ -2587,7 +2577,7 @@ def test_deleting_duplicate_traces_leaves_the_section_saveable(real_section):
     second.tags = {"a_regression_tag"}
     real_section.resyncColumnarStore()   # start from a store that agrees
 
-    first.mergeTags(second)              # combineDuplicateTraces' exact call
+    first.mergeTags(second)              # an edit outside Section
     real_section.resyncColumnarStore()   # ...and its repair
     real_section.save()
 
@@ -2840,10 +2830,8 @@ def test_a_refused_scalpel_cut_leaves_the_section_saveable(
     get refused, and keeps raising.
 
     `test_merging_tags_across_a_selection_leaves_the_section_saveable` above
-    reproduces that merge inline and therefore passes whatever `cutTrace` does;
-    deleting the production repair leaves it green. This calls the real method
-    with nothing patched but `notify`, so the repair is what keeps the final
-    `save()` from raising.
+    reproduces that merge inline and therefore passes whatever `cutTrace` does.
+    This calls the real method with nothing patched but `notify`.
     """
     local_series_settings(main_window)
     field = main_window.field
@@ -2994,11 +2982,9 @@ def test_merging_tags_across_a_selection_leaves_the_section_saveable(
 
     Driven at the mechanism: the selection, the receiver and the in-place
     `tags.add` are the widget's own, and this is the test that shows the same
-    state both raises without the repair and saves with it. It does NOT pin the
-    production repair -- it never calls `cutTrace`, so deleting the call in
-    `field_widget_2_trace.py` leaves it green.
-    `test_a_refused_scalpel_cut_leaves_the_section_saveable` above is the one
-    that goes red for that.
+    state both drifts without the repair and saves with it. It never calls
+    `cutTrace`, which now writes tags through `Section.setTraceAttribute`;
+    `tests/test_knife_source_traces.py` drives that.
     """
     name = next(
         c for c in sorted(real_section.contours, key=str)
