@@ -925,9 +925,11 @@ object's first contour anywhere in the series.
 
 ### Undo and redo
 
-For an edit made on one section, **Undo** (`Cmd+Z`) and **Redo** (`Cmd+Y`)
-work on that section, newest first. Undo doesn't reach an edit made on another
-section, so go back to that section first.
+For an edit made in the field, **Undo** (`Cmd+Z`) and **Redo** (`Cmd+Y`) work
+on the section showing, newest first. Undo doesn't reach an edit made in the
+field on another section, so go back to that section first. An edit from the
+[Flag list](#flag-list) can be undone from another section, even if you edited
+only one flag.
 
 An edit across several sections, such as renaming an object through a list or
 the **Object** submenu, is one undo step. PyReconstruct may ask whether to undo

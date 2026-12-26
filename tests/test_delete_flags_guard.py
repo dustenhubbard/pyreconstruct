@@ -8,6 +8,7 @@ seriesModified(True), falsely marking the series as having unsaved changes.
 Exercised against a duck-typed stub.
 """
 import types
+from unittest import mock
 
 from PyReconstruct.modules.gui.table import flag as flagmod
 
@@ -15,24 +16,32 @@ from PyReconstruct.modules.gui.table import flag as flagmod
 def _stub(selected):
     rec = {"enum": 0, "reload": 0, "modified": []}
 
+    section = types.SimpleNamespace(n=0, flags=[], save=lambda: None)
+
+    def one_section():
+        yield 0, section
+
     def enumerate_sections(*a, **k):
         rec["enum"] += 1
-        return iter([])  # no sections needed for this test
+        return one_section()
 
-    series = types.SimpleNamespace(user="u", enumerateSections=enumerate_sections)
+    series = types.SimpleNamespace(
+        user="u", closed=False, enumerateSections=enumerate_sections
+    )
     mainwindow = types.SimpleNamespace(
+        series=series,
         saveAllData=lambda: None,
         field=types.SimpleNamespace(
             reload=lambda: rec.__setitem__("reload", rec["reload"] + 1)
         ),
         seriesModified=lambda m=True: rec["modified"].append(m),
     )
-    stub = types.SimpleNamespace(
-        getSelected=lambda: list(selected),
-        series=series,
-        series_states=None,
-        mainwindow=mainwindow,
-        manager=types.SimpleNamespace(updateFlags=lambda s: None),
+    stub = flagmod.FlagTableWidget.__new__(flagmod.FlagTableWidget)
+    stub.getSelected = lambda: list(selected)
+    stub.series = series
+    stub.mainwindow = mainwindow
+    stub.manager = types.SimpleNamespace(
+        updateFlags=lambda s: None, series_states=mock.Mock(undos=[])
     )
     return stub, rec
 

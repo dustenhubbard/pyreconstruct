@@ -350,31 +350,93 @@ class FlagTableWidget(DataTable):
 
         # edit the flag
         self.mainwindow.saveAllData()
-        self.series_states.addState()
 
-        section = self.series.loadSection(flag.snum)
-        # a section with no history yet starts it here, before the edit
-        self.series_states[section]
-        for i, f in enumerate(section.flags):
-            if flag.equals(f):
-                section.flags[i] = new_flag
-                section.flags_modified = True
-                break
-        section.save()
-        
-        # manually create a section and series state
-        self.series_states[section].addState(section, self.series)
-        self.series_states.addSectionUndo(section.n)
+        def replace(section):
+            for i, f in enumerate(section.flags):
+                if flag.equals(f):
+                    section.flags[i] = new_flag
+                    section.flags_modified = True
+                    return True
+            return False
 
-        self.manager.updateFlags(section)
+        self._editSections([flag.snum], "Editing flag...", replace, show_progress=False)
 
-        # update the view
-        self.mainwindow.field.reload()
-        self.mainwindow.seriesModified(True)
-        
         # reset scroll bar position
         vscroll.setValue(scroll_pos)
     
+    def _editSections(self, section_numbers, message : str, edit, show_progress=True):
+        """Change flags on the sections given, as one undo step.
+
+        However the pass ends, the history, the list and the field are left
+        with what the section files have. If no section was written, the step
+        is taken back and Redo comes back. If one was, the step stays and the
+        series is marked modified, so closing asks to save it. The error that
+        stopped the pass is the one raised, also if this fails too. A series
+        opened during the pass is left alone.
+
+            Params:
+                section_numbers (iterable): the sections to go through
+                message (str): the message to show by the progress bar
+                edit (callable): given a Section, changes its flags and
+                    returns True if the section is to be saved
+                show_progress (bool): True to show a progress bar
+        """
+        states = self.series_states
+        kept = states.keepRedo()
+        steps = len(states.undos)
+        section = None
+        written = listed = False
+        error = None
+
+        sections = self.series.enumerateSections(
+            show_progress=show_progress,
+            message=message,
+            series_states=states,
+            section_numbers=section_numbers,
+        )
+
+        def settle():
+            nonlocal written
+            # a save can raise after its write: the pass, closed by now, has
+            # that section in the step all the same
+            if len(states.undos) > steps and states.undos[steps].undo_lens:
+                written = True
+            self.settleStep(states, kept, written)
+
+        def updateList():
+            if written and not listed and self.showsOpenSeries():
+                if section.n in states.undos[steps].undo_lens:
+                    self.manager.updateFlags(section)
+
+        def updateField():
+            if written and self.showsOpenSeries():
+                self.mainwindow.field.reload()
+
+        try:
+            for _, section in sections:
+                listed = False
+                if edit(section):
+                    section.save()
+                    written = True
+                    self.manager.updateFlags(section)
+                listed = True
+        except BaseException as e:
+            error = e
+
+        for finish in (sections.close, settle, updateList, updateField):
+            try:
+                finish()
+            except BaseException as e:
+                if error is None:
+                    error = e
+
+        if error is not None:
+            try:
+                raise error
+            finally:
+                # its traceback holds this frame
+                del error
+
     def markResolved(self, resolved=True):
         """Mark a flag as resolved or unresolved.
             
@@ -395,36 +457,19 @@ class FlagTableWidget(DataTable):
                 flags_dict[snum] = []
             flags_dict[snum].append(flag)
 
-        # iterate through sections and resolve. If every flag already has the
-        # status, the step the pass adds is taken back, and Redo comes back
-        states = self.series_states
-        kept = states.keepRedo()
-        changed = False
-        for snum, section in self.series.enumerateSections(
-            message="Modifying flag(s)...",
-            series_states=states,
-            section_numbers=flags_dict,
-        ):
-            for modify_flag in flags_dict[snum]:
+        def resolve(section):
+            changed = False
+            for modify_flag in flags_dict[section.n]:
                 for section_flag in section.flags:
                     if section_flag.equals(modify_flag):
                         if section_flag.resolved != resolved:
                             section_flag.resolve(self.series.user, resolved)
                             section.flags_modified = True
+                            changed = True
                         break
-            if section.flags_modified:
-                changed = True
-                section.save()
-                # update the tables
-                self.manager.updateFlags(section)
+            return changed
 
-        if not changed:
-            states.withdrawState(kept)
-            return
-        
-        # update the view
-        self.mainwindow.field.reload()
-        self.mainwindow.seriesModified(True)
+        self._editSections(flags_dict, "Modifying flag(s)...", resolve)
 
     def deleteFlags(self):
         """Delete a flag or flags."""
@@ -441,26 +486,16 @@ class FlagTableWidget(DataTable):
                 flags_dict[snum] = []
             flags_dict[snum].append(flag)
 
-        # iterate through sections and delete
-        for snum, section in self.series.enumerateSections(
-            message="Deleting flag(s)...",
-            series_states=self.series_states,
-            section_numbers=flags_dict,
-        ):
-            if snum in flags_dict:
-                for delete_flag in flags_dict[snum]:
-                    for section_flag in section.flags.copy():
-                        if section_flag.equals(delete_flag):
-                            section.removeFlag(section_flag)
-                            break
-                section.save()
-                # update the tables
-                self.manager.updateFlags(section)
-        
-        # update the view
-        self.mainwindow.field.reload()
-        self.mainwindow.seriesModified(True)
-    
+        def delete(section):
+            for delete_flag in flags_dict[section.n]:
+                for section_flag in section.flags.copy():
+                    if section_flag.equals(delete_flag):
+                        section.removeFlag(section_flag)
+                        break
+            return True
+
+        self._editSections(flags_dict, "Deleting flag(s)...", delete)
+
     def deleteFlagName(self):
         """Delete all flags with a certain name."""
         self.mainwindow.saveAllData()
@@ -469,28 +504,19 @@ class FlagTableWidget(DataTable):
             return
         names = set(f.name for f in flags)
 
-        # iterate through the sections that can have a flag of that name
-        for snum, section in self.series.enumerateSections(
-            message="Deleting flag(s)...",
-            series_states=self.series_states,
-            section_numbers=self.series.flagSectionsToRead(names),
-        ):
+        def delete(section):
             removed_any = False
             for section_flag in section.flags.copy():
                 if section_flag.name in names:
                     section.removeFlag(section_flag)
                     removed_any = True
-            # once per SECTION, and only a touched one: these two sat inside
-            # the flag loop, so a delete-by-name rewrote every section once
-            # per flag it held, matches or not (found 2026-08-28);
-            # deleteFlags above has always done it this way
-            if removed_any:
-                section.save()
-                self.manager.updateFlags(section)
-        
-        # update the view
-        self.mainwindow.field.reload()
-        self.mainwindow.seriesModified(True)
+            # only a section that had one is saved
+            return removed_any
+
+        # the sections that can have a flag of that name
+        self._editSections(
+            self.series.flagSectionsToRead(names), "Deleting flag(s)...", delete
+        )
 
     
     def backspace(self):

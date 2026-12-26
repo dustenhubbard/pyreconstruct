@@ -874,13 +874,13 @@ class ObjectTableWidget(DataTable):
 
         # locked box checked
         if header == "Locked":
-            self.series_states.addState()
             locked = state == Qt.CheckState.Checked
-            self.series.setAttr(name, "locked", locked)
-            self.model.refreshRow(row)
-            if locked:
-                self.mainwindow.field.deselectAllTraces()
-            self.mainwindow.seriesModified(True)
+            with self.undoStep():
+                self.series.setAttr(name, "locked", locked)
+                self.model.refreshRow(row)
+                if locked:
+                    self.mainwindow.field.deselectAllTraces()
+                self.mainwindow.seriesModified(True)
             return True
 
         # curation box checked
@@ -894,8 +894,7 @@ class ObjectTableWidget(DataTable):
             # the undo state is added only once the edit is certain: a new
             # state clears redo, so cancelling the dialog must not add one
             if state == Qt.CheckState.Unchecked:
-                self.series_states.addState()
-                self.series.setCuration([name], "")
+                curation = ("",)
             elif state == Qt.CheckState.PartiallyChecked:
                 assign_to, confirmed = QInputDialog.getText(
                     self,
@@ -905,15 +904,15 @@ class ObjectTableWidget(DataTable):
                 if not confirmed:
                     self.model.refreshRow(row)
                     return False
-                self.series_states.addState()
-                self.series.setCuration([name], "Needs curation", assign_to)
+                curation = ("Needs curation", assign_to)
             elif state == Qt.CheckState.Checked:
-                self.series_states.addState()
-                self.series.setCuration([name], "Curated")
+                curation = ("Curated",)
 
-            self.model.refreshRow(row)
-            self.manager.updateObjects([name])
-            self.mainwindow.seriesModified(True)
+            with self.undoStep():
+                self.series.setCuration([name], *curation)
+                self.model.refreshRow(row)
+                self.manager.updateObjects([name])
+                self.mainwindow.seriesModified(True)
             return True
 
         # 3D box clicked: the same calls as the 3D menu's Add to scene and
@@ -1180,13 +1179,12 @@ class ObjectTableWidget(DataTable):
             notify("This group already exists.")
             return
         
-        self.series_states.addState()
+        with self.undoStep():
+            objs_to_update = self.series.object_groups.getGroupObjects(group).copy()
+            self.series.object_groups.renameGroup(group, new_group)
+            self.manager.updateObjects(objs_to_update)
 
-        objs_to_update = self.series.object_groups.getGroupObjects(group).copy()
-        self.series.object_groups.renameGroup(group, new_group)
-        self.manager.updateObjects(objs_to_update)
-
-        self.mainwindow.seriesModified(True)
+            self.mainwindow.seriesModified(True)
     
     def deleteGroup(self):
         """Delete an object group."""
@@ -1197,15 +1195,14 @@ class ObjectTableWidget(DataTable):
         if not confirmed:
             return
         
-        self.series_states.addState()
-        
         group = response[0]
-        if group in self.series.object_groups.getGroupList():
-            objs_to_update = self.series.object_groups.getGroupObjects(group).copy()
-            self.series.object_groups.removeGroup(group)
-            self.manager.updateObjects(objs_to_update)
-        
-        self.mainwindow.seriesModified(True)
+        with self.undoStep():
+            if group in self.series.object_groups.getGroupList():
+                objs_to_update = self.series.object_groups.getGroupObjects(group).copy()
+                self.series.object_groups.removeGroup(group)
+                self.manager.updateObjects(objs_to_update)
+
+            self.mainwindow.seriesModified(True)
     
     def removeUserCol(self):
         """Remove a user-defined column."""
@@ -1218,14 +1215,13 @@ class ObjectTableWidget(DataTable):
         if not confirmed:
             return
         
-        self.series_states.addState()
-        
-        self.series.removeUserCol(response[0])
-        self.series_states.recordPaletteChanges(self.series.palette_column_changes)
-        self.mainwindow.field.syncTracingDefaults()
+        with self.undoStep():
+            self.series.removeUserCol(response[0])
+            self.series_states.recordPaletteChanges(self.series.palette_column_changes)
+            self.mainwindow.field.syncTracingDefaults()
 
-        self.manager.updateObjCols()
-        self.mainwindow.seriesModified(True)
+            self.manager.updateObjCols()
+            self.mainwindow.seriesModified(True)
     
     def toggleUserColFilter(self, col_name : str, opt_name : str):
         """Add/remove a user column filter.
