@@ -3,7 +3,7 @@ from functools import partial
 from itertools import count
 from typing import NamedTuple, Optional
 
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QGuiApplication,
@@ -89,41 +89,56 @@ class PaletteTabBar(QTabBar):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.pressed = None  # (place of the tab, point) while the mouse holds a tab
-        self.target = None   # the place it would be dropped at, None if its own
+        # while the mouse holds a tab: (its place, where it was pressed), and
+        # where the mouse is now, both on the screen
+        self.pressed = self.point = None
 
     def endDrag(self):
-        self.pressed = self.target = None
+        self.pressed = self.point = None
         self.update()
 
-    def targetAt(self, pos : QPoint) -> Optional[int]:
-        """The place the held tab would be dropped at, None if its own."""
-        index, start = self.pressed
-        if (pos - start).manhattanLength() < QApplication.startDragDistance():
+    def tabsInView(self) -> QRect:
+        """The part of the row of tabs that shows, up to the scroll arrows."""
+        view = self.rect()
+        for arrow in self.findChildren(QToolButton):
+            if arrow.isVisible():
+                view.setRight(min(view.right(), arrow.x() - 1))
+        return view & (self.tabRect(0) | self.tabRect(self.count() - 1))
+
+    @property
+    def target(self) -> Optional[int]:
+        """The place the held tab would be dropped at, None if its own. Worked
+        out anew each time: the tabs can scroll under a mouse that is still."""
+        if not self.pressed:
             return None
-        tabs = self.tabRect(0).united(self.tabRect(self.count() - 1))
-        x = min(max(pos.x(), tabs.left()), tabs.right())
-        target = self.tabAt(QPoint(x, tabs.center().y()))
+        index, start = self.pressed
+        if (self.point - start).manhattanLength() < QApplication.startDragDistance():
+            return None
+        view = self.tabsInView()
+        x = min(max(self.mapFromGlobal(self.point).x(), view.left()), view.right())
+        target = self.tabAt(QPoint(x, view.center().y()))
         return None if target in (-1, index) else target
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         if event.button() == Qt.LeftButton:
             self.endDrag()
-            pos = event.position().toPoint()
-            if self.tabAt(pos) >= 0:
-                self.pressed = (self.tabAt(pos), pos)
+            index = self.tabAt(event.position().toPoint())
+            if index >= 0:
+                self.point = event.globalPosition().toPoint()
+                self.pressed = (index, self.point)
 
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
         if self.pressed:
-            self.target = self.targetAt(event.position().toPoint())
+            self.point = event.globalPosition().toPoint()
             self.update()
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
         if self.pressed and event.button() == Qt.LeftButton:
-            index, target = self.pressed[0], self.targetAt(event.position().toPoint())
+            self.point = event.globalPosition().toPoint()
+            index, target = self.pressed[0], self.target
             self.endDrag()
             if target is not None:
                 self.setCurrentIndex(index)  # on macOS a press alone does not
@@ -141,12 +156,12 @@ class PaletteTabBar(QTabBar):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.target is not None:
-            line = self.tabRect(self.target)
-            if self.target > self.pressed[0]:
-                line.setLeft(line.right() - 2)
-            line.setWidth(3)
-            QPainter(self).fillRect(line, self.palette().text())
+        target = self.target
+        if target is not None:
+            view, tab = self.tabsInView(), self.tabRect(target)
+            x = tab.right() - 2 if target > self.pressed[0] else tab.left()
+            x = min(max(x, view.left()), view.right() - 2)
+            QPainter(self).fillRect(x, tab.top(), 3, tab.height(), self.palette().text())
 
 
 class TracePaletteDialog(QDialog):

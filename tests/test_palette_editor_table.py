@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPoint, Qt, QTimer
-from PySide6.QtGui import QEnterEvent, QGuiApplication, QMouseEvent
+from PySide6.QtGui import QEnterEvent, QGuiApplication, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QMenu,
     QMessageBox,
+    QToolButton,
 )
 
 from PyReconstruct.modules.constants import build_flavor
@@ -1229,13 +1230,14 @@ def test_a_command_in_a_drag_is_a_step_of_its_own(
 ):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("n", True))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
-    seen = []
+    seen, copied = [], []
 
     def steps(dialog):
         dialog.tab_widget.setCurrentIndex(0)
         _select(dialog, 0, NAME, 1 if step == "Fill down" else 0)
         QGuiApplication.clipboard().setText("pasted")
-        _drag(dialog, 0, 2, lambda: command(dialog))
+        _drag(dialog, 0, 2, lambda: (
+            command(dialog), copied.append(QGuiApplication.clipboard().text().strip())))
         seen.append(_shown_order(dialog))
         moved = ["Move palette"] if order in ("bca", "bcn") else []
         assert _steps(dialog) == [s for s in (step, *moved) if s]
@@ -1245,6 +1247,7 @@ def test_a_command_in_a_drag_is_a_step_of_its_own(
 
     edit_palettes(steps)
     assert seen == [order, "abc"]
+    assert copied == ["pasted" if step else "a"]  # Copy alone makes no step
 
 
 def test_undo_in_a_drag_ends_it_when_the_tabs_change(three_palettes, edit_palettes):
@@ -1360,7 +1363,10 @@ def test_closing_the_dialog_in_a_drag_leaves_the_order(three_palettes, qtbot, ok
     qtbot.addWidget(dialog)
 
     def steps():
-        _drag(dialog, 0, 2, dialog.accept if ok else dialog.reject)
+        try:
+            _drag(dialog, 0, 2, dialog.accept if ok else dialog.reject)
+        finally:
+            dialog.hide()  # or a failed check would leave the dialog open
 
     QTimer.singleShot(0, steps)
     assert dialog.exec()[1] == ok
@@ -1388,27 +1394,114 @@ def test_a_dropped_tab_comes_to_the_front(three_palettes, edit_palettes):
     assert three_palettes.palette_index[0] == "a"
 
 
+def _line(bar):
+    """The columns of the bar that the line of a drag covers."""
+    shown, held = bar.grab().toImage(), bar.pressed
+    bar.pressed = None
+    plain, bar.pressed = bar.grab().toImage(), held
+    scale = shown.devicePixelRatio()
+    return sorted({int(x / scale) for x in range(shown.width()) if any(
+        shown.pixel(x, y) != plain.pixel(x, y) for y in range(8, 12))})
+
+
 def test_a_line_shows_where_a_tab_will_go(three_palettes, edit_palettes):
     def steps(dialog):
         bar = dialog.tab_widget.tabBar()
-        before = bar.grab().toImage()
-
-        def drawn():
-            image = bar.grab().toImage()
-            scale = image.devicePixelRatio()
-            places = [x for x in range(image.width()) if any(
-                image.pixel(x, y) != before.pixel(x, y) for y in range(8, 12))]
-            return places[0] / scale, places[-1] / scale
-
         for index, to in ((1, 2), (1, 0)):
             dialog.tab_widget.setCurrentIndex(1)
             before = bar.grab().toImage()
             lines = []
-            _drag(dialog, index, to, lambda: lines.extend(drawn()), back=True)
+            _drag(dialog, index, to, lambda: lines.extend(_line(bar)), back=True)
             rect = bar.tabRect(to)
-            edge = rect.right() if to > index else rect.left()
-            assert all(abs(x - edge) <= 3 for x in lines)
+            x = rect.right() - 2 if to > index else rect.left()
+            assert lines == [x, x + 1, x + 2]
         assert bar.grab().toImage() == before
+
+    edit_palettes(steps)
+
+
+def _wheel(dialog, at):
+    bar = dialog.tab_widget.tabBar()
+    QApplication.sendEvent(bar, QWheelEvent(
+        at.toPointF(), bar.mapToGlobal(at).toPointF(), QPoint(), QPoint(0, -120),
+        Qt.LeftButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+
+
+def _arrows(dialog):
+    """The scroll arrows of the tabs, left and right."""
+    arrows = dialog.tab_widget.tabBar().findChildren(QToolButton)
+    assert all(b.isVisible() for b in arrows)
+    return sorted(arrows, key=lambda b: b.x())
+
+
+# more tabs than fit, tab 15 in front and last in view: the tab to drag, where
+# the mouse goes, from the left edge of the bar or, if `right`, from its right
+# edge, and what then moves the tabs under the still mouse
+@pytest.mark.parametrize("index, right, x, then", [
+    (12, False, 150, None),
+    (12, False, -20, None),
+    (12, False, -5000, None),
+    (12, True, -10, None),  # the arrows
+    (12, True, -25, None),
+    (12, True, 20, None),
+    (12, True, 5000, None),
+    (15, False, 150, _wheel),
+    (15, False, 150, lambda d, at: _arrows(d)[0].click()),
+    (15, False, 150, lambda d, at: _arrows(d)[1].click()),
+    (15, False, 150, lambda d, at: d.tab_widget.setCurrentIndex(0)),
+    (15, True, 5000, lambda d, at: d.tab_widget.setCurrentIndex(29)),
+    (15, False, 150, lambda d, at: d.resize(d.width() - 200, d.height())),
+    (12, True, 5000, lambda d, at: d.resize(d.width() - 200, d.height())),
+    (12, True, 20, lambda d, at: d.resize(d.width() + 200, d.height())),
+])
+def test_a_tab_lands_at_the_line_when_the_tabs_scroll(
+    real_series, edit_palettes, index, right, x, then
+):
+    names = [f"tab-{i:02}" for i in range(30)]
+    real_series.palette_traces = {name: [_button()] for name in names}
+    real_series.palette_index = ["tab-15", 0]
+
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        start = bar.tabRect(index).center()
+        end = QPoint(x + bar.width() * right, start.y())
+        QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(bar, end)
+        if then:
+            before = _line(bar), bar.target
+            then(dialog, end)
+            QApplication.processEvents()
+            assert before != (_line(bar), bar.target)
+        line = _line(bar)
+        assert len(line) == 3
+        assert 0 <= line[0] and line[-1] < _arrows(dialog)[0].x()
+        to = bar.tabAt(QPoint(line[1], start.y()))
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, end)
+        order = names[:index] + names[index + 1:]
+        order.insert(to, names[index])
+        assert [p.name for p in dialog.palettes] == order != names
+        assert _steps(dialog) == ["Move palette"]
+        dialog.undo_act.trigger()
+        assert [p.name for p in dialog.palettes] == names
+
+    edit_palettes(steps)
+
+
+def test_no_line_no_move_for_the_last_tab_in_view(real_series, edit_palettes):
+    """The tabs after it are out of view."""
+    real_series.palette_traces = {f"tab-{i:02}": [_button()] for i in range(30)}
+    real_series.palette_index = ["tab-15", 0]
+
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        start = bar.tabRect(15).center()
+        for x in (bar.width() - 10, bar.width() + 20, bar.width() + 5000):
+            end = QPoint(x, start.y())
+            QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, start)
+            QTest.mouseMove(bar, end)
+            assert not _line(bar)
+            QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, end)
+        assert not _steps(dialog)
 
     edit_palettes(steps)
 
