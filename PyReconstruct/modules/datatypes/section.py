@@ -233,19 +233,18 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The calls outside this module are, at this writing, five:
+## constantly. The calls outside this module are, at this writing, four:
 ##
 ##     backend/func/state_manager.py    SectionStates._restoreState (rebind)
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
 ##     datatypes/series.py              Series.smoothObject         (in place)
-##     gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag   (in place)
 ##     gui/main/field_widget_2_trace.py FieldWidgetTrace.smoothTraces (in place)
 ##
 ## `undoState` and `redoState` share the one call in `_restoreState`.
 ## `Series.deleteObjects` was once on this list and no longer needs the
 ## repair: it routes every trace through `removeTrace`. Neither do
-## `Series.hideObjects`, `hideAllTraces` and `restoreObjectVisibility`, which
-## hide and show traces through `setTraceAttribute`, nor
+## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
+## `findFlag`, which hide and show traces through `setTraceAttribute`, nor
 ## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it.
 ## Read the list as a snapshot. The current one is what a search for
 ## `resyncColumnarStore(` outside this module finds, and the tests that hold
@@ -2110,9 +2109,9 @@ class Section():
     #
     # What the two primitives do NOT cover is the mutators that write a trace
     # attribute in place and never leave the contour: `setTraceAttribute`,
-    # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`
-    # and the series-wide hide and show go through -- one `setAttribute` per
-    # value -- and `setMag`, which rewrites every trace's
+    # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`,
+    # `findFlag` and the series-wide hide and show go through -- one
+    # `setAttribute` per value -- and `setMag`, which rewrites every trace's
     # coordinates through `Trace.magScale`, one `setCoordinates` each plus a
     # transform change, checked once for the batch because a whole-section
     # rewrite is one mutation. Those get their own hooks. The `tform` setter
@@ -2134,26 +2133,13 @@ class Section():
     # were unreachable with a store present, and the comment here said only that
     # they "owe the resync". They are on hot user paths, and with a store
     # always present every one of them was a `ColumnarDualWriteMismatch`
-    # raised in a real session. At this writing seven calls outside this
-    # module make the repair, `resyncColumnarStore()`:
-    #
-    #   backend/func/state_manager.py    SectionStates._restoreState
-    #   backend/autoseg/conversions.py   exportTraces (group deletion)
-    #   datatypes/series.py              Series.smoothObject
-    #   datatypes/series.py              Series.combineDuplicateTraces
-    #   gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag
-    #   gui/main/field_widget_2_trace.py FieldWidgetTrace.smoothTraces
-    #   gui/main/field_widget_2_trace.py FieldWidgetTrace.cutTrace
-    #
-    # Undo and redo share the one call in `_restoreState`. The module header
-    # says which earlier sites no longer need the repair, and which tests
-    # hold the rule; a search for `resyncColumnarStore(` outside this module
-    # gives the current list.
+    # raised in a real session. The ones that remain make the repair,
+    # `resyncColumnarStore()`. The module header lists them, says which
+    # earlier sites no longer need it, and names the tests that hold the rule.
     #
     # Two shapes, and the second is the one that keeps being missed: a *rebind*
     # (the contour dict or a key is replaced) and an *in-place write* (a trace
-    # the section still holds has one of the eight columns written on it). The
-    # first two rows are rebinds and the other five are in-place writes.
+    # the section still holds has one of the eight columns written on it).
     #
     # That is a real limit on this design, not a fixed bug: a new such site
     # added later fails the same way. What it costs is smaller now that `save()`
@@ -3383,7 +3369,9 @@ class Section():
         for trace in to_select:
             self.addSelectedTrace(trace)
 
-    def setTraceAttribute(self, trace : Trace, attribute : str, value, check=True):
+    def setTraceAttribute(
+        self, trace : Trace, attribute : str, value, check=True, mark=True
+    ):
         """Write a trace's flag or tags in place, on the trace and its row.
 
         The trace keeps its place in its contour, its row in the store and its
@@ -3402,10 +3390,14 @@ class Section():
                     not stop there: one that writes many sections and saves
                     each one, or one with more edits to make after this. The
                     next save compares the store.
+                mark (bool): False leaves the trace's name out of
+                    modified_contours, so undo and the object data do not take
+                    this write as a change
         """
         setattr(trace, attribute, value)
         self._dualWriteAttribute(trace, attribute, value, check)
-        self.modified_contours.add(trace.name)
+        if mark:
+            self.modified_contours.add(trace.name)
 
     def hideOtherTraces(self, keep : list = None, log_event=True):
         """Hide every trace on THIS section except the given ones (the selected

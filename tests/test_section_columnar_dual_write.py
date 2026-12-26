@@ -457,7 +457,8 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##   series.py                combineDuplicateTraces      NO LONGER: merges tags through
 ##                                                        Section.setTraceAttribute
 ##   conversions.py           seriesToLabels group delete contour keys deleted
-##   field_widget_2_trace.py  findFlag import-conflict    trace.hidden in place
+##   field_widget_2_trace.py  findFlag import-conflict    NO LONGER: hides and shows
+##                                                        through the same
 ##   field_widget_2_trace.py  smoothTraces                trace.smooth in place
 ##   field_widget_2_trace.py  cutTrace tag merge          NO LONGER: the same
 ##
@@ -498,8 +499,8 @@ REPAIR_SITES = {
     ),
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
     "modules/gui/main/field_widget_2_trace.py": (
-        "findFlag's import-conflict hide / smoothTraces"
-        # cutTrace left it for Section.setTraceAttribute
+        "smoothTraces"
+        # cutTrace and findFlag left it for Section.setTraceAttribute
     ),
 }
 
@@ -886,10 +887,6 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "DETACHED: `piece_base = trace.copy()` takes the combined tags before "
         "newTrace adds each piece. A trace the cut missed gets its tags "
         "through Section.setTraceAttribute",
-    "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.findFlag":
-        "REPAIRED: writes .hidden in place on the import-conflict path, then "
-        "resyncColumnarStore(). This is the eighth site, and the one this scan "
-        "exists because nothing structural caught",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.newTrace":
         "DETACHED: `new_trace = base_trace.copy()`; .points, .closed, add() "
         "and smooth() all run before addTrace puts it in the section",
@@ -2357,6 +2354,10 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
     sites is the complete set"), realised. No structural test could have found
     it, which is why `test_no_module_outside_section_py_edits_a_store_backed_
     trace_column` now exists beside it.
+
+    `findFlag` then rebuilt the store after the writes. It now writes each
+    trace through `Section.setTraceAttribute`, so the store stays the same
+    object, and it still names no contour as modified.
     """
     from PyReconstruct.modules.datatypes.flag import Flag
     from PyReconstruct.modules.gui.main.field_widget_2_trace import (
@@ -2377,6 +2378,15 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
 
     field = _StubFieldForFindFlag(real_series, real_section)
 
+    ## One trace starts hidden in the conflict, so both writes are needed.
+    real_section.hideTraces(
+        [real_section.contours[conflicted][0]], True, log_event=False
+    )
+    real_section.clearTracking()
+    store = real_section._columns
+    generation = store.generation
+    ids = [real_section.traceID(t) for t in real_section.tracesAsList()]
+
     ## The real, shipped function.
     FieldWidgetTrace.findFlag(field, flag)
 
@@ -2391,6 +2401,11 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
 
     ## And the store came with it. Before the fix this raised, and kept raising.
     real_section._assertColumnsMatchObjectModel("after findFlag")
+    assert real_section._columns is store, "the visit rebuilt the store"
+    assert store.generation > generation
+    assert [real_section.traceID(t) for t in real_section.tracesAsList()] == ids
+    ## The visit is not recorded as a change to the contours.
+    assert real_section.getAllModifiedNames() == set()
     real_section.save()
 
     ## The user's next edit, which is what actually used to blow up: the raise
@@ -2399,47 +2414,50 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
     real_section.save()
 
 
-def test_findFlag_without_the_repair_really_would_have_drifted(
-    real_section, real_series, monkeypatch, capsys
+def test_a_fractional_color_does_not_stop_a_visit_to_a_flag(
+    real_section, real_series
 ):
-    """The fix is load-bearing, not decorative.
-
-    A repair call is only worth a line if removing it breaks something. With
-    `resyncColumnarStore` neutered for this section alone -- after its store is
-    built, so the section is in exactly the state a real one is in -- the same
-    click drifts the store and `save()` names the drifted column. This is the
-    failure a user would have hit.
-
-    Neutering the method wholesale would ALSO disable `__init__`'s build, which
-    leaves the section storeless and makes every check return on its first line
-    -- a false pass that looks like a fix. The store is already built here, so
-    patching the bound method on this one instance reverts exactly the call
-    this fixup added and nothing else.
-
-    **The assertion changed with the save-time rebuild and the claim did not.**
-    `save()` used to
-    raise `ColumnarDualWriteMismatch` here; it now rebuilds and reports. The
-    drift is the same drift, in the same column, caused by the same click --
-    what changed is that it costs the user a line in the log rather than an
-    unsaveable section. Neutering the repair is also what makes the rebuild
-    itself observable: with the real repair in place there is nothing left to
-    report by the time `save()` runs.
-    """
+    """The store keeps a color as whole numbers, so a file color of 1.5 leaves
+    a row that differs from its trace before any edit. The visit goes on."""
     from PyReconstruct.modules.datatypes.flag import Flag
     from PyReconstruct.modules.gui.main.field_widget_2_trace import (
         FieldWidgetTrace
     )
 
-    assert real_section._columns is not None, "the store was never built"
-    monkeypatch.setattr(real_section, "resyncColumnarStore", lambda: None)
-
     conflicted = sorted(real_section.contours, key=str)[0]
+    for trace in real_section.tracesAsList():
+        trace.color = (1.5, 0, 0)
+    real_section.resyncColumnarStore()
     flag = Flag(
         f"import-conflict_{conflicted}", 0, 0, real_section.n, (255, 0, 0)
     )
     real_section.flags.append(flag)
 
-    FieldWidgetTrace.findFlag(_StubFieldForFindFlag(real_series, real_section), flag)
+    field = _StubFieldForFindFlag(real_series, real_section)
+    FieldWidgetTrace.findFlag(field, flag)
+
+    assert field.generated == 1, "findFlag did not run to completion"
+    store = real_section._columns
+    for name, contour in real_section.contours.items():
+        assert [t.hidden for t in contour] == [name != conflicted] * len(contour)
+        assert [
+            store.getFlag(row, "hidden") for row in store.rowsForContour(name)
+        ] == [t.hidden for t in contour]
+
+
+def test_hiding_in_place_without_the_repair_really_drifts(real_section, capsys):
+    """An in-place hide from outside `Section` drifts -- naming `hidden`.
+
+    These are the writes `findFlag` made before it went through
+    `Section.setTraceAttribute`, with no repair after them. Reported by the
+    save-time rebuild rather than raised by a save-time comparison.
+    """
+    assert real_section._columns is not None, "the store was never built"
+
+    conflicted = sorted(real_section.contours, key=str)[0]
+    for name, contour in real_section.contours.items():
+        for trace in contour:
+            trace.hidden = name != conflicted
 
     capsys.readouterr()
     real_section.save()          # no longer raises: it rebuilds

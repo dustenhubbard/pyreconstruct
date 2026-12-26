@@ -204,6 +204,12 @@ def test_the_edited_trace_keeps_its_row_and_its_id(series):
     assert trace.tags == store.getTags(rows[0]) == {"new", "tags"}
     section._assertColumnsMatchObjectModel("setTraceAttribute")
 
+    # mark=False writes both copies and names no contour
+    section.clearTracking()
+    section.setTraceAttribute(trace, "hidden", False, mark=False)
+    assert trace.hidden is store.getFlag(rows[0], "hidden") is False
+    assert section.getAllModifiedNames() == set()
+
 
 def test_an_emptied_contour_is_still_named_as_modified(series, monkeypatch):
     """hideObjects and hideAllTraces mark the contours they were asked for,
