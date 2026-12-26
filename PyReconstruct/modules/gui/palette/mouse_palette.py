@@ -777,7 +777,7 @@ class MousePalette():
         # past the defaults stay
         self.mainwindow.field.series_states.movePaletteButtons({
             self.series.paletteToken(name): {
-                place: place
+                place: [(place, False)]
                 for place in range(len(traces), len(self.series.palette_traces[name]))
             }
         })

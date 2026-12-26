@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import count
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QUndoCommand, QUndoStack
@@ -28,6 +28,12 @@ from .palette_table import (
 LOCKED_LEFT = f"Shape and Stamp Radius did not change. {LOCKED_HINT}"
 
 
+class Origin(NamedTuple):
+    """The button in the series that a row is, or is a copy of."""
+    place : int
+    copied : bool = False
+
+
 @dataclass(frozen=True)
 class PaletteTab:
     """One palette as the editor holds it. Frozen: an edit makes a new one, so
@@ -36,8 +42,7 @@ class PaletteTab:
     name : str
     token : Optional[str] # Series.paletteToken; None for a palette added here
     rows : tuple          # the button traces, never changed in place
-    # for each row, the place its button has in the series, None if new
-    places : tuple = ()
+    origins : tuple = ()  # each row's Origin, None if it has none
     # the row of the button selected in the series, None if in another palette
     selected : Optional[int] = None
 
@@ -71,12 +76,12 @@ class TracePaletteDialog(QDialog):
         self.tables = {}  # tab key -> its PaletteTable
         self.refusal = False  # True when an open cell did not take its text
         self.undo_stack = QUndoStack(self)
-        shown, place = series.palette_index
+        shown, selected = series.palette_index
         self.original = tuple(
             PaletteTab(
                 next(self.keys), name, series.paletteToken(name), tuple(rows),
-                tuple(range(len(rows))),
-                place if name == shown and place < len(rows) else None
+                tuple(Origin(place) for place in range(len(rows))),
+                selected if name == shown and selected < len(rows) else None
             )
             for name, rows in series.palette_traces.items()
         )
@@ -237,7 +242,7 @@ class TracePaletteDialog(QDialog):
         self.say("")
 
     def changeRows(self, key : int, rows : tuple, text : str, **moved):
-        """Change the buttons of one palette. Pass `places` and `selected`
+        """Change the buttons of one palette. Pass `origins` and `selected`
         when a button is added or removed."""
         self.change(
             (
@@ -374,11 +379,15 @@ class TracePaletteDialog(QDialog):
         at = selected[-1] + 1
         # each its own trace: two buttons sharing one would change together
         copies = tuple(palette.rows[r].copy() for r in selected)
+        origins = tuple(
+            origin and origin._replace(copied=True)
+            for origin in (palette.origins[r] for r in selected)
+        )
         self.changeRows(
             palette.key,
             palette.rows[:at] + copies + palette.rows[at:],
             "Add buttons",
-            places=palette.places[:at] + (None,) * len(copies) + palette.places[at:],
+            origins=palette.origins[:at] + origins + palette.origins[at:],
             selected=None if palette.selected is None
             else palette.selected + len(copies) * (palette.selected >= at)
         )
@@ -401,7 +410,7 @@ class TracePaletteDialog(QDialog):
             palette.key,
             tuple(palette.rows[r] for r in kept),
             "Remove buttons",
-            places=tuple(palette.places[r] for r in kept),
+            origins=tuple(palette.origins[r] for r in kept),
             # if it goes, the next button left takes its place, or the last one
             selected=None if palette.selected is None
             else min(sum(r < palette.selected for r in kept), len(kept) - 1)
@@ -482,14 +491,18 @@ class TracePaletteDialog(QDialog):
             super().accept()
 
     def movedButtons(self) -> dict:
-        """Where the buttons went in each palette that had some added or
-        removed: its token -> {old place: new place}."""
-        counts = {p.key: len(p.rows) for p in self.original}
-        return {
-            p.token: {old: new for new, old in enumerate(p.places) if old is not None}
-            for p in self.palettes
-            if p.key in counts and p.places != tuple(range(counts[p.key]))
-        }
+        """Where the buttons and their copies went in each palette that had
+        some added or removed, for SeriesStates.movePaletteButtons."""
+        before = {p.key: p.origins for p in self.original}
+        moved = {}
+        for palette in self.palettes:
+            if palette.origins == before.get(palette.key, palette.origins):
+                continue
+            places = moved[palette.token] = {}
+            for place, origin in enumerate(palette.origins):
+                if origin is not None:
+                    places.setdefault(origin.place, []).append((place, origin.copied))
+        return moved
 
     def exec(self):
         """Run the dialog and write the palettes to the series on OK.

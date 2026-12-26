@@ -1051,6 +1051,118 @@ def test_undo_of_a_column_edit_finds_the_moved_button(main_window, monkeypatch):
     assert states.undos[-1].palette_changes == [(token, 4, "a", "b")]
 
 
+def _column_values(series):
+    """The custom column values of each button, or None."""
+    return [
+        (t.obj_defaults or {}).get("user_columns")
+        for t in series.palette_traces[series.palette_index[0]]
+    ]
+
+
+def _column_edit(mw, edit):
+    """A custom column edit as the object list makes it."""
+    states = mw.field.series_states
+    states.addState()
+    edit(mw.series)
+    states.recordPaletteChanges(mw.series.palette_column_changes)
+
+
+def _rename_stage(series):
+    series.editUserCol("Stage", "Phase", ["draft"], log_event=False)
+
+
+def _remove_stage(series):
+    series.removeUserCol("Stage", log_event=False)
+
+
+@pytest.fixture
+def stage_window(main_window, local_series_settings):
+    """The main window with a custom column whose value button 3 holds."""
+    local_series_settings(main_window)
+    series = main_window.series
+    main_window.mouse_palette.activatePaletteButton(2)
+    series.addUserCol("Stage", ["draft"], log_event=False)
+    series.palette_traces[series.palette_index[0]][2].obj_defaults = {
+        "user_columns": {"Stage": "draft"}}
+    return main_window
+
+
+def _copy_button(row, keep=True):
+    """Copy a button, and a copy of that copy; then maybe remove the button."""
+    def steps(dialog):
+        for r in (row, row + 1):
+            _select(dialog, r, NAME)
+            dialog.add_act.trigger()
+        if not keep:
+            _select(dialog, row, NAME)
+            dialog.remove_act.trigger()
+    return steps
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_undo_of_a_column_rename_reaches_a_copied_button(stage_window, monkeypatch, keep):
+    """Or the copy kept a value for a column that is gone, and gave it to the
+    objects of a later column with that name."""
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    _edit_in_window(mw, monkeypatch, _copy_button(2, keep))
+    count = 3 if keep else 2
+
+    for column, redo in (("Stage", False), ("Phase", True), ("Stage", False)):
+        mw.field.seriesUndo(redo=redo)
+        assert list(series.user_columns) == [column]
+        values = _column_values(series)
+        assert values[2:2 + count] == [{column: "draft"}] * count
+        assert not any(values[:2] + values[2 + count:])
+        assert mw.field.tracing_trace.obj_defaults == {"user_columns": {column: "draft"}}
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_redo_of_a_column_removal_reaches_a_copied_button(stage_window, monkeypatch, keep):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _remove_stage)
+    mw.field.seriesUndo()
+    _edit_in_window(mw, monkeypatch, _copy_button(2, keep))
+    count = 3 if keep else 2
+
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
+    assert mw.field.tracing_trace.obj_defaults is None
+    mw.field.seriesUndo()
+    assert _column_values(series)[2:2 + count] == [{"Stage": "draft"}] * count
+
+
+def test_a_copy_does_not_get_a_value_removed_before_it_was_made(stage_window, monkeypatch):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    _column_edit(mw, lambda s: s.removeUserCol("Phase", log_event=False))
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+
+    for column, redo in (("Phase", False), ("Stage", False), ("Phase", True)):
+        mw.field.seriesUndo(redo=redo)
+        values = _column_values(series)
+        assert values[2] == {column: "draft"}
+        assert not any(values[:2] + values[3:])
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
+
+
+def test_redo_of_a_column_removal_finds_the_moved_button(stage_window, monkeypatch):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _remove_stage)
+    mw.field.seriesUndo()
+
+    def steps(dialog):
+        _select(dialog, 0, NAME)
+        dialog.add_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, steps)
+    assert _column_values(series)[3] == {"Stage": "draft"}
+    mw.field.seriesUndo(redo=True)
+    assert not any(_column_values(series))
+    assert mw.field.tracing_trace.obj_defaults is None
+
+
 @pytest.mark.parametrize("count", [3, 20, 22])
 def test_undo_after_a_reset_leaves_the_default_buttons_alone(
     main_window, local_series_settings, monkeypatch, count
