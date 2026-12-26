@@ -546,7 +546,7 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         if path.resolve() == SECTION_SOURCE:
             continue
-        relative = str(path.relative_to(PACKAGE_ROOT))
+        relative = path.relative_to(PACKAGE_ROOT).as_posix()
         names = identifiers(ast.parse(path.read_text(encoding="utf-8")))
 
         hits = sorted(
@@ -633,7 +633,7 @@ def test_no_module_outside_section_py_replaces_a_contour():
     """
     found = set()
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
-        relative = str(path.relative_to(PACKAGE_ROOT))
+        relative = path.relative_to(PACKAGE_ROOT).as_posix()
         # the legacy reader's own Section classes have no store
         if path.resolve() == SECTION_SOURCE or "legacy" in relative:
             continue
@@ -1402,7 +1402,7 @@ def test_no_module_outside_section_py_edits_a_store_backed_trace_column():
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         if path.resolve() == SECTION_SOURCE:
             continue
-        relative = str(path.relative_to(PACKAGE_ROOT))
+        relative = path.relative_to(PACKAGE_ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
 
         for qualified, function in _qualifiedFunctions(tree):
@@ -3116,12 +3116,11 @@ def test_mass_delete_of_several_objects_on_one_section(real_series):
 def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series):
     """The undo restore, driven through `SectionStates` itself.
 
-    `undoState` replaces the section's contours through
-    `Section.replaceContours` -- all of them on the single-state branch, the
-    changed ones on the multi-state one. Set on `section.contours` directly,
-    they leave the store behind, and the `addTrace` at the bottom of this test
-    raises `ColumnarDualWriteMismatch`, which is a crash in the user's face on
-    the first stroke after Ctrl+Z.
+    `undoState` puts back all the contours, or just the changed names, through
+    `Section.replaceContours`. Set on `section.contours` directly, they leave
+    the store behind, and the `addTrace` at the bottom of this test raises
+    `ColumnarDualWriteMismatch`, which is a crash in the user's face on the
+    first stroke after Ctrl+Z.
     """
     from PyReconstruct.modules.backend.func.state_manager import SectionStates
 

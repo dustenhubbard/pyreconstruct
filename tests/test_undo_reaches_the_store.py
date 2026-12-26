@@ -99,11 +99,15 @@ def test_only_the_replaced_traces_get_a_new_id(section):
     }
 
 
-def test_replacing_the_whole_leaves_out_every_other_name(section):
-    section.replaceContours({"b": section.contours["b"]}, whole=True)
+def test_replacing_the_whole_takes_the_names_and_the_order_given(section):
+    new = Contour("new", [_trace("new", 8.0)])
 
-    assert list(section.contours) == ["b"]
-    assert len(section._columns) == 2
+    section.replaceContours(
+        {"new": new, "a": section.contours["a"], "b": section.contours["b"]}, whole=True
+    )
+
+    assert list(section.contours) == ["new", "a", "b"]
+    assert len(section._columns) == 4
     _inStep(section)
 
 
@@ -211,14 +215,18 @@ def test_undo_and_redo_of_a_deleted_object_keep_the_order_of_names(
         section.clearTracking()
     no_resync()
 
+    def held():
+        return [(name, len(contour)) for name, contour in section.contours.items()]
+
     states.undoState(section, real_series)
-    assert [len(section.contours[n]) for n in "abc"] == [0, 2, 1]
+    assert held() == [("b", 2), ("a", 0), ("c", 1)]
     _inStep(section)
+    # the first state is a copy of the file, which has its names sorted
     states.undoState(section, real_series)
-    assert [len(section.contours[n]) for n in "abc"] == [1, 2, 1]
+    assert held() == [("a", 1), ("b", 2), ("c", 1)]
     _inStep(section)
     states.redoState(section, real_series)
-    assert [len(section.contours[n]) for n in "abc"] == [0, 2, 1]
+    assert held() == [("a", 0), ("b", 2), ("c", 1)]
     _inStep(section)
 
 

@@ -936,7 +936,7 @@ class Section():
         For an undo or a redo: the times are put back, not stamped anew.
 
             Params:
-                tforms (TransformsDict): alignment -> its transform
+                tforms (dict): alignment -> its transform
                 tform_changed (dict): alignment -> the time it changed
         """
         self.tforms = tforms
@@ -3460,11 +3460,12 @@ class Section():
     def replaceContours(self, contours : dict, whole=False):
         """Replace contours with others, in the store too.
 
-        A name the section has keeps its place among the contours, and a new
-        name goes to the end. The store is built again from the result. If
-        that raises, the section keeps the contours and the store it had. A
-        trace the section already held keeps its id, and any other trace gets
-        a new one. Tracking, logging and the selection stay with the caller.
+        When only some contours are replaced, a name the section has keeps its
+        place and a new name goes to the end. When all are, the order is the
+        order of `contours`. The store is built again from the result. If that
+        raises, the section keeps the contours and the store it had. A trace
+        the section already held keeps its id, and any other trace gets a new
+        one. Tracking, logging and the selection stay with the caller.
 
             Params:
                 contours (dict): name -> its new Contour, which the section
