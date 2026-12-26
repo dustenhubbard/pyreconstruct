@@ -216,3 +216,40 @@ def test_the_missed_traces_tags_reach_the_store_without_a_rebuild(
     assert missed.color == color
     assert len(section.contours[NAME]) == 3
     assert notices == []
+
+
+@pytest.mark.parametrize("through", ["one", "all"])
+@pytest.mark.parametrize("place", [0, 1, 2])
+def test_a_deleted_trace_still_in_the_selection_is_left_out(knife_field, place, through):
+    """Deleting a trace while the mouse button is down on it can leave it in the
+    selection. The cut goes on without it, as one undo step."""
+    field, notices = knife_field
+    cut = _square(field, 100.25, tags={"first"})
+    missed = _square(field, 300.25, tags={"second"})
+    gone = _square(field, 200.25, tags={"gone"})
+    field.section.removeTrace(gone, log_event=False)
+    traces = [cut, missed]
+    traces.insert(place, gone)
+    _select(field, traces)
+
+    assert field.cutTrace([(80, 140), (190 if through == "one" else 290, 140)]) is True
+
+    section = field.section
+    assert [t.tags for t in section.contours[NAME]] == [{"first", "second"}] * 3
+    assert gone.tags == {"gone"}
+    section._assertColumnsMatchObjectModel("after the cut")
+    field.mainwindow.undo()
+    assert [t.tags for t in field.section.contours[NAME]] == [{"first"}, {"second"}]
+    assert notices == []
+
+
+def test_a_cut_with_only_a_deleted_trace_selected_asks_for_a_selection(knife_field):
+    field, notices = knife_field
+    gone = _square(field, 100.25)
+    field.section.removeTrace(gone, log_event=False)
+    _select(field, [gone])
+
+    assert field.cutTrace([(80, 140), (200, 140)]) is False
+
+    assert notices == ["Select trace you would like to cut."]
+    assert not field.section.contours.get(NAME)

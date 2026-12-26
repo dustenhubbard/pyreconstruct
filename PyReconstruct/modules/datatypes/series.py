@@ -5133,13 +5133,16 @@ class Series():
 
                 if obj:
 
-                    smoothed_any = False
-
                     for index, trace in enumerate(obj.traces):
 
-                        if trace.smooth(window=windows[obj_name], spacing=0.004):
+                        points = trace.smoothedPoints(
+                            window=windows[obj_name], spacing=0.004
+                        )
 
-                            smoothed_any = True
+                        if points is not None:
+
+                            section.setTraceGeometry(trace, points)
+                            section_modified = True
 
                         else:
 
@@ -5156,7 +5159,7 @@ class Series():
                                     tuple(round(c, 4) for c in trace.points[0])
                                     if num_points else None
                                 ),
-                                # Trace.smooth only returns falsy for these two
+                                # smoothedPoints only returns None for these two
                                 # reasons, distinguishable by the point count:
                                 # too few points to start with, or a trace so
                                 # small that smoothing would collapse it.
@@ -5178,11 +5181,6 @@ class Series():
                                 },
                             })
 
-                    if smoothed_any:
-
-                        section.modified_contours.add(obj_name)
-                        section_modified = True
-
             # counted once the section is smoothed: a skipped trace and its
             # lookalikes keep their points, so the count is the scan-time one
             self._recordLookalikes(section, malformed[section_start:])
@@ -5190,19 +5188,6 @@ class Series():
             # only re-serialize sections that actually changed (previously every
             # section was saved, recomputing its full geometry index each time)
             if section_modified:
-
-                # `Trace.smooth` rewrote `points` in place on traces the section
-                # already holds, from outside `Section`, so no dual-write hook
-                # saw it and the store still carries the unsmoothed points.
-                # Without this rebuild the drifted rows survive until
-                # something notices: the `section.save()` on the next line
-                # rebuilds the store and writes the drift to the log, and
-                # the user's next edit to one of these traces raises
-                # `ColumnarDualWriteMismatch` in their face. Once per section
-                # rather than once per contour: `resyncColumnarStore` rebuilds
-                # the whole section's store either way, and `section_modified` is
-                # true exactly when some contour set `smoothed_any`.
-                section.resyncColumnarStore()
 
                 section.save()
 

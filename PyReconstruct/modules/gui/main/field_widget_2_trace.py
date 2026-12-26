@@ -1085,7 +1085,9 @@ class FieldWidgetTrace(FieldWidgetBase):
                 log_event (bool): True if the action should be logged
         """
 
-        if len(self.section.selected_traces) == 0:
+        traces = self.section.tracesOnSection(self.section.selected_traces)
+
+        if len(traces) == 0:
             notify("Select trace you would like to cut.")
             return False
 
@@ -1094,26 +1096,24 @@ class FieldWidgetTrace(FieldWidgetBase):
         # `usingLocked()` branch, and that branch reads `tracing_trace` (the
         # palette's name for a new trace) rather than the object being cut, so
         # neither one guards this. The check belongs here, against the selection.
-        if self.refuseLockedTraces(self.section.selected_traces):
+        if self.refuseLockedTraces(traces):
             return False
 
-        if len(set(t.name for t in self.section.selected_traces)) > 1:
+        if len(set(t.name for t in traces)) > 1:
             notify("Select a single object to cut at a time.")
             return False
 
         ## Make sure selected traces are all closed or all open
         
-        closed = self.section.selected_traces[0].closed
+        closed = traces[0].closed
         
-        for t in self.section.selected_traces[1:]:
+        for t in traces[1:]:
             
             if t.closed != closed:
                 
                 notify("Select traces that are all exclusively open or closed.")
                 return False
         
-        traces = self.section.selected_traces.copy()
-
         example_trace = traces[0]
         combined_tags = set().union(*(trace.tags for trace in traces))
 
@@ -1857,27 +1857,21 @@ class FieldWidgetTrace(FieldWidgetBase):
     def smoothTraces(self, traces: list):
         """Smooth traces."""
 
+        traces = self.section.tracesOnSection(traces)
+
         for trace in traces:
 
+            # a trace too small to smooth is marked and logged too
             self.section.modified_contours.add(trace.name)
             # the trace's object may carry its own window
-            trace.smooth(self.series.getSmoothWindow(trace.name), spacing=0.004)
+            points = trace.smoothedPoints(
+                self.series.getSmoothWindow(trace.name), spacing=0.004
+            )
+            if points is not None:
+                self.section.setTraceGeometry(trace, points)
             self.series.addLog(trace.name, self.section.n, "Smoothed trace(s)")
 
-        if traces:
-
-            # `traces` is the section's own selection, not copies, so
-            # `Trace.smooth` has just rewritten `points` in place on traces the
-            # section holds -- from outside `Section`, where no dual-write hook
-            # sees it. `field_interaction` calls `saveState()` and
-            # `generateView()` and neither repairs the store, so without this
-            # the drift survives to whichever later edit touches one of these
-            # traces and raises `ColumnarDualWriteMismatch` on an unrelated
-            # action. A save in between now rebuilds and logs it rather
-            # than raising, which narrows the failure without closing it.
-            self.section.resyncColumnarStore()
-
-        return True
+        return bool(traces)
         
     @trace_function
     @field_interaction
