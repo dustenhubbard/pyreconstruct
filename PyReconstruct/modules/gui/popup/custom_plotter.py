@@ -41,6 +41,7 @@ from PyReconstruct.modules.gui.utils import (
 from .help3D import Help3DWidget
 
 import vtkmodules.qt
+from vtkmodules.vtkRenderingCore import vtkPropCollection
 from vtkmodules.vtkRenderingOpenGL2 import vtkGenericOpenGLRenderWindow
 
 # VTK's Qt widget hands its native window id to an X11 render window on
@@ -277,6 +278,10 @@ def readScene(load_fp : str) -> Union[dict, None]:
     return None
 
 
+# the help windows on screen: one stays open after its 3D window is gone
+open_help = []
+
+
 class VPlotter(vedo.Plotter):
 
     def __init__(self, qt_parent, *args, **kwargs):
@@ -413,16 +418,22 @@ class VPlotter(vedo.Plotter):
         return self.listScaleCube(cube)
 
     def close(self):
-        """Close the plotter, without a scene that loadScene set aside."""
+        """Close the plotter and let go of its scene, and of one that
+        loadScene set aside."""
         # they go while there is a renderer to let go of them: the closed
-        # window would keep the hidden meshes
-        listed = [obj.msh for obj in self.objs.values()]
-        hidden = [o for o in self.objects if isinstance(o, vedo.Mesh) and o not in listed]
-        self.remove(hidden)
-        # showFirst lists a mesh's actor beside it
-        actors = [msh.actor for msh in hidden]
-        self.objects = [o for o in self.objects if o not in actors]
+        # window would keep the meshes
+        self.remove([o for o in self.objects if isinstance(o, vedo.Mesh)])
+        self.objs, self.selected = SceneObjectList(), []
+        self.forgetMouse()
         return super().close()
+
+    def forgetMouse(self):
+        """Let go of the meshes the mouse was last over and last clicked."""
+        if self.picker and self.renderer:
+            # the renderer keeps what it picked last: a pick from nothing
+            self.renderer.PickPropFrom(0, 0, vtkPropCollection())
+        self.picker = self.last_event = None
+        self.clicked_object = self.clicked_actor = None
 
     def mouseMoveEvent(self, event):
         """Called when mouse is moved -- display coordinates."""
@@ -1058,8 +1069,8 @@ class VPlotter(vedo.Plotter):
                 return
 
         # create threadpool
-        self.threadpool = ThreadPoolProgBar()
-        worker = self.threadpool.createWorker(
+        threadpool = ThreadPoolProgBar()
+        worker = threadpool.createWorker(
             generateVolumes,
             series if series else series_fp, 
             objs,
@@ -1068,12 +1079,15 @@ class VPlotter(vedo.Plotter):
         )
         # taken now: the worker leaves out of its lists what the series lacks
         asked = [d["name"] for d in objs], [d["name"] for d in ztraces]
-        placed = []
+        placed, plotter = [], self
         worker.signals.result.connect(
-            lambda result: placed.append(self.placeInScene(
+            lambda result: placed.append(plotter.placeInScene(
                 result, remove_first=remove_first, save_state=save_state, asked=asked))
         )
-        self.threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
+        threadpool.startAll(text="Generating 3D...", status_bar=self.mainwindow.statusbar)
+        # out of the connection too: Python can't free what one holds in a
+        # circle, so a failed build would keep a closed window for good
+        plotter = None
         # the worker or placeInScene raised: Qt reports an error there, and it
         # doesn't reach this line
         if not placed:
@@ -1083,6 +1097,7 @@ class VPlotter(vedo.Plotter):
         """Show the keyboard shortcuts available to the user."""
         if not self.help_widget or self.help_widget.closed:
             self.help_widget = Help3DWidget()
+            open_help[:] = [w for w in open_help if not w.closed] + [self.help_widget]
     
     def clear(self):
         """Clear the scene."""
@@ -1537,7 +1552,10 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         # placed, before the caller's `viewer = CustomPlotter(...)` returns, so
         # register now or the first batch would refresh against no viewer and
         # stay unmarked.
+        closed = getattr(self.mainwindow, "viewer", None)
         self.mainwindow.viewer = self
+        if isinstance(closed, CustomPlotter):
+            closed.letGo()
         try:
             self.showFirst(names, ztraces, load_fp)
         except BaseException:
@@ -1570,7 +1588,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                 self.close()
             else:
                 self.addToScene(names, [], remove_first=False, save_state=False)
-        if self.plt.build_failed and not self.plt.objs.values() and not self.is_closed:
+        if not self.is_closed and self.plt.build_failed and not self.plt.objs.values():
             self.close()
 
         # nothing was loaded or built, the add was refused, or the window was
@@ -1578,7 +1596,9 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         if self.is_closed:
             return
 
-        self.plt.show(*self.plt.actors, resetcam=(False if load_fp else None))
+        # what is in the scene is in the window already: given again as actors,
+        # they would stay there when their meshes are removed
+        self.plt.show(resetcam=(False if load_fp else None))
         self.show()
         self.container.show()
 
@@ -1799,6 +1819,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
                     dropped = self.plt.objs
                     self.showScene(*old)
                 self.plt.remove([obj.msh for obj in dropped.values()])
+                self.plt.forgetMouse()
                 self.plt.updateSelected()  # renders
 
         # move the camera if making from new
@@ -2318,13 +2339,26 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             manager.updateSceneMarks(names)
 
     def closeEvent(self, event):
+        if self.plt is None:  # closed and let go of (letGo) already
+            return
         in_scene = list(self.plt.objs.values())
         self.plt.close()
         self.is_closed = True
+        self.undo_states, self.redo_states = [], []
         self.container = None
         # closing empties the scene, so every mark in the list clears
         self.updateObjectList(in_scene)
         super().closeEvent(event)
+
+    def letGo(self):
+        """Let go of the closed window's plotter and VTK objects.
+
+        The next window calls this as it opens. They refer to each other in a
+        circle, which Python would free at a time of its own, perhaps in the
+        thread that builds the next meshes.
+        """
+        self.plt = self.addToScene = self.removeObjects = None
+        self._Iren = self._RenderWindow = None
 
 
 class SceneObject():
