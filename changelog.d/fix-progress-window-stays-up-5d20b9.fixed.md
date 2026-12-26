@@ -1,0 +1,1 @@
+- **Escape no longer hides the progress window while you edit flags.**

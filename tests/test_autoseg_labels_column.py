@@ -827,7 +827,7 @@ def test_a_closed_series_gets_no_late_states(labels_list, tmp_path, qtbot, monke
 def test_closing_the_lists_stops_the_scan(qapp, real_series, stub_mainwindow):
     from PyReconstruct.modules.backend.table.manager import TableManager
 
-    manager = TableManager(real_series, stub_mainwindow.field.section, {}, stub_mainwindow)
+    manager = TableManager(real_series, stub_mainwindow.field.section, stub_mainwindow)
     manager.closeAll()
     assert manager.autoseg_labels.closed
 

@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QPen,
     QBrush,
     QColor,
+    QKeySequence,
     QScreen
 )
 from PySide6.QtCore import Qt, QEvent, QObject, QEventLoop
@@ -948,6 +949,30 @@ class BasicProgbar():
     def close(self):
         """Force finish the progbar."""
         print()
+
+
+class StaysUp(QObject):
+    """Keeps the progress window of a QtProgressReporter without Cancel up
+    until its work ends.
+
+    Escape used to hide it while the work went on, and then a menu command
+    or a Finder open could run in the middle of the work. Only the last
+    value, set by the reporter's finish(), takes it down now.
+    """
+
+    def __init__(self, progbar):
+        super().__init__(progbar)
+        progbar.installEventFilter(self)
+
+    def eventFilter(self, progbar, event):
+        if event.type() == QEvent.KeyPress:
+            return event.matches(QKeySequence.Cancel)
+        # the close button, or the system quitting the app. A hidden one has
+        # no work left, and must not keep the app from quitting.
+        if event.type() == QEvent.Close and progbar.isVisible():
+            event.ignore()
+            return True
+        return False
 
 
 def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal):

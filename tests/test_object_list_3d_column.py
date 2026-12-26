@@ -239,7 +239,7 @@ def test_closing_the_viewer_clears_every_mark():
 def test_update_scene_marks_refreshes_object_lists_without_marking_stale():
     viewer = mock.Mock(is_closed=False)
     mainwindow = SimpleNamespace(viewer=viewer)
-    manager = TableManager(SimpleNamespace(), SimpleNamespace(), None, mainwindow)
+    manager = TableManager(SimpleNamespace(), SimpleNamespace(), mainwindow)
     object_list = mock.Mock()
     trace_list = mock.Mock()
     manager.tables["object"].append(object_list)
@@ -296,7 +296,7 @@ def test_row_mark_follows_the_scene(qapp):
     assert model.headerData(1, Qt.Horizontal) == "3D"
     assert mark("d001") == Qt.CheckState.Unchecked  # builds and caches the row
 
-    manager = TableManager(SimpleNamespace(), SimpleNamespace(), None, SimpleNamespace())
+    manager = TableManager(SimpleNamespace(), SimpleNamespace(), SimpleNamespace())
     manager.tables["object"].append(source)
     viewer.mainwindow = SimpleNamespace(field=SimpleNamespace(table_manager=manager))
 

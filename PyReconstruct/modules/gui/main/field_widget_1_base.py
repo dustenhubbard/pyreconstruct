@@ -242,7 +242,6 @@ class FieldWidgetBase:
 
         ## Load/clear series states
         self.clearStates()
-        self.series_states[self.section]  # initialize the current section
 
         ## Create section view
         self.section_layer = SectionLayer(self.section, self.series)
@@ -287,7 +286,6 @@ class FieldWidgetBase:
         self.table_manager = TableManager(
             self.series,
             self.section,
-            self.series_states,
             self.mainwindow,
         )
 
@@ -871,6 +869,10 @@ class FieldWidgetBase:
     def clearStates(self) -> None:
         """Create/clear the states for each section."""
         self.series_states = SeriesStates(self.series)
+        # the section shown can be edited before it is opened again, unless
+        # it was just deleted
+        if self.section.n in self.series.sections:
+            self.series_states[self.section]
 
     def saveState(self) -> None:
         """Save the current traces and transform.

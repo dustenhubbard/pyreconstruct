@@ -196,8 +196,7 @@ def test_cancelled_curation_dialog_keeps_redo(qapp, states, real_series):
     table.model = mock.Mock()
     table.model.nameAt.return_value = OBJECT
     table.series = real_series
-    table.series_states = states
-    table.manager = mock.Mock()
+    table.manager = mock.Mock(series_states=states)
     table.mainwindow = mock.Mock()
 
     with mock.patch(

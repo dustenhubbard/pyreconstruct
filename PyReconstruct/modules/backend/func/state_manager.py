@@ -1423,6 +1423,18 @@ class SeriesState():
         """
         self.series_attrs = SeriesState.getSeriesAttributes(series)
     
+    def seriesDataChanged(self, series : Series) -> bool:
+        """True if the object attributes, the object groups or the custom
+        columns differ from those stored when this state was made."""
+        now = SeriesState.getSeriesAttributes(series)
+        return any(
+            self.series_attrs[key] != now[key]
+            for key in ("obj_attrs", "user_columns", "groups_visibility")
+        ) or (
+            self.series_attrs["object_groups"].getGroupDict()
+            != now["object_groups"].getGroupDict()
+        )
+
     def applySeriesAttributes(self, series : Series, pre_series_attrs : dict):
         """Apply the stored series attributes to a series.
         
