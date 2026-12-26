@@ -1,14 +1,20 @@
-"""A progress window without Cancel stays up until its work ends.
+"""The progress window of a pass over the sections, or of a save, stays up
+until its work ends (QtProgressReporter without Cancel).
 
 Escape used to hide it while the work went on, and its close button hid it for
-a moment. The commands behind it then ran in the middle of the work: Undo took back half
-of a flag edit, and a file opened from the Finder replaced the series.
+a moment. The commands behind it then ran in the middle of the work: Undo took
+back half of a flag edit, and a file opened from the Finder replaced the
+series.
+
+A window from getProgbar alone can be hidden, as before: two of its callers
+leave it up after some errors, and it would then block the program for good.
 """
 import sys
-import threading
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QMetaObject, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -50,61 +56,52 @@ def parent(qtbot, monkeypatch):
 
 # --- the window itself -------------------------------------------------------
 
-@pytest.mark.parametrize("maximum", [0, 100])
+@pytest.fixture
+def reporter(parent):
+    reporter = QtProgressReporter("Working...", cancel=False)
+    yield reporter
+    reporter.finish()
+
+
 @pytest.mark.parametrize("way", DISMISS)
-def test_without_cancel_it_stays_and_blocks_until_closed(qapp, parent, way, maximum):
-    bar = utils.getProgbar("Working...", cancel=False, maximum=maximum)
-    try:
-        DISMISS[way](bar)
-        qapp.processEvents()
-        assert bar.isVisible()
-        assert qapp.activeModalWidget() is bar
-        assert not bar.wasCanceled()
-        if maximum:
-            bar.setValue(50)
-            assert bar.isVisible()
-    finally:
-        bar.close()
+def test_without_cancel_it_stays_and_blocks_until_the_work_ends(qapp, reporter, way):
+    bar = qapp.activeModalWidget()
+    DISMISS[way](bar)
+    qapp.processEvents()
+    assert bar.isVisible()
+    assert qapp.activeModalWidget() is bar
+    assert not reporter.was_canceled()
+    reporter.set_progress(50)
+    assert bar.isVisible()
+    reporter.finish()
     assert not bar.isVisible()
     assert qapp.activeModalWidget() is None
 
 
-def test_one_for_pip_can_be_hidden(qapp, parent, monkeypatch):
-    """pip has no time limit. If it hangs, the user can still save."""
-    from PyReconstruct.modules.backend.imports import mod_imports
-
-    seen = []
-
-    def hide_it():
-        bar = qapp.activeModalWidget()
-        DISMISS["Escape"](bar)
-        seen.append(bar.isVisible())
-        started.set()
-
-    started = threading.Event()
-
-    def pip(*args, **kwargs):
-        QMetaObject.invokeMethod(call, "start", Qt.QueuedConnection)
-        assert started.wait(10)
-        return "installed"
-
-    call = QTimer(singleShot=True, interval=0)
-    call.timeout.connect(hide_it)
-    monkeypatch.setattr(utils, "user_is_present", lambda: True)
-    monkeypatch.setattr(mod_imports.subprocess, "run", pip)
-    assert mod_imports._run_pip(["pip", "install", "x"]) == "installed"
-    assert seen == [False]
-    assert qapp.activeModalWidget() is None
-
-
+@pytest.mark.parametrize("maximum", [0, 100])
 @pytest.mark.parametrize("way", DISMISS)
-def test_with_cancel_it_goes_and_the_work_is_canceled(qapp, parent, way):
-    bar = utils.getProgbar("Working...")
+def test_one_from_getprogbar_alone_can_be_hidden(qapp, parent, way, maximum):
+    """As for a pip install, which has no time limit: if pip hangs, the user
+    can still save."""
+    bar = utils.getProgbar("Working...", cancel=False, maximum=maximum)
     try:
         DISMISS[way](bar)
         qapp.processEvents()
         assert not bar.isVisible()
-        assert bar.wasCanceled()
+        assert qapp.activeModalWidget() is None
+    finally:
+        bar.close()
+
+
+@pytest.mark.parametrize("way", DISMISS)
+def test_with_cancel_it_goes_and_the_work_is_canceled(qapp, parent, way):
+    reporter = QtProgressReporter("Working...")
+    bar = qapp.activeModalWidget()
+    try:
+        DISMISS[way](bar)
+        qapp.processEvents()
+        assert not bar.isVisible()
+        assert reporter.was_canceled()
     finally:
         bar.close()
 
@@ -133,8 +130,87 @@ def test_a_pass_takes_it_down_however_it_ends(qapp, parent, real_series, way, fa
     assert qapp.activeModalWidget() is None
 
 
-def test_a_question_over_it_can_be_answered(qapp, parent):
-    bar = utils.getProgbar("Working...", cancel=False)
+class Stopped(Exception):
+    pass
+
+
+def _save(series, m, stop, tmp_path):
+    from PyReconstruct.modules.datatypes import lazy_sections
+    m.setattr(lazy_sections, "workingSection", stop)
+    series.saveJser(str(tmp_path / "saved.jser"))
+
+
+def _save_to_store(series, m, stop, tmp_path):
+    from PyReconstruct.modules.datatypes import store_save
+    m.setattr(store_save, "savesToStoreOnly", lambda series: True)
+    m.setattr(series, "_jserTail", stop)
+    series.saveToStore()
+
+
+def _write_store(series, m, stop, tmp_path):
+    from PyReconstruct.modules.datatypes import series as module
+    from PyReconstruct.modules.datatypes import store_save
+    snums = sorted(series.sections)
+    store = SimpleNamespace(
+        sectionNumbers=lambda: snums, seriesData=dict, logText=str,
+    )
+    m.setattr(store_save, "heldStore", lambda series: SimpleNamespace(store=store))
+    m.setattr(store_save, "_keys", lambda store: {n: ("key",) for n in snums})
+    m.setattr(store_save, "keysCurrent", lambda store: False)
+    m.setattr(store_save, "_noteWriting", lambda *a, **k: None)
+    m.setattr(module, "_atomicWrite", stop)
+    store_save.writeJser(series)
+
+
+def _match_brightness(series, m, stop, tmp_path):
+    from PyReconstruct.modules.backend.view import optimize_bc
+    m.setattr(optimize_bc, "_imageSource", lambda section: section.n)
+    m.setattr(optimize_bc, "_levelsWithoutBlack", lambda source: np.ones(256))
+    m.setattr(optimize_bc, "_closestSetting", stop)
+    optimize_bc.uniformSeriesBC(series, "matched")
+
+
+def _write_meshes(series, m, stop, tmp_path):
+    from PyReconstruct.modules.backend.volume import export_volumes
+    m.setattr(export_volumes, "get_3D_meshes", lambda *a, **k: {"object": SimpleNamespace(smoothing="")})
+    m.setattr(export_volumes, "mesh_export_name", stop)
+    export_volumes.export3DObjects(series, ["object"], str(tmp_path), "stl")
+
+
+def _measure_meshes(series, m, stop, tmp_path):
+    from PyReconstruct.modules.backend.volume import export_volumes
+
+    class Meshes(dict):
+        __missing__ = stop
+
+    m.setattr(export_volumes, "get_3D_meshes", lambda *a, **k: Meshes())
+    export_volumes.export3DData(series, ["object"], str(tmp_path / "data.csv"))
+
+
+@pytest.mark.parametrize("work", [
+    _save, _save_to_store, _write_store, _match_brightness, _write_meshes, _measure_meshes,
+])
+def test_the_other_work_takes_it_down_after_an_error(
+        qapp, parent, real_series, monkeypatch, tmp_path, work):
+    """Everything besides a pass that shows one."""
+    real_series.setProgressReporter(QtProgressReporter)
+    bars = []
+
+    def stop(*args, **kwargs):
+        bars.append(qapp.activeModalWidget())
+        DISMISS["Escape"](bars[0])
+        assert bars[0].isVisible()
+        raise Stopped
+
+    with monkeypatch.context() as m, pytest.raises(Stopped):
+        work(real_series, m, stop, tmp_path)
+    assert len(bars) == 1
+    assert not bars[0].isVisible()
+    assert qapp.activeModalWidget() is None
+
+
+def test_a_question_over_it_can_be_answered(qapp, parent, reporter):
+    bar = qapp.activeModalWidget()
     seen = []
 
     def answer():
@@ -142,22 +218,86 @@ def test_a_question_over_it_can_be_answered(qapp, parent):
         seen.append(type(box))
         QTest.mouseClick(box.button(QMessageBox.Yes), Qt.LeftButton)
 
-    try:
-        QTimer.singleShot(0, answer)
-        assert QMessageBox.question(parent, "Exit", "Save?") == QMessageBox.Yes
-        QTimer.singleShot(0, lambda: QTest.keyClick(qapp.activeModalWidget(), Qt.Key_Escape))
-        assert QMessageBox.question(parent, "Exit", "Save?") == QMessageBox.No
-        assert seen == [QMessageBox]
-        assert qapp.activeModalWidget() is bar
-    finally:
-        bar.close()
+    QTimer.singleShot(0, answer)
+    assert QMessageBox.question(parent, "Exit", "Save?") == QMessageBox.Yes
+    QTimer.singleShot(0, lambda: QTest.keyClick(qapp.activeModalWidget(), Qt.Key_Escape))
+    assert QMessageBox.question(parent, "Exit", "Save?") == QMessageBox.No
+    assert seen == [QMessageBox]
+    assert qapp.activeModalWidget() is bar
 
 
-def test_a_finished_one_does_not_keep_the_app_from_quitting(qapp, parent):
-    bar = utils.getProgbar("Working...", cancel=False)
-    bar.setValue(100)
+def test_a_finished_one_does_not_keep_the_app_from_quitting(qapp, reporter):
+    bar = qapp.activeModalWidget()
+    reporter.finish()
     assert not bar.isVisible()
     assert bar.windowHandle().close()
+
+
+# --- work without a reporter that leaves its window up after an error --------
+
+def _propagate(window, m):
+    """No memory for the Undo copy."""
+    from PyReconstruct.modules.backend.func.state_manager import SeriesState
+
+    def stop(*args):
+        raise Stopped
+
+    shown, *after = sorted(window.series.sections)[-3:]
+    window.changeSection(shown)
+    for n in (shown, *after):
+        section = window.series.loadSection(n)
+        section.align_locked = False
+        section.save()
+    field = window.field
+    field.reload()
+    field.setPropagationMode(True)
+    field.translateTform(3, 4)
+    m.setattr(SeriesState, "getSeriesAttributes", staticmethod(stop))
+    field.propagateTo(True)
+
+
+def _no_worker(m):
+    from PyReconstruct.modules.backend.threading.threading import ThreadPool
+
+    def stop(*args):
+        raise Stopped
+
+    m.setattr(ThreadPool, "start", stop)
+
+
+def _run_a_job(window, m):
+    from PyReconstruct.modules.backend.threading.threading import ThreadPoolProgBar
+    _no_worker(m)
+    pool = ThreadPoolProgBar()
+    pool.createWorker(lambda: None)
+    pool.startAll("Working...")
+
+
+def _check_for_updates(window, m):
+    from PyReconstruct.modules.gui.main import main_window
+    _no_worker(m)
+    m.setattr(main_window, "getProgbar", utils.getProgbar)
+    m.setattr(main_window, "install_kind", lambda: "frozen")
+    window.checkForUpdates()
+
+
+@pytest.mark.parametrize("work", [_propagate, _run_a_job, _check_for_updates])
+def test_the_program_can_be_closed_after_work_that_could_not_start(
+        window, qapp, main_window_dialogs, monkeypatch, work):
+    window.show()
+    monkeypatch.setattr(utils, "mainwindow", window)
+    with monkeypatch.context() as m, pytest.raises(Stopped):
+        work(window, m)
+    bar = qapp.activeModalWidget()
+    try:
+        DISMISS["Escape"](bar)
+        assert not bar.isVisible()
+        assert qapp.activeModalWidget() is None
+        assert window.windowHandle().close()
+        assert not window.isVisible()
+        assert window.series.closed
+    finally:
+        bar.close()
 
 
 # --- a flag edit behind it ---------------------------------------------------
@@ -291,3 +431,153 @@ def test_closing_during_a_flag_edit_asks_to_save_what_is_written(
         assert _resolved(reopened, shift) == list(written)
     finally:
         reopened.close()
+
+
+# --- an error after a section was written, and a close right after it --------
+
+def _start_mixed(window, gui_dialogs, change):
+    """A saved series, all three flags selected. The first is resolved, so
+    the pass has shown progress before the section it writes first."""
+    _add_flags(window, [(5, "5", True), (7, "7", False), (9, "9", False)])
+    shift = _change_sections(window, gui_dialogs, "insert") if change == "insert" else 0
+    # none of the three
+    window.changeSection(16)
+    table = _open(window, "flag")
+    table.displayresolved_act.trigger()
+    window.saveToJser()
+    window.field.placeFlag("to_redo", 5, 5, (255, 0, 0), "")
+    window.undo_act.trigger()
+    window.saveAllData()
+    window.seriesModified(False)
+    assert _undo_redo(window) == (False, True)
+    _select(table, ["5", "7", "9"])
+    return table, shift
+
+
+def _resolve_and_close(window, qapp, m, table, snum, fault):
+    """Resolve the flags, with an error at section snum, and close the window
+    at the pass's next progress update: its last one, after an error.
+
+        Returns:
+            (list): what the close found: the text of the progress window, and
+                whether the series was marked
+    """
+    from PyReconstruct.modules.datatypes import Section
+    series, found, scheduled = window.series, [], []
+
+    def close_soon():
+        if not scheduled:
+            scheduled.append(True)
+            QTimer.singleShot(0, close)
+
+    def close():
+        found.append((qapp.activeModalWidget().labelText(), series.modified))
+        window.close()
+
+    def stop_at(owner, name):
+        real = getattr(owner, name)
+
+        def stopping(section, *args, **kwargs):
+            if section.n == snum:
+                close_soon()
+                raise Stopped(name)
+            return real(section, *args, **kwargs)
+
+        m.setattr(owner, name, stopping)
+
+    if fault == "not written":
+        stop_at(Section, "save")
+    if fault in ("replaced", "replaced, hook"):
+        stop_at(Section, "_recordSavedTraceIDs")
+    if fault in ("hook", "replaced, hook"):
+        stop_at(series, "_pass_write_hook")
+    if fault == "none":
+        update = table.manager.updateFlags
+
+        def updated(section):
+            if section.n == snum:
+                close_soon()
+            update(section)
+
+        m.setattr(table.manager, "updateFlags", updated)
+    table.resolve_act.trigger()
+    return found
+
+
+FAULTS = ["replaced", "hook", "replaced, hook"]
+
+
+@pytest.mark.parametrize("change", ["none", "insert"])
+@pytest.mark.parametrize("fault", [*FAULTS, "not written", "none"])
+def test_closing_as_a_failed_flag_edit_ends_asks_to_save(
+        window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch,
+        fault, change):
+    from PyReconstruct.modules.gui.main import main_window
+    window.show()
+    table, shift = _start_mixed(window, gui_dialogs, change)
+    series, path, asked = window.series, window.series.jser_fp, []
+    monkeypatch.setattr(main_window, "saveNotify", lambda *a: asked.append(1) or "yes")
+    series.setProgressReporter(QtProgressReporter)
+    # without an error the last update follows the last section
+    snum = shift + (9 if fault == "none" else 7)
+    with monkeypatch.context() as m:
+        found = _resolve_and_close(window, qapp, m, table, snum, fault)
+
+    wrote = fault != "not written"
+    assert found == [("Modifying flag(s)...", wrote)]
+    assert len(errors) == (fault != "none")
+    assert asked == [1] * wrote
+    assert series.closed
+    reopened = Series.openJser(path, progress=NullProgressReporter)
+    try:
+        resolved = [reopened.loadSection(n + shift).flags[0].resolved for n in (5, 7, 9)]
+        assert resolved == [True, wrote, fault == "none"]
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("change", ["none", "insert"])
+@pytest.mark.parametrize("fault", [*FAULTS, "not written"])
+def test_a_close_that_is_canceled_there_leaves_undo_and_redo_right(
+        window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch,
+        fault, change):
+    from PyReconstruct.modules.gui.main import main_window
+    window.show()
+    table, shift = _start_mixed(window, gui_dialogs, change)
+    series, wrote = window.series, fault != "not written"
+    monkeypatch.setattr(main_window, "saveNotify", lambda *a: "cancel")
+    series.setProgressReporter(QtProgressReporter)
+    with monkeypatch.context() as m:
+        if not wrote:
+            # nothing would ask
+            m.setattr(window, "close", lambda: None)
+        _resolve_and_close(window, qapp, m, table, 7 + shift, fault)
+
+    # the first error is the one shown
+    (error,) = errors
+    assert error.args == ({
+        "not written": "save", "hook": "_pass_write_hook",
+    }.get(fault, "_recordSavedTraceIDs"),)
+    assert not series.closed
+    assert series.modified == wrote
+
+    def resolved():
+        return [series.loadSection(n + shift).flags[0].resolved for n in (5, 7, 9)]
+
+    assert resolved() == [True, wrote, False]
+    assert _undo_redo(window) == (wrote, not wrote)
+    states = window.field.series_states
+    if not wrote:
+        assert states.undos == []
+        window.redo_act.trigger()
+        assert "to_redo" in [f.name for f in window.field.section.flags]
+        return
+    (step,) = states.undos
+    assert set(step.undo_lens) == {7 + shift}
+    # recorded once: one Undo takes it back and leaves nothing
+    assert len(states[7 + shift].undo_states) == 1
+    window.undo_act.trigger()
+    assert resolved() == [True, False, False]
+    assert _undo_redo(window) == (False, True)
+    window.redo_act.trigger()
+    assert resolved() == [True, True, False]

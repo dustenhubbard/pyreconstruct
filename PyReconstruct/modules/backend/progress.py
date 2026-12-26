@@ -3,10 +3,11 @@
 Long-running `Series` operations report progress and honor cancellation through
 a `ProgressReporter` rather than creating a Qt progress bar directly, so the
 data model no longer depends on Qt/GUI for progress. GUI callers get the
-`QtProgressReporter` default, whose behavior is identical to the previous direct
-`getProgbar` usage (same text, same cancelability, same 0-100 `setValue`
-scaling, and cancellation via `wasCanceled`). Headless callers and tests can
-inject `NullProgressReporter` (pure Python, no Qt, never cancels).
+`QtProgressReporter` default, which shows a `getProgbar` window (same text, same
+cancelability, same 0-100 `setValue` scaling, and cancellation via
+`wasCanceled`). Without Cancel, that window also stays up until the work ends.
+Headless callers and tests can inject `NullProgressReporter` (pure Python, no
+Qt, never cancels).
 
 One reporter corresponds to one operation, mirroring a single `getProgbar`
 handle. Drive it as: construct with the label and whether it is cancelable, call
@@ -117,7 +118,7 @@ class ProgressReporter(ABC):
 
 
 class QtProgressReporter(ProgressReporter):
-    """Default reporter backed by ``getProgbar`` (identical to prior behavior).
+    """Default reporter backed by ``getProgbar``.
 
     This is the Qt adapter layer, so it imports ``getProgbar`` -- lazily, so
     that importing this module and using ``NullProgressReporter`` require no Qt.
@@ -125,12 +126,20 @@ class QtProgressReporter(ProgressReporter):
     called fresh per operation before. ``set_progress`` forwards to ``setValue``
     (same scaling) and ``was_canceled`` reads ``wasCanceled``, so cancellation
     is preserved.
+
+    Without Cancel, Escape and the close button do nothing: the window stays
+    up until the last value (StaysUp). The caller calls ``finish()`` in a
+    finally, or an error would leave the window there for good.
     """
 
     def __init__(self, text: str = "", cancel: bool = True, eta: bool = False):
         super().__init__(text, cancel, eta)
         from PyReconstruct.modules.gui.utils import getProgbar
         self._progbar = getProgbar(text=text, cancel=cancel)
+        # the text-mode BasicProgbar is not a window
+        if not cancel and hasattr(self._progbar, "installEventFilter"):
+            from PyReconstruct.modules.gui.utils.utils import StaysUp
+            StaysUp(self._progbar)
         self._finished = False
 
     def set_progress(self, percent):

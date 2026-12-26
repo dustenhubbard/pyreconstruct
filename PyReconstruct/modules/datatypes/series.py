@@ -740,9 +740,8 @@ def _default_progress_reporter_factory():
     """Lazily resolve and cache the default Qt-backed ProgressReporter factory.
 
     Imported lazily so that this module does not pull in Qt just to resolve the
-    default; behavior for GUI callers is identical to direct getProgbar use. The
-    factory is a callable ``(text, cancel) -> ProgressReporter`` (the
-    QtProgressReporter class), invoked fresh per operation.
+    default. The factory is a callable ``(text, cancel) -> ProgressReporter``
+    (the QtProgressReporter class), invoked fresh per operation.
     """
     global _PROGRESS_REPORTER_FACTORY
     if _PROGRESS_REPORTER_FACTORY is None:
@@ -7875,9 +7874,9 @@ class Series():
     def _progressReporterFactory(self):
         """Return the ProgressReporter factory backing this series' progress.
 
-        Defaults to the lazily-resolved Qt-backed factory (behavior identical
-        to the previous direct getProgbar use); a caller or test may inject a
-        different factory (e.g. NullProgressReporter) via setProgressReporter().
+        Defaults to the lazily-resolved Qt-backed factory; a caller or test may
+        inject a different factory (e.g. NullProgressReporter) via
+        setProgressReporter().
         """
         factory = getattr(self, "_progress_reporter_factory", None)
         if factory is None:

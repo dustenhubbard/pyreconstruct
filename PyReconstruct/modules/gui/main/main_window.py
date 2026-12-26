@@ -6233,7 +6233,7 @@ class MainWindow(QMainWindow):
         with user_action():
             self.series.setOption("update_branch", branch)
         from PyReconstruct import cli
-        progbar = getProgbar(f"Updating from '{branch}'… (progress in console)", cancel=False, maximum=0, can_hide=True)
+        progbar = getProgbar(f"Updating from '{branch}'… (progress in console)", cancel=False, maximum=0)
         pool = ThreadPool()
         self._updater_pool = pool
 

@@ -951,48 +951,38 @@ class BasicProgbar():
         print()
 
 
-class _StaysUp(QObject):
-    """Keeps a progress window without Cancel up until its work ends.
+class StaysUp(QObject):
+    """Keeps the progress window of a QtProgressReporter without Cancel up
+    until its work ends.
 
     Escape used to hide it while the work went on, and then a menu command
-    or a Finder open could run in the middle of the work. Only the code takes
-    it down now: a close() of the window, or its last value.
+    or a Finder open could run in the middle of the work. Only the last
+    value, set by the reporter's finish(), takes it down now.
     """
 
     def __init__(self, progbar):
         super().__init__(progbar)
-        self.closing = False
         progbar.installEventFilter(self)
-        progbar.close = self.close
-
-    def close(self):
-        self.closing = True
-        return QProgressDialog.close(self.parent())
 
     def eventFilter(self, progbar, event):
         if event.type() == QEvent.KeyPress:
             return event.matches(QKeySequence.Cancel)
         # the close button, or the system quitting the app. A hidden one has
         # no work left, and must not keep the app from quitting.
-        if event.type() == QEvent.Close and progbar.isVisible() and not self.closing:
+        if event.type() == QEvent.Close and progbar.isVisible():
             event.ignore()
             return True
         return False
 
 
-def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal, can_hide=False):
+def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal):
     """Create and immediately display progress, before the caller starts work.
     
         Params:
             text (str): the text for the progress bar
-            cancel (bool): True if progress bar is cancelable. If False, the
-                window stays up until the caller closes or finishes it, also
-                after an error (_StaysUp), unless can_hide is True
+            cancel (bool): True if progress bar is cancelable
             maximum (int): the max value for the progress bar
             window_modality: which windows to block while the dialog is shown
-            can_hide (bool): True if Escape hides the window without Cancel
-                while its work goes on. For pip, which has no time limit: if
-                it hangs, the user can still save the series.
     """
     use_basic = False
 
@@ -1020,8 +1010,6 @@ def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal, c
             progbar.setWindowModality(window_modality)
             if not cancel:
                 progbar.setCancelButton(None)
-                if not can_hide:
-                    _StaysUp(progbar)
         except:
             use_basic = True
 

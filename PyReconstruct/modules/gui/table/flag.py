@@ -368,11 +368,13 @@ class FlagTableWidget(DataTable):
         """Change flags on the sections given, as one undo step.
 
         The series is marked modified as soon as one section is written. If
-        an error stops the pass before that, the step is taken back and Redo
-        comes back. If it stops the pass later, the step stays with the
-        sections written, and the list and the field are brought up to date
-        with them. An error in that work is dropped if another came first.
-        A series opened during the pass is left alone.
+        the save raises after it replaced the file, the mark comes before the
+        pass closes its progress window. If an error stops the pass before
+        any write, the step is taken back and Redo comes back. If it stops
+        the pass later, the step stays with the sections written, and the
+        list and the field are brought up to date with them. An error in that
+        work is dropped if another came first. A series opened during the
+        pass is left alone.
 
             Params:
                 section_numbers (iterable): the sections to go through
@@ -402,6 +404,9 @@ class FlagTableWidget(DataTable):
             if section is not None and not listed:
                 state = getattr(section, "_written_state", None)
                 if self.series.data.sameFile(section.n, state):
+                    if self.showsOpenSeries():
+                        # before the pass closes its progress window
+                        self.mainwindow.seriesModified(True)
                     self.series.passWroteSection(section)
 
         def settle():
