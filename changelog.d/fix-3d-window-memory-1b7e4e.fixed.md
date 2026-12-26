@@ -1,0 +1,1 @@
+- **Closing the 3D window now frees the meshes of its scene.**
