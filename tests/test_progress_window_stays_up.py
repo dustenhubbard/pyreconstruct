@@ -5,9 +5,10 @@ a moment. The commands behind it then ran in the middle of the work: Undo took b
 of a flag edit, and a file opened from the Finder replaced the series.
 """
 import sys
+import threading
 
 import pytest
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QMetaObject, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -65,6 +66,34 @@ def test_without_cancel_it_stays_and_blocks_until_closed(qapp, parent, way, maxi
     finally:
         bar.close()
     assert not bar.isVisible()
+    assert qapp.activeModalWidget() is None
+
+
+def test_one_for_pip_can_be_hidden(qapp, parent, monkeypatch):
+    """pip has no time limit. If it hangs, the user can still save."""
+    from PyReconstruct.modules.backend.imports import mod_imports
+
+    seen = []
+
+    def hide_it():
+        bar = qapp.activeModalWidget()
+        DISMISS["Escape"](bar)
+        seen.append(bar.isVisible())
+        started.set()
+
+    started = threading.Event()
+
+    def pip(*args, **kwargs):
+        QMetaObject.invokeMethod(call, "start", Qt.QueuedConnection)
+        assert started.wait(10)
+        return "installed"
+
+    call = QTimer(singleShot=True, interval=0)
+    call.timeout.connect(hide_it)
+    monkeypatch.setattr(utils, "user_is_present", lambda: True)
+    monkeypatch.setattr(mod_imports.subprocess, "run", pip)
+    assert mod_imports._run_pip(["pip", "install", "x"]) == "installed"
+    assert seen == [False]
     assert qapp.activeModalWidget() is None
 
 

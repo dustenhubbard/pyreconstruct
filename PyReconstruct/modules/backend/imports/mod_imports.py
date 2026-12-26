@@ -321,7 +321,7 @@ def _run_pip(cmd) -> subprocess.CompletedProcess:
     # other windows stay clickable during the install.
     progbar = getProgbar(
         f"Installing {cmd[-1]}\u2026", cancel=False, maximum=0,
-        window_modality=Qt.ApplicationModal,
+        window_modality=Qt.ApplicationModal, can_hide=True,
     )
     loop = QEventLoop()
     outcome = {}

@@ -980,16 +980,19 @@ class _StaysUp(QObject):
         return False
 
 
-def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal):
+def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal, can_hide=False):
     """Create and immediately display progress, before the caller starts work.
     
         Params:
             text (str): the text for the progress bar
             cancel (bool): True if progress bar is cancelable. If False, the
                 window stays up until the caller closes or finishes it, also
-                after an error (_StaysUp)
+                after an error (_StaysUp), unless can_hide is True
             maximum (int): the max value for the progress bar
             window_modality: which windows to block while the dialog is shown
+            can_hide (bool): True if Escape hides the window without Cancel
+                while its work goes on. For pip, which has no time limit: if
+                it hangs, the user can still save the series.
     """
     use_basic = False
 
@@ -1017,7 +1020,8 @@ def getProgbar(text, cancel=True, maximum=100, window_modality=Qt.WindowModal):
             progbar.setWindowModality(window_modality)
             if not cancel:
                 progbar.setCancelButton(None)
-                _StaysUp(progbar)
+                if not can_hide:
+                    _StaysUp(progbar)
         except:
             use_basic = True
 
