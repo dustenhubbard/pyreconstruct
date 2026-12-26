@@ -25,6 +25,8 @@ Driven through the real window, the real lists and the real scene history,
 under both store settings, with the 3D viewer built offscreen as the 3D
 scene tests build it.
 """
+import os
+
 import pytest
 
 from tests import test_trace_import_rollback_gui as rollback
@@ -582,8 +584,8 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
     """The round trip: an object of another series in the scene, the scene
     saved, that series replaced by one without the object, then Add to
     scene > From save file... with that file. No question is asked about
-    another series; the worker builds nothing, the scene and its history
-    stay as they were, and Redo still brings back a move undone in the
+    another series; the worker builds nothing, one notice names the object,
+    the scene and its history stay as they were, and Redo still brings back a move undone in the
     scene."""
     _store_off_only(store)
     from PyReconstruct.modules.gui.popup import custom_plotter
@@ -596,7 +598,7 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
     saved = str(tmp_path / "saved-scene.json")
     monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: saved)
     viewer.saveScene()
-    viewer.clearScene()
+    viewer.plt.clear()
     window.series.saveJser(path)
     obj = _moved_and_undone(window, viewer, OTHER)
     notes, asked, saves = _watched(window, monkeypatch, viewer)
@@ -604,7 +606,9 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
 
     viewer.loadScene(saved, add_only=True)
 
-    assert errors == [] and notes == [] and asked == []
+    assert notes == [
+        f"The object(s) {rollback.IMPORTED} do not exist in {os.path.basename(path)}."]
+    assert errors == [] and asked == []
     assert _everything(viewer) == before
 
     viewer.undo(redo=True)
@@ -633,7 +637,10 @@ def test_a_saved_scene_takes_one_step_per_group_that_adds(
 
     viewer.loadScene(one, add_only=True)
 
-    assert errors == [] and notes == [] and asked == []
+    assert notes == [
+        f"The object(s) {GONE_ELSEWHERE} do not exist in {os.path.basename(path)}."]
+    assert errors == [] and asked == []
+    notes.clear()
     assert _names(viewer) == [OTHER]
     assert len(viewer.undo_states) == undos + 1
 

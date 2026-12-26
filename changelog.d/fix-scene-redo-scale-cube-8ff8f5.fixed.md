@@ -1,0 +1,1 @@
+- **Undo in the 3D window no longer loses Redo with a scale cube shown.**
