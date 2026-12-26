@@ -15,9 +15,10 @@ from PyReconstruct.modules.datatypes import Series, Trace
 from PyReconstruct.modules.datatypes.trace import convertMode
 from PyReconstruct.modules.gui.dialog.palette_table import (
     COLOR, COLUMNS, FILL_CONDITION, FILL_MODE, NAME, RADIUS, SHAPE, TAGS,
-    cellText, filledNames, pasted, withCellText,
+    blockText, cellText, filledDown, filledNames, pasted, withCellText,
 )
 from PyReconstruct.modules.gui.dialog.trace_palette import TracePaletteDialog
+from PyReconstruct.modules.gui.palette.buttons import PaletteButton
 
 SQUARE = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
 
@@ -113,6 +114,90 @@ def test_a_new_shape_keeps_the_radius():
     new = withCellText(_button(radius=0.25), SHAPE, "0 0; 5 0; 5 9")
     assert len(new.points) == 3
     assert new.getRadius() == pytest.approx(0.25)
+
+
+def _drawnAfterASave(trace):
+    """Whether its button draws the whole saved trace. A button is four radii wide."""
+    trace = Trace.fromList(trace.getList())
+    reach = max(abs(v) for point in trace.points for v in point)
+    if reach > 2 * trace.getRadius():
+        return False  # painting it could end the process
+    button = PaletteButton(None, None)
+    button.resize(30, 30)
+    button.setTrace(trace)
+    image = button.grab().toImage()
+    return any(
+        image.pixelColor(x, y).getRgb()[:3] == tuple(trace.color)
+        for x in range(image.width()) for y in range(image.height())
+    )
+
+
+@pytest.mark.parametrize("column, text", [
+    (SHAPE, "0 0; 1 0; 1 1; 0 1"),
+    (SHAPE, "1000000000 0; 1000000001 0"),
+    (RADIUS, "0.5"),
+    (RADIUS, "1e-7"),
+])
+def test_an_edited_shape_is_drawn_inside_its_button(qapp, column, text):
+    old = _button()
+    old.points = [(x + 100, y) for x, y in old.points]
+    assert _drawnAfterASave(withCellText(old, column, text))
+
+
+@pytest.mark.parametrize("radius", ["0.001", "0.01", "0.1", "1"])
+def test_a_figure_eight_can_be_any_size(qapp, radius):
+    new = withCellText(_button(), SHAPE, "0 0; 10 10; 10 0; 0 11")
+    assert _drawnAfterASave(withCellText(new, RADIUS, radius))
+
+
+def test_a_shape_its_button_cannot_draw_is_refused():
+    """The loops of this shape nearly cancel out. At some sizes its centroid
+    jumps far away from it, and with it the place its button draws it."""
+    refused = 0
+    for i in range(400, 480):
+        try:
+            new = withCellText(_button(radius=i / 1000), SHAPE, "5 0; 26 16; 15 2; 5 12")
+        except ValueError as e:
+            assert "save or draw" in str(e)
+            refused += 1
+            continue
+        saved = Trace.fromList(new.getList())
+        assert max(abs(v) for p in saved.points for v in p) <= 2 * saved.getRadius()
+    assert 0 < refused < 80
+
+
+def test_a_shape_off_center_stays_there_until_it_is_edited():
+    old = _button()
+    old.points = [(x + 100, y) for x, y in old.points]
+    points = list(old.points)
+    assert withCellText(old, NAME, "m").points == points
+    assert withCellText(old, SHAPE, cellText(old, SHAPE)) is old
+    assert old.points == points
+
+
+@pytest.mark.parametrize("command", ["paste", "fill"])
+def test_a_row_takes_its_shape_and_radius_together(qapp, command):
+    """The cross can be saved at its own size, but not at the circle's."""
+    circle, cross = (Series.getDefaultPaletteTraces()[i] for i in (0, 3))
+    target = withCellText(circle, RADIUS, "6e-8")
+    with pytest.raises(ValueError):
+        withCellText(target, SHAPE, cellText(cross, SHAPE))
+    columns = range(len(COLUMNS))
+    if command == "paste":
+        new, = pasted((target,), [0], [0], blockText((cross,), [0], columns))
+    else:
+        new = filledDown((cross, target), [0, 1], columns)[1]
+    assert cellText(new, RADIUS) == cellText(cross, RADIUS)
+    assert len(set(Trace.fromList(new.getList()).points)) == len(cross.points)
+    assert _drawnAfterASave(new)
+
+
+def test_a_pasted_row_with_a_bad_radius_names_that_cell():
+    source = withCellText(_button("a", radius=2), SHAPE, "0 0; 5 0; 5 9")
+    row = blockText((source,), [0], range(len(COLUMNS)))
+    assert "\t2.0" in row
+    with pytest.raises(ValueError, match="Row 1, Stamp Radius: "):
+        pasted((_button(),), [0], [0], row.replace("\t2.0", "\t0"))
 
 
 def test_the_smallest_radius_is_saved_as_a_shape():
