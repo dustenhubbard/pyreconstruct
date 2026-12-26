@@ -268,11 +268,13 @@ def _scene_file(window, viewer, tmp_path, names, series_fp=None):
 
 def _loading(viewer, monkeypatch):
     """What File > Load scene... sets after it builds, which the offscreen
-    viewer lacks: the Orthographic checkbox, and the camera reset."""
+    viewer lacks: the Orthographic and Display in scene checkboxes, and the
+    camera reset."""
     import types
 
-    monkeypatch.setitem(viewer.__dict__, "orthographic_act",
-                        types.SimpleNamespace(setChecked=lambda checked: None))
+    for box in ("orthographic_act", "togglesc_act"):
+        monkeypatch.setitem(viewer.__dict__, box,
+                            types.SimpleNamespace(setChecked=lambda checked: None))
     monkeypatch.setattr(viewer.plt, "show", lambda *a, **k: None)
 
 

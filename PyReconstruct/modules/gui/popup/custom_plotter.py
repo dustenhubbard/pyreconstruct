@@ -333,10 +333,30 @@ class VPlotter(vedo.Plotter):
             zvals = recorded
         return min(zvals, key=lambda snum: abs(zvals[snum] - z))
     
-    def createScaleCube(self, attrs_dict=None):
-        """Create the scale cube in the 3D scene."""
+    def draw(self, msh : vedo.Mesh):
+        """Add a mesh to the window. An error leaves nothing of it there.
+
+            Params:
+                msh (vedo.Mesh): the mesh
+        """
+        try:
+            self.add(msh)
+        except BaseException:
+            self.remove(msh)
+            raise
+
+    def createScaleCube(self, attrs_dict=None, save_state=False):
+        """Create the scale cube in the 3D scene.
+
+            Params:
+                attrs_dict (dict): the cube's attributes; None for a new one
+                save_state (bool): True if undo state should be saved
+        """
         sc_mesh = vedo.Cube(side=1, c=(150, 150, 150))
         sc_mesh.lw(5)
+        # drawn before it is listed or takes a step: an error leaves neither
+        self.draw(sc_mesh)
+        if save_state: self.saveState()
         name = attrs_dict["name"] if attrs_dict else "Scale Cube"
         sc_scene_obj = self.objs.add(sc_mesh, self.series, name, "scale_cube", (150, 150, 150), 1)
         if attrs_dict:
@@ -517,17 +537,17 @@ class VPlotter(vedo.Plotter):
                 attrs (dict): the cube's attributes; None for a new one
                 save_state (bool): True if undo state should be saved
         """
-        if save_state: self.saveState()
-
         if show is None:
             show = not bool(self.objs.getType("scale_cube"))
-        if show:
-            sc_obj = self.createScaleCube(attrs)
-            self.add(sc_obj.msh)
-        else:
-            for sc_obj in self.objs.getType("scale_cube"):
-                self.removeSceneObj(sc_obj)
-        self.checkScaleCube()
+        try:
+            if show:
+                self.createScaleCube(attrs, save_state)
+            else:
+                if save_state: self.saveState()
+                for sc_obj in self.objs.getType("scale_cube"):
+                    self.removeSceneObj(sc_obj)
+        finally:
+            self.checkScaleCube()
 
     def checkScaleCube(self):
         """Check Display in scene in the menu if the scene has a scale cube."""
@@ -905,7 +925,7 @@ class VPlotter(vedo.Plotter):
                 names = ([md["name"]], []) if md["type"] == "object" else ([], [md["name"]])
                 self.removeFromScene(*names, series.jser_fp, save_state=False)
             # drawn before it is listed: an error leaves no entry with nothing to see
-            self.add(vm)
+            self.draw(vm)
             obj = self.objs.add(vm, series, md["name"], md["type"], md["color"], md["alpha"])
             if md["tform"]:
                 obj.applyTform(md["tform"])
@@ -1572,33 +1592,35 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         """Inform the user of how to move the scale cube."""
         notify(sc_help_message)
         
-    def clearScene(self):
-        """Clear the scene."""
-        self.undo_states = []
-        self.redo_states = []
-        self.plt.clear()
+    def openScene(self) -> tuple:
+        """The scene in the window, whole, as showScene takes it.
 
-    def putBack(self, objs : list, selected : list, stale_ids : set, undo_states : list, redo_states : list):
-        """Put back the scene that loadScene cleared, in place of what is
-        there.
+            Returns:
+                (tuple): its objects, with what is kept for each series they
+                    came from; the selected ones; its undo and redo steps
+        """
+        return self.plt.objs, self.plt.selected, self.undo_states, self.redo_states
+
+    def showScene(self, objs, selected : list, undo_states : list, redo_states : list):
+        """Show a scene in place of the open one, whose meshes stay in the
+        window, hidden. Nothing is drawn again here, so nothing of either
+        scene can be lost to an error in drawing.
 
             Params:
-                objs (list): its scene objects
+                objs (SceneObjectList): its objects
                 selected (list): the selected ones
-                stale_ids (set): the IDs of the edited ones
                 undo_states (list): its undo steps
                 redo_states (list): its redo steps
         """
-        self.clearScene()
-        for obj in objs:
-            self.plt.objs.scene_objects[obj.id] = obj
-            self.plt.add(obj.msh)
-        self.plt.objs.stale_ids.update(stale_ids)
-        self.plt.selected = selected
+        hidden = self.plt.objs
+        self.plt.objs, self.plt.selected = objs, selected
         self.undo_states, self.redo_states = undo_states, redo_states
+        for obj in hidden.values():
+            obj.msh.off()
+        for obj in objs.values():
+            obj.msh.on()
         self.plt.checkScaleCube()
-        self.plt.updateSelected()  # renders
-        self.updateObjectList(objs)
+        self.updateObjectList([*hidden.values(), *objs.values()])
 
     def saveScene(self, return_dict=False):
         """Save the 3D scene to be opened later."""
@@ -1634,8 +1656,11 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
     def loadScene(self, load_fp : str = None, add_only=False) -> bool:
         """Load a scene.
         
-        The open scene comes back if the load stops at an error, or if a
-        build failed and left nothing of the file to show.
+        The open scene is hidden while the file's groups are added. It comes
+        back whole if a group stops at an error, if a build failed and left
+        nothing to show, or if the first scale cube fails with nothing else
+        there. Otherwise what was loaded takes its place, also if a mesh or a
+        later scale cube failed.
 
             Params:
                 load_fp (str): the filepath to the saved scene.
@@ -1670,37 +1695,42 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
         if groups is None:
             return False
 
-        # clear the plot if not adding to the scene
-        cleared = ()
-        if not add_only:
-            cleared = (
-                list(self.plt.objs.values()), self.plt.selected.copy(),
-                self.plt.objs.stale_ids.copy(), self.undo_states, self.redo_states,
-            )
-            self.clearScene()
+        # set aside whole if not adding to it; None if it holds nothing
+        old = None
+        if not add_only and (self.plt.objs.values() or self.undo_states or self.redo_states):
+            old = self.openScene()
 
         # add the objects to the scene and match attributes
         self.plt.build_failed = False
-        lost = True
+        loaded = False  # something of the file is there, or it asks for nothing
         try:
+            if old:
+                self.showScene(SceneObjectList(), [], [], [])
+                self.plt.updateSelected()  # renders
             for fp, scene_objs in groups.items():
                 series = self.series if fp == self.series.jser_fp else fp
                 self.plt.addToScene(scene_objs["objects"], scene_objs["ztraces"], series=series)
                 # the window closed while a group was built: the rest is not loaded
                 if self.is_closed:
                     return False
-            lost = self.plt.build_failed and not self.plt.objs.values()
-        finally:
-            restore = lost and any(cleared) and not self.is_closed
-            if restore:
-                self.putBack(*cleared)
-        if restore:
-            return False
+            loaded = bool(self.plt.objs.values())
+            if old and self.plt.build_failed and not loaded:
+                return False
 
-        # add scale cube if making from new
-        if not add_only:
-            for sc_dict in d["scene_objects"]["scale_cubes"]:
-                self.plt.toggleScaleCube(True, sc_dict)
+            # add scale cube if making from new
+            if not add_only:
+                for sc_dict in d["scene_objects"]["scale_cubes"]:
+                    self.plt.toggleScaleCube(True, sc_dict)
+                    loaded = True
+            loaded = True
+        finally:
+            if old and not self.is_closed:
+                dropped = old[0]
+                if not loaded:
+                    dropped = self.plt.objs
+                    self.showScene(*old)
+                self.plt.remove([obj.msh for obj in dropped.values()])
+                self.plt.updateSelected()  # renders
 
         # move the camera if making from new
         if not add_only:

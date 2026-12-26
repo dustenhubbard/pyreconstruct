@@ -9,7 +9,9 @@ missing raised after the open scene was cleared or half loaded.
 A scene file is now read and checked first. One that can't be used gives one
 notice with its name and changes nothing. A new window closes when its build
 failed and left it nothing to show, and the error is reported as before. A
-file that can be used opens one, even if nothing it names is there anymore.
+file that can be used opens one, even if the objects it names were deleted
+from their series. One whose series files are all gone gives a notice with
+their paths and opens none.
 
 Driven through the real menus and the real 3D window, with only its drawing
 off, under both store settings.
@@ -617,10 +619,13 @@ def test_a_mesh_that_fails_leaves_what_else_there_is(
         _load_3d_scene(drawn, monkeypatch, str(path))
 
     assert "no build" in real_3d[0]
-    # with the store on, a mesh from another series gives an error of its own
-    if store == "store off" or shown:
-        assert len(real_3d) == 1
-        assert notes == ["The object(s) gone do not exist in other.jser."] * (not shown)
+    # with the store on, closing another series after its meshes are built
+    # gives an error of its own, before the notice
+    closing = [e for e in real_3d if "SQLite objects created in a thread" in e]
+    assert closing == [] or (store == "store on" and not shown)
+    assert len(real_3d) == 1 + bool(closing)
+    lacking = not shown and not closing
+    assert notes == ["The object(s) gone do not exist in other.jser."] * lacking
     assert errors == [] and asked == []
     assert len(_3d_windows()) == bool(shown) and drawn.viewer.is_closed == (not shown)
     if shown:

@@ -57,6 +57,11 @@ CUBE = "Scale Cube"
 # Undo and Redo with a scale cube                                             #
 # --------------------------------------------------------------------------- #
 
+def _is_drawn(viewer, msh):
+    return (msh in viewer.plt.objects and bool(msh.actor.GetVisibility())
+            and bool(viewer.plt.renderer.HasViewProp(msh.actor)))
+
+
 def _shown(viewer):
     """What the scene shows: each object with its color, opacity and place,
     and whether it is drawn. An object brought back has a new ID."""
@@ -64,8 +69,18 @@ def _shown(viewer):
 
     return sorted(
         (o.type, o.name, tuple(o.color), round(o.alpha, 6),
-         tuple(np.round(np.ravel(o.tform), 6)), o.msh in viewer.plt.objects)
+         tuple(np.round(np.ravel(o.tform), 6)), _is_drawn(viewer, o.msh))
         for o in viewer.plt.objs.values())
+
+
+def _only_what_is_listed(viewer):
+    """Whether every mesh in the window is one of the scene's, and drawn."""
+    import vedo
+
+    listed = [o.msh for o in viewer.plt.objs.values()]
+    there = [o for o in viewer.plt.objects if isinstance(o, vedo.Mesh)]
+    return ({id(m) for m in there} == {id(m) for m in listed}
+            and all(_is_drawn(viewer, m) for m in listed))
 
 
 def _steps(viewer):
@@ -490,9 +505,72 @@ def _one_drawing(patch):
     patch.setattr(custom_plotter.VPlotter, "add", adds)
 
 
+def _no_cube(patch):
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    def cube(*a, **k):
+        raise RuntimeError("no build")
+
+    patch.setattr(custom_plotter.vedo, "Cube", cube)
+
+
+def _half_drawn(patch):
+    """VTK refuses the file's first mesh after vedo listed it."""
+    import vedo
+
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    add, failed = custom_plotter.VPlotter.add, []
+
+    def adds(self, *things):
+        if not failed and any(isinstance(thing, vedo.Mesh) for thing in things):
+            failed.append(1)
+            self.objects.extend(things)
+            raise RuntimeError("no build")
+        return add(self, *things)
+
+    patch.setattr(custom_plotter.VPlotter, "add", adds)
+
+
+def _any_drawing(patch):
+    """No mesh can be added to the window, however often it is tried."""
+    import vedo
+
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    add = custom_plotter.VPlotter.add
+
+    def adds(self, *things):
+        if any(isinstance(thing, vedo.Mesh) for thing in things):
+            raise RuntimeError("no build")
+        return add(self, *things)
+
+    patch.setattr(custom_plotter.VPlotter, "add", adds)
+
+
+def _any_redraw(patch):
+    """The worker fails, and so does every redraw of the window."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    def render(self, *a, **k):
+        raise RuntimeError("no build")
+
+    FAULTS["the worker"][0](patch)
+    patch.setattr(custom_plotter.VPlotter, "render", render)
+
+
+CUBE_FAILS = {
+    "making it": _no_cube,
+    "drawing it": _half_drawn,
+    "any drawing": _any_drawing,
+}
+
 FAILS = {
     **{f: FAULTS[f] for f in ("the worker", "each mesh", "the add", "the first mesh")},
     "the drawing": (_one_drawing, (0, 0, 1)),
+    "half the drawing": (_half_drawn, (0, 0, 1)),
+    "any drawing": (_any_drawing, (0, 0, 1)),
+    "any redraw": (_any_redraw, (0, 0, 1)),
 }
 
 
@@ -516,6 +594,7 @@ def test_the_open_scene_is_back_after_a_build_that_fails(
 
     assert (len(errors), len(notes), len(real_3d)) == reported and asked == []
     assert _all_of(viewer) == before
+    assert _only_what_is_listed(viewer)
     assert len(_3d_windows()) == 1
     _still_steps(viewer)
 
@@ -523,6 +602,213 @@ def test_the_open_scene_is_back_after_a_build_that_fails(
 
     assert (len(errors), len(notes), len(real_3d)) == reported
     assert _names(viewer) == sorted([CUBE, OTHER]) and _steps(viewer) == (2, 0)
+    assert _only_what_is_listed(viewer)
+
+
+@pytest.mark.parametrize("fault", list(CUBE_FAILS))
+@pytest.mark.parametrize("way", [w for w in WAYS if w != "From save file"])
+def test_the_open_scene_is_back_after_a_file_whose_only_cube_fails(
+        drawn, monkeypatch, tmp_path, real_3d, way, fault):  # noqa: F811  (fixture)
+    """A file with a scale cube alone, which can't be made or drawn: one
+    error, and the open scene is back. The same file then loads."""
+    errors = _errors(monkeypatch)
+    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    before = _all_of(viewer)
+    path = _file(drawn, tmp_path, {}, cube=True)
+
+    with monkeypatch.context() as patch:
+        CUBE_FAILS[fault](patch)
+        WAYS[way](drawn, monkeypatch, path)
+
+    assert len(real_3d) == 1 and "no build" in real_3d[0] and errors == []
+    assert _all_of(viewer) == before
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+    _still_steps(viewer)
+
+    WAYS[way](drawn, monkeypatch, path)
+
+    assert len(real_3d) == 1 and errors == []
+    assert _names(viewer) == [CUBE] and _steps(viewer) == (1, 0)
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+
+
+@pytest.mark.parametrize("fault", ["making it", "drawing it"])
+def test_a_cube_that_fails_leaves_the_loaded_objects(
+        drawn, monkeypatch, tmp_path, real_3d, fault):  # noqa: F811  (fixture)
+    """The file's object is in the scene when its cube fails: the object
+    stays, with one step, and no cube is listed, drawn or checked."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    _errors(monkeypatch)
+    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    path = _file(drawn, tmp_path, {drawn.series.jser_fp: [OTHER]}, cube=True)
+    create = custom_plotter.VPlotter.createScaleCube
+
+    with monkeypatch.context() as patch:
+        def creates(self, *a, **k):
+            CUBE_FAILS[fault](patch)
+            return create(self, *a, **k)
+
+        patch.setattr(custom_plotter.VPlotter, "createScaleCube", creates)
+        _load_3d_scene(drawn, monkeypatch, path)
+
+    assert len(real_3d) == 1 and _names(viewer) == [OTHER]
+    assert _steps(viewer) == (1, 0)
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+
+
+def test_a_second_cube_that_fails_leaves_the_first(
+        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """A file with two scale cubes alone, the second of which can't be made:
+    the first is what was loaded, and it stays."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    path = _file(drawn, tmp_path, {}, cube=True)
+    with open(path) as f:
+        scene = json.load(f)
+    scene["scene_objects"]["scale_cubes"] *= 2
+    with open(path, "w") as f:
+        json.dump(scene, f)
+    cube, made = custom_plotter.vedo.Cube, []
+
+    def second_fails(*a, **k):
+        made.append(1)
+        if len(made) == 2:
+            raise RuntimeError("no build")
+        return cube(*a, **k)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(custom_plotter.vedo, "Cube", second_fails)
+        _load_3d_scene(drawn, monkeypatch, path)
+
+    assert len(real_3d) == 1 and _names(viewer) == [CUBE] and _steps(viewer) == (1, 0)
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+
+
+def test_an_emptied_scene_keeps_its_history_after_a_load_that_fails(
+        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """Everything was removed from the scene: Undo still brings it back."""
+    _errors(monkeypatch)
+    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    full = _shown(viewer)
+    viewer.plt.selectAll()
+    viewer.plt.removeSelected()
+    assert _names(viewer) == [] and _steps(viewer) == (4, 0)
+    path = _file(drawn, tmp_path, {drawn.series.jser_fp: [OTHER]}, cube=True)
+
+    with monkeypatch.context() as patch:
+        FAULTS["the worker"][0](patch)
+        _load_3d_scene(drawn, monkeypatch, path)
+
+    assert _names(viewer) == [] and _steps(viewer) == (4, 0) and _checked(viewer)
+    viewer.undo_act.trigger()
+    assert _shown(viewer) == full and real_3d == []
+
+
+@pytest.mark.parametrize("fault", ["making it", "drawing it"])
+def test_a_cube_that_fails_from_the_menu_changes_nothing(
+        drawn, monkeypatch, tmp_path, real_3d, fault):  # noqa: F811  (fixture)
+    """Display in scene with a cube that can't be made or drawn: no step,
+    Redo is kept, and the box is clear again."""
+    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    viewer.togglesc_act.trigger()
+    viewer.undo_act.trigger()
+    viewer.undo_act.trigger()
+    viewer.redo_act.trigger()
+    viewer.redo_act.trigger()
+    _move(MINE)(drawn, viewer, monkeypatch)
+    viewer.undo_act.trigger()
+    before = _all_of(viewer)
+    assert CUBE not in _names(viewer) and _steps(viewer)[1] == 1
+
+    with monkeypatch.context() as patch:
+        CUBE_FAILS[fault](patch)
+        viewer.togglesc_act.trigger()
+
+    assert len(real_3d) == 1 and _all_of(viewer) == before
+    assert _checked(viewer) and _only_what_is_listed(viewer)
+    _still_steps(viewer)
+
+
+def test_the_old_scene_is_hidden_while_a_file_is_built(
+        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """Nothing of the open scene shows beside the file's objects, and none of
+    it is left in the window afterward."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    errors = _errors(monkeypatch)
+    viewer = _with_everything(drawn, monkeypatch, tmp_path)
+    old = [o.msh for o in viewer.plt.objs.values()]
+    pool, seen = custom_plotter.ThreadPoolProgBar, []
+
+    def looks():
+        seen.append(([_is_drawn(viewer, m) for m in old], _checked(viewer),
+                     viewer.plt.selected_text.text()))
+        return pool()
+
+    monkeypatch.setattr(custom_plotter, "ThreadPoolProgBar", looks)
+    _load_3d_scene(drawn, monkeypatch, _saved_scene(drawn, tmp_path, [OTHER]))
+
+    assert seen == [([False] * 3, True, "")]
+    assert _names(viewer) == [OTHER] and _only_what_is_listed(viewer)
+    assert real_3d == [] and errors == []
+
+
+# store off alone: with it on, a mesh from another series fails
+@pytest.mark.parametrize("store", ["store off"], indirect=True)
+def test_a_scene_that_is_back_keeps_its_section_planes(
+        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """Another series' sections got thicker on disk, and a file that reads it
+    again stops at its second series: the same mesh still gives the same
+    section, and the same host tree. The file that loads takes the new ones."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    drawn.saveAllData()
+    drawn.series.saveJser()
+    other = str(tmp_path / "other.jser")
+    shutil.copyfile(drawn.series.jser_fp, other)
+    errors = _errors(monkeypatch)
+    _load_3d_scene(drawn, monkeypatch, _file(drawn, tmp_path, {other: [MINE]}))
+    viewer = drawn.viewer
+    obj, = viewer.plt.objs.values()
+    planes = dict(viewer.plt.objs.section_maps[other])
+    trees = dict(viewer.plt.objs.host_trees)
+    snum, z = list(planes.items())[1]
+
+    def section(msh):
+        return viewer.plt.getFieldCoords(msh, (1, 1, z))[-1]
+
+    assert section(obj.msh) == snum
+    with open(other) as f:
+        data = json.load(f)
+    for each in data["sections"]:
+        if each:
+            each["thickness"] *= 4
+    with open(other, "w") as f:
+        json.dump(data, f)
+    path = _file(drawn, tmp_path, {other: [MINE], drawn.series.jser_fp: [OTHER]})
+    pool, made = custom_plotter.ThreadPoolProgBar, []
+
+    def second_fails():
+        made.append(1)
+        if len(made) == 2:
+            raise RuntimeError("no build")
+        return pool()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(custom_plotter, "ThreadPoolProgBar", second_fails)
+        _load_3d_scene(drawn, monkeypatch, path)
+
+    assert len(real_3d) == 1 and list(viewer.plt.objs.values()) == [obj]
+    assert section(obj.msh) == snum and viewer.plt.objs.section_maps == {other: planes}
+    assert viewer.plt.objs.host_trees == trees and _only_what_is_listed(viewer)
+
+    _load_3d_scene(drawn, monkeypatch, path)
+
+    new = viewer.plt.objs.search(MINE, "object", other)
+    assert section(new.msh) != snum and viewer.plt.objs.host_trees[other] is not trees[other]
+    assert len(real_3d) == 1 and errors == []
 
 
 def test_the_open_scene_is_back_after_an_error_between_two_series(
@@ -634,3 +920,33 @@ def test_the_object_list_shows_the_scene_that_is_back(
 
     assert _names(drawn.viewer) == [MINE]
     assert _ticked(table, MINE) and not _ticked(table, OTHER)
+
+
+def test_the_object_list_follows_a_file_and_an_error_after_its_first_object(
+        drawn, monkeypatch, tmp_path, real_3d):  # noqa: F811  (fixture)
+    """The 3D boxes change to a file's objects when it loads, and change
+    back when a later file stops after its first object is in the scene."""
+    from PyReconstruct.modules.gui.popup import custom_plotter
+
+    errors = _errors(monkeypatch)
+    table = _object_list(drawn)
+    _choose(drawn, "list", MINE, "addobjto3D_act")
+    _load_3d_scene(drawn, monkeypatch, _saved_scene(drawn, tmp_path, [OTHER]))
+    assert _ticked(table, OTHER) and not _ticked(table, MINE)
+    other = str(tmp_path / "other.jser")
+    shutil.copyfile(drawn.series.jser_fp, other)
+    path = _file(drawn, tmp_path, {drawn.series.jser_fp: [MINE], other: [MINE]})
+    pool, boxes = custom_plotter.ThreadPoolProgBar, []
+
+    def second_fails():
+        boxes.append((_ticked(table, MINE), _ticked(table, OTHER)))
+        if len(boxes) == 2:
+            raise RuntimeError("no build")
+        return pool()
+
+    monkeypatch.setattr(custom_plotter, "ThreadPoolProgBar", second_fails)
+    _load_3d_scene(drawn, monkeypatch, path)
+
+    assert boxes == [(False, False), (True, False)] and len(real_3d) == 1
+    assert _names(drawn.viewer) == [OTHER]
+    assert _ticked(table, OTHER) and not _ticked(table, MINE) and errors == []

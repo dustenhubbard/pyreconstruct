@@ -598,7 +598,7 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
     saved = str(tmp_path / "saved-scene.json")
     monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: saved)
     viewer.saveScene()
-    viewer.clearScene()
+    viewer.plt.clear()
     window.series.saveJser(path)
     obj = _moved_and_undone(window, viewer, OTHER)
     notes, asked, saves = _watched(window, monkeypatch, viewer)
