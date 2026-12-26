@@ -99,6 +99,14 @@ def test_only_the_replaced_traces_get_a_new_id(section):
     }
 
 
+def test_replacing_the_whole_leaves_out_every_other_name(section):
+    section.replaceContours({"b": section.contours["b"]}, whole=True)
+
+    assert list(section.contours) == ["b"]
+    assert len(section._columns) == 2
+    _inStep(section)
+
+
 def test_replacing_the_whole_takes_the_names_and_the_order_given(section):
     new = Contour("new", [_trace("new", 8.0)])
 
