@@ -600,9 +600,11 @@ def test_a_propagation_with_logging_off_stamps_and_the_stamps_survive_a_reopen(j
 # the change time. A new writer fails this test until it is added here, so
 # it cannot skip the stamp unnoticed.
 TRANSFORM_WRITERS = {
-    "datatypes/section.py": ["self.tforms[alignment] = new_tform"],
+    "datatypes/section.py": [
+        "self.tforms[alignment] = new_tform",
+        "self.tforms = tforms",  # restoreTransforms, for undo and redo: restores stamps
+    ],
     "datatypes/series.py": ["section.tforms = new_tforms"],  # remaps stamps beside it
-    "backend/func/state_manager.py": ["section.tforms = target_state.getTforms()"],  # restores stamps
     "gui/main/field_widget_4_data.py": ["self.section.tform = new_tform", "section.tform = new_tform"],
     "gui/main/field_widget_1_base.py": ["self.section.tform = new_tform"],
 }
