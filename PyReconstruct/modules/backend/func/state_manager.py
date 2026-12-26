@@ -1159,6 +1159,7 @@ class SeriesState():
         # empty for every other kind of series state.
         self.palette_changes = []
         self.palette_changes_applied = True
+        self.palette_untaken = set()  # removals with no value to take
         # section number : the section's mag before this state's action.
         # Populated only by a magnification change (FieldWidget.setMag).
         self.mags = {}
@@ -1218,6 +1219,7 @@ class SeriesState():
         button edit made after this one."""
         self.palette_changes = list(changes)
         self.palette_changes_applied = True
+        self.palette_untaken = set()
 
     def swapPaletteChanges(self, series : Series):
         """Undo or redo the recorded button changes, whichever is due. Each
@@ -1226,15 +1228,21 @@ class SeriesState():
             return
 
         if self.palette_changes_applied:
-            for token, index, before, after in reversed(self.palette_changes):
+            for change in reversed(self.palette_changes):
+                token, index, before, after = change
                 trace = paletteButton(series, token, index)
-                if trace is not None:
+                # only a value this step took off the button goes back on
+                if trace is not None and change not in self.palette_untaken:
                     applyColumnChange(trace, remove=after, add=before)
         else:
-            for token, index, before, after in self.palette_changes:
+            self.palette_untaken = set()
+            for change in self.palette_changes:
+                token, index, before, after = change
                 trace = paletteButton(series, token, index)
                 if trace is not None:
-                    applyColumnChange(trace, remove=before, add=after)
+                    done = applyColumnChange(trace, remove=before, add=after)
+                    if after is None and not done:
+                        self.palette_untaken.add(change)
         self.palette_changes_applied = not self.palette_changes_applied
 
     def recordBCProfiles(self, snum : int, before : dict, after : dict):
@@ -1697,40 +1705,26 @@ class SeriesStates():
 
     def movePaletteButtons(self, moved : dict):
         """Follow buttons the palette editor moved, so an undo or redo still
-        changes the button it was recorded for. A removed button's changes
-        are dropped. A copy takes over the changes that led to the values it
-        has, and those a redo would make to them. A value removed before the
-        copy was made was never its own.
+        changes the button it was recorded for, and the copies of it. A
+        removed button's changes are dropped.
 
             Params:
                 moved (dict): palette token -> {old place: [(new place, True
                     if a copy of the button is there)]}
         """
-        for states, undo in ((self.undos, True), (self.redos, False)):
-            values = {}  # copy -> its column values, as the steps change them
-            for state in reversed(states):
-                changes = []
-                # in the order this step goes through them
-                for change in state.palette_changes[::-1 if undo else 1]:
-                    token, place, before, after = change
-                    if token not in moved:
-                        changes.append(change)
-                        continue
-                    now, then = (after, before) if undo else (before, after)
-                    for new, copied in moved[token].get(place, []):
-                        if copied:
-                            if (token, new) not in values:
-                                trace = paletteButton(self.series, token, new)
-                                defaults = getattr(trace, "obj_defaults", None) or {}
-                                values[token, new] = set(
-                                    defaults.get("user_columns", {}).items())
-                            has = values[token, new]
-                            if now not in has:
-                                continue
-                            has.remove(now)
-                            has.add(then)
-                        changes.append((token, new, before, after))
-                state.palette_changes = changes[::-1 if undo else 1]
+        for state in self.undos + self.redos:
+            changes, untaken = [], set()
+            for change in state.palette_changes:
+                token, place, before, after = change
+                places = [(place, False)]
+                if token in moved:
+                    places = moved[token].get(place, [])
+                for new, copied in places:
+                    changes.append((token, new, before, after))
+                    # a value removed before the copy was made was never its own
+                    if change in state.palette_untaken or (copied and after is None):
+                        untaken.add(changes[-1])
+            state.palette_changes, state.palette_untaken = changes, untaken
 
     def addSectionUndo(self, snum : int):
         """Flag the section's latest undo state as part of the most recent series undo.

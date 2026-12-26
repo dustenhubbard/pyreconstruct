@@ -21,6 +21,8 @@ from PyReconstruct.modules.gui.dialog.palette_table import (
 )
 from PyReconstruct.modules.gui.dialog.trace_palette import TracePaletteDialog
 
+from test_palette_object_defaults import _square
+
 SQUARE = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
 
 
@@ -1151,7 +1153,7 @@ def test_a_copy_does_not_get_a_value_removed_before_it_was_made(stage_window, mo
     [lambda s: s.editUserCol("Stage", "Phase", ["final"], log_event=False)],
     [_rename_stage, lambda s: s.editUserCol("Phase", "Phase", ["final"], log_event=False)],
 ], ids=["one edit", "two edits"])
-def test_a_copy_without_the_value_takes_over_no_part_of_its_history(
+def test_a_copy_without_the_value_gets_no_dropped_option(
     stage_window, monkeypatch, edits
 ):
     """The column was renamed and lost the option the button had. A copy that
@@ -1170,6 +1172,75 @@ def test_a_copy_without_the_value_takes_over_no_part_of_its_history(
         mw.field.seriesUndo(redo=True)
     assert series.user_columns == {"Phase": ["final"]}
     assert not any("Phase" in (values or {}) for values in _column_values(series))
+
+
+def _set_values(series, places, values):
+    """Pick custom column values on buttons by hand."""
+    rows = series.palette_traces[series.palette_index[0]]
+    for place in places:
+        rows[place].obj_defaults = {"user_columns": dict(values)} if values else None
+
+
+@pytest.mark.parametrize("drops", [[["final"]], [["final", "draft"], ["final"]]],
+                         ids=["one edit", "two edits"])
+def test_a_copy_loses_a_dropped_option_on_redo(stage_window, monkeypatch, drops):
+    """The option was dropped, offered again and picked before the copy was
+    made. A redo of the drop left it on the copy, and in the saved file."""
+    mw, series = stage_window, stage_window.series
+    both = ["final", "draft"]
+    for options in [*drops, both]:
+        name, = series.user_columns
+        _column_edit(mw, lambda s: s.editUserCol(name, "Phase", options, log_event=False))
+    _set_values(series, [2], {"Phase": "draft"})
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+
+    def add_above(dialog):
+        _select(dialog, 0, NAME)
+        dialog.add_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, add_above)  # the three are now at 3 to 5
+    _set_values(series, [3, 4, 5], {})
+    for _ in [*drops, both]:
+        mw.field.seriesUndo()
+    assert _column_values(series)[4:6] == [None, None]
+    _set_values(series, [3, 4, 5], {"Stage": "draft"})
+    for _ in drops:
+        mw.field.seriesUndo(redo=True)
+    assert series.user_columns == {"Phase": ["final"]}
+    assert not any(_column_values(series))
+
+    # a copy that lost the value to the redo gets it back from the undo
+    for _ in drops:
+        mw.field.seriesUndo()
+    assert _column_values(series)[3:6] == [{"Stage": "draft"}] * 3
+    for _ in drops:
+        mw.field.seriesUndo(redo=True)
+
+    series.palette_traces[series.palette_index[0]][4].name = "from_the_copy"
+    mw.seriesModified(True)
+    mw.saveToJser()
+    mw.openSeries(jser_fp=series.jser_fp)
+    assert mw.series is not series
+    series = mw.series
+    assert not any(_column_values(series))
+    series.editUserCol("Phase", "Phase", both, log_event=False)
+    mw.mouse_palette.activatePaletteButton(4)
+    mw.field.newTrace(
+        _square(series), mw.field.tracing_trace,
+        points_as_pix=False, reduce_points=False, log_event=False)
+    assert "from_the_copy" in mw.field.section.contours
+    assert not series.getAttr("from_the_copy", "user_columns")
+
+
+def test_undo_does_not_bring_back_a_value_the_user_cleared(stage_window):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _remove_stage)
+    mw.field.seriesUndo()
+    _set_values(series, [2], {})
+    mw.field.seriesUndo(redo=True)
+    mw.field.seriesUndo()
+    assert series.user_columns == {"Stage": ["draft"]}
+    assert not any(_column_values(series))
 
 
 def test_a_copy_that_replaces_another_button_keeps_its_own_history(
