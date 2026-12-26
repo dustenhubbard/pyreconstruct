@@ -444,7 +444,9 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## repair. The rows marked NO LONGER edit through `Section` now and call no
 ## repair:
 ##
-##   state_manager.py         undoState, redoState        whole-dict / per-key rebind
+##   state_manager.py         undoState, redoState        NO LONGER: contours go back
+##                                                        through
+##                                                        Section.replaceContours
 ##   series.py                deleteObjects               NO LONGER: every trace now
 ##                                                        goes through removeTrace and
 ##                                                        only an EMPTY key is deleted
@@ -492,14 +494,14 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## which modules perform an out-of-class EDIT, and the edit is the thing that
 ## goes wrong.
 REPAIR_SITES = {
-    "modules/backend/func/state_manager.py": "undoState / redoState",
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
     # series.py left this list: deleteObjects routes every trace through
     # removeTrace and deletes only the emptied key, hideObjects, hideAllTraces,
     # restoreObjectVisibility and combineDuplicateTraces write through
     # Section.setTraceAttribute, and smoothObject through
     # Section.setTraceGeometry. So did field_widget_2_trace.py: cutTrace and
-    # findFlag use the first, smoothTraces the second.
+    # findFlag use the first, smoothTraces the second. So did
+    # state_manager.py: undo and redo go through Section.replaceContours.
 }
 
 
@@ -507,9 +509,9 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
     """`Section` still owns every write to the store. The repair is public.
 
     Replaces `test_nothing_outside_section_py_knows_the_harness_exists`, whose
-    assertion is now false: two modules legitimately name
-    `resyncColumnarStore`, because always-on made their out-of-class trace and
-    contour edits into crashes that only a rebuild can fix.
+    assertion is now false: a module outside may legitimately name
+    `resyncColumnarStore`, because always-on made an out-of-class trace or
+    contour edit into a crash that only a rebuild can fix.
 
     What survives, and is the property that actually protects the design, is
     narrower and sharper than "nobody has heard of it": **nothing outside
@@ -568,6 +570,89 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
         f"so adding or losing one is a design change: {sorted(repair_callers)} "
         f"against {sorted(REPAIR_SITES)}"
     )
+
+
+## The functions outside `section.py` that set, replace or delete an entry of a
+## section's `contours`, or the whole dict.
+CONTOUR_REBINDS = {
+    "modules/backend/autoseg/conversions.py::exportTraces":
+        "REPAIRED: deletes the group's contours, then resyncColumnarStore()",
+    "modules/backend/func/xml_json_conversions.py::sectionJSONtoXML":
+        "NOT A SECTION: a legacy XML section, which has no store",
+    "modules/datatypes/series.py::deleteObjects":
+        "EMPTY KEY: every trace went through removeTrace first",
+    "modules/datatypes/series.py::deleteTracesFromSections":
+        "EMPTY KEY: every trace went through removeTrace first",
+}
+
+_DICT_WRITERS = ("clear", "pop", "popitem", "setdefault", "update")
+
+
+def _contourRebinds(tree):
+    """The functions that write to `<something>.contours`, `self.contours` of a
+    class of their own left out. Nested functions count as the outer one."""
+    def isContours(node):
+        return (
+            isinstance(node, ast.Attribute) and node.attr == "contours"
+            and not (isinstance(node.value, ast.Name) and node.value.id == "self")
+        )
+
+    def writes(node):
+        targets = []
+        if isinstance(node, (ast.Assign, ast.Delete)):
+            targets = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            return node.func.attr in _DICT_WRITERS and isContours(node.func.value)
+        return any(
+            isContours(t.value if isinstance(t, ast.Subscript) else t)
+            for t in targets
+        )
+
+    found = set()
+
+    def walk(node, name):
+        for child in ast.iter_child_nodes(node):
+            inside = name
+            if inside is None and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside = child.name
+            if writes(child):
+                found.add(inside)
+            walk(child, inside)
+
+    walk(tree, None)
+    return found
+
+
+def test_no_module_outside_section_py_replaces_a_contour():
+    """`Section.replaceContours` is how other code replaces contours.
+
+    Replacing them directly leaves the store on the traces that were there, and
+    the user's next edit raises.
+    """
+    found = set()
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        relative = str(path.relative_to(PACKAGE_ROOT))
+        # the legacy reader's own Section classes have no store
+        if path.resolve() == SECTION_SOURCE or "legacy" in relative:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found |= {f"{relative}::{name}" for name in _contourRebinds(tree)}
+    assert found == set(CONTOUR_REBINDS)
+
+
+@pytest.mark.parametrize("line", [
+    "section.contours = state.getContours()",
+    "section.contours[name] = Contour(name)",
+    "self.section.contours[name] = Contour(name)",
+    "del section.contours[name]",
+    "section.contours |= other",
+    "section.contours.update(other)",
+    "section.contours.pop(name)",
+])
+def test_the_contour_scan_catches_a_planted_write(line):
+    assert _contourRebinds(ast.parse(f"def undo():\n    {line}")) == {"undo"}
 
 
 # =============================================================================
@@ -2139,8 +2224,8 @@ def _driftReports(capsys) -> str:
 def _undoStyleRestore(section):
     """An out-of-class whole-dict rebind to equal-valued copies.
 
-    The shape `backend/func/state_manager.py` restores a section with. Every
-    trace is a `Contour.copy()` product: equal field for field to the trace it
+    The shape `backend/func/state_manager.py` restored a section with, before
+    it went through `Section.replaceContours`. Every trace is a `Contour.copy()` product: equal field for field to the trace it
     replaces, and a different object.
     """
     section.contours = {
@@ -3031,11 +3116,12 @@ def test_mass_delete_of_several_objects_on_one_section(real_series):
 def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series):
     """The undo restore, driven through `SectionStates` itself.
 
-    `undoState` replaces `section.contours` from outside `Section` -- the whole
-    dict on the single-state branch, one key at a time on the multi-state one --
-    and both branches end in the repair. Without it the `addTrace` at the bottom
-    of this test raises `ColumnarDualWriteMismatch`, which is a crash in the
-    user's face on the first stroke after Ctrl+Z.
+    `undoState` replaces the section's contours through
+    `Section.replaceContours` -- all of them on the single-state branch, the
+    changed ones on the multi-state one. Set on `section.contours` directly,
+    they leave the store behind, and the `addTrace` at the bottom of this test
+    raises `ColumnarDualWriteMismatch`, which is a crash in the user's face on
+    the first stroke after Ctrl+Z.
     """
     from PyReconstruct.modules.backend.func.state_manager import SectionStates
 
@@ -3064,7 +3150,7 @@ def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series
 
 
 def test_a_section_edited_after_a_redo_does_not_raise(real_section, real_series):
-    """Same for `redoState`, which restores contour keys one at a time.
+    """Same for `redoState`, which restores only the contours its state holds.
 
     Asserted on the store rather than on how much the redo restored: what this
     test owns is that the rebind leaves a consistent store and a section that

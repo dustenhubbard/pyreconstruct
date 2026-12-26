@@ -26,10 +26,10 @@ harness exists to find real gaps rather than to green the table.
 
 **The second finding is undo and redo, which the carry table does not mention at
 all.** An undo does not restore the `Trace` objects the section had; it builds
-new ones from a baseline and then calls `resyncColumnarStore()`. The rebuild's
-only correlation between a trace and an id is the outgoing row map, keyed on the
-objects the undo just discarded, so nothing matches and every restored trace is
-re-identified. The rebuild itself is not at fault -- it carries ids correctly
+new ones from a baseline, and `Section.replaceContours` rebuilds the store. The
+rebuild's only correlation between a trace and an id is the outgoing row map,
+keyed on the objects the undo just discarded, so nothing matches and every
+restored trace is re-identified. The rebuild itself is not at fault -- it carries ids correctly
 whenever it is handed traces it has seen, which
 `test_a_rebuild_carries_every_id` pins -- so this is a gap between two correct
 pieces rather than a defect in either, which is exactly the kind a
@@ -859,8 +859,8 @@ def test_an_undo_re_identifies_every_trace_on_the_section(real_series):
 
     An undo does not restore the `Trace` objects the section had; it builds new
     ones, either by parsing the `.s0` baseline the `copyfile` path wrote
-    (`FieldState.getContours`) or by `Contour.copy()`. `undoState` then calls
-    `section.resyncColumnarStore()`, and the rebuild's only correlation between
+    (`FieldState.getContours`) or by `Contour.copy()`. `undoState` hands them to
+    `Section.replaceContours`, and the rebuild's only correlation between
     a trace and an id is the OUTGOING row map -- which is keyed on the objects
     the undo just discarded. Nothing matches, so every restored trace falls
     through to `issue()`.
