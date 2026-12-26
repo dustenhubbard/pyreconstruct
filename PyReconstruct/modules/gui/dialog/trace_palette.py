@@ -3,9 +3,17 @@ from functools import partial
 from itertools import count
 from typing import NamedTuple, Optional
 
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QUndoCommand, QUndoStack
+from PySide6.QtCore import QEvent, QPoint, Qt, Signal
+from PySide6.QtGui import (
+    QAction,
+    QGuiApplication,
+    QKeySequence,
+    QPainter,
+    QUndoCommand,
+    QUndoStack,
+)
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -13,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QTabBar,
     QTabWidget,
     QToolButton,
     QVBoxLayout,
@@ -72,6 +81,73 @@ class PaletteChange(QUndoCommand):
         self.dialog.showPalettes(self.before, self.key)
 
 
+class PaletteTabBar(QTabBar):
+    """Tabs to drag into another order. A line shows where the tab will go. The
+    tabs stay as they are until the drop, so a command in a drag never meets
+    half a move."""
+    dropped = Signal(int, int)  # the place of a tab, the place it was dropped at
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pressed = None  # (place of the tab, point) while the mouse holds a tab
+        self.target = None   # the place it would be dropped at, None if its own
+
+    def endDrag(self):
+        self.pressed = self.target = None
+        self.update()
+
+    def targetAt(self, pos : QPoint) -> Optional[int]:
+        """The place the held tab would be dropped at, None if its own."""
+        index, start = self.pressed
+        if (pos - start).manhattanLength() < QApplication.startDragDistance():
+            return None
+        tabs = self.tabRect(0).united(self.tabRect(self.count() - 1))
+        x = min(max(pos.x(), tabs.left()), tabs.right())
+        target = self.tabAt(QPoint(x, tabs.center().y()))
+        return None if target in (-1, index) else target
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        if event.button() == Qt.LeftButton:
+            self.endDrag()
+            pos = event.position().toPoint()
+            if self.tabAt(pos) >= 0:
+                self.pressed = (self.tabAt(pos), pos)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self.pressed:
+            self.target = self.targetAt(event.position().toPoint())
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if self.pressed and event.button() == Qt.LeftButton:
+            index, target = self.pressed[0], self.targetAt(event.position().toPoint())
+            self.endDrag()
+            if target is not None:
+                self.dropped.emit(index, target)
+
+    def event(self, event):
+        # the dialog closed or lost the focus, or the mouse is back without its
+        # button because a menu took the release
+        kind = event.type()
+        if kind in (QEvent.Hide, QEvent.WindowDeactivate) or (
+            kind == QEvent.Enter and not QGuiApplication.mouseButtons() & Qt.LeftButton
+        ):
+            self.endDrag()
+        return super().event(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.target is not None:
+            line = self.tabRect(self.target)
+            if self.target > self.pressed[0]:
+                line.setLeft(line.right() - 2)
+            line.setWidth(3)
+            QPainter(self).fillRect(line, self.palette().highlight())
+
+
 class TracePaletteDialog(QDialog):
 
     def __init__(self, parent, series : Series):
@@ -82,7 +158,6 @@ class TracePaletteDialog(QDialog):
         self.keys = count()
         self.tables = {}  # tab key -> its PaletteTable
         self.refusal = False  # True when an open cell did not take its text
-        self.tab_pressed = False  # True from a press on a tab to its release
         self.undo_stack = QUndoStack(self)
         shown, selected = series.palette_index
         self.original = tuple(
@@ -97,13 +172,12 @@ class TracePaletteDialog(QDialog):
         self.palettes = ()
 
         self.tab_widget = QTabWidget(self)
-        self.tab_widget.setMovable(True)
-        bar = self.tab_widget.tabBar()
+        bar = PaletteTabBar(self.tab_widget)
+        self.tab_widget.setTabBar(bar)
         bar.setToolTip("Drag to move, right-click for more")
         bar.setContextMenuPolicy(Qt.CustomContextMenu)
         bar.customContextMenuRequested.connect(self.openTabMenu)
-        # a drag moves its tab one place at a time: take the order at the end
-        bar.installEventFilter(self)
+        bar.dropped.connect(self.movePalette)
         self.tab_widget.tabCloseRequested.connect(self.removePalette)
         self.add_bttn = QToolButton(self)
         self.add_bttn.setText("+")
@@ -208,8 +282,10 @@ class TracePaletteDialog(QDialog):
                 key (int): the key of the tab to bring to the front, if it is
                     one of them
         """
-        self.palettes = palettes
         tabs = self.tab_widget
+        if [p.key for p in palettes] != [p.key for p in self.palettes]:
+            tabs.tabBar().endDrag()  # its places are not these
+        self.palettes = palettes
         for index, palette in enumerate(palettes):
             table = self.tables.get(palette.key)
             if table is None:
@@ -239,9 +315,7 @@ class TracePaletteDialog(QDialog):
                 tabs.setCurrentIndex(index)
 
     def currentPalette(self) -> PaletteTab:
-        # by its table: while a tab is dragged, palettes has the old order
-        table = self.currentTable()
-        return next(p for p in self.palettes if self.tables[p.key] is table)
+        return self.palettes[self.tab_widget.currentIndex()]
 
     def currentTable(self) -> PaletteTable:
         return self.tab_widget.currentWidget()
@@ -310,11 +384,8 @@ class TracePaletteDialog(QDialog):
 
             Returns:
                 (bool): False if the cell refused it, now or as it lost focus
-                    to the button just clicked, or if a tab is being dragged
+                    to the button just clicked
         """
-        if self.tabHeld():
-            return False
-        self.takeTabOrder()
         table = self.currentTable()
         if table is not None:
             table.delegate.finish()
@@ -452,36 +523,11 @@ class TracePaletteDialog(QDialog):
             return None
         return name
 
-    def eventFilter(self, watched, event):
-        kind = event.type()
-        if kind in (
-            QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseButtonRelease
-        ) and event.button() == Qt.LeftButton:
-            self.tab_pressed = kind != QEvent.MouseButtonRelease
-            if not self.tab_pressed:
-                # once the tab bar is done with the release
-                QTimer.singleShot(0, self, self.takeTabOrder)
-        return super().eventFilter(watched, event)
-
-    def tabHeld(self) -> bool:
-        """True while the mouse holds a tab. A command then would split the drag."""
-        # a menu that opens in a drag gets the release instead of the tab bar
-        return self.tab_pressed and bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
-
-    def takeTabOrder(self):
-        """Put the palettes in the order the tabs were dragged into."""
-        tabs = self.tab_widget
-        order = tuple(
-            sorted(self.palettes, key=lambda p: tabs.indexOf(self.tables[p.key]))
-        )
-        if order != self.palettes:
-            self.change(order, self.currentPalette().key, "Move palette")
-
     def openTabMenu(self, pos):
         """Open the menu of the tab at a place on the tab bar."""
         bar = self.tab_widget.tabBar()
         index = bar.tabAt(pos)
-        if index >= 0 and not self.tabHeld():
+        if index >= 0:
             self.tabMenu(index).popup(bar.mapToGlobal(pos))
 
     def tabMenu(self, index : int) -> QMenu:

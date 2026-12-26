@@ -7,8 +7,8 @@ import json
 import shutil
 
 import pytest
-from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, Qt
-from PySide6.QtGui import QGuiApplication, QMouseEvent
+from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QPoint, Qt, QTimer
+from PySide6.QtGui import QEnterEvent, QGuiApplication, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -1077,150 +1077,330 @@ def test_duplicate_a_palette(three_palettes, edit_palettes, monkeypatch):
     assert three_palettes.paletteToken("a") != three_palettes.paletteToken("a-2")
 
 
-def _drag(dialog, index, to, midway=None, back=False, settle=True, release_on=None):
-    """Drag a tab to another's place. Call `midway` past the first neighbor,
-    then go `back` to the start, or on."""
+def _drag(dialog, index, to, midway=None, back=False, release=True):
+    """Drag a tab to another's place, or out and `back`. Call `midway` when it
+    is there."""
     bar = dialog.tab_widget.tabBar()
     start, end = bar.tabRect(index).center(), bar.tabRect(to).center()
+    order = _shown_order(dialog)
     QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, start)
-    for step in [*range(1, 21), *(range(19, -1, -1) if back else ())]:
-        at = start + (end - start) * step / 20
-        QTest.mouseMove(bar, at)
-        QApplication.processEvents()
-        if midway and step == 11:
-            midway()
-            midway = None
-    QTest.mouseRelease(release_on or bar, Qt.LeftButton, Qt.NoModifier, at)
-    if settle:
-        QApplication.processEvents()
+    for step in range(1, 21):
+        QTest.mouseMove(bar, start + (end - start) * step / 20)
+    assert (_shown_order(dialog), bar.target) == (order, to)
+    if midway:
+        midway()
+    if back:
+        QTest.mouseMove(bar, start)
+    if release:
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, start if back else end)
 
 
 def _shown_order(dialog):
     tabs = dialog.tab_widget
-    return "".join(tabs.tabText(i) for i in range(tabs.count()))
+    order = [tabs.tabText(i) for i in range(tabs.count())]
+    assert order == [p.name for p in dialog.palettes]
+    return "".join(order)
 
 
-def test_drag_a_tab_across_two_others_and_undo_once(three_palettes, edit_palettes):
-    orders = []
+def _steps(dialog):
+    stack = dialog.undo_stack
+    return [stack.text(i) for i in range(stack.count())]
+
+
+@pytest.mark.parametrize("index, to, order", [
+    (0, 2, "bca"), (0, 1, "bac"), (1, 0, "bac"), (2, 0, "cab"),
+])
+def test_drag_a_tab_and_undo_once(three_palettes, edit_palettes, index, to, order):
+    seen = []
 
     def steps(dialog):
-        def note():
-            tabs = dialog.tab_widget
-            shown = [tabs.tabText(i) for i in range(tabs.count())]
-            assert shown == [p.name for p in dialog.palettes]
-            orders.append("".join(shown))
-
-        _drag(dialog, 0, 2)
-        note()
-        assert dialog.currentPalette().name == "a"
+        _drag(dialog, index, to)
+        seen.append(_shown_order(dialog))
+        assert dialog.currentPalette().name == "abc"[index]
         dialog.undo_act.trigger()
-        note()
+        seen.append(_shown_order(dialog))
         assert not dialog.undo_act.isEnabled()
         dialog.redo_act.trigger()
-        note()
         _type(dialog, 0, NAME, "changed")
 
     edit_palettes(steps)
-    assert orders == ["bca", "abc", "bca"]
-    assert _first_names(three_palettes) == {"b": "b", "c": "c", "a": "changed"}
+    assert seen == [order, "abc"]
+    assert list(three_palettes.getDict()["palette_traces"]) == list(order)
+    assert _first_names(three_palettes) == {
+        name: "changed" if name == "abc"[index] else name for name in "abc"
+    }
+
+
+@pytest.mark.parametrize("x, order", [(-500, "bac"), (5000, "acb")])
+def test_a_drop_past_the_tabs_goes_to_that_end(three_palettes, edit_palettes, x, order):
+    seen = []
+
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        start = bar.tabRect(1).center()
+        QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(bar, QPoint(x, start.y() + 40))
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, QPoint(x, start.y() + 40))
+        seen.append(_shown_order(dialog))
+
+    edit_palettes(steps)
+    assert seen == [order]
+
+
+def test_a_click_a_shake_and_a_drag_back_are_no_move(three_palettes, edit_palettes):
+    """The step left to redo stays."""
+    redo = []
+
+    def steps(dialog):
+        _pick(dialog, 0, "Move right")
+        dialog.undo_act.trigger()
+        bar = dialog.tab_widget.tabBar()
+        QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, bar.tabRect(0).center())
+        # over the edge of the next tab, by less than a drag
+        edge = bar.tabRect(0).topRight() + QPoint(0, 5)
+        QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, edge)
+        QTest.mouseMove(bar, edge + QPoint(3, 0))
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, edge + QPoint(3, 0))
+        # far enough for a drag, but on its own tab
+        left, right = (bar.tabRect(0).center() + QPoint(x, 0) for x in (-15, 15))
+        QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, left)
+        QTest.mouseMove(bar, right)
+        assert bar.target is None
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, right)
+        _drag(dialog, 0, 2, back=True)
+        redo.append(dialog.redo_act.isEnabled())
+        dialog.redo_act.trigger()
+        redo.append(_shown_order(dialog))
+
+    edit_palettes(steps)
+    assert redo == [True, "bac"]
+
+
+def test_two_quick_drags_are_two_steps(three_palettes, edit_palettes):
+    """No event is handled between them."""
+    seen = []
+
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, bar.tabRect(0).center())
+        _drag(dialog, 0, 2)
+        _drag(dialog, 0, 1)
+        for _ in range(2):
+            seen.append(_shown_order(dialog))
+            dialog.undo_act.trigger()
+        seen.append(_shown_order(dialog))
+
+    edit_palettes(steps)
+    assert seen == ["cba", "bca", "abc"]
+
+
+def test_a_drag_can_start_with_a_double_click(three_palettes, edit_palettes):
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        start, end = (bar.tabRect(i).center() for i in (0, 2))
+        QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, start)
+        # the second press of a double click has its own kind of event
+        QApplication.sendEvent(bar, QMouseEvent(
+            QEvent.MouseButtonDblClick, start.toPointF(), bar.mapToGlobal(start).toPointF(),
+            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, end)
+
+    edit_palettes(steps)
     assert list(three_palettes.palette_traces) == ["b", "c", "a"]
 
 
-# what can be started from the keyboard, or with the other mouse button, while
-# the left one holds a tab
-IN_A_DRAG = {
-    "copy": lambda d: d.copy_act.trigger(),
-    "paste": lambda d: d.paste_act.trigger(),
-    "fill down": lambda d: d.fill_act.trigger(),
-    "add buttons": lambda d: d.add_act.trigger(),
-    "remove buttons": lambda d: d.remove_act.trigger(),
-    "undo": lambda d: d.undo_act.trigger(),
-    "redo": lambda d: d.redo_act.trigger(),
-    "add": lambda d: d.addPalette(),
-    "rename": lambda d: d.renamePalette(0),
-    "duplicate": lambda d: d.duplicatePalette(0),
-    "move": lambda d: d.movePalette(0, 1),
-    "delete": lambda d: d.removePalette(0),
-    "ok": lambda d: d.accept(),
-    "menu": lambda d: d.openTabMenu(d.tab_widget.tabBar().tabRect(0).center()),
-    "right click": lambda d: QTest.mouseClick(d.tab_widget.tabBar(), Qt.RightButton),
-}
-
-
-@pytest.mark.parametrize("command", IN_A_DRAG)
-def test_a_command_in_a_drag_does_not_split_it(
-    three_palettes, edit_palettes, monkeypatch, command
+# what can be started from the keyboard while the mouse holds tab a: the step
+# it takes, and the order after the drop
+@pytest.mark.parametrize("command, step, order", [
+    (lambda d: d.copy_act.trigger(), None, "bca"),
+    (lambda d: d.paste_act.trigger(), "Paste", "bca"),
+    (lambda d: d.fill_act.trigger(), "Fill down", "bca"),
+    (lambda d: d.add_act.trigger(), "Add buttons", "bca"),
+    (lambda d: d.remove_act.trigger(), "Remove buttons", "bca"),
+    (lambda d: d.renamePalette(0), "Rename palette", "bcn"),
+    # the tabs changed: the drag ends
+    (lambda d: d.addPalette(), "Add palette", "abcn"),
+    (lambda d: d.duplicatePalette(0), "Duplicate palette", "anbc"),
+    (lambda d: d.movePalette(0, 1), "Move palette", "bac"),
+    (lambda d: d.removePalette(0), "Delete palette", "bc"),
+])
+def test_a_command_in_a_drag_is_a_step_of_its_own(
+    three_palettes, edit_palettes, monkeypatch, command, step, order
 ):
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("new", True))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("n", True))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: QMessageBox.Ok)
     seen = []
 
     def steps(dialog):
-        # a step to undo and a step to redo
-        _type(dialog, 0, NAME, "changed")
-        _pick(dialog, 0, "Move right")
-        dialog.undo_act.trigger()
-        dialog.currentTable().selectRows(0, 1)
+        dialog.tab_widget.setCurrentIndex(0)
+        _select(dialog, 0, NAME, 1 if step == "Fill down" else 0)
         QGuiApplication.clipboard().setText("pasted")
+        _drag(dialog, 0, 2, lambda: command(dialog))
+        seen.append(_shown_order(dialog))
+        moved = ["Move palette"] if order in ("bca", "bcn") else []
+        assert _steps(dialog) == [s for s in (step, *moved) if s]
+        while dialog.undo_act.isEnabled():
+            dialog.undo_act.trigger()
+        seen.append(_shown_order(dialog))
 
-        def midway():
-            assert _shown_order(dialog) != "abc"
-            IN_A_DRAG[command](dialog)
-            assert dialog.isVisible() and QApplication.activePopupWidget() is None
+    edit_palettes(steps)
+    assert seen == [order, "abc"]
 
-        _drag(dialog, 0, 2, midway, back=True)
+
+def test_undo_in_a_drag_ends_it_when_the_tabs_change(three_palettes, edit_palettes):
+    """The held tab may be the one that goes."""
+    seen = []
+
+    def steps(dialog):
+        dialog.duplicatePalette(0)
+        _drag(dialog, 1, 3, dialog.undo_act.trigger)
         seen.extend((_shown_order(dialog), dialog.redo_act.isEnabled()))
-        dialog.redo_act.trigger()
-        dialog.undo_act.trigger()
-        _drag(dialog, 0, 2, midway)
-        seen.extend((_shown_order(dialog), dialog.undo_stack.count()))
+        _type(dialog, 0, NAME, "changed")
+        _drag(dialog, 0, 2, dialog.undo_act.trigger)
+        seen.extend((_shown_order(dialog), _steps(dialog)))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(QInputDialog, "getText", lambda *a, **k: ("n", True))
+        edit_palettes(steps)
+    assert seen == ["abc", True, "bca", ["Move palette"]]
+
+
+def test_enter_in_an_open_cell_during_a_drag(three_palettes, edit_palettes):
+    seen = []
+
+    def steps(dialog):
+        dialog.tab_widget.setCurrentIndex(0)
+        _type(dialog, 0, NAME, "typed", key=None)
+        _drag(dialog, 0, 2, lambda: QTest.keyClick(QApplication.focusWidget(), Qt.Key_Return))
+        seen.extend((_shown_order(dialog), _steps(dialog)))
         dialog.undo_act.trigger()
         seen.append(_shown_order(dialog))
 
     edit_palettes(steps)
-    assert seen == ["abc", True, "bca", 2, "abc"]
-    assert _first_names(three_palettes) == {"a": "a", "b": "changed", "c": "c"}
+    assert seen == ["bca", ["Edit Name", "Move palette"], "abc"]
+    assert _first_names(three_palettes) == {"a": "typed", "b": "b", "c": "c"}
 
 
-def test_the_editor_works_on_after_a_drag_whose_release_went_elsewhere(
-    three_palettes, edit_palettes
-):
-    """A menu that opens in a drag takes the release from the tab bar."""
-    steps_taken = []
+def test_a_drop_takes_the_text_in_an_open_cell_first(three_palettes, edit_palettes):
+    seen = []
 
     def steps(dialog):
-        _drag(dialog, 0, 2, release_on=dialog)
-        dialog.copy_act.trigger()
-        steps_taken.append(dialog.undo_stack.count())
+        dialog.tab_widget.setCurrentIndex(0)
+        _type(dialog, 0, NAME, "typed", key=None)
+        _drag(dialog, 0, 2)
+        seen.extend(_steps(dialog))
 
     edit_palettes(steps)
-    assert steps_taken == [1]
-    assert list(three_palettes.palette_traces) == ["b", "c", "a"]
+    assert seen == ["Edit Name", "Move palette"]
+    assert _first_names(three_palettes) == {"b": "b", "c": "c", "a": "typed"}
 
 
-def test_a_drag_can_start_with_a_double_click(three_palettes, edit_palettes):
-    held = []
+def test_a_refused_cell_stops_the_drop(three_palettes, edit_palettes):
+    def steps(dialog):
+        dialog.tab_widget.setCurrentIndex(0)
+        _type(dialog, 0, NAME, " ", key=None)
+        _drag(dialog, 0, 2)
+        assert not _steps(dialog)
+        assert dialog.message.text().startswith("A button needs a name.")
+        assert dialog.tab_widget.tabBar().target is None
 
+    edit_palettes(steps)
+    assert _first_names(three_palettes) == {"a": "a", "b": "b", "c": "c"}
+
+
+def test_the_mouse_can_leave_the_tabs_in_a_drag(three_palettes, edit_palettes):
     def steps(dialog):
         bar = dialog.tab_widget.tabBar()
-        at = bar.tabRect(0).center().toPointF()
-        QTest.mousePress(bar, Qt.LeftButton, Qt.NoModifier, at.toPoint())
-        QApplication.sendEvent(bar, QMouseEvent(
-            QEvent.MouseButtonRelease, at, at, Qt.LeftButton, Qt.NoButton, Qt.NoModifier))
-        held.append(dialog.tabHeld())
-        QApplication.sendEvent(bar, QMouseEvent(
-            QEvent.MouseButtonDblClick, at, at, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
-        held.append(dialog.tabHeld())
-        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, at.toPoint())
-        held.append(dialog.tabHeld())
+        at = bar.tabRect(2).center().toPointF()
+        _drag(dialog, 0, 2, lambda: QApplication.sendEvent(bar, QEnterEvent(at, at, at)))
 
     edit_palettes(steps)
-    assert held == [False, True, False]
-
-
-def test_ok_right_after_a_drag_takes_the_new_order(three_palettes, edit_palettes):
-    edit_palettes(lambda dialog: _drag(dialog, 0, 2, settle=False))
     assert list(three_palettes.palette_traces) == ["b", "c", "a"]
+
+
+@pytest.mark.parametrize("cause", ["menu", "release elsewhere", "another window"])
+def test_a_drag_that_is_broken_off_changes_nothing(
+    three_palettes, edit_palettes, qtbot, cause
+):
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        _drag(dialog, 0, 2, release=False)
+        if cause == "menu":
+            dialog.openTabMenu(bar.tabRect(0).center())
+            menu = QApplication.activePopupWidget()
+            QTest.mouseRelease(menu, Qt.LeftButton, Qt.NoModifier, QPoint(-10, -10))
+            menu.close()
+            # nothing waits for the mouse to come back
+            assert not dialog.undo_act.isEnabled()
+            _select(dialog, 0, NAME)
+            dialog.copy_act.trigger()
+            assert QGuiApplication.clipboard().text().strip() == "a"
+            QTest.mouseMove(bar, bar.tabRect(1).center())
+        elif cause == "release elsewhere":
+            QTest.mouseRelease(dialog, Qt.LeftButton)
+            at = bar.tabRect(1).center().toPointF()
+            QApplication.sendEvent(bar, QEnterEvent(at, at, at))
+        else:
+            other = QDialog()
+            qtbot.addWidget(other)
+            other.show()
+            other.activateWindow()
+            QApplication.processEvents()
+        assert bar.pressed is None and bar.target is None
+        QTest.mouseRelease(bar, Qt.LeftButton, Qt.NoModifier, bar.tabRect(2).center())
+        assert not _steps(dialog)
+
+    edit_palettes(steps)
+    assert list(three_palettes.palette_traces) == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_closing_the_dialog_in_a_drag_leaves_the_order(three_palettes, qtbot, ok):
+    dialog = TracePaletteDialog(None, three_palettes)
+    qtbot.addWidget(dialog)
+
+    def steps():
+        _drag(dialog, 0, 2, dialog.accept if ok else dialog.reject)
+
+    QTimer.singleShot(0, steps)
+    assert dialog.exec()[1] == ok
+    assert list(three_palettes.palette_traces) == ["a", "b", "c"]
+
+
+def test_the_right_button_leaves_a_drag_alone(three_palettes, edit_palettes):
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        _drag(dialog, 0, 2, lambda: QTest.mouseClick(
+            bar, Qt.RightButton, Qt.NoModifier, bar.tabRect(1).center()))
+        assert _steps(dialog) == ["Move palette"]
+
+    edit_palettes(steps)
+    assert list(three_palettes.palette_traces) == ["b", "c", "a"]
+
+
+def test_a_line_shows_where_a_tab_will_go(three_palettes, edit_palettes):
+    def steps(dialog):
+        bar = dialog.tab_widget.tabBar()
+        before = bar.grab().toImage()
+
+        def drawn():
+            image = bar.grab().toImage()
+            scale = image.devicePixelRatio()
+            places = [x for x in range(image.width()) if any(
+                image.pixel(x, y) != before.pixel(x, y) for y in range(8, 12))]
+            return places[0] / scale, places[-1] / scale
+
+        for index, to in ((1, 2), (1, 0)):
+            dialog.tab_widget.setCurrentIndex(1)
+            before = bar.grab().toImage()
+            lines = []
+            _drag(dialog, index, to, lambda: lines.extend(drawn()), back=True)
+            rect = bar.tabRect(to)
+            edge = rect.right() if to > index else rect.left()
+            assert all(abs(x - edge) <= 3 for x in lines)
+        assert bar.grab().toImage() == before
+
+    edit_palettes(steps)
 
 
 def test_a_tab_menu_goes_when_it_closes(three_palettes, edit_palettes):
@@ -1234,11 +1414,6 @@ def test_a_tab_menu_goes_when_it_closes(three_palettes, edit_palettes):
 
     edit_palettes(steps)
     assert not left
-
-
-def test_the_palette_order_is_saved(three_palettes, edit_palettes):
-    edit_palettes(lambda dialog: _drag(dialog, 2, 0))
-    assert list(three_palettes.getDict()["palette_traces"]) == ["c", "a", "b"]
 
 
 # ---------------------------------------------------------------------------
