@@ -437,6 +437,11 @@ class SeriesData():
         ## its row was known to name every object and flag in the file; see
         ## uncertainSections
         self.read_from = {}
+        ## section number -> {name: the names given its traces}, for each
+        ## name still listed there after a write nobody could check gave its
+        ## traces to others (a rename, a split): putBack notes them for the
+        ## pass that clears the name (Series._clearerOfUnheld)
+        self.moved = {}
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
         self.object_ids = ObjectIds(series)
@@ -574,6 +579,7 @@ class SeriesData():
             "sections": {},
             "objects": {},
         }
+        self.moved = {}
 
         # No time estimate here: this is the pass behind the "Opening
         # <name>..." bar when a series opens, and an opening series must not
@@ -800,6 +806,10 @@ class SeriesData():
                 del(objects[obj_name])
                 ids.drop(snum, obj_name, keep=True)
 
+        ## the list has these as the section does
+        for name in update.before:
+            self.moved.get(snum, {}).pop(name, None)
+
     def _endObject(self, name : str, snum : int):
         """Delete an object with no traces left: its history entry, then its
         row and id, then its attributes. An error that comes once the entry
@@ -830,9 +840,28 @@ class SeriesData():
                     instead. The section then lists the objects it had and
                     those it was given: the list may name too much, which the
                     next delete clears (Series._clearerOfUnheld), and never
-                    too little, which would leave traces behind.
+                    too little, which would leave traces behind. If it gave
+                    names traces, each it took the last traces from is noted
+                    (moved). If it only took traces, none is.
         """
         objects, snum = self.data["objects"], update.snum
+        moved = dict(self.moved.get(snum, {}))
+        if either:
+            held = {
+                name: len(objects[name].traces.get(snum, ()))
+                if name in objects and name not in update.removed else 0
+                for name in update.before
+            }
+            had = {name: len(traces or ()) for name, (_, traces) in update.before.items()}
+            given = {name for name in had if held[name] > had[name]}
+            for name in had:
+                if not had[name] or held[name]:
+                    continue
+                if given:
+                    moved[name] = given
+                # the same edit saved again gives none: the list has them
+                elif not any(held.get(other) for other in moved.get(name, ())):
+                    moved.pop(name, None)
         for name, (existed, traces) in update.before.items():
             if either and name in objects and snum in objects[name].traces:
                 continue
@@ -845,7 +874,10 @@ class SeriesData():
                 objects[name].traces = dict(sorted({**objects[name].traces, snum: traces}.items()))
         if either:
             update.removed = {}
-            self.finishUpdate(update)
+            try:
+                self.finishUpdate(update)
+            finally:
+                self.moved[snum] = moved
 
     def addOpenedSection(self, section):
         """Add a section an open loaded (`loadForOpen`): a `Section`, or the
