@@ -427,8 +427,9 @@ class VPlotter(vedo.Plotter):
         return super().close()
 
     def remove(self, *objs, at=None):
-        """Remove objects from the window as vedo does, and let go of each
-        mesh the mouse was last over or last clicked."""
+        """Remove objects from the window as vedo does, and forget each mesh
+        that the mouse was last over or last clicked. Pass the mesh itself:
+        for a name or an actor, only vedo's part is done."""
         super().remove(*objs, at=at)
         meshes = [o for o in vedo.utils.flatten(objs) if isinstance(o, vedo.Mesh)]
         if self.clicked_object in meshes:
@@ -2346,7 +2347,7 @@ class CustomPlotter(GLSceneWidget if GL_SCENE else QVTKRenderWindowInteractor):
             # objects. They refer to each other in a circle, which Python
             # would free at a time of its own, perhaps in the thread that
             # builds the next meshes, and freeing VTK's window there can crash.
-            # Without its meshes, what is held takes well under 1 MB.
+            # The meshes of the scene are gone by now (VPlotter.close).
             closed_windows.append(self)
         self.is_closed = True
         self.undo_states, self.redo_states = [], []

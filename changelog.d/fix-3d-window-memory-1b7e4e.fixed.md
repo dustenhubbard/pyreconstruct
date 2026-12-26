@@ -1,1 +1,1 @@
-- **Closing the 3D window now frees the memory its meshes used.**
+- **Closing the 3D window now frees the meshes of its scene.**
