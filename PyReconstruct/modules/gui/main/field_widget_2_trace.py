@@ -433,7 +433,6 @@ class FieldWidgetTrace(FieldWidgetBase):
             # to one of these traces raises `ColumnarDualWriteMismatch` at the
             # user. The next SAVE no longer does -- it rebuilds the store and
             # logs the drift instead -- but the edit usually comes first.
-            # See `series.py`'s `hideObjects` for the same shape.
             self.section.resyncColumnarStore()
 
         # set the selected flags: only a flag the field draws

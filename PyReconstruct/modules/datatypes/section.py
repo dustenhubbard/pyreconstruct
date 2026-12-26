@@ -232,13 +232,10 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The calls outside this module are, at this writing, ten:
+## constantly. The calls outside this module are, at this writing, seven:
 ##
 ##     backend/func/state_manager.py    SectionStates._restoreState (rebind)
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
-##     datatypes/series.py              Series.hideObjects          (in place)
-##     datatypes/series.py              Series.hideAllTraces        (in place)
-##     datatypes/series.py              Series.restoreObjectVisibility (in place)
 ##     datatypes/series.py              Series.smoothObject         (in place)
 ##     datatypes/series.py              Series.combineDuplicateTraces (in place)
 ##     gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag   (in place)
@@ -247,7 +244,9 @@ def seriesMag(mags) -> float:
 ##
 ## `undoState` and `redoState` share the one call in `_restoreState`.
 ## `Series.deleteObjects` was once on this list and no longer needs the
-## repair: it routes every trace through `removeTrace`. `cutTrace` calls it
+## repair: it routes every trace through `removeTrace`. Neither do
+## `Series.hideObjects`, `hideAllTraces` and `restoreObjectVisibility`, which
+## hide and show traces through `setTraceAttribute`. `cutTrace` calls it
 ## only after merging tags onto traces the cut missed. Read the list as a
 ## snapshot. The current one is what a search for `resyncColumnarStore(`
 ## outside this module finds, and the tests that hold the rule are
@@ -337,7 +336,7 @@ def seriesMag(mags) -> float:
 ##     `_column_rows` keyed on discarded `Trace` objects, so the next hooked
 ##     mutation touching a surviving trace goes through `_rowFor` and raises
 ##     "holds no row for" -- before any save runs.
-##   * an IN-PLACE write (the `setHidden` / `smooth` / `mergeTags` / tag-set
+##   * an IN-PLACE write (the `hidden` / `smooth` / `mergeTags` / tag-set
 ##     sites) leaves one row's value stale, so the next hooked
 ##     mutation of that same trace runs `_assertRowMatchesTrace`, which compares
 ##     the whole row, and raises on the column that drifted.
@@ -2110,9 +2109,10 @@ class Section():
     # this harness and is pinned by its tests rather than left as a reading.
     #
     # What the two primitives do NOT cover is the mutators that write a trace
-    # attribute in place and never leave the contour: `hideTraces`,
-    # `hideOtherTraces`, `unhideAllTraces` and `closeTraces` -- one
-    # `setAttribute` each -- and `setMag`, which rewrites every trace's
+    # attribute in place and never leave the contour: `setTraceAttribute`,
+    # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`
+    # and the series-wide hide and show go through -- one `setAttribute` per
+    # value -- and `setMag`, which rewrites every trace's
     # coordinates through `Trace.magScale`, one `setCoordinates` each plus a
     # transform change, checked once for the batch because a whole-section
     # rewrite is one mutation. Those get their own hooks. The `tform` setter
@@ -2134,14 +2134,11 @@ class Section():
     # were unreachable with a store present, and the comment here said only that
     # they "owe the resync". They are on hot user paths, and with a store
     # always present every one of them was a `ColumnarDualWriteMismatch`
-    # raised in a real session. At this writing ten calls outside this
+    # raised in a real session. At this writing seven calls outside this
     # module make the repair, `resyncColumnarStore()`:
     #
     #   backend/func/state_manager.py    SectionStates._restoreState
     #   backend/autoseg/conversions.py   exportTraces (group deletion)
-    #   datatypes/series.py              Series.hideObjects
-    #   datatypes/series.py              Series.hideAllTraces
-    #   datatypes/series.py              Series.restoreObjectVisibility
     #   datatypes/series.py              Series.smoothObject
     #   datatypes/series.py              Series.combineDuplicateTraces
     #   gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag
@@ -2156,7 +2153,7 @@ class Section():
     # Two shapes, and the second is the one that keeps being missed: a *rebind*
     # (the contour dict or a key is replaced) and an *in-place write* (a trace
     # the section still holds has one of the eight columns written on it). The
-    # first two rows are rebinds and the other eight are in-place writes.
+    # first two rows are rebinds and the other five are in-place writes.
     #
     # That is a real limit on this design, not a fixed bug: a new such site
     # added later fails the same way. What it costs is smaller now that `save()`
@@ -2628,13 +2625,17 @@ class Section():
             )
         self._assertRowCountAfter("removeTrace", -1)
 
-    def _dualWriteAttribute(self, trace : Trace, attribute : str, value):
-        """Mirror an in-place scalar attribute write into the store."""
+    def _dualWriteAttribute(self, trace : Trace, attribute : str, value, check=True):
+        """Mirror an in-place scalar attribute write into the store.
+
+        `check=False` skips the row comparison; see `setTraceAttribute`.
+        """
         if self._columns is None:
             return
         operation = f"a {attribute} write"
         self._columns.setAttribute(self._rowFor(trace, operation), attribute, value)
-        self._assertRowMatchesTrace(trace, operation)
+        if check:
+            self._assertRowMatchesTrace(trace, operation)
 
     def _dualWriteAllCoordinates(self, operation : str):
         """Mirror a geometry rewrite that touched every trace on the section.
@@ -3378,6 +3379,29 @@ class Section():
         for trace in to_select:
             self.addSelectedTrace(trace)
 
+    def setTraceAttribute(self, trace : Trace, attribute : str, value, check=True):
+        """Write one of a trace's flags in place, on the trace and its row.
+
+        The trace keeps its place in its contour, its row in the store and its
+        id. The trace, its row and modified_contours change together, so a
+        reader that runs before the next save gets the new value from either
+        copy. Logging and the selection stay with the caller.
+
+            Params:
+                trace (Trace): the trace to change; the section must hold it
+                attribute (str): "hidden" or "closed"
+                value (bool): the new value
+                check (bool): False leaves out the comparison of the whole row
+                    with the trace. It is for a command that writes many
+                    sections and saves each one, which compares the store
+                    then. The row can also differ from the start: a color
+                    read as 1.5 is stored as 1, and raising on it would stop
+                    the command with some sections already saved.
+        """
+        setattr(trace, attribute, value)
+        self._dualWriteAttribute(trace, attribute, value, check)
+        self.modified_contours.add(trace.name)
+
     def hideOtherTraces(self, keep : list = None, log_event=True):
         """Hide every trace on THIS section except the given ones (the selected
         traces by default).
@@ -3405,9 +3429,7 @@ class Section():
             if trace in keep_set or trace.hidden:
                 continue
             modified = True
-            trace.setHidden(True)
-            self._dualWriteAttribute(trace, "hidden", True)  # test-only
-            self.modified_contours.add(trace.name)
+            self.setTraceAttribute(trace, "hidden", True)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
 
@@ -3433,9 +3455,7 @@ class Section():
 
         for trace in traces:
             modified = True
-            trace.setHidden(hide)
-            self._dualWriteAttribute(trace, "hidden", hide)  # test-only
-            self.modified_contours.add(trace.name)
+            self.setTraceAttribute(trace, "hidden", hide)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
         
@@ -3518,9 +3538,7 @@ class Section():
 
         for trace in traces:
             modified = True
-            trace.closed = closed
-            self._dualWriteAttribute(trace, "closed", closed)  # test-only
-            self.modified_contours.add(trace.name)
+            self.setTraceAttribute(trace, "closed", closed)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
         
@@ -3539,9 +3557,7 @@ class Section():
             hidden = trace.hidden
             if hidden:
                 modified = True
-                trace.setHidden(False)
-                self._dualWriteAttribute(trace, "hidden", False)  # test-only
-                self.modified_contours.add(trace.name)
+                self.setTraceAttribute(trace, "hidden", False)
                 if log_event:
                     self._addLog(trace.name, "Modify trace(s)")
         
