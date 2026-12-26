@@ -223,6 +223,7 @@ def seriesMag(mags) -> float:
 ##     every routing bug -- a dropped write, a write that landed on the wrong
 ##     value, a write that carried seven of the eight columns -- at the mutation
 ##     that caused it, which is what the harness existed to do.
+##     `setTraceAttribute(check=False)` leaves the row comparison out.
 ##   * **Whole section**: run at `save()`, which is already O(section) and is
 ##     not a per-frame path. That is where drift no per-row check can see is
 ##     dealt with: drift caused by something mutating a section's traces or
@@ -232,24 +233,23 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The calls outside this module are, at this writing, seven:
+## constantly. The calls outside this module are, at this writing, five:
 ##
 ##     backend/func/state_manager.py    SectionStates._restoreState (rebind)
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
 ##     datatypes/series.py              Series.smoothObject         (in place)
-##     datatypes/series.py              Series.combineDuplicateTraces (in place)
 ##     gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag   (in place)
 ##     gui/main/field_widget_2_trace.py FieldWidgetTrace.smoothTraces (in place)
-##     gui/main/field_widget_2_trace.py FieldWidgetTrace.cutTrace   (in place)
 ##
 ## `undoState` and `redoState` share the one call in `_restoreState`.
 ## `Series.deleteObjects` was once on this list and no longer needs the
 ## repair: it routes every trace through `removeTrace`. Neither do
 ## `Series.hideObjects`, `hideAllTraces` and `restoreObjectVisibility`, which
-## hide and show traces through `setTraceAttribute`. `cutTrace` calls it
-## only after merging tags onto traces the cut missed. Read the list as a
-## snapshot. The current one is what a search for `resyncColumnarStore(`
-## outside this module finds, and the tests that hold the rule are
+## hide and show traces through `setTraceAttribute`, nor
+## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it.
+## Read the list as a snapshot. The current one is what a search for
+## `resyncColumnarStore(` outside this module finds, and the tests that hold
+## the rule are
 ## `test_no_module_outside_section_py_edits_a_store_backed_trace_column` and
 ## `test_an_unrepaired_out_of_class_edit_still_raises_before_the_next_save` in
 ## `tests/test_section_columnar_dual_write.py`.
@@ -2626,14 +2626,18 @@ class Section():
         self._assertRowCountAfter("removeTrace", -1)
 
     def _dualWriteAttribute(self, trace : Trace, attribute : str, value, check=True):
-        """Mirror an in-place scalar attribute write into the store.
+        """Mirror an in-place write of a flag or the tags into the store.
 
         `check=False` skips the row comparison; see `setTraceAttribute`.
         """
         if self._columns is None:
             return
         operation = f"a {attribute} write"
-        self._columns.setAttribute(self._rowFor(trace, operation), attribute, value)
+        row = self._rowFor(trace, operation)
+        if attribute == "tags":
+            self._columns.setTags(row, value)
+        else:
+            self._columns.setAttribute(row, attribute, value)
         if check:
             self._assertRowMatchesTrace(trace, operation)
 
@@ -3380,7 +3384,7 @@ class Section():
             self.addSelectedTrace(trace)
 
     def setTraceAttribute(self, trace : Trace, attribute : str, value, check=True):
-        """Write one of a trace's flags in place, on the trace and its row.
+        """Write a trace's flag or tags in place, on the trace and its row.
 
         The trace keeps its place in its contour, its row in the store and its
         id. The trace, its row and modified_contours change together, so a
@@ -3389,14 +3393,15 @@ class Section():
 
             Params:
                 trace (Trace): the trace to change; the section must hold it
-                attribute (str): "hidden" or "closed"
-                value (bool): the new value
+                attribute (str): "hidden", "closed" or "tags"
+                value: the new flag (bool), or the whole new tag set (set),
+                    which the trace then holds, so pass one of its own
                 check (bool): False leaves out the comparison of the whole row
-                    with the trace. It is for a command that writes many
-                    sections and saves each one, which compares the store
-                    then. The row can also differ from the start: a color
-                    read as 1.5 is stored as 1, and raising on it would stop
-                    the command with some sections already saved.
+                    with the trace. The row can differ from the start: a color
+                    read as 1.5 is stored as 1. It is for a command that must
+                    not stop there: one that writes many sections and saves
+                    each one, or one with more edits to make after this. The
+                    next save compares the store.
         """
         setattr(trace, attribute, value)
         self._dualWriteAttribute(trace, attribute, value, check)

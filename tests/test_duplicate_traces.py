@@ -1875,3 +1875,70 @@ def test_a_merged_row_with_a_locked_trace_is_told_only_to_unlock(
         "of a locked object:\n\n  B\n\nUnlock it and combine again."
     ]
     assert [_count(series, snum, n) for n in "AB"] == [1, 1]
+
+
+# ---------------------------------------------------------------------------
+# the section's columnar store
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode, name", [
+    ("COMBINE_ONE_TRACE", "A"),
+    ("COMBINE_ONE_TRACE", "NEW"),
+    ("COMBINE_RENAME_ALL", "NEW"),
+    ("COMBINE_MERGED", "A"),
+    ("COMBINE_MERGED", "NEW"),
+    ("COMBINE_MERGED_KEEP", "NEW"),
+])
+def test_a_combine_keeps_the_store_equal_without_a_rebuild(
+        tmp_path, monkeypatch, mode, name):
+    """Checked as the save starts, before the save rebuilds the store."""
+    from PyReconstruct.modules.datatypes.section import Section
+
+    series = _load_series(tmp_path)
+    _seed(series, [
+        ("A", DETAILED, ("a",)), ("B", SQUARE, ("b",)), ("A", NUDGED, ("c",)),
+    ])
+    group = _only(series.findDuplicateTraces(0.95), "A", "A", "B")
+    saved, rebuilds = [], []
+    save, resync = Section.save, Section.resyncColumnarStore
+
+    def checked_save(self, *args, **kwargs):
+        self._assertColumnsMatchObjectModel("the combine, before its save")
+        assert self._columns.contourNamesInInsertionOrder() == [
+            n for n, contour in self.contours.items() if len(contour)
+        ]
+        saved.append(self.n)
+        return save(self, *args, **kwargs)
+
+    def counted_resync(self):
+        if self._columns is not None:  # a first build is not a repair
+            rebuilds.append(self.n)
+        return resync(self)
+
+    monkeypatch.setattr(Section, "save", checked_save)
+    monkeypatch.setattr(Section, "resyncColumnarStore", counted_resync)
+
+    assert series.combineDuplicateTraces(
+        [(group, name)], getattr(series, mode)
+    ) == [(group, name)]
+
+    assert saved == [group["section"]]
+    assert rebuilds == []
+
+
+def test_a_fractional_color_does_not_stop_a_combine(tmp_path):
+    """The store holds the color as whole numbers, so the kept trace's row
+    differs from the trace before the combine."""
+    series = _load_series(tmp_path)
+    snum = _seed(series, [("A", DETAILED, ("a",)), ("A", SQUARE, ("b",))])
+    section = series.loadSection(snum)
+    section.contours["A"][0].color = (1.5, 2, 3)
+    section.save()
+    group = _only(series.findDuplicateTraces(0.95), "A", "A")
+
+    assert series.combineDuplicateTraces([(group, "A")]) == [(group, "A")]
+
+    (kept,) = series.loadSection(snum).contours["A"]
+    assert tuple(kept.color) == (1.5, 2, 3)
+    assert kept.tags == {"a", "b"}
