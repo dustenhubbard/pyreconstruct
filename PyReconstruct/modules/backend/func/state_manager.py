@@ -1078,6 +1078,18 @@ def restoreZtraceOnSection(orig_ztrace : Ztrace, new_ztrace : Ztrace, snum : int
         restored_points
     )
 
+def paletteButton(series : Series, token : str, index : int):
+    """The trace at a place in the palette with this token, or None.
+
+    Found by token so a renamed tab still matches and a new palette under the
+    old name does not."""
+    for name, other in getattr(series, "palette_tokens", {}).items():
+        if other == token:
+            palette = series.palette_traces.get(name, [])
+            return palette[index] if 0 <= index < len(palette) else None
+    return None
+
+
 def applyColumnChange(trace, remove=None, add=None) -> bool:
     """Change one custom column value on a palette button, only if the button
     still holds what the change expects.
@@ -1213,25 +1225,14 @@ class SeriesState():
         if not getattr(self, "palette_changes", None):
             return
 
-        tokens = getattr(series, "palette_tokens", {})
-        by_token = {token: name for name, token in tokens.items()}
-
-        def button(token, index):
-            """The button at this place in the palette the change was made
-            in, found by token so a renamed tab still matches and a new
-            palette under the old name does not."""
-            name = by_token.get(token)
-            palette = series.palette_traces.get(name, []) if name else []
-            return palette[index] if 0 <= index < len(palette) else None
-
         if self.palette_changes_applied:
             for token, index, before, after in reversed(self.palette_changes):
-                trace = button(token, index)
+                trace = paletteButton(series, token, index)
                 if trace is not None:
                     applyColumnChange(trace, remove=after, add=before)
         else:
             for token, index, before, after in self.palette_changes:
-                trace = button(token, index)
+                trace = paletteButton(series, token, index)
                 if trace is not None:
                     applyColumnChange(trace, remove=before, add=after)
         self.palette_changes_applied = not self.palette_changes_applied
@@ -1696,25 +1697,40 @@ class SeriesStates():
 
     def movePaletteButtons(self, moved : dict):
         """Follow buttons the palette editor moved, so an undo or redo still
-        changes the button it was recorded for, and the copies of it. A
-        removed button's changes are dropped.
+        changes the button it was recorded for. A removed button's changes
+        are dropped. A copy takes over the changes that led to the values it
+        has, and those a redo would make to them. A value removed before the
+        copy was made was never its own.
 
             Params:
                 moved (dict): palette token -> {old place: [(new place, True
                     if a copy of the button is there)]}
         """
-        for state in self.undos + self.redos:
-            changes = []
-            for token, place, before, after in state.palette_changes:
-                places = [(place, False)]
-                if token in moved:
-                    places = moved[token].get(place, [])
-                changes += [
-                    (token, new, before, after) for new, copied in places
-                    # a value removed before the copy was made was never its own
-                    if not (copied and after is None and state.palette_changes_applied)
-                ]
-            state.palette_changes = changes
+        for states, undo in ((self.undos, True), (self.redos, False)):
+            values = {}  # copy -> its column values, as the steps change them
+            for state in reversed(states):
+                changes = []
+                # in the order this step goes through them
+                for change in state.palette_changes[::-1 if undo else 1]:
+                    token, place, before, after = change
+                    if token not in moved:
+                        changes.append(change)
+                        continue
+                    now, then = (after, before) if undo else (before, after)
+                    for new, copied in moved[token].get(place, []):
+                        if copied:
+                            if (token, new) not in values:
+                                trace = paletteButton(self.series, token, new)
+                                defaults = getattr(trace, "obj_defaults", None) or {}
+                                values[token, new] = set(
+                                    defaults.get("user_columns", {}).items())
+                            has = values[token, new]
+                            if now not in has:
+                                continue
+                            has.remove(now)
+                            has.add(then)
+                        changes.append((token, new, before, after))
+                state.palette_changes = changes[::-1 if undo else 1]
 
     def addSectionUndo(self, snum : int):
         """Flag the section's latest undo state as part of the most recent series undo.

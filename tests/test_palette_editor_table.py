@@ -1147,6 +1147,71 @@ def test_a_copy_does_not_get_a_value_removed_before_it_was_made(stage_window, mo
     assert not any(_column_values(series))
 
 
+@pytest.mark.parametrize("edits", [
+    [lambda s: s.editUserCol("Stage", "Phase", ["final"], log_event=False)],
+    [_rename_stage, lambda s: s.editUserCol("Phase", "Phase", ["final"], log_event=False)],
+], ids=["one edit", "two edits"])
+def test_a_copy_without_the_value_takes_over_no_part_of_its_history(
+    stage_window, monkeypatch, edits
+):
+    """The column was renamed and lost the option the button had. A copy that
+    took over only the rename got the lost option when it was redone."""
+    mw, series = stage_window, stage_window.series
+    for edit in edits:
+        _column_edit(mw, edit)
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+    for _ in edits:
+        mw.field.seriesUndo()
+    rows = series.palette_traces[series.palette_index[0]]
+    assert _column_values(series)[2:5] == [{"Stage": "draft"}, None, None]
+
+    rows[3].obj_defaults = {"user_columns": {"Stage": "draft"}}  # picked by hand
+    for _ in edits:
+        mw.field.seriesUndo(redo=True)
+    assert series.user_columns == {"Phase": ["final"]}
+    assert not any("Phase" in (values or {}) for values in _column_values(series))
+
+
+def test_a_copy_that_replaces_another_button_keeps_its_own_history(
+    stage_window, monkeypatch
+):
+    mw, series = stage_window, stage_window.series
+    series.user_columns["Stage"] = ["draft", "final"]
+    rows = series.palette_traces[series.palette_index[0]]
+    rows[3].obj_defaults = {"user_columns": {"Stage": "final"}}
+    _column_edit(mw, lambda s: s.editUserCol(
+        "Stage", "Phase", ["draft", "final"], log_event=False))
+
+    def steps(dialog):
+        _select(dialog, 2, NAME)
+        dialog.add_act.trigger()
+        _select(dialog, 4, NAME)
+        dialog.remove_act.trigger()
+
+    _edit_in_window(mw, monkeypatch, steps)
+    mw.field.seriesUndo()
+    assert _column_values(series)[2:4] == [{"Stage": "draft"}] * 2
+
+
+@pytest.mark.parametrize("undone", [0, 2])
+def test_a_copy_follows_two_edits_of_its_value(stage_window, monkeypatch, undone):
+    mw, series = stage_window, stage_window.series
+    _column_edit(mw, _rename_stage)
+    _column_edit(mw, lambda s: s.editUserCol("Phase", "Level", ["draft"], log_event=False))
+    for _ in range(undone):
+        mw.field.seriesUndo()
+    _edit_in_window(mw, monkeypatch, _copy_button(2))
+
+    names = ["Stage", "Phase", "Level"]
+    if not undone:
+        for name in reversed(names[:2]):
+            mw.field.seriesUndo()
+            assert _column_values(series)[2:4] == [{name: "draft"}] * 2
+    for name in names[1:]:
+        mw.field.seriesUndo(redo=True)
+        assert _column_values(series)[2:4] == [{name: "draft"}] * 2
+
+
 def test_redo_of_a_column_removal_finds_the_moved_button(stage_window, monkeypatch):
     mw, series = stage_window, stage_window.series
     _column_edit(mw, _remove_stage)
