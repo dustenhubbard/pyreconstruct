@@ -4,6 +4,7 @@ The dialog runs for real. Only its modal loop is replaced, by the steps a
 person would take and then a press of `OK` (the `edit_palettes` fixture).
 """
 import json
+import shutil
 
 import pytest
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt
@@ -468,6 +469,29 @@ def test_a_stamp_with_no_shape_is_shown_and_kept(real_series, edit_palettes):
     rows = real_series.palette_traces[real_series.palette_index[0]]
     assert rows[0].name == "kept"
     assert [t.points for t in rows[:3]] == NO_SHAPE[1:4]
+
+
+def test_saved_buttons_keep_their_shape_and_size(real_series, edit_palettes):
+    def steps(dialog):
+        _type(dialog, 0, NAME, "d10_plen_01")
+        _select(dialog, 0, NAME, 5, RADIUS)
+        dialog.fill_act.trigger()
+        dialog.copy_act.trigger()
+        _select(dialog, 8, NAME)
+        dialog.paste_act.trigger()
+
+    name, path = real_series.palette_index[0], real_series.jser_fp
+    before = [t.getList()[1:3] for t in real_series.palette_traces[name]]
+    assert edit_palettes(steps)
+    real_series.save()
+    real_series.saveJser()
+    reopened = Series.openJser(str(shutil.copy(path, path + ".copy.jser")))
+    try:
+        rows = reopened.palette_traces[name]
+        assert [t.name for t in rows[8:14]] == [f"d10_plen_0{i}" for i in range(1, 7)]
+        assert [t.getList()[1:3] for t in rows] == before
+    finally:
+        reopened.close()
 
 
 def test_a_selection_with_a_hole_is_not_a_block(real_series, edit_palettes):
