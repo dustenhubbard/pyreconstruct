@@ -37,6 +37,10 @@ OPTIONS = {
     FILL_CONDITION: ("none", "selected", "unselected", "always"),
 }
 
+# How a value outside the options is drawn. A palette from an old .ser file can
+# hold a style of None, and it is drawn as solid.
+DRAWN_AS = {FILL_MODE: "solid", FILL_CONDITION: "unselected"}
+
 _LAST_NUMBER = re.compile(r"([0-9]+)[^0-9]*\Z")
 
 
@@ -101,7 +105,8 @@ def cellText(trace : Trace, column : int) -> str:
         return tagsText(trace.tags)
     if column == RADIUS:
         return str(round(trace.getRadius(), 7)) if trace.points else ""
-    return trace.fill_mode[column - FILL_MODE]
+    value = trace.fill_mode[column - FILL_MODE]
+    return value if value in OPTIONS[column] else DRAWN_AS[column]
 
 
 def _parseColor(text):
@@ -133,10 +138,24 @@ def _parseRadius(text):
         radius = float(text)
     except ValueError:
         radius = 0
-    # a save keeps 7 decimals, so a smaller radius would be saved as a point
     if not isfinite(radius) or round(radius, 7) <= 0:
         raise ValueError("A stamp radius must be a finite, positive number.")
     return radius
+
+
+def _resize(trace, radius):
+    """Give the trace a radius, if the result can be saved and drawn."""
+    try:
+        trace.resize(radius)
+        # a save keeps 7 decimals of each coordinate, so a tiny shape would be
+        # saved as a point
+        saved = trace.copy()
+        saved.points = [(round(x, 7), round(y, 7)) for x, y in trace.points]
+        unit = unitShape(saved)
+    except ArithmeticError:  # too large or too small to calculate with
+        unit = []
+    if not unit or not all(isfinite(v) for point in unit for v in point):
+        raise ValueError("The stamp would be too small or too large to save.")
 
 
 def withCellText(trace : Trace, column : int, text : str) -> Trace:
@@ -163,16 +182,14 @@ def withCellText(trace : Trace, column : int, text : str) -> Trace:
     elif column == SHAPE:
         radius = trace.getRadius() if trace.points else 0
         new.points = _parseShape(text)
-        new.resize(radius or 1)
-        if not all(isfinite(v) for point in new.points for v in point):
-            raise ValueError("A shape can only be pasted from another Shape cell.")
+        _resize(new, radius or 1)
     elif column == TAGS:
         new.tags = set(parseTags(text))
     elif column == RADIUS:
         radius = _parseRadius(text)
         if not trace.points or not trace.getRadius():
             raise ValueError("Pick a shape before you set the stamp radius.")
-        new.resize(radius)
+        _resize(new, radius)
     else:
         if text not in OPTIONS[column]:
             choices = ", ".join(OPTIONS[column])
@@ -278,9 +295,14 @@ def pasted(rows : tuple, selected : list, columns : list, text : str) -> tuple:
     try:
         # an empty cell in one copied column is an empty line, which csv reads
         # as a row with no cells
-        block = [line or [""] for line in csv.reader(io.StringIO(text), "excel-tab")]
+        # strict, or a quotation mark that is never closed joins all the rows
+        # after it into one cell
+        lines = csv.reader(io.StringIO(text), "excel-tab", strict=True)
+        block = [line or [""] for line in lines]
     except csv.Error:
-        raise ValueError("The copied text is not a table. Nothing was pasted.") from None
+        raise ValueError(
+            "The copied text has an unmatched quotation mark. Nothing was pasted."
+        ) from None
     finally:
         csv.field_size_limit(limit)
     width = max(len(line) for line in block)
@@ -375,8 +397,9 @@ class PaletteModel(QAbstractTableModel):
             return cellText(trace, column)
         if role == Qt.DecorationRole and column == COLOR:
             return _swatch(trace.color)
-        if role == Qt.DecorationRole and column == SHAPE and unitShape(trace):
-            return shapeToIcon(unitShape(trace), SWATCH.height())
+        if role == Qt.DecorationRole and column == SHAPE:
+            shape = unitShape(trace)
+            return shapeToIcon(shape, SWATCH.height()) if shape else None
         if role in (Qt.ToolTipRole, Qt.AccessibleTextRole) and column == COLOR:
             return ", ".join(str(c) for c in trace.color)
         return None

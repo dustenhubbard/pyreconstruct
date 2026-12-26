@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDialog, QMessageBox
 
 from PyReconstruct.modules.datatypes import Series, Trace
+from PyReconstruct.modules.datatypes.trace import convertMode
 from PyReconstruct.modules.gui.dialog.palette_table import (
     COLOR, COLUMNS, FILL_CONDITION, FILL_MODE, NAME, RADIUS, SHAPE, TAGS,
     cellText, filledNames, pasted, withCellText,
@@ -88,7 +89,9 @@ def test_the_text_a_cell_has_changes_nothing(column):
     (NAME, ""), (NAME, "   "),
     (COLOR, ""), (COLOR, "1 2"), (COLOR, "1 2 256"), (COLOR, "-1 2 3"), (COLOR, "red"),
     (SHAPE, ""), (SHAPE, "1 2"), (SHAPE, "1 2; 1 2"), (SHAPE, "0 0; nan 1"), (SHAPE, "circle"),
+    (SHAPE, "0 0; 1e200 0"), (SHAPE, "0 0; 1e-200 0"),
     (FILL_MODE, "Solid"), (FILL_MODE, ""), (FILL_CONDITION, "transparent"),
+    (RADIUS, "0"), (RADIUS, "nan"), (RADIUS, "1e200"), (RADIUS, "6e-8"),
 ])
 def test_a_cell_refuses_text_it_cannot_hold(column, text):
     with pytest.raises(ValueError):
@@ -110,6 +113,23 @@ def test_a_new_shape_keeps_the_radius():
     new = withCellText(_button(radius=0.25), SHAPE, "0 0; 5 0; 5 9")
     assert len(new.points) == 3
     assert new.getRadius() == pytest.approx(0.25)
+
+
+def test_the_smallest_radius_is_saved_as_a_shape():
+    row = withCellText(_button(), RADIUS, "1e-7").getList()
+    assert Trace.fromList(row).getRadius() > 0
+
+
+@pytest.mark.parametrize("column", range(len(COLUMNS)))
+def test_a_fill_from_an_old_series_can_be_copied(column):
+    """Its style is None, which is drawn as solid."""
+    old = _button("n")
+    old.fill_mode = convertMode(7)
+    assert old.fill_mode == (None, "selected")
+    text = cellText(old, column)
+    assert withCellText(old, column, text) is old
+    assert cellText(withCellText(_button("m"), column, text), column) == text
+    assert [cellText(old, c) for c in (FILL_MODE, FILL_CONDITION)] == ["solid", "selected"]
 
 
 def test_a_name_with_a_space_or_a_comma_gets_an_underscore():
@@ -308,6 +328,8 @@ def test_a_spreadsheet_column_with_an_empty_cell(real_series, edit_palettes, tex
     ("9 9 9\nred", 0, COLOR, "Row 2, Color"),
     ("a\nb\tc", 0, NAME, "different numbers of cells"),
     ("", 0, NAME, "nothing to paste"),
+    ('"a\nb\nc', 0, NAME, "unmatched quotation mark"),
+    ("1\n1e200", 0, RADIUS, "Row 2, Stamp Radius"),
 ])
 def test_a_paste_that_does_not_fit_changes_nothing(
     real_series, edit_palettes, text, row, column, why
@@ -563,6 +585,42 @@ def test_a_dropdown_pick_is_one_edit(real_series, edit_palettes):
     assert edit_palettes(steps)
     trace = real_series.palette_traces[real_series.palette_index[0]][0]
     assert tuple(trace.fill_mode) == ("solid", "none")
+
+
+def test_a_dropdown_left_without_a_pick_keeps_an_old_fill(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    rows[0].fill_mode = convertMode(7)
+    before = _rows(real_series)
+
+    def steps(dialog):
+        table = dialog.currentTable()
+        _select(dialog, 0, FILL_MODE)
+        QTest.keyClick(table, Qt.Key_Return)
+        QApplication.processEvents()
+        box = table.delegate.open_editor
+        assert box.currentText() == "solid"
+        QTest.keyClick(box.view(), Qt.Key_Escape)
+        QApplication.processEvents()
+        _select(dialog, 1, NAME)
+        assert not dialog.undo_act.isEnabled()
+
+    assert edit_palettes(steps)
+    assert _rows(real_series) == before
+
+
+def test_fill_down_from_an_old_fill(real_series, edit_palettes):
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    rows[0].fill_mode = convertMode(7)
+
+    def steps(dialog):
+        _select(dialog, 0, FILL_MODE, 2, FILL_CONDITION)
+        dialog.fill_act.trigger()
+
+    assert edit_palettes(steps)
+    rows = real_series.palette_traces[real_series.palette_index[0]]
+    assert [tuple(t.fill_mode) for t in rows[:3]] == [
+        (None, "selected"), ("solid", "selected"), ("solid", "selected")
+    ]
 
 
 def test_color_and_shape_cells_use_their_dialogs(real_series, edit_palettes, monkeypatch):

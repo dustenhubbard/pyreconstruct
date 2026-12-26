@@ -572,7 +572,7 @@ def test_edit_all_palettes_keeps_every_items_defaults(tmp_path, monkeypatch):
         s.palette_traces[pal_name][idx + 1].obj_defaults = {"user_columns": {"C": "v"}}
 
         dlg = tp.TracePaletteDialog(None, s)
-        # rename the tab through editTab's own path, then accept untouched
+        # rename the tab, then accept untouched
         monkeypatch.setattr(tp.QInputDialog, "getText", lambda *a, **k: ("renamed", True))
 
         dlg.renamePalette(dlg.tab_widget.currentIndex())
