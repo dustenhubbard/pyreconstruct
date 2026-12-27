@@ -76,13 +76,15 @@ class FieldState():
         # traces (HostTree.keptIds), for each contour the action changed,
         # before the action: its undo puts them back
         self.kept_before = {}
-        # name -> the traces each contour the action changed had before it, on
-        # the section's first step only (SectionStates._takenIn)
+        # name -> the traces it had before the action, for each contour the
+        # action changed (Section.tracesBefore, SectionStates._sameBefore)
         self.traces_before = {}
-        # name -> outlineHash of each other contour then, if the action may
-        # have changed outlines in place, so that traces_before is not sure
-        self.others_before = {}
-        # the same after the action, for a section of a series action: the
+        # for a step of two merged parts, the attributes and groups the undo
+        # restores: obj_snapshot is from the last part, for the redo
+        self.undo_snapshot = None
+        # and the contours only its earlier part changed
+        self.earlier_part = set()
+        # kept_before after the action, for a section of a series action: the
         # record its sections share (SeriesState.kept_after), read for this
         # section's contours and the ends of the links it made here when its
         # redo runs. None for a field action,
@@ -206,6 +208,9 @@ class FieldState():
         c.obj_snapshot = deepcopy(self.obj_snapshot)
         c.oids = dict(self.oids)
         c.kept_before = {n: list(v) for n, v in self.kept_before.items()}
+        c.traces_before = dict(self.traces_before)
+        c.undo_snapshot = deepcopy(self.undo_snapshot)
+        c.earlier_part = set(self.earlier_part)
         # shared with the other sections of the series action, not copied
         c.kept_after = self.kept_after
         c.keeps_emptied = self.keeps_emptied
@@ -704,6 +709,9 @@ class SectionStates():
         # name -> alignment pin, for each object the last undo or redo
         # recreated (see recreatedAlignments)
         self.restored_alignments = {}
+        # True once an undo or redo of a later step met traces no step had
+        # put there: the undo of the first step then restores every contour
+        self.unsure = False
         if section and series:
             self.initialize(section, series)
     
@@ -768,12 +776,15 @@ class SectionStates():
             self.undo_states.append(self.current_state)
         # get the names of the updated contours
         updated_contours = section.getAllModifiedNames()
-        merged = {}
-        if merge:  # one step for both parts, so it names what either changed
-            updated_contours |= self.current_state.getModifiedContours()
-            merged = self.current_state.traces_before
         # get the updated ztraces
         updated_ztraces = series.modified_ztraces.copy()
+        # one step for both parts of a merge, so it names what either changed
+        part = self.current_state if merge else None
+        earlier_part = set()
+        if part:
+            earlier_part = part.getModifiedContours() - updated_contours
+            updated_contours |= part.getModifiedContours()
+            updated_ztraces |= part.getModifiedZtraces()
         # set the new current state
         self.current_state = FieldState(
             section.contours,
@@ -789,24 +800,9 @@ class SectionStates():
             n: z.copy() for n, z in section.ztraces_before.items()
         }
         self.current_state.obj_snapshot = objectSnapshot(series, updated_contours)
-        if len(self.undo_states) == 1:
-            added = {id(t) for t in section.added_traces}
-            before = {
-                name: [
-                    *(t.copy() for t in section.contours.get(name, ()) if id(t) not in added),
-                    *(t.copy() for t in section.removed_traces if t.name == name),
-                ]
-                for name in updated_contours
-            }
-            self.current_state.traces_before = {**before, **merged}
-            if section.modified_contours or any(
-                id(t) in added for t in section.removed_traces
-            ):
-                self.current_state.others_before = {
-                    name: outlineHash(contour)
-                    for name, contour in section.contours.items()
-                    if name not in updated_contours
-                }
+        self.current_state.traces_before = section.tracesBefore(
+            self.current_state.contours
+        )
         # the ids the tree keeps for these names, before the action: the
         # capture below gives a drawn name its id, and may take a kept one
         # (ObjectIds.ensure)
@@ -814,7 +810,22 @@ class SectionStates():
         self.current_state.oids = captureObjectIds(
             series, section, updated_contours, assign=True
         )
-        
+        if part:  # what was there before the step is what the first part met
+            state, names = self.current_state, part.getModifiedContours()
+            state.earlier_part = earlier_part
+
+            def earliest(new, old):
+                return {**{n: v for n, v in new.items() if n not in names}, **old}
+
+            state.traces_before = earliest(state.traces_before, part.traces_before)
+            state.kept_before = earliest(state.kept_before, part.kept_before)
+            state.undo_snapshot = earliest(
+                state.obj_snapshot,
+                part.obj_snapshot if part.undo_snapshot is None else part.undo_snapshot,
+            )
+            state.ztraces_before.update(part.ztraces_before)
+            state.undo_group_viz = part.undo_group_viz
+
     def undoState(self, section : Section, series : Series) -> set:
         """Restore an undo state on the section.
         
@@ -921,14 +932,6 @@ class SectionStates():
             Returns:
                 (set, set): the names of the modified contours and ztraces
         """
-        # objects this undo brings back from nothing get what they carried
-        # when the action deleted them (see objectSnapshot). An object that
-        # is in the series data, or still has a trace here, is left alone.
-        existed = {
-            n for n in self.current_state.getModifiedContours()
-            if n in series.data["objects"] or len(section.contours.get(n, []))
-        }
-
         ztraces_before = self.current_state.ztraces_before
         for zname, before in ztraces_before.items():
             series.ztraces[zname] = restoreZtraceOnSection(
@@ -936,17 +939,23 @@ class SectionStates():
             )
 
         # each contour and z-trace the step changed comes from the newest state
-        # before it that has the name. Nothing else on the section changes:
-        # a change with no undo step, such as a script's, stays, and the
-        # series data is measured again only for the names returned here.
+        # before it that has the name. The rest of the section stays, so a
+        # change with no undo step, such as a script's, stays too, unless the
+        # undo of the first step has to restore every contour (_needsWhole).
         # The z-traces of the first state can lack a name (series-level
         # creation never calls addState), which then keeps its points.
         modified_contours = self.current_state.getModifiedContours()
         modified_ztraces = self.current_state.getModifiedZtraces()
+        # objects this undo brings back from nothing get what they carried
+        # when the action deleted them (see objectSnapshot). An object that
+        # is in the series data, or still has a trace here, is left alone.
+        existed = {
+            n for n in modified_contours
+            if n in series.data["objects"] or len(section.contours.get(n, []))
+        }
         first = None
         if len(self.undo_states) == 1:
             first = self.undo_states[0].getContours()
-            modified_contours |= self._takenIn(section, first)
         contours_left = modified_contours.copy()
         ztraces_left = modified_ztraces - ztraces_before.keys()
         restored_contours = {}
@@ -974,19 +983,58 @@ class SectionStates():
         for contour in contours_left:
             restored_contours[contour] = Contour(contour)
 
+        differ, shown, rebase = set(), set(), False
+        if first is not None:  # the contours no step changed that differ now
+            others = (first.keys() | section.contours.keys()) - modified_contours
+            differ = {
+                n for n in others
+                if not sameTraces(section.contours.get(n, ()), first.get(n, ()))
+            }
         if first is None:
+            if not (self._asLeft(section) and self._sameBefore(restored_contours)):
+                # the contours of a merged step's earlier part stay then: a
+                # trace a script put there or took out could be lost or doubled
+                self.unsure = True
+                for name in self.current_state.earlier_part:
+                    del restored_contours[name]
+                    modified_contours.discard(name)
             section.replaceContours(restored_contours)
+        elif self._needsWhole(section, first, modified_contours, differ):
+            section.replaceContours(first, whole=True)
+            # the series data is measured again for each name that changed
+            modified_contours |= differ
+            shown = others - differ
+            restored_oids = getattr(self.undo_states[0], "oids", {})
+            self.unsure = False
         else:
-            # back at the first state: the names in its order, and no empty
-            # contour for a name made since
+            # the names in the first state's order, and no empty contour for
+            # a name made since
             now = {**section.contours, **restored_contours}
             section.replaceContours({
                 name: now[name] for name in [*first, *now]
                 if name in now and (name in first or len(now[name]))
             }, whole=True)
-            restoreHidden(section, first, modified_contours)
+            shown = restoreHidden(section, first, modified_contours)
+            rebase = bool(differ)
+            if differ and not self._sameBefore(first):
+                # the redo of this step starts from what this undo puts there
+                self.current_state.traces_before = {
+                    n: list(first.get(n, Contour(n)).copy())
+                    for n in self.current_state.traces_before
+                }
+
+        # measured again too, but no edit to log: only `hidden` was off
+        section.modified_contours |= {
+            n for n in shown if not listsHidden(series, section, n)
+        }
 
         restoreObjectIds(series, section, modified_contours, restored_oids)
+        if rebase:
+            # later steps go back to the contours that stayed, not to the ones
+            # before them: _restoreState copies this state as the current one
+            state = self.undo_states[0]
+            state.contours, state.contours_fp = section.contours, None
+            state.oids = captureObjectIds(series, section, section.contours)
         restoreKeptIds(series, getattr(self.current_state, "kept_before", {}))
         record = getattr(self.current_state, "host_links", None)
         if record is not None:
@@ -996,7 +1044,9 @@ class SectionStates():
             n for n in modified_contours
             if n not in existed and len(section.contours.get(n, []))
         ]
-        snapshot = getattr(self.current_state, "obj_snapshot", {})
+        snapshot = getattr(self.current_state, "undo_snapshot", None)
+        if snapshot is None:
+            snapshot = getattr(self.current_state, "obj_snapshot", {})
         restoreObjectSnapshot(
             series, snapshot, recreated,
             getattr(self.current_state, "undo_group_viz", None),
@@ -1005,55 +1055,73 @@ class SectionStates():
 
         return modified_contours, modified_ztraces
 
-    def _takenIn(self, section : Section, first : dict) -> set:
-        """The names whose traces went into a contour of the only step with no
-        step of their own, as when a script renames an object onto the one the
-        step changed. That contour goes back to the first state, which has
-        them under their own names, so those have to go back too or the traces
-        would be gone.
+    def _asLeft(self, section : Section) -> bool:
+        """True if the contours of the current step hold what the step left
+        there. False if a script has put traces in or taken some out since."""
+        step, now = self.current_state, section.contours
+        after = step.getContours() if step.contours is None else step.contours
+        return all(
+            sameTraces(now.get(name, ()), contour)
+            for name, contour in after.items()
+        )
+
+    def _sameBefore(self, restored : dict) -> bool:
+        """True if the contours of the current step held, before the step, the
+        traces its undo puts there (name -> contour)."""
+        return all(
+            sameRows(before, restored.get(name, ()))
+            for name, before in self.current_state.traces_before.items()
+        )
+
+    def _needsWhole(self, section : Section, first : dict, changed : set, others : set) -> bool:
+        """True if the undo of the first step has to restore every contour of
+        the first state, as it could lose or double a trace if the contours no
+        step changed stayed as they are: when a script moved traces into or
+        out of the step's contours, or a trace is gone from the others.
 
             Params:
                 section (Section): the section, before the undo
-                first (dict): name -> contour, in the section's first state
-            Returns:
-                (set): the names, none of them the step's
+                first (dict): name -> contour, in the first state
+                changed (set): the names of the contours the step changed
+                others (set): the names of the other contours that differ now
         """
-        now, step = section.contours, self.current_state
-        changed = step.getModifiedContours()
-        if first.keys() <= changed:  # a calibration names every contour
-            return set()
-        after = step.getContours()
-        since, earlier = Counter(), Counter()
-        for name in changed:
-            since += outlinesGained(now.get(name, ()), after[name])
-            # also holds the outlines a move or a smoothing gave the traces
-            earlier += outlinesGained(
-                step.traces_before.get(name, ()), first.get(name, ())
-            )
-        if not since and not earlier:
-            return set()
-        others = (first.keys() | now.keys()) - changed
-        gone = {n: outlinesGained(first.get(n, ()), now.get(n, ())) for n in others}
-        came = {n: outlinesGained(now.get(n, ()), first.get(n, ())) for n in others}
-        # a name that still had its first traces at the step lost any since
-        kept = {
-            n for n, seen in step.others_before.items()
-            if seen == outlineHash(first.get(n, ()))
-        }
-        taken = set()
-        while True:
-            lost = sum((gone[n] for n in others), Counter())
-            lost -= sum((came[n] for n in others), Counter())  # renamed only
-            more = {
-                n for n in others if gone[n] & lost
-                & (lost if earlier and n not in kept else since)
-            }
-            if not more:
-                return taken
-            # these go back whole, and may hold traces of yet another name
-            since += sum((came[n] for n in more), Counter())
-            taken |= more
-            others -= more
+        now = section.contours
+        differ = [(first.get(n, ()), now.get(n, ())) for n in others]
+        was = traceRows(t for before, _ in differ for t in before)
+        has = traceRows(t for _, after in differ for t in after)
+        gone, new = was - has, has - was
+        if not gone and not new:
+            # the others have each of their traces once, perhaps under other
+            # names, so none came from the step's contours or went there
+            return False
+        if (
+            sum(gone.values()) > sum(new.values())
+            or self.unsure or not self._asLeft(section)
+        ):
+            return True
+        if not self._sameBefore(first):
+            # a trace already gone from the step's contours before the step,
+            # as after a Delete that failed once the file was replaced, comes
+            # back, unless the others may have it now
+            if any(
+                traceRows(before) - traceRows(first.get(name, ()))
+                for name, before in self.current_state.traces_before.items()
+            ) or looks(was) != looks(has):
+                return True
+        for before, after in differ:
+            if not gone.keys() & traceRows(before).keys():
+                continue
+            # a trace edited in place keeps its outline or its look
+            kept = [
+                not Counter(map(part, before)) - Counter(map(part, after))
+                for part in (outline, look)
+            ]
+            if not any(kept):
+                return True
+        # the others have a trace of the step's contours too
+        return bool(new.keys() & traceRows(
+            t for n in changed for t in first.get(n, ())
+        ).keys())
 
     def _restoreRedoTraces(self, redo_state : FieldState, section : Section, series : Series):
         """Put back the traces and z-traces a redo state holds.
@@ -1069,6 +1137,14 @@ class SectionStates():
         state_contours = redo_state.getContours()
         modified_contours = redo_state.getModifiedContours()
         existed = {n for n in state_contours if n in series.data["objects"]}
+        if any(
+            not sameRows(before, section.contours.get(name, ()))
+            for name, before in redo_state.traces_before.items()
+        ):  # as in the undo
+            self.unsure = True
+            for name in redo_state.earlier_part:
+                del state_contours[name]
+                modified_contours.discard(name)
         section.replaceContours(state_contours)
         restoreObjectIds(
             series, section, state_contours, getattr(redo_state, "oids", {})
@@ -1114,49 +1190,84 @@ class SectionStates():
 
         return modified_contours, modified_ztraces
 
-def outlineHash(traces) -> int:
-    """A hash of the traces' points, in order."""
-    chain = itertools.chain.from_iterable
-    return hash(tuple(chain(chain(t.points for t in traces))))
+def look(trace : Trace) -> tuple:
+    """What a trace looks like apart from its outline and its flags."""
+    return tuple(trace.color), tuple(trace.fill_mode), frozenset(trace.tags)
 
-def outlinesGained(traces, before) -> Counter:
-    """The outlines the traces have and those before had not, as a section
-    file rounds them, with how many times more each is there now."""
-    now, then = [t.points for t in traces], [t.points for t in before]
-    if now == then:  # most contours, and rounding is slow
-        return Counter()
-    now, then = (
-        Counter(str(t._roundedPoints()) for t in group) for group in (traces, before)
+def looks(rows : Counter) -> Counter:
+    """How many of the rows have each look."""
+    counts = Counter()
+    for row, n in rows.items():
+        counts[row[-1]] += n
+    return counts
+
+def outline(trace : Trace) -> tuple:
+    """The trace's points as a section file has them."""
+    return tuple(map(tuple, trace._roundedPoints()))
+
+def traceRow(trace : Trace) -> tuple:
+    """The trace as a section file has it, apart from its name and `hidden`."""
+    return outline(trace), trace.closed, trace.negative, look(trace)
+
+def traceRows(traces) -> Counter:
+    """The row of each trace, with how many have it."""
+    return Counter(map(traceRow, traces))
+
+def sameTraces(traces, others) -> bool:
+    """True if a section file has the same for both, apart from `hidden`."""
+    return len(traces) == len(others) and all(
+        (a.closed, a.negative, look(a)) == (b.closed, b.negative, look(b))
+        and (a.points == b.points or outline(a) == outline(b))
+        for a, b in zip(traces, others)
     )
-    return now - then
 
-def restoreHidden(section : Section, first : dict, changed) -> None:
-    """Hide or show each trace no step changed as the section's first state
-    has it. Going to an import-conflict flag hides traces and names none of
-    them in a step, so Undo of the only step has to show them again.
+def sameRows(traces, others) -> bool:
+    """sameTraces, in any order."""
+    return sameTraces(traces, others) or (
+        len(traces) == len(others) and traceRows(traces) == traceRows(others)
+    )
+
+def listsHidden(series : Series, section : Section, name : str) -> bool:
+    """True if the series data has `hidden` of the object's traces on the
+    section as the section has it."""
+    listed = series.data["objects"].get(name)
+    listed = listed.traces.get(section.n, ()) if listed else ()
+    return [t.hidden for t in listed] == [
+        t.hidden for t in section.contours.get(name, ())
+    ]
+
+def restoreHidden(section : Section, first : dict, changed) -> set:
+    """Hide or show the traces no step changed as the section's first state
+    has them. Going to an import-conflict flag hides traces and names none of
+    them in a step, so Undo of the only step has to show them again. Equal
+    traces are left as they are if there are more or fewer of them now.
 
         Params:
             section (Section): the section
             first (dict): name -> contour, in the section's first state
             changed: the names of the contours already restored
+        Returns:
+            (set): the names of the contours with a trace hidden or shown
     """
-    def look(trace):  # the trace as a file has it, without `hidden`
-        x, y, color, closed, negative, _, *rest = trace.getList(False)
-        return json.dumps([x, y, color, closed, negative, rest])
-
+    restored = set()
     for name in section.contours.keys() - changed:
-        was, now = first.get(name, ()), list(section.contours[name])
+        was, now = first.get(name, ()), section.contours[name]
         if [t.hidden for t in was] == [t.hidden for t in now]:
             continue
-        hidden = {}
-        for trace in was:
-            hidden.setdefault(look(trace), []).append(trace.hidden)
-        for trace in now:
-            left = hidden.get(look(trace))  # None: a script made this trace
-            if left and trace.hidden != (value := left.pop(0)):
-                section.setTraceAttribute(
-                    trace, "hidden", value, check=False, mark=False
-                )
+        equal = {}
+        for i, traces in enumerate((was, now)):
+            for trace in traces:
+                equal.setdefault(traceRow(trace), ([], []))[i].append(trace)
+        for then, traces in equal.values():
+            if len(then) != len(traces):
+                continue
+            for old, trace in zip(then, traces):
+                if old.hidden != trace.hidden:
+                    section.setTraceAttribute(
+                        trace, "hidden", old.hidden, check=False, mark=False
+                    )
+                    restored.add(name)
+    return restored
 
 def restoreZtraceOnSection(orig_ztrace : Ztrace, new_ztrace : Ztrace, snum : int) -> Ztrace:
     """Restore the ztrace for a specific section.
@@ -2203,7 +2314,9 @@ class SeriesStates():
         # its groups with it; their visibility entries go too, so the Groups
         # menu loses the row. The state keeps each value for its undo.
         dropped = dropEmptiedGroups(series, groups_before)
-        section_states.current_state.undo_group_viz = dict(dropped)
+        # a merged step has those of its first part already
+        viz = section_states.current_state.undo_group_viz
+        section_states.current_state.undo_group_viz = {**dropped, **viz}
         step.groups_changed = bool(dropped)
 
         self.checkOverwrite(section.n)

@@ -1,10 +1,14 @@
-"""Undo takes back what its step changed, and nothing else on the section.
+"""Undo takes back what its step changed, and no trace is lost or doubled.
 
 The first `Undo` on a section put back every contour as the section was before
 its first step. A change with no undo step of its own, such as a script's, was
 taken back with it, while the series data was measured again only for the
 names the step changed. The Object List then named an object the section file
 no longer had, or missed one it had, and `Delete` passed its traces over.
+
+A rename or another edit of the other objects now stays. When a script deleted
+a trace, or moved one into or out of the object the step changed, the first
+`Undo` puts the whole section back, as before, and the list follows.
 
 Each case reads the section files after Save, not only the list.
 """
@@ -13,10 +17,11 @@ from collections import Counter
 
 import pytest
 
-from PyReconstruct.modules.backend.func.state_manager import SectionStates
+from PyReconstruct.modules.backend.func.state_manager import SectionStates, SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Flag, Series
 from PyReconstruct.modules.datatypes.trace import Trace
+from PyReconstruct.modules.datatypes.ztrace import Ztrace
 from tests import test_trace_import_rollback_gui as rollback
 from tests.test_undo_object_followups import _draw, _object_list
 
@@ -109,7 +114,21 @@ def _delete(section):
     section.deleteTraces(list(section.contours[OTHER]))
 
 
-SCRIPTS = [_rename, _move, _add, _addNew, _delete]
+def _split(section):
+    section.editTraceAttributes(section.contours[OTHER][:1], NEW, None, None, None)
+
+
+def _smooth(section):
+    for trace in section.contours[OTHER]:
+        section.setTraceGeometry(trace, [*trace.points, (trace.points[0][0], 1.5)])
+
+
+def _recolor(section):
+    section.editTraceAttributes(
+        list(section.contours[OTHER]), None, (9, 8, 7), {"seen"}, None)
+
+
+SCRIPTS = [_rename, _split, _move, _smooth, _recolor, _add, _addNew]
 
 
 def _script(window, change):
@@ -178,6 +197,26 @@ def test_the_first_undo_leaves_a_script_change(
     series.deleteObjects(names)
     assert not set(names) & _file(series).keys()
     assert not set(names) & series.data["objects"].keys()
+
+
+@pytest.mark.parametrize("edit", ["draw", "delete"])
+@pytest.mark.parametrize("order", ["script first", "step first"])
+def test_a_deleted_trace_comes_back_with_the_section(
+        window, series, main_window_dialogs, edit, order):
+    """Nothing tells a trace a script deleted from one it moved away."""
+    before = _file(series)
+
+    def change(section):
+        _delete(section)
+        section.editTraceAttributes(
+            list(section.contours[THIRD]), NEW, None, None, None)
+
+    steps = [lambda: _script(window, change), _edits(window)[edit]]
+    for step in steps if order == "script first" else reversed(steps):
+        step()
+    assert not {OTHER, THIRD} & _file(series).keys()
+    _undo(window)
+    _checkWhole(window, before)
 
 
 def test_the_object_list_names_what_the_file_has(
@@ -260,20 +299,6 @@ def test_undo_follows_traces_a_script_passed_on(
     _checkWhole(window, before)
 
 
-def test_undo_puts_back_only_the_name_whose_traces_the_object_took(
-        window, series, main_window_dialogs):
-    before = _file(series)
-    _draw(window, DRAWN)
-
-    def change(section):
-        _onto(section)
-        section.deleteTraces(list(section.contours[THIRD]))
-
-    _script(window, change)
-    _undo(window)
-    _checkWhole(window, {n: rows for n, rows in before.items() if n != THIRD})
-
-
 @pytest.mark.parametrize("edit", ["draw", "move", "delete", "hide", "smooth"])
 def test_the_first_undo_leaves_a_rename_made_before_the_step(
         window, series, main_window_dialogs, edit):
@@ -285,25 +310,20 @@ def test_the_first_undo_leaves_a_rename_made_before_the_step(
     _checkWhole(window, after)
 
 
-@pytest.mark.parametrize("merge", [False, True], ids=["draw", "draw and merge"])
-def test_the_first_undo_leaves_a_change_made_before_the_step(
-        window, series, main_window_dialogs, merge):
-    """A script that only took traces away put none into the object."""
-    _script(window, _delete)
+def test_the_first_undo_leaves_a_rename_made_before_a_draw_and_its_merge(
+        window, series, main_window_dialogs):
+    """One gesture and one step: the draw, then the merge into a trace."""
+    _script(window, _rename)
     after = _file(series)
-    assert OTHER not in after
-    if merge:  # one gesture and one step: the draw, then the merge into a trace
-        field = window.field
-        series.setOption("auto_merge", True)
-        series.setOption("auto_merge_selected_only", False)
-        field.setTracingTrace(_trace(DRAWN, 1.0))
-        overlapping = [(1.2, 0.9), (1.9, 0.9), (1.9, 1.6)]
-        field.newTrace([field.section.tform.map(*p) for p in overlapping],
-                       field.tracing_trace, points_as_pix=False, reduce_points=False)
-        field.autoMerge()
-        assert len(field.section.contours[DRAWN]) == 2
-    else:
-        _draw(window, DRAWN)
+    field = window.field
+    series.setOption("auto_merge", True)
+    series.setOption("auto_merge_selected_only", False)
+    field.setTracingTrace(_trace(DRAWN, 1.0))
+    overlapping = [(1.2, 0.9), (1.9, 0.9), (1.9, 1.6)]
+    field.newTrace([field.section.tform.map(*p) for p in overlapping],
+                   field.tracing_trace, points_as_pix=False, reduce_points=False)
+    field.autoMerge()
+    assert len(field.section.contours[DRAWN]) == 2
     _undo(window)
     _checkWhole(window, after)
 
@@ -411,3 +431,500 @@ def test_two_equal_traces_keep_which_one_is_hidden(real_series):
 
     states.undoState(section, real_series)
     assert [t.hidden for t in section.contours[OTHER]] == [False, True]
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["others stay", "whole section"])
+def test_undo_logs_no_edit_of_a_trace_it_shows_again(tagged, whole):
+    """The list follows, but the history names only what Undo changed."""
+    def logged():
+        return [log.obj_name for log in tagged.series.getFullHistory().all_logs]
+
+    tagged.section.setTraceAttribute(tagged.section.contours["CC"][0], "hidden", True)
+    tagged.reload()
+    tagged.series.data.updateSection(tagged.section, update_traces=True)
+    tagged.listed()
+    tagged.edit("AA")
+    if whole:
+        tagged.script(("bc", "AA"))
+    before = logged()
+    tagged.undo()
+    tagged.check(tagged.first)
+    assert not tagged.section.contours["CC"][0].hidden
+    named = set((Counter(logged()) - Counter(before)).keys())
+    assert named <= ({"AA", "BB"} if whole else {"AA"})
+
+
+# Two equal traces, one hidden and one shown, and a script deletes the shown one
+
+
+def test_a_hidden_trace_stays_hidden_when_its_equal_is_gone(tagged):
+    section = tagged.section
+    for hidden in (False, True):
+        section.addTrace(tagged.trace("EE", 6.0, "e"))
+        section.setTraceAttribute(section.contours["EE"][-1], "hidden", hidden)
+    tagged.start()
+    for step in (("DD",), "script", ("AA",)):  # the last undo puts all back
+        if step == "script":
+            section = tagged.section
+            section.deleteTraces(section.contours["EE"][:1])
+            tagged.reload()
+        else:
+            tagged.edit(*step)
+    tagged.undo()
+    assert [t.hidden for t in tagged.section.contours["EE"]] == [True]
+    tagged.undo()
+    assert [t.hidden for t in tagged.section.contours["EE"]] == [False, True]
+    tagged.check(tagged.first)
+
+
+def test_equal_traces_are_left_as_they_are_when_their_number_changed(tagged):
+    """With no trace gone, the others stay: a copy of a hidden trace that a
+    script added is not shown, and the hidden one is not either."""
+    section = tagged.section
+    section.addTrace(tagged.trace("EE", 6.0, "e"))
+    tagged.start()
+    tagged.edit("AA")
+    section = tagged.section
+    section.addTrace(tagged.trace("EE", 6.0, "e"))
+    for trace in section.contours["EE"]:
+        section.setTraceAttribute(trace, "hidden", True)
+    tagged.reload()
+    tagged.undo()
+    assert [t.hidden for t in tagged.section.contours["EE"]] == [True, True]
+    tagged.check({**tagged.first, "EE": tagged.file()["EE"]})
+
+
+# Traces told apart by their tags. AA has a, BB has b and c, CC has d, and each
+# new trace takes the next letter
+
+
+class Tagged:
+    """A section, its undo steps, and scripts that change it with no step.
+
+    Each trace is known by its tag, or when `alike`, where no trace has a tag,
+    by the height of its outline."""
+
+    def __init__(self, series, alike=False):
+        self.series, self.alike = series, alike
+        series.current_section = SECTION
+        series.setProgressReporter(NullProgressReporter)
+        self.section = series.loadSection(SECTION)
+        for name, at, tag in (
+            ("AA", 1.0, "a"), ("BB", 2.0, "b"), ("BB", 3.0, "c"), ("CC", 4.0, "d")
+        ):
+            self.section.addTrace(self.trace(name, at, tag))
+        self.start()
+
+    def trace(self, name, at, tag):
+        trace = _trace(name, at)
+        if self.alike:
+            (x0, y0), (x1, y1), (x2, y2) = trace.points
+            trace.points = [(x0, y0), (x1, y1), (x2, y2 + ord(tag) / 1000)]
+        else:
+            trace.tags = {tag}
+        return trace
+
+    def tags(self, trace):
+        if not self.alike:
+            return trace.tags
+        if len(trace.points) != 3:  # one of the section's own
+            return set()
+        code = round((trace.points[2][1] - trace.points[0][1] - 1) * 1000)
+        return {chr(code)} if ord("a") <= code <= ord("z") else set()
+
+    def start(self):
+        self.reload()
+        self.states = SeriesStates(self.series)
+        self.states[self.section]
+        self.letters = iter("efghijklmnopqrstuvwxyz")
+        self.first = self.file()
+
+    def reload(self):
+        """As the next visit reads the section."""
+        self.section.save()
+        self.section = self.series.loadSection(SECTION)
+
+    def file(self):
+        return _file(self.series)
+
+    def edit(self, name):
+        """A step that draws one trace."""
+        self.section.addTrace(self.trace(name, 9.0, next(self.letters)))
+        self.states.commitSection(self.section)
+        self.reload()
+
+    def script(self, *moves):
+        """Each move is the tags, the name they go to, or None to delete them,
+        and True to shift them too. A new tag is a new trace."""
+        section = self.section
+        for tags, name, *shift in moves:
+            traces = [t for t in section.tracesAsList() if self.tags(t) & set(tags)]
+            if not traces:
+                section.addTrace(self.trace(name, 7.0, tags))
+            elif name is None:
+                section.deleteTraces(traces)
+            else:
+                if shift:
+                    section.selected_traces = list(traces)
+                    section.translateTraces(0.25, 0.25)
+                section.editTraceAttributes(traces, name, None, None, None)
+        self.reload()
+
+    def undo(self, redo=False):
+        assert self.states.canUndo(redo=redo)[1]
+        self.states.undoSection(self.section, redo=redo)
+        self.listed()  # right away, as a save measures the section again
+        self.reload()
+        self.listed()
+
+    def run(self, steps):
+        for step in steps:
+            if step in ("undo", "redo"):
+                self.undo(redo=step == "redo")
+            elif isinstance(step, str):
+                self.edit(step)
+            else:
+                self.script(*step)
+
+    def listed(self):
+        """The Object List's data has the traces of the section, by tag."""
+        def tags(contours):
+            return {
+                n: sorted((sorted(t.tags), t.hidden) for t in traces)
+                for n, traces in contours.items() if len(traces)
+            }
+        assert tags({
+            n: data.traces[SECTION]
+            for n, data in self.series.data["objects"].items() if SECTION in data.traces
+        }) == tags(self.section.contours)
+
+    def check(self, expected):
+        """The file has exactly these rows, and so has the series opened again."""
+        assert self.file() == expected
+        self.listed()
+        self.series.saveJser()
+        with Series.openJser(self.series.jser_fp, progress=NullProgressReporter) as opened:
+            assert _file(opened) == expected
+            assert _listed(opened) == _counts(expected)
+
+
+@pytest.fixture
+def tagged(store, real_series):
+    return Tagged(real_series)
+
+
+@pytest.fixture(params=[False, True], ids=["tagged", "alike"])
+def either(store, real_series, request):
+    return Tagged(real_series, request.param)
+
+
+ONTO = [("bc", "AA")]
+WHOLE = {
+    # a script moves BB's traces into AA before the step, and a later step is undone
+    "before, then a later step": [ONTO, "AA", "DD", "undo"],
+    # it shifts them as well
+    "shifted": ["AA", [("bc", "AA", True)]],
+    # one into AA and one into DD
+    "divided": ["AA", [("b", "AA"), ("c", "DD")]],
+    # an equal outline elsewhere
+    "equal outline": ["AA", [("b", "AA")], "refill b"],
+    # with an unrelated deletion
+    "with a deletion": [ONTO, "AA", [("d", None)]],
+    # the undo of a later step drops the moved traces
+    "dropped by a later step": ["EE", ONTO, "AA", "undo"],
+    "dropped by a later step on AA": ["AA", ONTO, "AA", "undo"],
+    "dropped, then a new step": ["EE", ONTO, "AA", "undo", "CC", "undo"],
+    "dropped, then a new step on AA": ["EE", ONTO, "AA", "undo", "AA", "undo"],
+    # and BB has new traces in their place, so its count is as before
+    "shifted before, refilled": [[("b", "AA", True), ("x", "BB")], "AA"],
+    "shifted, refilled, dropped": ["EE", [("b", "AA", True), ("x", "BB")], "AA", "undo"],
+    # AA itself renamed
+    "renamed after": ["AA", [("ae", "ZZ")]],
+    "renamed and shifted before": [[("a", "ZZ", True)], "AA"],
+    "renamed before a later step": ["EE", [("a", "ZZ", True)], "AA", "undo"],
+    "renamed after a later step": ["EE", "AA", [("af", "ZZ")], "undo"],
+    # AA and BB trade traces, shifted
+    "traded": [[("a", "BB", True), ("b", "AA", True)], "AA"],
+    # with a deletion in an object that other traces moved into
+    "with a deletion, filled": [[("d", None), ("bc", "CC")], "AA"],
+    # a trace of the step's object is replaced by a new one, before the step
+    "replaced before": [[("a", "CC", True), ("x", "AA")], "AA"],
+    "replaced before, others renamed": [[("d", "AA"), ("x", "CC")], "CC", [("bc", "ZZ")]],
+    # before a later step, whose Undo then has no traces to go back to
+    "replaced before a later step": ["EE", [("b", "AA", True), ("x", "BB")], "BB", [("a", None)], "undo"],
+    "renamed, then drawn again": ["EE", [("d", "ZZ")], [("x", "CC")], "CC", "undo"],
+    # the script runs between Undo and Redo
+    "before a redo": ["AA", "undo", [("b", "AA", True), ("x", "BB")], "redo"],
+}
+
+
+@pytest.mark.parametrize("case", WHOLE)
+def test_the_first_undo_puts_the_section_back_when_traces_moved(either, case):
+    for step in WHOLE[case]:
+        if step == "refill b":
+            copy = either.trace("CC", 2.0, "f")
+            either.section.addTrace(copy)
+            either.reload()
+        else:
+            either.run([step])
+    assert either.file() != either.first
+    either.undo()
+    either.check(either.first)
+
+
+STAY = {
+    "rename": [("bc", "NEW")], "split": [("b", "BB_1"), ("c", "BB_2")],
+    "into another": [("bc", "CC")], "shift": [("bc", "BB", True)],
+    "add": [("x", "BB")], "add new": [("x", "NEW")],
+}
+
+
+@pytest.mark.parametrize("change", STAY)
+@pytest.mark.parametrize("steps", [1, 3])
+def test_a_change_of_another_object_stays_through_every_step(either, change, steps):
+    for i in range(steps):
+        either.edit("AA")
+        if i == 0:
+            either.script(*STAY[change])
+    after = either.file()
+    expected = {**after, "AA": either.first["AA"]}
+    for _ in range(2):
+        either.run(["undo"] * steps)
+        either.check(expected)
+        either.run(["redo"] * steps)
+        either.check(after)
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["before the step", "after it"])
+@pytest.mark.parametrize("change", ["rename", "split", "into another"])
+def test_a_rename_stays_when_a_script_drew_on_the_steps_object_too(either, before, change):
+    """All traces of the others are there once, under their new names, so AA
+    can go back alone, whatever the script did to it."""
+    script = [*STAY[change], ("x", "AA")]
+    either.run([script, "AA"] if before else ["AA", script])
+    expected = {**either.file(), "AA": either.first["AA"]}
+    either.undo()
+    either.check(expected)
+
+
+@pytest.mark.parametrize("change", ["rename", "split", "shift"])
+@pytest.mark.parametrize("step", ["draws", "deletes"])
+def test_a_change_stays_when_the_steps_own_trace_was_gone_before_it(either, change, step):
+    """As after a Delete whose write failed once the file was replaced: CC's
+    trace is gone with no step, and a step on CC follows. Undo brings the trace
+    back, which is in no other object, so the change to BB stays."""
+    either.script(*STAY[change])
+    kept = either.file()
+    either.script(("d", None))
+    if step == "draws":
+        either.edit("CC")
+    else:
+        either.section.modified_contours.add("CC")
+        either.states.commitSection(either.section)
+        either.reload()
+    done = either.file()
+    for _ in range(3):
+        either.undo()
+        either.check(kept)
+        either.undo(redo=True)
+        either.check(done)
+
+
+def _delete_step(on, name):
+    on.section.deleteTraces(list(on.section.contours[name]))
+    on.states.commitSection(on.section)
+    on.reload()
+
+
+def test_the_first_undo_doubles_no_trace_a_script_drew_again(either):
+    """A step deletes AA's trace and a script draws it on BB: it may be the
+    same trace, so Undo does not leave it in both."""
+    _delete_step(either, "AA")
+    either.section.addTrace(either.trace("BB", 1.0, "a"))
+    either.reload()
+    either.undo()
+    either.check(either.first)
+
+
+def test_the_first_undo_brings_back_a_trace_replaced_by_another(tagged):
+    """CC has as many traces as before, but not the one it had."""
+    tagged.run(["AA", [("d", None), ("x", "CC")], "undo"])
+    tagged.check(tagged.first)
+
+
+def test_a_change_after_a_redo_stays_too(either):
+    """The step's own trace was gone before it, and Undo brought it back: its
+    Redo starts from there, and is no sign that a script moved a trace."""
+    either.run([STAY["rename"], [("d", None)], "CC", "undo", "redo", STAY["add"]])
+    expected = {**either.file(), "CC": either.first["CC"]}
+    either.undo()
+    either.check(expected)
+
+
+def test_a_change_stays_after_steps_that_open_and_close_a_trace(either):
+    """A step that edits a trace in place is compared with what it met."""
+    for closed in (False, True, False):
+        section = either.section
+        section.closeTraces(list(section.contours["AA"]), closed)
+        either.states.commitSection(section)
+    either.reload()
+    either.script(*STAY["shift"])
+    expected = {**either.file(), "AA": either.first["AA"]}
+    either.run(["undo"] * 3)
+    either.check(expected)
+
+
+def test_a_change_stays_once_an_undo_put_the_section_back(either):
+    """A script moved traces around an earlier step. That is over then."""
+    either.run(["EE", ONTO, "AA", "undo", "undo"])
+    either.check(either.first)
+    either.run(["AA", STAY["shift"]])
+    expected = {**either.file(), "AA": either.first["AA"]}
+    either.undo()
+    either.check(expected)
+
+
+def test_an_object_an_undo_kept_keeps_its_id(tagged):
+    """A later step deletes it: Undo brings back the object, not a new one."""
+    ids = tagged.series.data.object_ids
+    tagged.run([STAY["rename"], "AA", "undo"])
+    before = ids.peek(SECTION, "NEW")
+    _delete_step(tagged, "NEW")
+    tagged.undo()
+    assert before and ids.peek(SECTION, "NEW") == before
+
+
+@pytest.mark.parametrize("between", [["undo"], ["undo", "redo"]], ids=["undone", "redone"])
+def test_later_steps_go_back_to_the_change_an_undo_kept(either, between):
+    """BB's traces are in CC when the first Undo keeps them there. A step that
+    draws on CC then goes back to that CC, not to the CC of the start."""
+    either.run([[("bc", "CC")], "AA", *between])
+    kept = either.file()
+    either.run(["CC", "undo"])
+    either.check(kept)
+    either.run(["redo", "undo", *["undo"] * between.count("redo")])
+    either.check({**kept, "AA": either.first["AA"]})
+
+
+# Two parts folded into one step: its Undo restores what the first part met
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["first step", "later step"])
+def test_undo_of_two_merged_parts_brings_back_the_whole_object(tagged, later):
+    """The first part deletes AA, with everything the object carried."""
+    series = tagged.series
+    pin = next(a for a in series.alignments if a != series.alignment)
+    series.setAttr("AA", "comment", "remember")
+    series.setAttr("AA", "3D_mode", "spheres")
+    series.setAttr("AA", "alignment", pin)
+    series.object_groups.add("g", "AA")
+    series.groups_visibility["g"] = False
+    series.setObjHosts(["AA"], ["CC"])
+    if later:
+        tagged.edit("EE")
+
+    def carried():
+        return [
+            series.getAttr("AA", "comment"), series.getAttr("AA", "3D_mode"),
+            series.getAttr("AA", "alignment"), sorted(series.object_groups.getObjectGroups("AA")),
+            series.groups_visibility.get("g"), series.getObjHosts("AA"),
+            series.data.object_ids.peek(SECTION, "AA"),
+        ]
+
+    before, rows = carried(), tagged.file()
+    for merge in (False, True):
+        section = tagged.section
+        if merge:
+            section.addTrace(tagged.trace("BB", 9.0, "z"))
+        else:
+            section.deleteTraces(list(section.contours["AA"]))
+        tagged.states.commitSection(section, merge=merge)
+    # a group of that name was emptied elsewhere since, when it was shown
+    series.emptied_group_viz["g"] = True
+    for _ in range(2):
+        tagged.undo()
+        assert carried() == before
+        tagged.check(rows)
+        tagged.undo(redo=True)
+        assert "AA" not in tagged.file() and "g" not in series.groups_visibility
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["first step", "later step"])
+def test_undo_of_two_merged_parts_keeps_the_id_a_host_had(tagged, later):
+    """The first part draws KK, which the host tree knew without traces."""
+    series, ids = tagged.series, tagged.series.data.object_ids
+    if later:
+        tagged.edit("EE")
+    ids.ensure(SECTION, "KK")
+    series.host_tree.add("CC", ["KK"])
+    ids.drop(SECTION, "KK", keep=True)
+    kept = series.host_tree.keptIds("KK")
+    assert kept and series.getObjHosts("CC") == ["KK"]
+    for name in ("KK", "BB"):
+        tagged.section.addTrace(tagged.trace(name, 9.0, "z"))
+        tagged.states.commitSection(tagged.section, merge=name == "BB")
+    for _ in range(2):
+        tagged.undo()
+        assert series.host_tree.keptIds("KK") == kept
+        assert series.getObjHosts("CC") == ["KK"]
+        tagged.undo(redo=True)
+        assert series.getObjHosts("CC") == ["KK"]
+        assert ids.peek(SECTION, "KK") in kept
+
+
+def test_undo_of_two_merged_parts_puts_a_ztrace_back(tagged):
+    """Each part moves its point: it goes back to where the first one met it."""
+    series, section = tagged.series, tagged.section
+    series.ztraces["zt"] = Ztrace("zt", (255, 0, 0), [(1.0, 1.0, SECTION)])
+    tagged.start()
+    before, section = list(series.ztraces["zt"].points), tagged.section
+    for merge in (False, True):
+        section.addTrace(tagged.trace("AA", 9.0, "z"))
+        section.selected_traces, section.selected_ztraces = [], [(series.ztraces["zt"], 0)]
+        section.translateTraces(0.5, 0.5)
+        series.modified_ztraces.add("zt")
+        tagged.states.commitSection(section, merge=merge)
+    assert series.ztraces["zt"].points != before
+    tagged.undo()
+    assert series.ztraces["zt"].points == before
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["right away", "after another step"])
+@pytest.mark.parametrize("before", [True, False], ids=["before the step", "after it"])
+def test_undo_of_two_merged_parts_loses_and_doubles_no_trace_a_script_moved(
+        tagged, before, again):
+    """A script moves BB's traces into AA, or AA's away, around a later step
+    whose first part drew on AA. Its Undo leaves AA as it is then."""
+    tagged.edit("EE")
+    if before:
+        tagged.script(("bc", "AA"))
+    for name in ("AA", "CC"):
+        tagged.section.addTrace(tagged.trace(name, 9.0, "z"))
+        tagged.states.commitSection(tagged.section, merge=name == "CC")
+    tagged.reload()
+    if again:
+        tagged.run(["DD", "undo"])
+    if not before:
+        tagged.script(("a", "NEW"))
+    now = tagged.file()
+    tagged.undo()
+    tagged.check({**now, "CC": tagged.first["CC"]})
+    tagged.undo()
+    tagged.check(tagged.first)
+
+
+def test_redo_of_two_merged_parts_doubles_no_trace_a_script_moved(tagged):
+    """A script moved BB's traces into AA before a step whose first part drew
+    on AA. Undo puts the section back, so its Redo leaves AA as it is then."""
+    tagged.script(("bc", "AA"))
+    for name in ("AA", "CC"):
+        tagged.section.addTrace(tagged.trace(name, 9.0, "z"))
+        tagged.states.commitSection(tagged.section, merge=name == "CC")
+    tagged.reload()
+    drawn = tagged.file()["CC"]
+    tagged.undo()
+    tagged.check(tagged.first)
+    tagged.undo(redo=True)
+    tagged.check({**tagged.first, "CC": drawn})
+    tagged.undo()
+    tagged.check(tagged.first)
