@@ -2,6 +2,7 @@ import os
 import json
 import shutil
 import itertools
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -75,6 +76,12 @@ class FieldState():
         # traces (HostTree.keptIds), for each contour the action changed,
         # before the action: its undo puts them back
         self.kept_before = {}
+        # name -> the traces each contour the action changed had before it, on
+        # the section's first step only (SectionStates._takenIn)
+        self.traces_before = {}
+        # name -> outlineHash of each other contour then, if the action may
+        # have changed outlines in place, so that traces_before is not sure
+        self.others_before = {}
         # the same after the action, for a section of a series action: the
         # record its sections share (SeriesState.kept_after), read for this
         # section's contours and the ends of the links it made here when its
@@ -761,6 +768,10 @@ class SectionStates():
             self.undo_states.append(self.current_state)
         # get the names of the updated contours
         updated_contours = section.getAllModifiedNames()
+        merged = {}
+        if merge:  # one step for both parts, so it names what either changed
+            updated_contours |= self.current_state.getModifiedContours()
+            merged = self.current_state.traces_before
         # get the updated ztraces
         updated_ztraces = series.modified_ztraces.copy()
         # set the new current state
@@ -778,6 +789,24 @@ class SectionStates():
             n: z.copy() for n, z in section.ztraces_before.items()
         }
         self.current_state.obj_snapshot = objectSnapshot(series, updated_contours)
+        if len(self.undo_states) == 1:
+            added = {id(t) for t in section.added_traces}
+            before = {
+                name: [
+                    *(t.copy() for t in section.contours.get(name, ()) if id(t) not in added),
+                    *(t.copy() for t in section.removed_traces if t.name == name),
+                ]
+                for name in updated_contours
+            }
+            self.current_state.traces_before = {**before, **merged}
+            if section.modified_contours or any(
+                id(t) in added for t in section.removed_traces
+            ):
+                self.current_state.others_before = {
+                    name: outlineHash(contour)
+                    for name, contour in section.contours.items()
+                    if name not in updated_contours
+                }
         # the ids the tree keeps for these names, before the action: the
         # capture below gives a drawn name its id, and may take a kept one
         # (ObjectIds.ensure)
@@ -906,65 +935,56 @@ class SectionStates():
                 series.ztraces[zname], before, section.n
             )
 
-        # if only one undo state exists
+        # each contour and z-trace the step changed comes from the newest state
+        # before it that has the name. Nothing else on the section changes:
+        # a change with no undo step, such as a script's, stays, and the
+        # series data is measured again only for the names returned here.
+        # The z-traces of the first state can lack a name (series-level
+        # creation never calls addState), which then keeps its points.
+        modified_contours = self.current_state.getModifiedContours()
+        modified_ztraces = self.current_state.getModifiedZtraces()
+        first = None
         if len(self.undo_states) == 1:
-            state = self.undo_states[0]
-            # restore contours
-            modified_contours = self.current_state.getModifiedContours()
-            section.replaceContours(state.getContours(), whole=True)
-            restored_oids = getattr(state, "oids", {})
-            # restore ztraces
-            modified_ztraces = self.current_state.getModifiedZtraces()
-            for zname in modified_ztraces - ztraces_before.keys():
-                # A z-trace created AFTER this section's states were
-                # initialized is absent from the initial snapshot (series-
-                # level creation never calls addState), and indexing it here
-                # raised KeyError on the user's first Ctrl+Z instead of
-                # undoing (found 2026-08-28). The multi-state branch below
-                # already tolerates the missing name; this branch matches it.
-                if zname not in state.ztraces:
-                    continue
-                series.ztraces[zname] = restoreZtraceOnSection(
-                    series.ztraces[zname],
-                    state.ztraces[zname],
+            first = self.undo_states[0].getContours()
+            modified_contours |= self._takenIn(section, first)
+        contours_left = modified_contours.copy()
+        ztraces_left = modified_ztraces - ztraces_before.keys()
+        restored_contours = {}
+        # each contour's id comes from the state its traces come from
+        restored_oids = {}
+        for state in reversed(self.undo_states):
+            state_contours = state.getContours() if first is None else first
+            state_ztraces = state.getZtraces()
+            for contour in contours_left & state_contours.keys():
+                restored_contours[contour] = state_contours[contour]
+                state_oids = getattr(state, "oids", {})
+                if contour in state_oids:
+                    restored_oids[contour] = state_oids[contour]
+                contours_left.remove(contour)
+            for ztrace in ztraces_left & state_ztraces.keys():
+                series.ztraces[ztrace] = restoreZtraceOnSection(
+                    series.ztraces[ztrace],
+                    state_ztraces[ztrace],
                     section.n
                 )
+                ztraces_left.remove(ztrace)
+            if not contours_left and not ztraces_left:
+                break
+        # a contour in no state was created by the step
+        for contour in contours_left:
+            restored_contours[contour] = Contour(contour)
 
-        # if there are multiple undo states
-        else:
-            # iterate backwards and find the last ieration of the recently changed contours
-            last_changed_contours = self.current_state.getModifiedContours().copy()
-            last_changed_ztraces = self.current_state.getModifiedZtraces() - ztraces_before.keys()
-            modified_contours = last_changed_contours.copy()
-            modified_ztraces = self.current_state.getModifiedZtraces()
-            restored_contours = {}
-            # each contour's id comes from the state its traces come from
-            restored_oids = {}
-            for state in reversed(self.undo_states):
-                state_contours = state.getContours()
-                state_ztraces = state.getZtraces()
-                for contour in last_changed_contours.copy():
-                    if contour in state_contours:
-                        restored_contours[contour] = state_contours[contour]
-                        state_oids = getattr(state, "oids", {})
-                        if contour in state_oids:
-                            restored_oids[contour] = state_oids[contour]
-                        last_changed_contours.remove(contour)
-                for ztrace in last_changed_ztraces.copy():
-                    if ztrace in state_ztraces:
-                        series.ztraces[ztrace] = restoreZtraceOnSection(
-                            series.ztraces[ztrace],
-                            state_ztraces[ztrace],
-                            section.n
-                        )
-                        last_changed_ztraces.remove(ztrace)
-                if not last_changed_contours and not last_changed_ztraces:
-                    break
-            # if the contour was not found (aka it was just created)
-            if last_changed_contours:
-                for contour in last_changed_contours:
-                    restored_contours[contour] = Contour(contour)
+        if first is None:
             section.replaceContours(restored_contours)
+        else:
+            # back at the first state: the names in its order, and no empty
+            # contour for a name made since
+            now = {**section.contours, **restored_contours}
+            section.replaceContours({
+                name: now[name] for name in [*first, *now]
+                if name in now and (name in first or len(now[name]))
+            }, whole=True)
+            restoreHidden(section, first, modified_contours)
 
         restoreObjectIds(series, section, modified_contours, restored_oids)
         restoreKeptIds(series, getattr(self.current_state, "kept_before", {}))
@@ -984,6 +1004,56 @@ class SectionStates():
         self.restored_alignments = recreatedAlignments(snapshot, recreated)
 
         return modified_contours, modified_ztraces
+
+    def _takenIn(self, section : Section, first : dict) -> set:
+        """The names whose traces went into a contour of the only step with no
+        step of their own, as when a script renames an object onto the one the
+        step changed. That contour goes back to the first state, which has
+        them under their own names, so those have to go back too or the traces
+        would be gone.
+
+            Params:
+                section (Section): the section, before the undo
+                first (dict): name -> contour, in the section's first state
+            Returns:
+                (set): the names, none of them the step's
+        """
+        now, step = section.contours, self.current_state
+        changed = step.getModifiedContours()
+        if first.keys() <= changed:  # a calibration names every contour
+            return set()
+        after = step.getContours()
+        since, earlier = Counter(), Counter()
+        for name in changed:
+            since += outlinesGained(now.get(name, ()), after[name])
+            # also holds the outlines a move or a smoothing gave the traces
+            earlier += outlinesGained(
+                step.traces_before.get(name, ()), first.get(name, ())
+            )
+        if not since and not earlier:
+            return set()
+        others = (first.keys() | now.keys()) - changed
+        gone = {n: outlinesGained(first.get(n, ()), now.get(n, ())) for n in others}
+        came = {n: outlinesGained(now.get(n, ()), first.get(n, ())) for n in others}
+        # a name that still had its first traces at the step lost any since
+        kept = {
+            n for n, seen in step.others_before.items()
+            if seen == outlineHash(first.get(n, ()))
+        }
+        taken = set()
+        while True:
+            lost = sum((gone[n] for n in others), Counter())
+            lost -= sum((came[n] for n in others), Counter())  # renamed only
+            more = {
+                n for n in others if gone[n] & lost
+                & (lost if earlier and n not in kept else since)
+            }
+            if not more:
+                return taken
+            # these go back whole, and may hold traces of yet another name
+            since += sum((came[n] for n in more), Counter())
+            taken |= more
+            others -= more
 
     def _restoreRedoTraces(self, redo_state : FieldState, section : Section, series : Series):
         """Put back the traces and z-traces a redo state holds.
@@ -1043,6 +1113,50 @@ class SectionStates():
             )
 
         return modified_contours, modified_ztraces
+
+def outlineHash(traces) -> int:
+    """A hash of the traces' points, in order."""
+    chain = itertools.chain.from_iterable
+    return hash(tuple(chain(chain(t.points for t in traces))))
+
+def outlinesGained(traces, before) -> Counter:
+    """The outlines the traces have and those before had not, as a section
+    file rounds them, with how many times more each is there now."""
+    now, then = [t.points for t in traces], [t.points for t in before]
+    if now == then:  # most contours, and rounding is slow
+        return Counter()
+    now, then = (
+        Counter(str(t._roundedPoints()) for t in group) for group in (traces, before)
+    )
+    return now - then
+
+def restoreHidden(section : Section, first : dict, changed) -> None:
+    """Hide or show each trace no step changed as the section's first state
+    has it. Going to an import-conflict flag hides traces and names none of
+    them in a step, so Undo of the only step has to show them again.
+
+        Params:
+            section (Section): the section
+            first (dict): name -> contour, in the section's first state
+            changed: the names of the contours already restored
+    """
+    def look(trace):  # the trace as a file has it, without `hidden`
+        x, y, color, closed, negative, _, *rest = trace.getList(False)
+        return json.dumps([x, y, color, closed, negative, rest])
+
+    for name in section.contours.keys() - changed:
+        was, now = first.get(name, ()), list(section.contours[name])
+        if [t.hidden for t in was] == [t.hidden for t in now]:
+            continue
+        hidden = {}
+        for trace in was:
+            hidden.setdefault(look(trace), []).append(trace.hidden)
+        for trace in now:
+            left = hidden.get(look(trace))  # None: a script made this trace
+            if left and trace.hidden != (value := left.pop(0)):
+                section.setTraceAttribute(
+                    trace, "hidden", value, check=False, mark=False
+                )
 
 def restoreZtraceOnSection(orig_ztrace : Ztrace, new_ztrace : Ztrace, snum : int) -> Ztrace:
     """Restore the ztrace for a specific section.

@@ -29,7 +29,8 @@ all.** An undo does not restore the `Trace` objects the section had; it builds
 new ones from a baseline, and `Section.replaceContours` rebuilds the store. The
 rebuild's only correlation between a trace and an id is the outgoing row map,
 keyed on the objects the undo just discarded, so nothing matches and every
-restored trace is re-identified. The rebuild itself is not at fault -- it carries ids correctly
+trace of a restored contour is re-identified. The other contours keep their
+traces and their ids. The rebuild itself is not at fault -- it carries ids correctly
 whenever it is handed traces it has seen, which
 `test_a_rebuild_carries_every_id` pins -- so this is a gap between two correct
 pieces rather than a defect in either, which is exactly the kind a
@@ -161,9 +162,9 @@ CARRY_TABLE = (
     dict(
         row="an undo restores traces from a baseline -- what happens to their ids",
         entry_point="SectionStates.undoState",
-        verdict="CONTRADICTED: every trace on the section is re-identified, "
-                "including traces in contours the undo never touched",
-        tests=("test_an_undo_re_identifies_every_trace_on_the_section",),
+        verdict="CONTRADICTED: every trace in a restored contour is "
+                "re-identified; contours it does not restore keep their ids",
+        tests=("test_an_undo_re_identifies_only_the_contours_it_restores",),
         reason="",
     ),
     dict(
@@ -854,10 +855,10 @@ def test_a_whole_series_save_and_reopen_moves_no_id(real_series, tmp_path):
 ## Undo / redo -- the second contradiction
 ## --------------------------------------------------------------------------
 
-def test_an_undo_re_identifies_every_trace_on_the_section(real_series):
-    """DISCREPANCY, pinned as the code behaves.
+def test_an_undo_re_identifies_only_the_contours_it_restores(real_series):
+    """DISCREPANCY for the restored contours, pinned as the code behaves.
 
-    An undo does not restore the `Trace` objects the section had; it builds new
+    An undo does not restore the `Trace` objects a contour had; it builds new
     ones, either by parsing the `.s0` baseline the `copyfile` path wrote
     (`FieldState.getContours`) or by `Contour.copy()`. `undoState` hands them to
     `Section.replaceContours`, and the rebuild's only correlation between
@@ -865,33 +866,33 @@ def test_an_undo_re_identifies_every_trace_on_the_section(real_series):
     the undo just discarded. Nothing matches, so every restored trace falls
     through to `issue()`.
 
-    Two things make this worse than it first looks, and both are asserted:
+    Both halves are asserted, on a first undo:
 
-    * it is not limited to the contours the undo touched. `undoState`'s
-      single-undo-state branch -- a first undo, which is the case driven here
-      -- replaces `section.contours` WHOLESALE, so a contour the user never
-      edited is rebuilt too and its traces are re-identified along with the
-      rest. The multi-state branch is narrower but not narrow: it restores
-      every contour modified since `clearTracking` last ran, which accumulates
-      across edits, and re-identifies all of them.
-    * the superseded ids are not released, so an undo grows the series' index
-      by a section's worth of orphans each time.
+    * every trace in a contour the step changed is re-identified, also the
+      ones the step left alone, and the superseded ids are not released;
+    * a contour the step did not change keeps its traces, and so their ids.
+      The first undo used to rebuild the whole section and lose those too.
 
     Undo is not a row of the carry table -- the table names store operations,
     and an undo reaches the store only through the rebuild. That is precisely
     why it was worth driving: the rebuild carries ids correctly
-    (`test_a_rebuild_carries_every_id`) and the undo still loses every one of
-    them, because it destroys the correlation before the rebuild runs.
+    (`test_a_rebuild_carries_every_id`) and the undo still loses those of the
+    contours it restores, because it destroys the correlation before the
+    rebuild runs.
     """
     snum, section = _aWorkingSection(real_series)
     states = _sectionStates(section, real_series)
     before = _idsByPosition(section)
-    taken_before = len(real_series.trace_id_issuer.taken)
 
-    newcomer = _newTrace("harness_undo_probe")
-    section.addTrace(newcomer, log_event=False)
+    edited = _aCrowdedContour(section)
+    section.editTraceAttributes(
+        [section.contours[edited].getTraces()[0]],
+        name=None, color=(11, 22, 33), tags=None, mode=None, log_event=False,
+    )
+    section.addTrace(_newTrace("harness_undo_probe"), log_event=False)
     states.addState(section, real_series)
     assert ("harness_undo_probe", 0) in _idsByPosition(section)
+    taken_before = len(real_series.trace_id_issuer.taken)
 
     states.undoState(section, real_series)
 
@@ -903,14 +904,22 @@ def test_an_undo_re_identifies_every_trace_on_the_section(real_series):
         f"the undo did not restore the section's shape: {sorted(before)} -> "
         f"{sorted(after)}"
     )
-    survived = {key: before[key] for key in before if after[key] == before[key]}
+    restored = {key for key in before if key[0] == edited}
+    others = before.keys() - restored
+    assert restored and others, "one half of this test is vacuous"
+    survived = {key: before[key] for key in restored if after[key] == before[key]}
     assert not survived, (
-        "an undo KEPT some ids. The measured behavior at 978b4d91 is that it "
-        "keeps none, because the rebuild's correlation is the outgoing row map "
-        "and the undo replaced every Trace object in it. If ids now survive an "
-        f"undo, this pin is the one to turn over: {survived}"
+        "an undo KEPT some ids in the contour it restored. The measured "
+        "behavior is that it keeps none there, because the rebuild's "
+        "correlation is the outgoing row map and the undo replaced every Trace "
+        "object of that contour. If ids now survive an undo, this pin is the "
+        f"one to turn over: {survived}"
     )
-    assert not (set(after.values()) & set(before.values())), (
+    moved = {key: (before[key], after[key]) for key in others if after[key] != before[key]}
+    assert not moved, (
+        f"an undo moved an id in a contour its step did not change: {moved}"
+    )
+    assert not ({after[key] for key in restored} & set(before.values())), (
         "an undo reissued an id a trace on this section already held"
     )
     assert len(real_series.trace_id_issuer.taken) > taken_before, (
@@ -919,23 +928,24 @@ def test_an_undo_re_identifies_every_trace_on_the_section(real_series):
 
 
 def test_a_redo_re_identifies_the_contours_it_restores(real_series):
-    """The redo half, same cause, measurably narrower scope. DISCREPANCY.
+    """The redo half, same cause, same scope. DISCREPANCY.
 
     `redoState` restores contours out of a `FieldState` -- `Contour.copy()`, so
     again fresh `Trace` objects -- and calls the same rebuild. It differs from
-    `undoState` in what it replaces: only the contours the redo state carries,
-    not the whole dict. That difference is visible in the ids and is asserted
-    both ways here, because "a redo re-identifies everything" would be an
-    overstatement and "a redo is harmless" would be a much worse one:
+    a full rebuild in what it replaces: only the contours the redo state carries,
+    not the whole dict. That is visible in the ids and is asserted both ways
+    here, because "a redo re-identifies everything" would be an overstatement
+    and "a redo is harmless" would be a much worse one:
 
     * every trace in a RESTORED contour is re-identified;
     * every trace in an untouched contour keeps the id it held after the undo,
       carried by the rebuild -- which is the same rebuild
       `test_a_rebuild_carries_every_id` covers, doing its job on the traces
       whose objects survived;
-    * no id from before the undo is recovered by anything. An undo/redo round
-      trip is not an identity round trip: it burns two generations of ids and
-      lands on a third.
+    * no id the restored contour had before the undo is recovered by anything.
+      An undo/redo round trip is not an identity round trip there: it burns two
+      generations of ids and lands on a third. The untouched contours keep
+      their first ids all the way.
     """
     snum, section = _aWorkingSection(real_series)
     states = _sectionStates(section, real_series)
@@ -983,10 +993,13 @@ def test_a_redo_re_identifies_the_contours_it_restores(real_series):
         f"defect in the rebuild's carry rather than in the redo: {carried}"
     )
 
-    assert not (set(after_redo.values()) & set(before.values())), (
+    assert not ({after_redo[key] for key in restored_keys} & set(before.values())), (
         "an undo/redo round trip recovered a pre-undo id. If ids now survive "
         "the round trip this pin is the one to turn over -- together with the "
         "undo test above."
+    )
+    assert all(before[key] == after_redo[key] for key in carried), (
+        "an undo/redo round trip moved an id in a contour its step did not change"
     )
 
 
