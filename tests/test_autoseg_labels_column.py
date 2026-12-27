@@ -508,7 +508,6 @@ def _import(monkeypatch, series, fp, picked, results):
         field=SimpleNamespace(
             refuseWhileRoiBox=lambda: False,
             reload=lambda: None,
-            series_states={},
             table_manager=SimpleNamespace(autoseg_labels=labels),
         ),
     )

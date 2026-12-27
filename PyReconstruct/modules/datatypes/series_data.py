@@ -447,6 +447,7 @@ class SeriesData():
         ## its row was known to name every object and flag in the file; see
         ## uncertainSections
         self.read_from = {}
+        self.filled = {}  # a stub's state -> that of the file put in its place
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
         self.object_ids = ObjectIds(series)
@@ -544,6 +545,7 @@ class SeriesData():
                 stub (tuple): the state of the stub
                 written (tuple): the state of the file written
         """
+        self.filled[stub] = self.sameFile(snum, written)
         if stub is not None and self.read_from.get(snum) == stub:
             self.read_from[snum] = self.sameFile(snum, written)
 

@@ -15,6 +15,7 @@ from PyReconstruct.modules.datatypes import (
     Trace
 )
 from PyReconstruct.modules.datatypes.section import sameBCValue
+from PyReconstruct.modules.datatypes.store_open import fileIdentity
 from PyReconstruct.modules.datatypes.trace import copyObjDefaults
 from PyReconstruct.modules.datatypes.host_tree import HostTree
 
@@ -711,6 +712,7 @@ class SectionStates():
                 series (Series): the series that contains the sections
         """
         self.initialized = False
+        self.seen = None  # the section file and the copy of it, once found equal
         self.current_state = None
         self.undo_states = []
         self.redo_states = []
@@ -775,12 +777,17 @@ class SectionStates():
             return (
                 {n: [t.getList()[:6] + t.getList()[7:] for t in c] for n, c in contours.items()},
                 {a: t.getList() for a, t in held.tforms.items()},
+                held.tform_changed or {},
                 [f.getList() for f in held.flags])
         old = self.current_state
-        with suppress(OSError, ValueError):  # the copy is gone or damaged
-            if old.contours_fp and Path(old.contours_fp).read_bytes() == Path(section.filepath).read_bytes():
-                return False
-            return content(old, old.getContours()) != content(section, section.contours)
+        with suppress(Exception):  # the copy is gone, damaged or not a section
+            files = [p for p in (section.filepath, old.contours_fp) if p]
+            seen = [fileIdentity(os.stat(p)) for p in files]
+            if seen != self.seen and len({Path(p).read_bytes() for p in files}) == len(files) and (
+                    content(old, old.getContours()) != content(section, section.contours)):
+                return True
+            self.seen = seen
+            return False
         return True
 
     def addState(self, section : Section, series : Series, merge=False):
@@ -1923,6 +1930,20 @@ class SeriesStates():
         self.series.emptied_group_viz = {}
         forgetDormantHostLinks(self.series)
     
+    def startOver(self):
+        """Drop every step, which would take out what changed the section files, and copy those again."""
+        had = {n: (s, s.current_state) for n, s in self.section_states_dict.items() if s.initialized}
+        self.clear()
+        for snum, (old, now) in had.items():
+            try:
+                self[self.series.loadSection(snum)]
+            except Exception:  # until it can be read, the copy is what its steps add up to
+                with suppress(Exception):
+                    parts = zip(*((s.getContours(), s.oids) for s in (*old.undo_states, now)))
+                    now.contours, now.oids = ({n: x for d in p for n, x in d.items()} for p in parts)
+                    old.undo_states, old.redo_states = [], []
+                    self.section_states_dict[snum] = old
+
     def canUndo(self, current_section : int = None, redo=False):
         """Checks if an undo is possible.
         

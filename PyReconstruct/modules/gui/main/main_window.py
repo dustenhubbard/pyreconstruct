@@ -69,6 +69,17 @@ UPDATE_NOTICE_KEY = "update_notice_version"
 NEW_SERIES_MAG = 0.002
 
 
+def _importLabels(window, *args):
+    """labelsToObjects, then a new undo history if a section file changed or can't be told."""
+    data, series = window.series.data, window.series
+    before = {n: data.fileState(n) for n in series.sections}
+    try:
+        return labelsToObjects(series, *args)
+    finally:
+        if any(data.fileState(n) != (data.filled.get(was) or was or 0) for n, was in before.items()):
+            window.field.series_states.startOver()
+
+
 def windowGeometrySettings():
     """The settings object the window geometry is saved in.
 
@@ -5228,14 +5239,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
 
-        imported = labelsToObjects(
-            self.series,
-            data_fp,
-            group_name,
-            labels
-        )
-        if imported is not None:  # an older step would take the labels out again
-            self.field.series_states.clear()
+        imported = _importLabels(self, data_fp, group_name, labels)
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
@@ -7069,12 +7073,7 @@ class MainWindow(QMainWindow):
         remembered = False
         for group in groups:
             if group in os.listdir(zarr_fp):
-                imported = labelsToObjects(
-                    self.series,
-                    zarr_fp,
-                    group,
-                )
-                self.field.series_states.clear()  # as in importLabels
+                imported = _importLabels(self, zarr_fp, group)
                 self.field.reload()
                 # the Section list's Autoseg labels column reads the first
                 # group that imported; List > Set autoseg labels picks another
