@@ -2,6 +2,7 @@ import os
 import json
 import shutil
 import itertools
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -345,15 +346,17 @@ def restoreObjectIds(series : Series, section : Section, names, oids : dict):
             ids.ensure(section.n, name)
 
 def namesToMeasure(series : Series, snum : int, before : dict, after : dict) -> set:
-    """The names whose traces the section's file has otherwise after a restore
-    (name -> contour), or that the series data has more or fewer traces of."""
+    """The names (name -> contour) whose trace rows a restore changes, or
+    that the series data has another number of traces of."""
     def same(a, b):
-        # the file's rows take longer: every point is rounded
-        return len(a) == len(b) and all(
-            vars(x) == vars(y) or x.getList(False) == y.getList(False)
-            for x, y in zip(a, b)
-        )
-    listed = {n: len(o.traces.get(snum, ())) for n, o in series.data["objects"].items()}
+        # the file's rows take longer, as every point is rounded: only if the
+        # fields differ, or hold arrays, which can't be compared like this
+        for read in (vars, lambda trace: trace.getList(False)):
+            with suppress(Exception):
+                if len(a) == len(b) and all(read(x) == read(y) for x, y in zip(a, b)):
+                    return True
+        return False
+    listed = {n: o.countOn(snum) for n, o in series.data["objects"].items()}
     return {
         name for name in before.keys() | after.keys() | listed.keys()
         if not same(before.get(name, ()), after.get(name, ()))
@@ -713,6 +716,8 @@ class SectionStates():
         # name -> alignment pin, for each object the last undo or redo
         # recreated (see recreatedAlignments)
         self.restored_alignments = {}
+        # the other names whose traces the last undo changed (namesToMeasure)
+        self.restored_names = set()
         if section and series:
             self.initialize(section, series)
     
@@ -846,6 +851,7 @@ class SectionStates():
         # the state being returned to: its transforms and flags are restored
         # whole, whichever branch restored the traces
         target_state = source[-1]
+        self.restored_names = set()
 
         if redo:
             modified_contours, modified_ztraces = self._restoreRedoTraces(
@@ -882,6 +888,14 @@ class SectionStates():
         if flist_1 != flist_2:
             series.addLog(None, section.n, "Modify flag(s)")
         section.flags = restored_flags
+
+        if self.restored_names:
+            # the step neither made nor deleted these: no log, no new pin, and
+            # a renamed object's attributes, groups and hosts stay on its name
+            series.data.updateSection(
+                section, update_traces=True, log_events=False,
+                trace_names=self.restored_names
+            )
 
         # edit the undo/redo stacks and the current state
         # stamped as it goes onto the stack, the same way addState stamps the
@@ -928,19 +942,11 @@ class SectionStates():
             # restore contours
             modified_contours = self.current_state.getModifiedContours()
             before, first = section.contours, state.getContours()
+            # this also takes back changes with no undo step, such as a script's
+            others = namesToMeasure(series, section.n, before, first)
+            self.restored_names = others - modified_contours
             section.replaceContours(first, whole=True)
             restored_oids = getattr(state, "oids", {})
-            # this also takes back changes with no undo step, such as a
-            # script's: the series data is measured again for those names
-            others = namesToMeasure(series, section.n, before, first) - modified_contours
-            gone = {name for name in others if not len(first.get(name, ()))}
-            if gone:
-                # not a delete: a renamed object may have taken its attributes,
-                # groups and hosts to this name, which keeps them
-                series.data.updateSection(
-                    section, update_traces=True, log_events=False, trace_names=gone
-                )
-            section.modified_contours |= others
             # restore ztraces
             modified_ztraces = self.current_state.getModifiedZtraces()
             for zname in modified_ztraces - ztraces_before.keys():
@@ -2168,7 +2174,7 @@ class SeriesStates():
             section_states.current_state, "keeps_emptied", False
         )
         step = SectionStep(
-            objects=_changedObjects(section),
+            objects=_changedObjects(section) | section_states.restored_names,
             ztraces=set(series.modified_ztraces),
             tform_moved=not section.tform.equals(tform_before),
         )

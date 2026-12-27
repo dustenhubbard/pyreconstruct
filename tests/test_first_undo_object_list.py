@@ -7,16 +7,18 @@ and `Delete` left the traces it did not know of in the file.
 """
 import json
 
+import numpy as np
 import pytest
 
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Flag, Series
 from PyReconstruct.modules.datatypes.trace import Trace
+from tests import test_section_list_matches_files as from_store
 from tests import test_trace_import_rollback_gui as rollback
 from tests.test_undo_object_followups import _draw, _object, _object_list
 
-window, store = rollback.window, rollback.store
+window, store, stubbed = rollback.window, rollback.store, from_store.stubbed
 pytestmark = pytest.mark.gui
 
 SNUM, OTHER_SNUM = 43, 44
@@ -143,13 +145,13 @@ def test_the_list_follows_the_first_undo(series, change, told, before):
 def test_the_list_loses_a_name_it_was_not_told_of(series):
     """Another script had taken the name away again: the section is the same
     before and after `Undo`, and only the list still has it."""
-    steps = Steps(series)
+    first, steps = _file(series), Steps(series)
     steps.script(SCRIPTS["add"])
     steps.script(lambda section: _to(section, "DD", "AA"), told=False)
     steps.draw("AA")
     _, listed = steps.undo()
     assert "DD" not in listed
-    _check(series, _file(series))
+    _check(series, first)
 
 
 def test_a_shift_the_file_does_not_have_is_no_change(series):
@@ -160,6 +162,44 @@ def test_a_shift_the_file_does_not_have_is_no_change(series):
         trace.points = [(x + 1e-12, y) for x, y in trace.points]
     updated, _ = steps.undo()
     assert updated == {"AA"}
+
+
+@pytest.mark.parametrize("move", [0, 0.5], ids=["same points", "moved"])
+def test_points_that_are_arrays(series, move):
+    """A script may give a trace NumPy pairs, which `==` can't compare."""
+    first, steps = _file(series), Steps(series)
+    steps.draw("AA")
+    trace = steps.section.contours["BB"][0]
+    steps.section.setTraceGeometry(trace, list(np.array(trace.points) + move))
+    steps.section.clearTracking()
+    updated, _ = steps.undo()
+    assert updated == ({"AA", "BB"} if move else {"AA"})
+    states = steps.states[SNUM]
+    assert (len(states.undo_states), len(states.redo_states)) == (0, 1)
+    _check(series, first)
+
+
+def test_only_changed_names_are_measured(stubbed):
+    """Right after an open from the store no object has its trace data built."""
+    steps = Steps(stubbed)
+    steps.draw("AA")
+    steps.script(lambda section: section.addTrace(_trace("DD", 7.0)))
+    objects = stubbed.data["objects"]
+    waiting = {name for name, obj in objects.items() if obj.columnRows() is not None}
+    assert waiting, "fixture premise"
+    steps.states.undoSection(steps.section)  # Steps.undo reads every trace
+    assert "DD" not in objects
+    assert {n for n in waiting if objects[n].columnRows() is None} == set()
+
+
+def test_the_count_on_a_section(stubbed):
+    counts = {n: {s: o.countOn(s) for s in stubbed.sections}
+              for n, o in stubbed.data["objects"].items() if o.columnRows() is not None}
+    assert counts, "fixture premise"
+    for name, count in counts.items():
+        traces = stubbed.data["objects"][name].traces
+        assert count == {s: len(traces.get(s, ())) for s in stubbed.sections}
+        assert count == {s: stubbed.data["objects"][name].countOn(s) for s in stubbed.sections}
 
 
 def test_undo_of_a_drawing_deletes_the_object_it_made(series):
@@ -220,6 +260,35 @@ def test_a_renamed_object_keeps_what_it_carried(series, snums):
         assert _object(opened, "DD") == carried
 
 
+@pytest.mark.parametrize("change", ["rename", "delete"])
+def test_a_name_that_comes_back_is_not_a_new_object(series, change):
+    """It gets no history line, last editor or alignment of its own, as those
+    of a renamed object went to the new name and those of a deleted one went."""
+    section = series.loadSection(OTHER_SNUM)
+    section.deleteTraces(list(section.contours["BB"]))
+    section.save()
+    steps = Steps(series)
+    steps.draw("AA")
+    if change == "rename":
+        series.editObjectAttributes(["BB"], name="DD")
+        steps.section = series.loadSection(SNUM)
+    else:
+        steps.script(SCRIPTS["delete"])
+
+    def about(s):
+        logs = [log.event for log in s.getFullHistory().all_logs if log.obj_name == "BB"]
+        return logs, s.obj_attrs.get("BB", {})
+    before = about(series)
+    assert not before[1].get("alignment")
+    steps.undo()
+    assert "BB" in series.data["objects"]
+    assert about(series) == before
+    assert steps.undo(redo=True)[0] == {"AA"}  # and only by the undo
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        assert about(opened) == before
+
+
 def test_the_list_after_undo_of_an_object_command(series):
     """The command's step is the first on two sections that are not open."""
     first, states = {n: _file(series, n) for n in (SNUM, OTHER_SNUM)}, SeriesStates(series)
@@ -233,19 +302,59 @@ def test_the_list_after_undo_of_an_object_command(series):
         _check(series, expected, snum)
 
 
+def _away(window):
+    """Two other sections, so that a script can change this one."""
+    for snum in (60, 61):
+        window.changeSection(snum)
+
+
+@pytest.mark.parametrize("snums", [[SNUM], [SNUM, OTHER_SNUM]], ids=["here only", "elsewhere too"])
+def test_undo_of_a_transform_in_the_window(window, main_window_dialogs, qapp, snums):
+    """A transform redraws every row, but the name that goes is in no contour."""
+    series, field = window.series, window.field
+    _away(window)
+    for snum in snums:
+        section = series.loadSection(snum)
+        section.align_locked = False
+        section.addTrace(_trace("BB", 2.0))
+        section.save()
+    window.changeSection(SNUM)
+    field.translateTform(0.1, 0.2)
+    field.clearStates()
+    states = field.series_states[field.section]
+    field.translateTform(0.25, 0.5)
+    window.saveAllData()
+    assert len(states.undo_states) == 1, "fixture premise"
+    _away(window)
+    section = series.loadSection(SNUM)
+    SCRIPTS["rename"](section)
+    section.save()
+    window.changeSection(SNUM)
+    for table in ("object", "trace"):
+        field.openList(table)
+
+    def cells(table):
+        model = field.table_manager.tables[table][0].table.model()
+        names = [model.data(model.index(row, 0)) for row in range(model.rowCount())]
+        return [name for name in names if name not in others]
+    others = set(series.data["objects"]) - {"BB", "DD"}
+    assert "DD" in cells("object") and cells("trace") == ["DD"]
+    window.undo()
+    qapp.processEvents()
+    assert cells("object") == cells("trace") == ["BB"]
+
+
 def test_undo_in_the_window(store, window, main_window_dialogs, monkeypatch):
     """The rows of the list, a visit to an import-conflict flag, and Delete."""
     series, field = window.series, window.field
-    for snum in (60, 61):
-        window.changeSection(snum)
+    _away(window)
     _start(series.loadSection(SNUM))
     window.changeSection(SNUM)
     first = _file(series)
     window.setToFlag(Flag("import-conflict_CC", 1, 1, SNUM, (255, 0, 0)))
     _draw(window, "AA")
     window.saveAllData()
-    for snum in (60, 61):
-        window.changeSection(snum)
+    _away(window)
     section = series.loadSection(SNUM)
     SCRIPTS["rename"](section)
     section.save()

@@ -1,2 +1,2 @@
-- **The Object List now matches the section after the first Undo there.**
-  Delete no longer leaves behind a trace that a script had renamed.
+- **Undo now puts the original name back in the Object List when it reverses a script's rename.**
+  Deleting the object could leave a trace behind on that section.
