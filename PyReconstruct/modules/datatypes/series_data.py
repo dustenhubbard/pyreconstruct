@@ -293,6 +293,16 @@ class ObjectData():
         i = bisect.bisect_left(snums, snum, start, stop)
         return i < stop and snums[i] == snum
     
+    def countOn(self, snum : int) -> int:
+        """How many traces the object has on a section. Builds no TraceData."""
+        rows = self._rows
+        if rows is None:
+            return len(self._traces.get(snum, ()))
+        columns, start, stop = rows
+        snums = columns.column("snum")  # in section order (TraceColumns)
+        i = bisect.bisect_left(snums, snum, start, stop)
+        return bisect.bisect_right(snums, snum, i, stop) - i
+
     def addTrace(self, trace : Trace, section : Section, series, points=None):
         """Add a trace to the object data.
         

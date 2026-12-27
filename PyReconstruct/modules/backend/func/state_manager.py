@@ -2,6 +2,7 @@ import os
 import json
 import shutil
 import itertools
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -343,6 +344,24 @@ def restoreObjectIds(series : Series, section : Section, names, oids : dict):
             ids.place(section.n, name, oid)
         else:
             ids.ensure(section.n, name)
+
+def namesToMeasure(series : Series, snum : int, before : dict, after : dict) -> set:
+    """The names (name -> contour) whose trace rows a restore changes, or
+    that the series data has another number of traces of."""
+    def same(a, b):
+        # the file's rows take longer, as every point is rounded: only if the
+        # fields differ, or hold arrays, which can't be compared like this
+        for read in (vars, lambda trace: trace.getList(False)):
+            with suppress(Exception):
+                if len(a) == len(b) and all(read(x) == read(y) for x, y in zip(a, b)):
+                    return True
+        return False
+    listed = {n: o.countOn(snum) for n, o in series.data["objects"].items()}
+    return {
+        name for name in before.keys() | after.keys() | listed.keys()
+        if not same(before.get(name, ()), after.get(name, ()))
+        or listed.get(name, 0) != len(after.get(name, ()))
+    }
 
 def captureKeptIds(series : Series, names, tree=None) -> dict:
     """The ids the host tree keeps for each named object while it has no
@@ -697,6 +716,8 @@ class SectionStates():
         # name -> alignment pin, for each object the last undo or redo
         # recreated (see recreatedAlignments)
         self.restored_alignments = {}
+        # the other names whose traces the last undo changed (namesToMeasure)
+        self.restored_names = set()
         if section and series:
             self.initialize(section, series)
     
@@ -830,6 +851,7 @@ class SectionStates():
         # the state being returned to: its transforms and flags are restored
         # whole, whichever branch restored the traces
         target_state = source[-1]
+        self.restored_names = set()
 
         if redo:
             modified_contours, modified_ztraces = self._restoreRedoTraces(
@@ -866,6 +888,14 @@ class SectionStates():
         if flist_1 != flist_2:
             series.addLog(None, section.n, "Modify flag(s)")
         section.flags = restored_flags
+
+        if self.restored_names:
+            # the step neither made nor deleted these: no log, no new pin, and
+            # a renamed object's attributes, groups and hosts stay on its name
+            series.data.updateSection(
+                section, update_traces=True, log_events=False,
+                trace_names=self.restored_names
+            )
 
         # edit the undo/redo stacks and the current state
         # stamped as it goes onto the stack, the same way addState stamps the
@@ -911,7 +941,11 @@ class SectionStates():
             state = self.undo_states[0]
             # restore contours
             modified_contours = self.current_state.getModifiedContours()
-            section.replaceContours(state.getContours(), whole=True)
+            before, first = section.contours, state.getContours()
+            # this also takes back changes with no undo step, such as a script's
+            others = namesToMeasure(series, section.n, before, first)
+            self.restored_names = others - modified_contours
+            section.replaceContours(first, whole=True)
             restored_oids = getattr(state, "oids", {})
             # restore ztraces
             modified_ztraces = self.current_state.getModifiedZtraces()
@@ -2140,7 +2174,7 @@ class SeriesStates():
             section_states.current_state, "keeps_emptied", False
         )
         step = SectionStep(
-            objects=_changedObjects(section),
+            objects=_changedObjects(section) | section_states.restored_names,
             ztraces=set(series.modified_ztraces),
             tform_moved=not section.tform.equals(tform_before),
         )
