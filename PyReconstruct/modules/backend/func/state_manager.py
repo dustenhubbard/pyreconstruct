@@ -5,6 +5,7 @@ import itertools
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PyReconstruct.modules.datatypes import (
     Series,
@@ -765,6 +766,23 @@ class SectionStates():
         )
         self.initialized = True
     
+    def outdated(self, section : Section) -> bool:
+        """True if the first undo would take out an edit made without a step,
+        given the section as just read. Hiding does not count (findFlag)."""
+        if self.undo_states or section.isModified():
+            return False
+        def content(held, contours):
+            return (
+                {n: [t.getList()[:6] + t.getList()[7:] for t in c] for n, c in contours.items()},
+                {a: t.getList() for a, t in held.tforms.items()},
+                [f.getList() for f in held.flags])
+        old = self.current_state
+        with suppress(OSError, ValueError):  # the copy is gone or damaged
+            if old.contours_fp and Path(old.contours_fp).read_bytes() == Path(section.filepath).read_bytes():
+                return False
+            return content(old, old.getContours()) != content(section, section.contours)
+        return True
+
     def addState(self, section : Section, series : Series, merge=False):
         """Add a new undo state (called when an action is performed).
 
@@ -1605,7 +1623,7 @@ class SeriesStates():
             return self.section_states_dict[index]
         elif type(index) is Section:
             section_states = self.section_states_dict[index.n]
-            if not section_states.initialized:
+            if not section_states.initialized or section_states.outdated(index):
                 section_states.initialize(index, self.series)
             return section_states
     

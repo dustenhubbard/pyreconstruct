@@ -5234,6 +5234,8 @@ class MainWindow(QMainWindow):
             group_name,
             labels
         )
+        if imported is not None:  # an older step would take the labels out again
+            self.field.series_states.clear()
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
@@ -7072,6 +7074,7 @@ class MainWindow(QMainWindow):
                     zarr_fp,
                     group,
                 )
+                self.field.series_states.clear()  # as in importLabels
                 self.field.reload()
                 # the Section list's Autoseg labels column reads the first
                 # group that imported; List > Set autoseg labels picks another

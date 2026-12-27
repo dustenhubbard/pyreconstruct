@@ -976,6 +976,9 @@ You can't undo deleting sections or reordering sections, and each warns
 before running. Imported palettes and
 brightness/contrast profiles can't be undone either.
 
+You can't undo a label import from a Zarr either. It also clears the undo
+history, so `Cmd+Z` can't take back an edit you made before the import.
+
 ### Focus mode
 
 To work on one object, press `P`, then `Cmd+D` to clear the selection. Click
