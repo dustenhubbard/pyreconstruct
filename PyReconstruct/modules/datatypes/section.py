@@ -1728,11 +1728,16 @@ class Section():
                 section_file.flush()
                 os.fsync(section_file.fileno())
    
-    def save(self, update_series_data=True):
+    def save(self, update_series_data=True, deletes=False):
         """Save file into json.
         
             Params:
                 update_series_data (bool): True if series data object should be updated
+                deletes (bool): True if the caller changed the section only
+                    by deleting traces. If the write raises and the file can't
+                    be checked, the objects then stay listed on the section,
+                    for the next delete to finish (SeriesData.putBack). After
+                    any other change the list goes by what was to be written.
         """
         if self.series.isWelcomeSeries():
             return
@@ -1821,10 +1826,10 @@ class Section():
                     try:
                         if writing is None or series_data.sameFile(self.n, was):
                             series_data.putBack(update)
-                        elif series_data.sameFile(self.n, self._written_state):
-                            series_data.finishUpdate(update)
-                        else:
+                        elif deletes and not series_data.sameFile(self.n, self._written_state):
                             series_data.putBack(update, either=True)
+                        else:
+                            series_data.finishUpdate(update)
                     except BaseException:
                         # the write's error is the one raised
                         raise error

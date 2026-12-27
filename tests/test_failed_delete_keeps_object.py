@@ -427,7 +427,7 @@ def _checkListed(series, names):
     for name in names:
         on = set(_onFile(series, name))
         assert on <= series.getObjectSections([name])
-        assert not on or name == RENAMED or _carried(series, name)["hosts"] == [HOST]
+        assert not on or _carried(series, name)["hosts"] == [HOST]
         assert not on or series.getAttr(name, "comment")
 
 
@@ -436,9 +436,13 @@ TAKE = {
     "delete": lambda s, n: s.deleteObjects([OBJECT, SECOND]),
     "delete here": lambda s, n: s.deleteTracesFromSections([OBJECT, SECOND], [n]),
     "delete all traces": lambda s, n: s.deleteAllTraces(OBJECT),
-    "rename": lambda s, n: s.editObjectAttributes([OBJECT], name=RENAMED),
-    "rename onto another": lambda s, n: s.editObjectAttributes([OBJECT], name=SECOND),
-    "split": lambda s, n: s.splitObject(OBJECT),
+}
+GIVE = {
+    "rename": lambda s, states=None: s.editObjectAttributes(
+        [OBJECT], name=RENAMED, series_states=states),
+    "rename onto another": lambda s, states=None: s.editObjectAttributes(
+        [OBJECT], name=SECOND, series_states=states),
+    "split": lambda s, states=None: s.splitObject(OBJECT, states),
 }
 
 
@@ -447,12 +451,12 @@ TAKE = {
 @pytest.mark.parametrize("take", list(TAKE))
 def test_a_write_nobody_can_check_leaves_no_trace_unlisted(
         window, series, monkeypatch, take, snum, replaced):
-    """The list names what the section had and what it was given, and trying
-    again clears what the file lacks."""
+    """The list names what the section had, and deleting again clears what the
+    file lacks."""
     locked = _carried(series, LOCKED)
     with _uncheckedWrite(monkeypatch, series, snum, replaced):
         TAKE[take](series, snum)
-    names = [n for n in (OBJECT, SECOND, RENAMED) if n in series.data["objects"]]
+    names = [n for n in (OBJECT, SECOND) if n in series.data["objects"]]
     _checkListed(series, names)
     assert OBJECT in names
 
@@ -464,10 +468,9 @@ def test_a_write_nobody_can_check_leaves_no_trace_unlisted(
     else:
         assert OBJECT not in series.data["objects"] and _onFile(series) == []
         assert _carried(series) == NOTHING and _deletions(series) == 1
-    _checkListed(series, [SECOND, RENAMED])
-    series.deleteObjects([OBJECT, SECOND, RENAMED])
+    _checkListed(series, [SECOND])
+    series.deleteObjects([OBJECT, SECOND])
     _checkGone(window, [OBJECT, SECOND], locked)
-    assert _onFile(series, RENAMED) == []
 
 
 @pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
@@ -488,10 +491,10 @@ def test_a_name_given_in_a_write_nobody_can_check_is_a_new_object(
         window, series, monkeypatch, replaced):
     """It is listed, so it has an id, and trying again keeps that one."""
     with _uncheckedWrite(monkeypatch, series, 40, replaced):
-        TAKE["rename"](series, 40)
+        GIVE["rename"](series)
     given = set(series.data.object_ids.live(RENAMED))
     assert given
-    TAKE["rename"](series, 40)
+    GIVE["rename"](series)
     assert series.data.object_ids.live(RENAMED) == given
 
 
@@ -656,57 +659,64 @@ def _inHistory(states, n):
     }))
 
 
+def _listedOn(series, n):
+    """The objects the list has on section n."""
+    return {
+        name for name in series.data["objects"]
+        if n in series.getObjectSections([name])
+    }
+
+
 @pytest.mark.parametrize("how", ["replaced", "not replaced", "edited before"])
 @pytest.mark.parametrize("again", ["same", "delete"])
 @pytest.mark.parametrize("snum", [40, 43, 46], ids=["first", "middle", "last"])
-@pytest.mark.parametrize("take", ["rename", "rename onto another", "split"])
+@pytest.mark.parametrize("take", list(GIVE))
 def test_undo_and_redo_after_a_new_name_nobody_can_check(
         window, series, monkeypatch, take, snum, again, how):
     """The new name took the traces in a write nobody can check, and the
-    command is run again, or the old name is deleted. That section has no
-    undo step, so Undo and Redo leave it renamed and move every other trace.
-    The files and the list agree each time, and so does the history."""
+    command is run again, or the old name is deleted. The list has that
+    section as it was to be written, and it has no undo step: the second
+    command, Undo and Redo leave it, and move every other trace. The files
+    and the list agree on every section but one whose write did not happen."""
     states = window.field.series_states
-    run = {
-        "delete": lambda: series.deleteObjects([OBJECT], states),
-        "rename": lambda: series.editObjectAttributes(
-            [OBJECT], name=RENAMED, series_states=states),
-        "rename onto another": lambda: series.editObjectAttributes(
-            [OBJECT], name=SECOND, series_states=states),
-        "split": lambda: series.splitObject(OBJECT, states),
-    }
     if how == "edited before":
         series.editObjectAttributes([OBJECT, SECOND], color=(1, 2, 3), series_states=states)
     start = {n: _inFile(series, n) for n in HOLDING}
     with _uncheckedWrite(monkeypatch, series, snum, how != "not replaced"):
-        run[take]()
-    run[take if again == "same" else "delete"]()
+        GIVE[take](series, states)
+    left, listed = _inFile(series, snum), _listedOn(series, snum)
+    assert OBJECT not in listed
+    if how == "not replaced":
+        assert left == start[snum]
+        assert set(start[snum]) - {OBJECT} <= listed
+        assert (SECOND in listed) == (take == "rename onto another" or SECOND in left)
+        assert take == "rename onto another" or len(listed) == len(left)
+    else:
+        assert left != start[snum] and listed == set(left)
+
+    if again == "same":
+        GIVE[take](series, states)
+    else:
+        series.deleteObjects([OBJECT], states)
     end = {n: _inFile(series, n) for n in HOLDING}
-    # the section renamed with no undo step
-    left = None if how == "not replaced" else snum
+    assert end[snum] == left
+    assert all(OBJECT not in end[n] for n in HOLDING if n != snum)
     # the first try's sections before the write that raised are its own step
-    undone = {n: end[n] if n < snum or n == left else start[n] for n in HOLDING}
-    first = {n: end[n] if n == left else start[n] for n in HOLDING}
+    undone = {n: end[n] if n <= snum else start[n] for n in HOLDING}
+    first = {n: end[n] if n == snum else start[n] for n in HOLDING}
 
     def check(expected):
         for n in HOLDING:
             assert _inFile(series, n) == expected[n]
-            held = start[n] if n == left else expected[n]
+            assert _listedOn(series, n) == (listed if n == snum else set(expected[n]))
+            held = start[n] if n == snum else expected[n]
             assert not states[n].initialized or _inHistory(states, n) == held
-        for name in {name for n in HOLDING for name in (*start[n], *end[n])}:
-            on = {n for n in HOLDING if name in expected[n]}
-            listed = series.getObjectSections([name]) & set(HOLDING)
-            # a name given in a write that did not happen may stay listed
-            assert on <= listed if how == "not replaced" else on == listed
 
     def checkReopened(expected):
         with _reopened(window) as opened:
             for n in HOLDING:
                 assert _inFile(opened, n) == expected[n]
-                assert {
-                    name for name in opened.data["objects"]
-                    if n in opened.getObjectSections([name])
-                } == set(expected[n])
+                assert _listedOn(opened, n) == set(expected[n])
 
     check(end)
     for _ in range(2):
@@ -717,9 +727,67 @@ def test_undo_and_redo_after_a_new_name_nobody_can_check(
     checkReopened(end)
     for redo, expected in ((False, undone), (False, first), (True, undone), (True, end)):
         states.undoState(redo=redo)
+        if expected is first and snum == 40 and take != "rename onto another":
+            # the first try has no section to undo, only the object's
+            # alignment, and the list is read from the files after that
+            # (SeriesState.applySeriesAttributes)
+            listed = set(left)
         check(expected)
         if expected is undone and not redo:
             checkReopened(undone)
+
+
+@pytest.mark.parametrize("again", ["same", "delete"])
+@pytest.mark.parametrize("take", list(GIVE))
+def test_a_name_used_again_after_its_last_section_was_renamed(
+        window, series, monkeypatch, take, again):
+    """The object ended with its last section, in a write nobody can check.
+    Undo of the second command brings nothing of it back, so a new object of
+    that name has none of it."""
+    states = window.field.series_states
+    with _uncheckedWrite(monkeypatch, series, 46):
+        GIVE[take](series, states)
+    assert OBJECT not in series.data["objects"]
+    assert _carried(series) == NOTHING and _deletions(series) == 1
+    if again == "same":
+        GIVE[take](series, states)
+    else:
+        series.deleteObjects([OBJECT], states)
+    window.undo()
+    with _reopened(window) as opened:
+        assert _onFile(opened) == [] and _carried(opened) == NOTHING
+        _add(opened, OBJECT, [50])
+        assert not opened.getAttr(OBJECT, "comment")
+        assert opened.getAttr(OBJECT, "3D_mode") == "surface"
+        carried = _carried(opened)
+        assert carried["groups"] == carried["hosts"] == []
+
+
+@pytest.mark.parametrize("again", ["same", "delete"])
+def test_two_renames_to_one_name_nobody_can_check(window, series, monkeypatch, again):
+    """The first did not happen, and the second did. No trace goes with Undo
+    or Redo of the command tried after them."""
+    states = window.field.series_states
+
+    def rename(name):
+        series.editObjectAttributes([name], name=RENAMED, series_states=states)
+
+    with _uncheckedWrite(monkeypatch, series, 43, False):
+        rename(OBJECT)
+    with _uncheckedWrite(monkeypatch, series, 43):
+        rename(SECOND)
+    left = _inFile(series, 43)
+    assert (len(left[OBJECT]), len(left[RENAMED])) == (1, 1) and SECOND not in left
+    if again == "same":
+        rename(SECOND)
+    else:
+        series.deleteObjects([SECOND], states)
+    assert _inFile(series, 43) == left
+    for redo in (False, True, False, True):
+        window.undo(redo=redo)
+        assert _inFile(series, 43) == left
+    with _reopened(window) as opened:
+        assert _inFile(opened, 43) == left
 
 
 @pytest.mark.parametrize("again", ["same", "delete"])
@@ -805,8 +873,7 @@ def test_a_script_finishes_it_after_save_as(window, series, monkeypatch, tmp_pat
     states = window.field.series_states
     run = {
         "delete": lambda: series.deleteObjects([OBJECT], states),
-        "rename": lambda: series.editObjectAttributes(
-            [OBJECT], name=RENAMED, series_states=states),
+        "rename": lambda: GIVE["rename"](series, states),
     }[take]
     with _uncheckedWrite(monkeypatch, series, 43):
         run()
@@ -819,43 +886,69 @@ def test_a_script_finishes_it_after_save_as(window, series, monkeypatch, tmp_pat
     assert len(states[43].undo_states) == (take == "delete")
 
 
-@pytest.mark.parametrize("how", ["delete", "script", "script and more"])
-@pytest.mark.parametrize("since", ["not replaced", "drawn again", "list corrected"])
+@pytest.mark.parametrize("since", ["drawn again", "deleted and drawn again"])
 def test_a_later_delete_nobody_can_check_has_its_undo_step(
-        window, series, monkeypatch, since, how):
-    """What a rename left to know of a section is used once, or not at all if
-    the old name has traces there: they come back with Undo."""
+        window, series, monkeypatch, since):
+    """The object is on the section again after a rename nobody could check."""
     states = window.field.series_states
-    replaced = since != "not replaced"
-    with _uncheckedWrite(monkeypatch, series, 43, replaced):
-        series.editObjectAttributes([OBJECT], name=RENAMED, series_states=states)
-    if since == "list corrected":
+    with _uncheckedWrite(monkeypatch, series, 43):
+        GIVE["rename"](series, states)
+    if since == "deleted and drawn again":
         series.deleteObjects([OBJECT], states)
         assert _onFile(series) == []
-    if replaced:
-        assert OBJECT not in _inFile(series, 43)
-        _add(series, OBJECT, [43])
-        states.clear()
+    assert OBJECT not in _inFile(series, 43)
+    _add(series, OBJECT, [43])
+    states.clear()
     before = _inFile(series, 43)
     assert before[OBJECT]
-    if how != "delete":
-        section = series.loadSection(43)
-        states[section]
-        section.deleteTraces([*section.contours[OBJECT]])
-        if how == "script and more":
-            other = RENAMED if replaced else LOCKED
-            section.editTraceAttributes([*section.contours[other]], None, (7, 8, 9), None, None)
-        with _uncheckedWrite(monkeypatch, series, 43):
-            section.save()
-    else:
-        with _uncheckedWrite(monkeypatch, series, 43):
-            series.deleteTracesFromSections([OBJECT], [43], states)
+    with _uncheckedWrite(monkeypatch, series, 43):
+        series.deleteTracesFromSections([OBJECT], [43], states)
     assert OBJECT not in _inFile(series, 43)
     series.deleteObjects([OBJECT], states)
     assert _onFile(series) == [] and OBJECT not in series.data["objects"]
     states.undoState()
     assert _inFile(series, 43)[OBJECT] == before[OBJECT]
     assert 43 in series.getObjectSections([OBJECT])
+
+
+@pytest.mark.parametrize("more", [False, True], ids=["only deleted", "and added"])
+def test_a_save_that_does_not_say_it_deletes_is_listed_as_written(
+        window, series, monkeypatch, more):
+    """A script deletes a trace and saves the section itself."""
+    states = window.field.series_states
+    section = series.loadSection(43)
+    states[section]
+    section.deleteTraces([*section.contours[OBJECT]])
+    if more:
+        other = section.contours[SECOND][0].copy()
+        other.points = [(4.0, 4.0), (5.0, 4.0), (5.0, 5.0)]
+        section.addTrace(other)
+    with _uncheckedWrite(monkeypatch, series, 43):
+        section.save()
+    left = _inFile(series, 43)
+    assert OBJECT not in left and len(left[SECOND]) == 1 + more
+    assert _listedOn(series, 43) == set(left)
+    series.deleteObjects([OBJECT], states)
+    for redo in (False, True):
+        states.undoState(redo=redo)
+        assert _inFile(series, 43) == left
+
+
+@pytest.mark.parametrize("replaced", [True, False], ids=["replaced", "not replaced"])
+def test_a_delete_by_tags_nobody_can_check(window, series, monkeypatch, replaced):
+    """The object has a trace left there, so the list has that one."""
+    section = series.loadSection(43)
+    trace = section.contours[OBJECT][0].copy()
+    trace.tags = {"wrong"}
+    section.addTrace(trace)
+    section.save()
+    with _uncheckedWrite(monkeypatch, series, 43, replaced):
+        series.deleteAllTraces(OBJECT, {"wrong"})
+    assert len(_inFile(series, 43)[OBJECT]) == (1 if replaced else 2)
+    assert len(series.data["objects"][OBJECT].traces[43]) == 1
+    series.deleteAllTraces(OBJECT, {"wrong"})
+    assert len(_inFile(series, 43)[OBJECT]) == 1
+    assert _onFile(series) == HOLDING == sorted(series.getObjectSections([OBJECT]))
 
 
 def test_a_rename_saved_twice_that_nobody_can_check(window, series, monkeypatch):
@@ -874,47 +967,6 @@ def test_a_rename_saved_twice_that_nobody_can_check(window, series, monkeypatch)
     for redo in (False, True):
         states.undoState(redo=redo)
         _checkSections(series, {43: end})
-
-
-@pytest.mark.parametrize("trade", [(0, 1), (0, 43)], ids=["others", "this one"])
-def test_sections_renumbered_after_a_rename_nobody_can_check(
-        window, series, monkeypatch, trade):
-    """What is known of the section holds while it has its number, and is
-    never taken for another section's."""
-    with _uncheckedWrite(monkeypatch, series, 43):
-        series.editObjectAttributes([OBJECT], name=RENAMED)
-    renamed, (a, b) = _inFile(series, 43), trade
-    series.reorderSections({n: {a: b, b: a}.get(n, n) for n in series.sections})
-    at = {a: b, b: a}.get(43, 43)
-    assert [n for n, names in series.data.moved.items() if names] == ([43] if at == 43 else [])
-
-    states = window.field.series_states
-    states.clear()
-    series.deleteObjects([OBJECT], states)
-    assert _onFile(series) == [] and OBJECT not in series.data["objects"]
-    assert _inFile(series, at) == renamed
-    if at == 43:
-        states.undoState()
-        assert _inFile(series, 43) == renamed
-        assert _onFile(series) == [44, 45, 46] == sorted(series.getObjectSections([OBJECT]))
-
-
-def test_a_refresh_corrects_the_list(window, series, monkeypatch):
-    """Nothing is left to know: a delete after it has its undo step."""
-    with _uncheckedWrite(monkeypatch, series, 43):
-        series.editObjectAttributes([OBJECT], name=RENAMED)
-    series.data.refresh()
-    assert sorted(series.getObjectSections([OBJECT])) == _onFile(series) == [44, 45, 46]
-    assert not any(series.data.moved.values())
-
-
-def test_a_delete_that_only_corrects_the_list_marks_the_series(window, series, monkeypatch):
-    """It ends the object, which Save has to write."""
-    with _uncheckedWrite(monkeypatch, series, 46):
-        series.editObjectAttributes([OBJECT], name=RENAMED)
-    series.modified = False
-    assert series.deleteTracesFromSections([OBJECT], [46]) == ([], [46])
-    assert OBJECT not in series.data["objects"] and series.modified
 
 
 def test_undo_of_a_delete_finished_at_the_second_try(window, series):
