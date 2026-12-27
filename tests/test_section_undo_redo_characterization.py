@@ -8,10 +8,11 @@ written (and their order), the undo and redo stacks, and that the contours and
 the transforms go back through `Section`, which keeps the columnar store in
 step.
 
-Undo with one state left and with several are covered separately. Both walk back
-through the states for each name the current state touched. With several, a name
-no earlier state holds is left behind as an empty contour. With one, no such
-contour stays, and the names go back in the baseline's order.
+Two branches of undo are covered separately because they restore traces in
+different ways. With one undo state left, undo replaces the section's contours
+wholesale with the baseline. With several, it walks back through the states
+for each name the current state touched, and a name no earlier state holds is
+left behind as an empty contour.
 """
 
 import pytest
@@ -128,7 +129,7 @@ def bench(real_series):
 
 
 # --------------------------------------------------------------------------- #
-# one undo state: back at the baseline                                         #
+# one undo state: the wholesale branch                                         #
 # --------------------------------------------------------------------------- #
 def test_undo_with_one_state_restores_traces_ztraces_tforms_and_flags(bench):
     bench.edit(add=[("a", A1)], ztrace_point=(9.0, 9.0), tform=shifted(3.0),

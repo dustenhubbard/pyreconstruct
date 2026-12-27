@@ -3115,7 +3115,7 @@ def test_mass_delete_of_several_objects_on_one_section(real_series):
 def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series):
     """The undo restore, driven through `SectionStates` itself.
 
-    `undoState` puts back the contours the step changed, through
+    `undoState` puts back all the contours, or just the changed names, through
     `Section.replaceContours`. Set on `section.contours` directly, they leave
     the store behind, and the `addTrace` at the bottom of this test raises
     `ColumnarDualWriteMismatch`, which is a crash in the user's face on the
@@ -3125,17 +3125,15 @@ def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series
 
     states = SectionStates(real_section, real_series)
 
-    before = real_section.tracesAsList()
-    name = before[0].name
-    real_section.addTrace(_aTrace(real_section, name=name))
+    before = len(real_section.tracesAsList())
     states.addState(real_section, real_series)
-    assert len(real_section.tracesAsList()) == len(before) + 1
+    real_section.addTrace(_aTrace(real_section, name="undone_by_the_dual_write_test"))
+    assert len(real_section.tracesAsList()) == before + 1
 
     states.undoState(real_section, real_series)
-    after = real_section.tracesAsList()
-    assert len(after) == len(before) and not any(
-        t is old for t in after if t.name == name for old in before
-    ), "the undo restored nothing, so this test is not exercising the rebind"
+    assert len(real_section.tracesAsList()) == before, (
+        "the undo restored nothing, so this test is not exercising the rebind"
+    )
 
     ## The rebind really did replace the trace objects: this is the state that
     ## used to leave `_column_rows` keyed on discarded traces.

@@ -2102,41 +2102,10 @@ class Section():
         """True if a transform's change time moved since tracking was cleared."""
         return dict(self.tform_changed or {}) != dict(self.tform_changed_copy or {})
 
-    def _keepBefore(self, trace : Trace, new=False):
-        """Keep a copy of a trace the tracked edit is about to change or
-        remove, once, or None for a trace the edit adds (tracesBefore)."""
-        before = self.__dict__.setdefault("traces_before", {})
-        if id(trace) not in before:
-            before[id(trace)] = trace, None if new else trace.copy()
-
-    def tracesBefore(self, contours : dict) -> dict:
-        """The traces of contours as they were before the edit the section
-        tracks (added_traces, removed_traces). Only a write that goes around
-        the section, or a replaced contour (replaceContours), shows as it is now.
-
-            Params:
-                contours (dict): name -> a copy of the contour as it is now
-            Returns:
-                (dict): name -> a list of traces
-        """
-        kept = self.__dict__.get("traces_before", {})
-        before = {
-            name: [
-                copy for trace, copy in zip(self.contours.get(name, ()), contour)
-                if id(trace) not in kept
-            ]
-            for name, contour in contours.items()
-        }
-        for _, trace in kept.values():
-            if trace is not None and trace.name in before:
-                before[trace.name].append(trace)
-        return before
-
     def clearTracking(self):
         """Clear the added_traces and removed_traces lists."""
         self.added_traces = []
         self.removed_traces = []
-        self.traces_before = {}
         self.modified_contours = set()
         self.ztraces_before = {}
         self.tforms_values_copy = [t.copy() for t in self.tforms.values()]
@@ -3006,7 +2975,6 @@ class Section():
             self.contours[trace.name] = Contour(trace.name, [trace])
 
         self.added_traces.append(trace)
-        self._keepBefore(trace, new=True)
 
         self._dualWriteAppend(trace)  # test-only; a no-op in every shipped launch
 
@@ -3041,7 +3009,6 @@ class Section():
             self._checkCountBeforeEdit("removeTrace")
             self.contours[trace.name].remove(trace)
             self.removed_traces.append(trace)
-            self._keepBefore(trace)
             self._dualWriteRemove(trace)  # test-only; see the harness block above
         if log_event:
             self._addLog(trace.name, "Delete trace(s)")
@@ -3448,8 +3415,6 @@ class Section():
                     already there stays, and the next edit of that contour or
                     a refresh of the whole section picks up the new value
         """
-        if attribute != "hidden":  # no part of the comparison with before
-            self._keepBefore(trace)
         setattr(trace, attribute, value)
         self._dualWriteAttribute(trace, attribute, value, check)
         if mark:
@@ -3472,7 +3437,6 @@ class Section():
                 trace (Trace): the trace to change; the section must hold it
                 points (list): the new points, which the trace then holds
         """
-        self._keepBefore(trace)
         trace.points = points
         self._dualWriteGeometry(trace)
         self.modified_contours.add(trace.name)
