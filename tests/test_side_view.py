@@ -468,6 +468,15 @@ def redrawn(window):
     return window.cuts[1, sv.ALONG_X].center[1]
 
 
+def answered(window):
+    """The same, with the click made after the window's question was read."""
+    end = time.monotonic() + 10
+    while not window._questionRead():
+        assert time.monotonic() < end, "the question did not come on screen"
+        QTest.qWait(10)
+    return redrawn(window)
+
+
 def test_redraw_follows_the_trace(opened, main_window):
     addNear(main_window, 0.5)
     moveFirst(main_window, 2)     # past the other one, which is now nearer to the old place
@@ -478,29 +487,164 @@ def test_redraw_follows_the_trace(opened, main_window):
 ASKED = 'The traces of "d1" on section 3 changed, so the cuts stay where they were.'
 
 
-def test_redraw_follows_the_trace_through_undo_redo_and_paging(opened, main_window):
+def test_the_place_stays_through_undo_redo_and_paging(opened, main_window):
     field = main_window.field
     addNear(main_window, 3)
     redrawn(opened)
     moveFirst(main_window, 4)     # to 10, past the other at 9
     assert redrawn(opened) == pytest.approx(10)
     field.undoState()
-    assert redrawn(opened) == pytest.approx(6)
+    assert redrawn(opened) == pytest.approx(10)
+    assert opened.message.startswith(ASKED)
     field.undoState(redo=True)
     assert redrawn(opened) == pytest.approx(10)
+    assert ASKED not in opened.message
     main_window.changeSection(5)
     main_window.changeSection(6)
     assert redrawn(opened) == pytest.approx(10)
     main_window.changeSection(3)
     assert redrawn(opened) == pytest.approx(10)
     assert ASKED not in opened.message
-    # found again, so it is followed from here
     section = field.section
-    section.selected_traces = [t for t in section.contours["d1"] if t.getCentroid()[1] > 9.5]
+    section.selected_traces = [trace] = [t for t in section.contours["d1"] if t.getCentroid()[1] > 9.5]
     section.translateTraces(0, -3)
-    section.selected_traces = []
-    assert redrawn(opened) == pytest.approx(7)
-    assert ASKED not in opened.message
+    assert redrawn(opened) == pytest.approx(10)
+    assert opened.message.startswith(ASKED)
+    assert answered(opened) == pytest.approx(7)
+    assert opened.trace is trace and ASKED not in opened.message
+
+
+@pytest.mark.parametrize("paged", [False, True])
+def test_a_copy_left_in_the_old_place_is_not_taken_for_the_trace(opened, main_window, paged):
+    field = main_window.field
+    addNear(main_window, 0)
+    field.section.contours["d1"][1].tags = {"copy"}
+    redrawn(opened)
+    moveFirst(main_window, 4)
+    assert redrawn(opened) == pytest.approx(10)
+    if paged:
+        pageAway(main_window)
+        assert redrawn(opened) == pytest.approx(10)
+        assert ASKED not in opened.message
+    field.section.selected_traces = [t for t in field.section.contours["d1"] if not t.tags]
+    field.section.deleteTraces()
+    field.saveState()
+    left, = field.section.contours["d1"]
+    assert left.tags == {"copy"} and not field.section.selected_traces
+    for _ in range(2):
+        assert redrawn(opened) == pytest.approx(10)
+        assert opened.trace is not left and opened.message.startswith(ASKED)
+
+
+@pytest.mark.parametrize("paged", [False, True])
+def test_a_trace_that_took_the_place_of_the_first_is_not_followed(opened, main_window, paged):
+    field = main_window.field
+    first, = field.section.contours["d1"]
+    addNear(main_window, 3)
+    other, = (t for t in field.section.contours["d1"] if t is not first)
+    first.tags, other.tags = {"first"}, {"other"}
+    field.saveState()
+    assert redrawn(opened) == pytest.approx(6)
+    # back in the same order, each where the other one was
+    for trace, dy in ((first, 4), (other, -3), (first, -1)):
+        field.section.selected_traces = [trace]
+        field.section.translateTraces(0, dy)
+    field.section.selected_traces = []
+    field.saveState()
+    if not paged:
+        assert redrawn(opened) == pytest.approx(9)
+        assert opened.trace is first
+        return
+    pageAway(main_window)
+    assert redrawn(opened) == pytest.approx(6)
+    other, = (t for t in field.section.contours["d1"] if t.tags == {"other"})
+    assert opened.trace is not other
+    field.section.selected_traces = [other]
+    field.section.translateTraces(0, -2)
+    field.section.selected_traces = []
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED)
+
+
+def loseTrace(main_window, paged):
+    """Leave the object with one changed trace that the window does not know,
+    selected for something else."""
+    field = main_window.field
+    if paged:
+        pageAway(main_window)
+        trace, = field.section.contours["d1"]
+    else:
+        addNear(main_window, 0)
+        first, trace = field.section.contours["d1"]
+        field.section.selected_traces = [first]
+        field.section.deleteTraces()
+    field.section.selected_traces = [trace]
+    field.section.translateTraces(0, 4)
+    field.saveState()
+    return trace
+
+
+@pytest.mark.parametrize("paged", [False, True])
+def test_cancel_neither_answers_nor_hides_the_question(opened, main_window, paged):
+    trace = loseTrace(main_window, paged)
+    opened.redraw_button.click()
+    opened.cancel_button.click()
+    assert opened.message.startswith(ASKED) and "Canceled: 7 of 7" in opened.message
+    assert redrawn(opened) == pytest.approx(6)      # clicked before it was on screen
+    assert opened.message.startswith(ASKED)
+    assert answered(opened) == pytest.approx(10)
+    assert opened.trace is trace and ASKED not in opened.message
+
+
+@pytest.mark.parametrize("canceled", [False, True])
+@pytest.mark.parametrize("paged", [False, True])
+def test_a_changed_control_does_not_answer_the_question(opened, main_window, paged, canceled):
+    trace = loseTrace(main_window, paged)
+    opened.redraw_button.click()
+    if canceled:
+        opened.cancel_button.click()
+    for width in (8, 9):
+        opened.width_um.setValue(width)
+        end = time.monotonic() + 10
+        while opened.redraw_timer.isActive() or opened.waiting or not opened._questionRead():
+            assert time.monotonic() < end, "it was not drawn again"
+            QTest.qWait(10)
+        assert opened.cuts[1, sv.ALONG_X].width == width
+        assert opened.cuts[1, sv.ALONG_X].center[1] == pytest.approx(6)
+        assert opened.trace is not trace and opened.message.startswith(ASKED)
+    opened.redraw()               # one read replaces another
+    opened.redraw()
+    wait(opened)
+    assert opened.cuts[1, sv.ALONG_X].center[1] == pytest.approx(6)
+    assert answered(opened) == pytest.approx(10)
+
+
+def test_a_double_click_does_not_answer_its_own_question(opened, main_window, monkeypatch):
+    monkeypatch.setattr(QApplication, "doubleClickInterval", lambda: 60_000)
+    loseTrace(main_window, True)
+    assert redrawn(opened) == pytest.approx(6)
+    end = time.monotonic() + 10
+    while opened.asked_at is None:
+        assert time.monotonic() < end, "the question did not come on screen"
+        QTest.qWait(5)
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED)
+
+
+def test_other_messages_keep_the_question(opened, main_window):
+    loseTrace(main_window, True)
+    redrawn(opened)
+    main_window.field.propagate_tform = True
+    try:
+        opened.goToSection(5)
+    finally:
+        main_window.field.propagate_tform = False
+    assert opened.message.startswith(ASKED) and "End propagation recording first" in opened.message
+    # opened anew, on the middle of the view, there is no trace to ask about
+    main_window.field.section.selected_traces = []
+    main_window.openSideView()
+    wait(opened)
+    assert ASKED not in opened.message and opened.asked_at is None
 
 
 def test_a_trace_selected_for_something_else_is_not_followed(opened, main_window):
@@ -517,7 +661,7 @@ def test_a_trace_selected_for_something_else_is_not_followed(opened, main_window
     field.section.translateTraces(0, 1)
     assert redrawn(opened) == pytest.approx(6)
     assert opened.message.startswith(ASKED)
-    assert redrawn(opened) == pytest.approx(10)   # selected still, after it asked
+    assert answered(opened) == pytest.approx(10)  # selected still, after it asked
 
 
 @pytest.mark.parametrize("others", [0, 1])
@@ -531,11 +675,10 @@ def test_redraw_asks_when_the_trace_changed_out_of_sight(opened, main_window, ot
     assert redrawn(opened) == pytest.approx(6)
     assert opened.message.startswith(ASKED) and "more" not in opened.message
     field.section.selected_traces = [moved]
-    assert redrawn(opened) == pytest.approx(10)
+    assert answered(opened) == pytest.approx(10)
     assert ASKED not in opened.message
     field.section.selected_traces = []
     assert redrawn(opened) == pytest.approx(10)
-    # the first drawings were of a trace that may have been another one
     field.undoState()
     assert redrawn(opened) == pytest.approx(10)
     assert opened.message.startswith(ASKED)
@@ -600,7 +743,7 @@ def test_of_two_equal_outlines_none_is_picked(opened, main_window):
     assert redrawn(opened) == pytest.approx(6)
     assert opened.message.startswith(ASKED)
     field.section.selected_traces = [tagged]
-    assert redrawn(opened) == pytest.approx(6)
+    assert answered(opened) == pytest.approx(6)
     assert opened.trace is tagged and ASKED not in opened.message
 
 
@@ -636,6 +779,7 @@ def test_with_the_trace_gone_from_its_section_the_nearest_one_is_used(opened, ma
     wait(opened)
     # section 2, where "default" is off by the step in x
     assert opened.cuts[1, sv.ALONG_X].center == pytest.approx((4 + STEP_X, 6))
+    assert opened.message.startswith('No trace of "d1" was found on the section you started from')
 
 
 def insertSection(main_window, at):
