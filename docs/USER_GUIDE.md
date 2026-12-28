@@ -1401,10 +1401,10 @@ the one below along y, because a step along y doesn't show in a cut along x.
 The side view only reads the series. Clicking a row does what paging to that
 section does, but not while propagation recording is on. After you edit a trace
 or a transform, or insert or delete sections, click **Redraw**. The cuts follow
-the trace you started from. If PyReconstruct can't tell it from the object's
-other traces on that section, the cuts stay where they were and the window asks
-you to select one. Large PNG and JPG files take longest to read, and **Cancel**
-keeps the rows read so far.
+the trace you started from. If you page away from its section, or undo, and the
+object's traces there change, PyReconstruct can lose track of it. The cuts then
+stay where they were, and the window asks you to select a trace there. Large PNG
+and JPG files take longest to read, and **Cancel** keeps the rows read so far.
 
 ### Adjusting a section's transform
 

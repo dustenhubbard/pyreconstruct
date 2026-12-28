@@ -41,9 +41,9 @@ MAX_READERS = 4
 # memory the images being decoded at once may take together
 READER_BYTES = 2_000_000_000
 # most memory a pixel takes in the formats that ImageLayer draws as they are or
-# brings down to 8-bit gray, and in any other: read at 16 bits a channel,
-# premultiplied at 16, and kept as two 8-bit copies
-BYTES_PER_PIXEL, BYTES_PER_DEEP_PIXEL = 4, 24
+# brings down to 8-bit gray, and in any other: read at up to 32 bits a channel,
+# with two 8-bit copies and one at 16 bits on the way to them
+BYTES_PER_PIXEL, BYTES_PER_DEEP_PIXEL = 4, 32
 SHALLOW = (
     QImage.Format.Format_Grayscale8,
     QImage.Format.Format_Grayscale16,
@@ -207,8 +207,7 @@ def _readRow(layer : ImageLayer, mag : float, cut : Cut) -> Row:
     if cut.axis == ALONG_Y:
         # the image's top row is its highest y; a cut runs from low to high
         image, inside = image[::-1].T, inside[::-1].T
-    image = image.reshape(across, COLUMNS, along)
-    inside = inside.reshape(across, COLUMNS, along)
+    image, inside = (np.reshape(a, (across, COLUMNS, along)) for a in (image, inside))
     count = inside.sum(axis=(0, 2))
     total = (image * inside).sum(axis=(0, 2), dtype=np.int64)
     values = np.round(total / np.maximum(count, 1)).astype(np.uint8)

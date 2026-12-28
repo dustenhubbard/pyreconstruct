@@ -70,6 +70,11 @@ def tickStep(span : float, count : int) -> float:
     return 10 * power
 
 
+def sameOutline(a : tuple, b : tuple) -> bool:
+    """Whether two (points, closed) outlines are one. Saving rounds points."""
+    return a[1] == b[1] and a[0].shape == b[0].shape and np.allclose(a[0], b[0], rtol=0, atol=1e-6)
+
+
 class CutPicture(QWidget):
     """One cut: a row for each section, the first section at the top."""
 
@@ -114,6 +119,10 @@ class CutPicture(QWidget):
     def setStretch(self, stretch : int):
         self.stretch = stretch
         self.fitHeight()
+        self.update()
+
+    def setMarkColor(self, color : QColor):
+        self.color = color
         self.update()
 
     def setMarksShown(self, shown : bool):
@@ -263,8 +272,8 @@ class SideViewWindow(QWidget):
 
         self.name = None          # the object, or None for the view's middle
         self.trace = None         # its selected trace
-        self.outline = None       # and that trace's outline, as last drawn
-        self.alone = False        # whether it was the object's only one there
+        self.seen = []            # the object's outlines there, and which was it
+        self.asked = False        # whether the last redraw asked for a selection
         self.near = None          # the section the cut's place is taken from
         self.near_file = None     # and its file, which it keeps when renumbered
         self.place = None         # that place, before any transform
@@ -402,20 +411,19 @@ class SideViewWindow(QWidget):
         section = self.mainwindow.field.section
         self.near = section.n
         self.near_file = self.series.sections[section.n]
+        self.seen, self.asked = [], False
         self.trace = trace = section.selected_traces[0] if section.selected_traces else None
         if trace is not None:
             self.name = trace.name
             color = QColor(*trace.color)
-            self.outline = (np.array(list(trace.points), float), trace.closed)
-            self.alone = len(section.contours[self.name]) == 1
-            self.place = outlineCenter([self.outline])
+            self.place = outlineCenter([(np.array(list(trace.points), float), trace.closed)])
         else:
             self.name = None
             color = QColor(255, 255, 0)
             x, y, w, h = self.series.window
             self.place = section.tform.map(x + w / 2, y + h / 2, inverted=True)
         for picture in self.pictures.values():
-            picture.color = color
+            picture.setMarkColor(color)
         self.marks.setEnabled(self.name is not None)
         self.setWindowTitle(f"Side view: {self.name}" if self.name else "Side view")
         self._fillAlignments(*self._firstAlignments())
@@ -554,51 +562,60 @@ class SideViewWindow(QWidget):
 
     def _followTrace(self, outlines : list):
         """Take the cut's place from the trace the window was opened on, where
-        it is now. When it can't be told from the object's other traces on its
-        section, the place stays and the window says so."""
+        it is now. An undo, or paging away and back, makes a section's traces
+        anew. Which one it is then is certain only while the object's outlines
+        there are as they were in an earlier drawing. After any other change
+        the place stays, and the window asks for the trace to be selected. A
+        selection made before it asked may be for something else."""
         if not outlines:
             return
-        found = self._findTrace(outlines)
-        if found is None:
-            self.problems.append(
-                f'"{self.name}" has other traces on section {self.near}, so the cuts stay where they were. '
-                "To move them, select one there and click Redraw"
-            )
-            return
-        self.outline = outlines[found]
-        self.alone = len(outlines) == 1
-        self.place = outlineCenter([self.outline])
-
-    def _findTrace(self, outlines : list):
-        """Which of the object's outlines on its section is that trace's, or
-        None. An undo, or paging away and back, makes a section's traces anew:
-        it is then the one selected there, the only one there is, or the one
-        that has not changed."""
+        asked, self.asked = self.asked, False
         traces, selected = [], []
         for section in self.live:
             if section.n == self.near:
                 traces = list(section.contours[self.name])
                 selected = section.selected_traces
-        for i, trace in enumerate(traces):
-            if trace is self.trace:
-                return i
-        chosen = [i for i, trace in enumerate(traces) if any(trace is t for t in selected)]
-        same = [i for i, (points, _) in enumerate(outlines) if self._unchanged(points)]
-        if len(chosen) == 1:
-            found = chosen[0]
-        elif self.alone and len(outlines) == 1:
-            found = 0
-        elif same:
-            found = same[0]
-        else:
-            return None
-        self.trace = traces[found] if traces else None
-        return found
+        found = next((i for i, trace in enumerate(traces) if trace is self.trace), None)
+        if found is None:
+            same = self._seenBefore(outlines)
+            chosen = [i for i, trace in enumerate(traces) if any(trace is t for t in selected)]
+            if same and all(sameOutline(outlines[same[0]], outlines[i]) for i in same):
+                self.place = outlineCenter([outlines[same[0]]])
+                if len(same) > 1:
+                    return  # equal outlines: the place is known, the trace is not
+                found = same[0]
+            elif asked and len(chosen) == 1:
+                found = chosen[0]
+                self.seen = []
+            else:
+                self.asked = True
+                self.problems.append(
+                    f'The traces of "{self.name}" on section {self.near} changed, so the cuts stay where they were. '
+                    "To move them, select one there and click Redraw"
+                )
+                return
+        if traces:
+            self.trace = traces[found]
+        if found not in self._seenBefore(outlines):
+            self.seen.append((outlines, found))
+        self.place = outlineCenter([outlines[found]])
 
-    def _unchanged(self, points) -> bool:
-        """Whether these are the points last drawn. Saving rounds them."""
-        last = self.outline[0]
-        return points.shape == last.shape and np.allclose(points, last, rtol=0, atol=1e-6)
+    def _seenBefore(self, outlines : list) -> list:
+        """Which of these the trace can be, going by the earlier drawings that
+        had the same outlines in any order. More than one when outlines are
+        equal, or when traces had changed places."""
+        found = set()
+        for known, at in self.seen:
+            left = list(outlines)
+            for outline in known:
+                match = next((i for i, other in enumerate(left) if sameOutline(outline, other)), None)
+                if match is None:
+                    break
+                del left[match]
+            else:
+                if not left:
+                    found.update(i for i, other in enumerate(outlines) if sameOutline(known[at], other))
+        return sorted(found)
 
     def _outlinesOn(self, n : int) -> list:
         """The object's outlines on a section, read once for each redraw."""
@@ -725,6 +742,6 @@ class SideViewWindow(QWidget):
         """Close, and let go of everything read from the series."""
         self.close()
         self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
-        self.files, self.trace, self.outline = {}, None, None
+        self.files, self.trace, self.seen = {}, None, []
         for picture in self.pictures.values():
             picture.setCut(None, [], [])

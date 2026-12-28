@@ -268,18 +268,27 @@ def test_images_are_decoded_within_the_memory_limit(series):
     assert entered == [99] and memory.used == 0
 
 
-@pytest.mark.parametrize("name", ["Grayscale8", "Grayscale16", "RGB32", "ARGB32", "RGBA64"])
-def test_no_image_takes_more_memory_than_is_kept_for_it(series, tmp_path, name):
+@pytest.mark.parametrize("name", ["Grayscale8", "Grayscale16", "RGB32", "ARGB32", "RGBA64", "RGBA32FPx4"])
+def test_no_image_takes_more_memory_than_is_kept_for_it(series, tmp_path, monkeypatch, name):
+    path = str(tmp_path / "a.tif")
     image = QImage(64, 64, getattr(QImage.Format, f"Format_{name}"))
     image.fill(QColor(120, 30, 80, 100))
-    assert image.save(str(tmp_path / "a.png"))
+    assert image.save(path)
+    assert QImage(path).depth() == image.depth()
     source = sv.sectionSources(series)[0]
-    source.src_dir, source.src = str(tmp_path), "a.png"
+    source.src_dir, source.src = str(tmp_path), "a.tif"
+    # the file's image and all that is made from it, as if none went before the end
+    made, convert = [QImage(path).sizeInBytes()], QImage.convertToFormat
+
+    def counted(self, *args):
+        result = convert(self, *args)
+        made.append(result.sizeInBytes())
+        return result
+
     section = sv._Section(source)
-    layer = sv.ImageLayer(section, section.series)
-    held = {id(i): i.sizeInBytes() for i in (layer.image, layer._draw_image)}
-    decoded = QImage(str(tmp_path / "a.png")).sizeInBytes()
-    assert max(decoded, sum(held.values())) <= sv.imageBytes(source)
+    monkeypatch.setattr(QImage, "convertToFormat", counted)
+    assert sv.ImageLayer(section, section.series).image_found
+    assert sum(made) <= sv.imageBytes(source)
 
 
 ## ------------------------------------------------------------------ the data
@@ -377,8 +386,12 @@ def test_a_click_goes_to_the_row_that_is_drawn_there(opened, monkeypatch, ratio)
     monkeypatch.setattr(CutPicture, "devicePixelRatioF", lambda self: ratio)
     opened.marks.setChecked(False)
     opened.stretch.setCurrentIndex(opened.stretch.findData(10))
-    QTest.qWait(1)
+    opened.resize(opened.width(), 380)
     bar, view = opened.scroll.verticalScrollBar(), opened.scroll.viewport()
+    end = time.monotonic() + 10
+    while bar.maximum() < 20:
+        assert time.monotonic() < end, "there is nothing to scroll"
+        QTest.qWait(5)
     top = view.mapTo(opened, QPoint(0, 0)).y()
     clicked, seen, starts = [], set(), set()
     for picture in opened.pictures.values():
@@ -462,51 +475,133 @@ def test_redraw_follows_the_trace(opened, main_window):
     assert -1 in np.round(opened.pictures[1, sv.ALONG_X].marks[3], 6)
 
 
-def test_redraw_follows_the_only_trace_after_paging_and_undo(opened, main_window):
+ASKED = 'The traces of "d1" on section 3 changed, so the cuts stay where they were.'
+
+
+def test_redraw_follows_the_trace_through_undo_redo_and_paging(opened, main_window):
     field = main_window.field
-    pageAway(main_window)
-    moveFirst(main_window, 2)
-    assert redrawn(opened) == pytest.approx(8)
-    field.undoState()
-    assert redrawn(opened) == pytest.approx(6)
-    field.undoState(redo=True)
-    assert redrawn(opened) == pytest.approx(8)
-    main_window.changeSection(5)
-    main_window.changeSection(6)
-    assert redrawn(opened) == pytest.approx(8)
-
-
-def test_redraw_does_not_take_another_trace_for_the_one_it_followed(opened, main_window):
-    field = main_window.field
-    addNear(main_window, 3)
-    pageAway(main_window)
-    # made anew by the reload, but not changed
-    assert redrawn(opened) == pytest.approx(6)
-    assert "other traces" not in opened.message
-    pageAway(main_window)
-    moved = moveFirst(main_window, 4)     # to 10, with the other at 9
-    assert redrawn(opened) == pytest.approx(6)
-    assert opened.message.startswith('"d1" has other traces on section 3, so the cuts stay where they were.')
-    assert "more" not in opened.message
-    field.section.selected_traces = [moved]
-    assert redrawn(opened) == pytest.approx(10)
-    assert "other traces" not in opened.message
-    field.section.selected_traces = []
-    field.undoState()
-    assert redrawn(opened) == pytest.approx(10)
-    assert "other traces" in opened.message
-    field.undoState(redo=True)
-    assert redrawn(opened) == pytest.approx(10)
-    assert "other traces" not in opened.message
-
-
-def test_the_trace_that_is_left_is_not_taken_for_a_deleted_one(opened, main_window):
     addNear(main_window, 3)
     redrawn(opened)
-    section = main_window.field.section
-    section.removeTrace(section.contours["d1"][0], log_event=False)
+    moveFirst(main_window, 4)     # to 10, past the other at 9
+    assert redrawn(opened) == pytest.approx(10)
+    field.undoState()
     assert redrawn(opened) == pytest.approx(6)
-    assert "other traces" in opened.message
+    field.undoState(redo=True)
+    assert redrawn(opened) == pytest.approx(10)
+    main_window.changeSection(5)
+    main_window.changeSection(6)
+    assert redrawn(opened) == pytest.approx(10)
+    main_window.changeSection(3)
+    assert redrawn(opened) == pytest.approx(10)
+    assert ASKED not in opened.message
+    # found again, so it is followed from here
+    section = field.section
+    section.selected_traces = [t for t in section.contours["d1"] if t.getCentroid()[1] > 9.5]
+    section.translateTraces(0, -3)
+    section.selected_traces = []
+    assert redrawn(opened) == pytest.approx(7)
+    assert ASKED not in opened.message
+
+
+def test_a_trace_selected_for_something_else_is_not_followed(opened, main_window):
+    field = main_window.field
+    addNear(main_window, 3)
+    redrawn(opened)
+    pageAway(main_window)
+    other = field.section.contours["d1"][1]
+    field.section.selected_traces = [other]
+    assert redrawn(opened) == pytest.approx(6)
+    pageAway(main_window)
+    other = field.section.contours["d1"][1]
+    field.section.selected_traces = [other]
+    field.section.translateTraces(0, 1)
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED)
+    assert redrawn(opened) == pytest.approx(10)   # selected still, after it asked
+
+
+@pytest.mark.parametrize("others", [0, 1])
+def test_redraw_asks_when_the_trace_changed_out_of_sight(opened, main_window, others):
+    field = main_window.field
+    if others:
+        addNear(main_window, 3)
+        redrawn(opened)
+    pageAway(main_window)
+    moved = moveFirst(main_window, 4)
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED) and "more" not in opened.message
+    field.section.selected_traces = [moved]
+    assert redrawn(opened) == pytest.approx(10)
+    assert ASKED not in opened.message
+    field.section.selected_traces = []
+    assert redrawn(opened) == pytest.approx(10)
+    # the first drawings were of a trace that may have been another one
+    field.undoState()
+    assert redrawn(opened) == pytest.approx(10)
+    assert opened.message.startswith(ASKED)
+
+
+@pytest.mark.parametrize("between", [False, True])
+@pytest.mark.parametrize("change", ["delete", "rename"])
+def test_the_trace_that_is_left_is_not_taken_for_the_one_that_went(opened, main_window, change, between):
+    field = main_window.field
+    first = field.section.contours["d1"][0]
+    addNear(main_window, 3)
+    if between:
+        redrawn(opened)
+    field.section.selected_traces = [first]
+    if change == "delete":
+        field.section.deleteTraces()
+    else:
+        field.section.editTraceAttributes([first], "other", None, None, None)
+    field.saveState()
+    assert len(field.section.contours["d1"]) == 1
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED)
+    field.undoState()
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED) != between
+
+
+def test_traces_that_changed_places_are_not_mixed_up(opened, main_window):
+    field = main_window.field
+    first, = field.section.contours["d1"]
+    addNear(main_window, 3)
+    other, = (t for t in field.section.contours["d1"] if t is not first)
+    redrawn(opened)
+    for trace, dy in ((first, 3), (other, -3)):
+        field.section.selected_traces = [trace]
+        field.section.translateTraces(0, dy)
+    field.section.selected_traces = []
+    field.saveState()
+    assert redrawn(opened) == pytest.approx(9)
+    field.undoState()
+    assert redrawn(opened) == pytest.approx(9)
+    assert opened.message.startswith(ASKED)
+
+
+def test_of_two_equal_outlines_none_is_picked(opened, main_window):
+    field = main_window.field
+    addNear(main_window, 0)
+    second = field.section.contours["d1"][1]
+    second.tags = {"started here"}
+    field.saveState()
+    field.section.selected_traces = [second]
+    main_window.openSideView()
+    wait(opened)
+    pageAway(main_window)
+    assert redrawn(opened) == pytest.approx(6)
+    assert ASKED not in opened.message
+    plain, = (t for t in field.section.contours["d1"] if not t.tags)
+    tagged, = (t for t in field.section.contours["d1"] if t.tags)
+    field.section.selected_traces = [plain]
+    field.section.translateTraces(0, 3)
+    field.section.selected_traces = []
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith(ASKED)
+    field.section.selected_traces = [tagged]
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.trace is tagged and ASKED not in opened.message
 
 
 def test_redraw_after_the_last_section_shown_is_deleted(opened, main_window):
