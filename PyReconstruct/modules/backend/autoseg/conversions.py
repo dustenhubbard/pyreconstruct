@@ -915,6 +915,7 @@ def labelsToObjects(series : Series, data_fp : str, group : str, ids: list = Non
             series,
             ids,
             raw_attrs,
+            Series.PIXEL_DUST_DEFAULT_PX,
             written
         )
 
@@ -1332,7 +1333,7 @@ def import_placement(labels_array, raw, series=None, raw_attrs=None):
 
 
 def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
-                  written=None, min_area_px=Series.PIXEL_DUST_DEFAULT_PX):
+                  min_area_px=Series.PIXEL_DUST_DEFAULT_PX, written=None):
     """Import label data for a single section.
     
         Params:
@@ -1343,9 +1344,9 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
             ids (list): the ids to include in importing
             raw_attrs (dict): window, sections, true_mag and alignment to use
                 instead of the ones stored on the zarr's raw array
-            written (list): see labelsToObjects
             min_area_px (float): skip an outline at or below this area, in
                 pixels of its section (px^2); 0 keeps every outline with area
+            written (list): see labelsToObjects
     """
     
     labels_array = get_zarr_array(data_zg, group)

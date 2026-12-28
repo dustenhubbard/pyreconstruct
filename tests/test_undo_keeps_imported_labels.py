@@ -16,11 +16,12 @@ import pytest
 import zarr
 
 from PyReconstruct.modules.backend.autoseg import conversions
-from PyReconstruct.modules.backend.func.state_manager import FieldState, SeriesStates
+from PyReconstruct.modules.backend.func.state_manager import FieldState, SectionStates, SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Flag, Section, Series, Transform
 from PyReconstruct.modules.gui.dialog import FlagDialog
 from tests import test_trace_import_rollback_gui as rollback
+from tests import test_undo_delete_restores_object as deletes
 from tests import test_zarr_label_import_grid as grid
 from tests.test_first_undo_object_list import (
     OTHER_SNUM, SCRIPTS, SNUM, _away, _file, _listed, _start)
@@ -28,6 +29,7 @@ from tests.test_undo_object_followups import _delete as _delete_traces
 from tests.test_undo_object_followups import _draw, _object_list, _traces
 
 window, store, imports = rollback.window, rollback.store, grid.imports
+full_object = deletes.full_object
 pytestmark = pytest.mark.gui
 
 LABEL = "autoseg_7"
@@ -784,6 +786,57 @@ def test_an_interrupt_while_the_history_starts_over_leaves_drawing_as_it_was(
         _draw_and_go_back(window)
     assert stopped > 10
     assert not window.undo_act.isEnabled()
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError], ids=["an interrupt", "a failed copy"])
+def test_a_deleted_object_comes_back_whole_if_the_history_did_not_start_over(
+    store, window, main_window_dialogs, imports, tmp_path, monkeypatch, full_object, error
+):
+    """The error comes once the first copy is made, or instead of it. The old
+    steps are still there, and so is all they need: links, and that the group
+    two deletes emptied was hidden."""
+    series, name, group = window.series, deletes.NAME, deletes.GROUP
+    home, away = window.field.section.n, 60
+    window.changeSection(away)
+    _draw(window, "second", {"groups": [group]})
+    series.groups_visibility[group] = False
+    for snum, gone in ((home, name), (away, "second")):
+        window.changeSection(snum)
+        _delete_traces(window, _traces(window, gone))
+    window.changeSection(home)
+    initialize = SectionStates.initialize
+
+    def fails(states, *args, **kwargs):
+        if error is KeyboardInterrupt or not kwargs.get("in_memory"):
+            initialize(states, *args, **kwargs)
+        if kwargs.get("in_memory"):
+            raise error
+    with monkeypatch.context() as m:
+        m.setattr(SectionStates, "initialize", fails)
+        with pytest.raises(error):
+            _import(window, main_window_dialogs, grid._zarr(tmp_path, 62), "selected labels")
+    assert LABEL in _file(series, 62) and name not in series.data["objects"]
+    window.undo()
+    assert deletes._object(series) == full_object
+    assert series.groups_visibility[group] is False
+    window.saveAllData()
+    series.saveJser(str(tmp_path / "saved.jser"))
+    with Series.openJser(str(tmp_path / "saved.jser"), progress=NullProgressReporter) as opened:
+        assert deletes._object(opened) == full_object
+
+    # an import that does start over leaves none of it behind
+    states, other = window.field.series_states, full_object["hosts"][0]
+    main_window_dialogs.linked_undo_responses = ["all"]
+    for gone in (name, other):
+        series.deleteObjects([gone], states)
+    window.field.reload()
+    window.undo()
+    assert states.undos and states.redos and series.emptied_group_viz
+    _import(window, main_window_dialogs, grid._zarr(tmp_path, 62, name="again.zarr"), "selected labels")
+    assert states.undos == states.redos == [] and series.emptied_group_viz == {}
+    assert not window.undo_act.isEnabled() and not window.redo_act.isEnabled()
+    tree = series.host_tree
+    assert all(tree._visible(oid) for edge in tree._edges for oid in edge)
 
 
 @pytest.mark.parametrize("import_fails", [True, False])

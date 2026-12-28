@@ -184,3 +184,11 @@ def test_a_section_that_gets_no_trace_is_not_saved(tmp_path, real_series, label,
     with open(path, "rb") as f:
         assert f.read() == before
     assert _autoseg(real_series, snum) == {}
+
+
+def test_the_floor_is_still_the_seventh_argument(tmp_path, real_series, monkeypatch):
+    labels = np.zeros((80, 80), dtype=np.uint64)
+    labels[5:25, 5:25] = 7
+    run = conversions.importSection
+    monkeypatch.setattr(conversions, "importSection", lambda *args: run(*args, None, None, 1e9))
+    assert _autoseg(real_series, _import(tmp_path, real_series, labels)) == {}

@@ -1934,10 +1934,13 @@ class SeriesStates():
     def startOver(self, held):
         """Drop every step, and copy each section seen again. The sections the
         field holds, as last saved, are never without a copy."""
-        fresh, old = SeriesStates(self.series), self.section_states_dict
+        fresh, old = {n: SectionStates() for n in self.series.sections}, self.section_states_dict
         for section in held:
             fresh[section.n].initialize(section, self.series, in_memory=True)
-        vars(self).update(vars(fresh))
+        vars(self).update(section_states_dict=fresh, undos=[], redos=[])
+        # only now, as an old step needs both
+        self.series.emptied_group_viz = {}
+        forgetDormantHostLinks(self.series)
         for snum in [n for n, states in old.items() if states.initialized]:
             with suppress(Exception):  # else it is copied when next read
                 self[self.series.loadSection(snum)]
