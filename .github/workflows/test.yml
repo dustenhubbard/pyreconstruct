@@ -7,8 +7,8 @@ name: tests
 # offscreen QPA platform, with no X server / xvfb needed.
 #
 # This file defines six jobs: `lint`, `type`, `suite`, `test`, `test-python`
-# and `updater-apply`. `suite` runs the tests in two parts, each on its own
-# machine, and `test` passes when both parts did. Two of the six block a
+# and `updater-apply`. `suite` runs the tests in four parts, each on its own
+# machine, and `test` passes when all four did. Two of the six block a
 # merge: `test` (and through it `suite`) and `type`. `lint`,
 # `test-python` and `updater-apply` do fail the run when they go red, but they
 # are not required status checks, so on their own they do not stop the pull
@@ -352,7 +352,7 @@ jobs:
           fi
 
   suite:
-    # Half of the tests on each of two machines. In December 2026 a job with
+    # A quarter of the tests on each of four machines. In December 2026 a job with
     # all of them took 26 to 39 minutes and was canceled at the 40-minute limit
     # with nothing failed. --part gives every test to exactly one part
     # (tests/suite_parts.py), and tests/test_suite_parts.py checks that the
@@ -360,7 +360,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3, 4]
     name: suite (part ${{ matrix.part }})
     # A fixed image, not ubuntu-latest: the Linux screenshot baselines record
     # the system FreeType that drew them (2.14.2 on 26.04, 2.13.2 on 24.04),
@@ -483,7 +483,7 @@ jobs:
         # test goes on, but one that waits forever is then named in the log.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 -o faulthandler_timeout=300 --part ${{ matrix.part }}/2   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 -o faulthandler_timeout=300 --part ${{ matrix.part }}/4   # -ra surfaces xfail/xpass/skip reasons if the gate goes red
 
       - name: Upload the screenshots that did not match
         # tests/test_visual_regression.py writes what it rendered, the baseline
@@ -506,7 +506,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Both parts of the suite passed
+      - name: Every part of the suite passed
         env:
           RESULT: ${{ needs.suite.result }}
         run: |
@@ -537,7 +537,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12", "3.13"]
-        part: [1, 2]
+        part: [1, 2, 3, 4]
         include:
           - python: "3.11"
             fonts: fonts-noto-core
@@ -545,9 +545,15 @@ jobs:
           - python: "3.11"
             fonts: fonts-noto-core
             part: 2
+          - python: "3.11"
+            fonts: fonts-noto-core
+            part: 3
+          - python: "3.11"
+            fonts: fonts-noto-core
+            part: 4
     name: test-python (${{ matrix.python }}${{ matrix.fonts && ', ' }}${{ matrix.fonts }}, part ${{ matrix.part }})
     runs-on: ubuntu-26.04   # the image `suite` pins, for its screenshot baselines
-    timeout-minutes: 40   # half the suite plus an apt retry, as in `suite`
+    timeout-minutes: 40   # a quarter of the suite plus an apt retry, as in `suite`
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -600,7 +606,7 @@ jobs:
         # Four workers that share what is left, as in `suite`.
         env:
           QT_QPA_PLATFORM: offscreen
-        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 -o faulthandler_timeout=300 --part ${{ matrix.part }}/2
+        run: uv run --frozen --no-default-groups --extra test python -m pytest -ra -n 4 --dist worksteal --durations=25 -o faulthandler_timeout=300 --part ${{ matrix.part }}/4
 
   # The in-place update swap engine renames install folders, waits on and stops
   # processes, and launches programs, and each of those behaves differently on
