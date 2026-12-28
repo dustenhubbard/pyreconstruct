@@ -375,13 +375,15 @@ def test_close_writes_from_the_store_copying_the_sections_the_last_jser_holds(
     _edit(series)
     _save(series)
     store = series._local_store.store
-    reads = []
-    real = store.readSection
-    monkeypatch.setattr(store, "readSection", lambda n: reads.append(n) or real(n))
+    reads, loads = [], []
+    real_part, real_load = store.sectionPart, store.readSection
+    monkeypatch.setattr(store, "sectionPart", lambda n: reads.append(n) or real_part(n))
+    monkeypatch.setattr(store, "readSection", lambda n: loads.append(n) or real_load(n))
     encoded = _encoded_sections(monkeypatch)
     series.close()
     assert fp.read_bytes() == expected_bytes
-    assert len(reads) == 1 and len(encoded) == 1
+    # the one section the last .jser lacks, in the store's bytes: not loaded, nor encoded
+    assert len(reads) == 1 and loads == [] and encoded == []
 
 
 def test_the_jser_written_from_the_store_is_today_s_on_every_fixture_spliced_or_not(

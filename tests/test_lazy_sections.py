@@ -256,6 +256,35 @@ def test_one_edit_saved_and_closed_writes_the_eager_bytes_and_fills_nothing(mode
     assert lazy[:3] == eager[:3]
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["as-saved", "changed-in-the-store"])
+def test_a_save_loads_a_stubbed_section_only_when_the_store_s_bytes_are_not_its_file(
+    changed, tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    monkeypatch.setenv(store_save.ENV_MODE, store_save.MODE_JSER)
+    fp = _saved_by_this_app(tmp_path)
+    expected = fp.read_bytes()
+    series = _open(fp)
+    try:
+        assert _stubbed(series) == set(series.sections)
+        if changed:
+            _tamper_store(fp, 1)
+        # nothing to copy from, as after an open that updated the sections
+        series._jser_splice_index = None
+        loaded = []
+        real = lazy_sections.sectionBytes
+        monkeypatch.setattr(
+            lazy_sections, "sectionBytes",
+            lambda stub, *a: loaded.append(stub["snum"]) or real(stub, *a),
+        )
+        out = tmp_path / "out.jser"
+        series.saveJser(str(out))
+        assert loaded == ([1] if changed else [])
+        assert fast_loads(out.read_bytes())["sections"] == fast_loads(expected)["sections"]
+        assert out.read_bytes().partition(b'],"series":')[0] == expected.partition(b'],"series":')[0]
+    finally:
+        _crash(series)
+
+
 # ---------------------------------------------------------------------------
 # Save As
 # ---------------------------------------------------------------------------

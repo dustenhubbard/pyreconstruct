@@ -919,13 +919,22 @@ def writeJser(series, *, recover=False):
                     yield None
                     continue
                 reporter.set_progress(i / len(slots) * 100)
-                yield KeyedSection(keys[snum][0], lambda snum=snum: readSection(snum))
+                # the store's own bytes, when the key names them
+                direct = current and keys[snum][2] and snum not in repaired
+                yield KeyedSection(
+                    keys[snum][0],
+                    lambda snum=snum: readSection(snum),
+                    (lambda snum=snum: fromStore(store.sectionPart, snum)) if direct else None,
+                )
 
         def readSection(snum):
             if snum in repaired:
                 return fast_loads(repaired[snum])
+            return fromStore(store.readSection, snum)
+
+        def fromStore(read, snum):
             try:
-                return store.readSection(snum)
+                return read(snum)
             except sqlite3.Error as e:
                 _raiseIfBug(e)
                 series._refuseSave(jser_fp, f"section {snum} could not be read from the local store ({e}).")

@@ -689,7 +689,9 @@ def exportStore(path : str, out_fp=None) -> str:
         def sections():
             for snum in slots:
                 yield None if snum is None else KeyedSection(
-                    expected[snum], lambda snum=snum: store.readSection(snum)
+                    expected[snum],
+                    lambda snum=snum: store.readSection(snum),
+                    None if expected[snum] is None else lambda snum=snum: store.sectionPart(snum),
                 )
 
         def tail():
