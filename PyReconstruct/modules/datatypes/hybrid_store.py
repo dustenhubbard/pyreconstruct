@@ -313,38 +313,34 @@ def rowBytes(shape, npts, xy, rest) -> bytes:
 
 
 ## A row with more brackets than this may be nested past orjson's limit of 254
-## (`rowIsAsLoaded`); a trace row has about ten
+## (`readsBack`); a trace row has about ten
 FRAGMENT_BRACKETS = 200
 
 
-def rowIsAsLoaded(shape, npts, xy, rest, seen : set) -> bool:
-    """True when `rowBytes` gives what loading the row and encoding it gives.
-
-    False for a row a damaged disk or another program changed: `rowBytes`
-    copies `rest` unread, so it would write what a load refuses. Also False
-    for a row that may be nested past orjson's limit, which orjson does not
-    check inside a fragment.
-
-        Params:
-            seen (set): the `rest` values that passed. Most rows of a section
-                share a few, so each is read once.
-    """
-    if shape == 0 and not (
+def coordinatesFit(shape, npts, xy, rest) -> bool:
+    """False for a row with packed coordinates that `rowBytes` would write but
+    a load would not give back: a point count that is not its coordinates', or
+    a `rest` that is not a list with values in it."""
+    return shape != 0 or (
         type(npts) is int and npts > 0 and len(xy) == 16 * npts
         and rest[:1] == b"[" and rest != b"[]"
-    ):
-        return False
-    if rest in seen:
-        return True
+    )
+
+
+def readsBack(rest) -> bool:
+    """True when `rest` is JSON that loads and encodes to the same bytes.
+
+    `rowBytes` copies it unread, so a value that a damaged disk or another
+    program changed would be written where a load refuses it. False too for
+    one that may be nested past orjson's limit, which orjson does not check
+    inside a fragment.
+    """
     if rest.count(b"[") + rest.count(b"{") > FRAGMENT_BRACKETS:
         return False
     try:
-        if orjson_dumps(fast_loads(rest)) != rest:
-            return False
+        return orjson_dumps(fast_loads(rest)) == rest
     except (TypeError, ValueError, RecursionError):
         return False
-    seen.add(rest)
-    return True
 
 
 def packSection(snum : int, section_data : dict) -> tuple:
@@ -619,7 +615,7 @@ class HybridStore():
         section file this way (store_open.py). A section with unsaved work,
         or one stored with the stdlib writer, or no orjson: `readSection`.
         With `checked`, so is one with a row that loading would not give back
-        as it is stored (`rowIsAsLoaded`).
+        as it is stored (`coordinatesFit`, `readsBack`).
         """
         row = self.con.execute(
             "SELECT header, exact FROM section WHERE snum=?", (snum,)
@@ -631,13 +627,17 @@ class HybridStore():
         header = fast_loads(row[0])
         names = header["contours"]
         rows : dict = {name: [] for name in names}
-        seen : set = set()
+        # most rows of a section share a few `rest` values: each is read once
+        read_back : dict = {}
         for cpos, shape, npts, xy, rest in self.con.execute(
             "SELECT cpos, shape, npts, xy, rest FROM trace WHERE snum=? ORDER BY cpos, ord",
             (snum,),
         ):
-            if checked and not rowIsAsLoaded(shape, npts, xy, rest, seen):
-                return self.readSection(snum)
+            if checked:
+                if rest not in read_back:
+                    read_back[rest] = readsBack(rest)
+                if not (read_back[rest] and coordinatesFit(shape, npts, xy, rest)):
+                    return self.readSection(snum)
             rows[names[cpos]].append(rowBytes(shape, npts, xy, rest))
         header["contours"] = {
             name: orjson_fragment(b"[" + b",".join(traces) + b"]") for name, traces in rows.items()
