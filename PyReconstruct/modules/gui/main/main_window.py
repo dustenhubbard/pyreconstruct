@@ -585,6 +585,7 @@ class MainWindow(QMainWindow):
         self.mouse_palette          =  None
         self.zarr_palette           =  None
         self.viewer                 =  None
+        self.side_view              =  None
         self.shortcuts_widget       =  None
         self.is_zooming             =  False
         self.wheel_steps            =  WheelSteps()
@@ -1939,6 +1940,10 @@ class MainWindow(QMainWindow):
         # tree it had last, not the one kept when they were added
         if self.series and self.viewer and not self.viewer.is_closed:
             self.viewer.seriesClosing(self.series)
+
+        # the side view shows the outgoing series
+        if self.side_view is not None:
+            self.side_view.seriesClosed()
 
         # set new series
         self.series = new_series
@@ -4267,6 +4272,14 @@ class MainWindow(QMainWindow):
             self.changeAlignment(alignment_name, overwrite=True)
         else:
             self.changeAlignment(self.series.alignment, overwrite=True)
+
+    def openSideView(self):
+        """Show a cut down through the stack at the selected trace, or at the
+        middle of the view. Reads only (gui/popup/side_view.py)."""
+        from PyReconstruct.modules.gui.popup.side_view import SideViewWindow
+        if self.side_view is None:
+            self.side_view = SideViewWindow(self)
+        self.side_view.showSelection()
 
     def changeAlignment(self, new_alignment : str, overwrite=False):
         """Change the current series alignment.
@@ -7278,6 +7291,8 @@ class MainWindow(QMainWindow):
         # is a drawing that waits
         dropReadAhead()
         self._dropPendingDraw()
+        if self.side_view is not None:
+            self.side_view.seriesClosed()
         # and a label scan under way stops at its next chunk
         manager = getattr(getattr(self, "field", None), "table_manager", None)
         if manager is not None:

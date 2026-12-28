@@ -1,0 +1,314 @@
+"""Cuts down through the stack, one row of image per section.
+
+A cut is a plane in the field, along x or along y, through one point. Each
+section gives it one row: a thin band of the section's image along the plane,
+drawn with an alignment's transform and averaged across the band. Sections that
+line up give shapes that run smoothly from row to row; one that is out of place
+steps sideways.
+
+Everything here reads. The images are drawn by ImageLayer, the field's own
+sampler, so a row holds what the field shows there, but on stand-ins for the
+series and section (`_Series`, `_Section`): ImageLayer keeps the window it draws
+on the series it is given, which for the open series is the user's view.
+"""
+
+import os
+from dataclasses import dataclass, field
+
+import numpy as np
+from PySide6.QtGui import QImageReader
+
+from PyReconstruct.modules.calc import centroid
+from PyReconstruct.modules.constants import fast_loads
+from PyReconstruct.modules.datatypes import Section, Transform
+from PyReconstruct.modules.datatypes import lazy_sections
+from PyReconstruct.modules.datatypes.trace import normalizeObjectName
+
+from .image_layer import ImageLayer
+
+ALONG_X, ALONG_Y = 0, 1
+
+# image values across one row
+COLUMNS = 600
+# microns averaged across the plane, against pixel noise
+BAND = 0.12
+# most image samples averaged into one value, along the row and across it
+MAX_ALONG, MAX_ACROSS = 4, 32
+
+MAX_READERS = 4
+# memory the images being decoded at once may take together
+READER_BYTES = 2_000_000_000
+
+NO_IMAGE = "no image"
+OFF_IMAGE = "outside the image"
+
+
+@dataclass
+class SectionSource:
+    """What a cut needs of one section, copied so any thread may read it."""
+    n : int
+    src_dir : str
+    src : str
+    mag : float
+    thickness : float
+    tforms : dict
+    bc : tuple
+
+
+@dataclass(frozen=True)
+class Cut:
+    """One picture: an alignment, the point the plane goes through, its
+    direction and how many microns of it to show."""
+    alignment : str
+    center : tuple
+    axis : int
+    width : float
+
+
+@dataclass
+class Row:
+    """One section's row of a cut: gray values, which of them hold image, and
+    why there are none when there are none."""
+    values : np.ndarray = field(default_factory=lambda: np.zeros(COLUMNS, np.uint8))
+    inside : np.ndarray = field(default_factory=lambda: np.zeros(COLUMNS, bool))
+    problem : str = ""
+
+
+class _Series:
+    """The part of a series that ImageLayer reads, with a window of its own."""
+
+    def __init__(self, src_dir : str):
+        self.src_dir = src_dir
+        self.window = None
+
+
+class _Section:
+    """The part of a section that ImageLayer reads."""
+
+    src_fp = Section.src_fp
+    zarr_key = Section.zarr_key
+    zarr_scales = Section.zarr_scales
+    zarr_flat = Section.zarr_flat
+    zarrPath = Section.zarrPath
+
+    def __init__(self, source : SectionSource):
+        self.series = _Series(source.src_dir)
+        self.src = source.src
+        self.mag = source.mag
+        self.bc = source.bc
+        self.tform = None
+
+    def shownBC(self) -> tuple:
+        return self.bc
+
+
+def sectionSources(series, live=()) -> dict:
+    """Every section's source, by number. For the GUI thread.
+
+        Params:
+            series (Series): the open series
+            live (iterable): the sections the field holds, whose transforms
+                may be newer than the series data
+    """
+    sources = {}
+    for n in sorted(series.sections):
+        data = series.data["sections"][n]
+        sources[n] = SectionSource(
+            n, series.src_dir, data["src"], data["mag"], data["thickness"],
+            dict(data["tforms"]), _shownBC(series, data["bc_profiles"]),
+        )
+    for section in live:
+        if section.n in sources:
+            sources[section.n] = SectionSource(
+                section.n, series.src_dir, section.src, section.mag,
+                section.thickness, dict(section.tforms),
+                _shownBC(series, section.bc_profiles),
+            )
+    return sources
+
+
+def _shownBC(series, profiles : dict) -> tuple:
+    b, c = profiles[series.shownBCProfile(profiles)]
+    return b, c
+
+
+def readRows(source : SectionSource, cuts : list) -> list:
+    """One section's row of each cut. Safe on any thread, and never raises: a
+    section that gives no image is a gap that names its reason.
+
+        Params:
+            source (SectionSource): the section
+            cuts (list): the Cuts
+        Returns:
+            (list): a Row for each cut
+    """
+    section = _Section(source)
+    try:
+        layer = ImageLayer(section, section.series)
+        found = layer.image_found
+    except Exception as e:
+        return [Row(problem=f"image not read: {e}") for _ in cuts]
+    if not found:
+        return [Row(problem=NO_IMAGE) for _ in cuts]
+    rows = []
+    for cut in cuts:
+        section.tform = source.tforms.get(cut.alignment)
+        if section.tform is None:
+            rows.append(Row(problem=f'no transform in "{cut.alignment}"'))
+            continue
+        try:
+            rows.append(_readRow(layer, section.mag, cut))
+        except Exception as e:
+            rows.append(Row(problem=f"image not read: {e}"))
+    return rows
+
+
+def _readRow(layer : ImageLayer, mag : float, cut : Cut) -> Row:
+    column = cut.width / COLUMNS
+    along = min(MAX_ALONG, max(1, round(column / mag)))
+    across = min(MAX_ACROSS, max(1, round(BAND * along / column)))
+    x, y = cut.center
+    if cut.axis == ALONG_X:
+        dim = (COLUMNS * along, across)
+        window = [x - cut.width / 2, y - BAND / 2, cut.width, BAND]
+    else:
+        dim = (across, COLUMNS * along)
+        window = [x - BAND / 2, y - cut.width / 2, BAND, cut.width]
+    # as a band of rows: brightness and contrast then go on image pixels only
+    image = layer.generateImageArray(dim, window, rows=(0, dim[1]))
+    inside = _sampledMask(layer.sampled, image.shape)
+    if cut.axis == ALONG_Y:
+        # the image's top row is its highest y; a cut runs from low to high
+        image, inside = image[::-1].T, inside[::-1].T
+    image = image.reshape(across, COLUMNS, along)
+    inside = inside.reshape(across, COLUMNS, along)
+    count = inside.sum(axis=(0, 2))
+    total = (image * inside).sum(axis=(0, 2), dtype=np.int64)
+    values = np.round(total / np.maximum(count, 1)).astype(np.uint8)
+    return Row(values, count > 0, "" if count.any() else OFF_IMAGE)
+
+
+def _sampledMask(sampled, shape : tuple) -> np.ndarray:
+    """ImageLayer.sampled (None, a box, or a mask) as a mask."""
+    if isinstance(sampled, np.ndarray):
+        return sampled
+    mask = np.zeros(shape, bool)
+    if sampled is not None:
+        y0, y1, x0, x1 = sampled
+        mask[y0:y1, x0:x1] = True
+    return mask
+
+
+def readerCount(source : SectionSource) -> int:
+    """How many sections to read at once: fewer for very large image files,
+    each of which is held in memory whole while its row is read."""
+    if source.src_dir.endswith("zarr"):
+        return MAX_READERS
+    size = QImageReader(os.path.join(source.src_dir, source.src)).size()
+    if not size.isValid():
+        return MAX_READERS
+    fit = READER_BYTES // max(1, size.width() * size.height() * 4)
+    return min(MAX_READERS, max(1, fit))
+
+
+def objectOutlines(series, n : int, name : str, live=()) -> list:
+    """An object's traces on one section, as (points, closed) pairs with the
+    points as the section keeps them, before any transform.
+
+    Reads the section's working file, or the source a stub names, and writes
+    neither. For the GUI thread, which is the one that writes those files.
+
+        Params:
+            series (Series): the open series
+            n (int): the section number
+            name (str): the object
+            live (iterable): the sections the field holds, read from memory
+        Raises:
+            OSError, ValueError: the section's file cannot be read
+    """
+    for section in live:
+        if section.n == n:
+            return [
+                (np.array(list(trace.points), float), trace.closed)
+                for trace in section.contours.get(name, ())
+            ]
+    stub = lazy_sections.workingSection(series, n)
+    if stub is not None:
+        data = stub[1]()
+    else:
+        with open(os.path.join(series.getwdir(), series.sections[n]), "rb") as f:
+            data = fast_loads(f.read())
+    Section.updateJSON(data, n)
+    outlines = []
+    for key, rows in data["contours"].items():
+        if normalizeObjectName(key) != name:
+            continue
+        for row in rows:
+            xs, ys, _, closed = (row[1:] if len(row) == 9 else row)[:4]
+            if len(xs) > 1:
+                outlines.append((np.column_stack([xs, ys]).astype(float), bool(closed)))
+    return outlines
+
+
+def outlineCenter(outlines : list):
+    """The middle of the trace that spans the most, or None with no trace."""
+    if not outlines:
+        return None
+    points, closed = max(outlines, key=lambda o: np.prod(np.ptp(o[0], axis=0)))
+    if closed and len(points) > 2:
+        x, y = centroid(points.tolist())
+        if np.isfinite((x, y)).all():
+            return float(x), float(y)
+    low, high = points.min(axis=0), points.max(axis=0)
+    return tuple(float(v) for v in (low + high) / 2)
+
+
+def cutCenter(sources : dict, alignment : str, near : int, pointOn):
+    """Where a cut in an alignment goes through: the same place in the tissue
+    for every alignment, though its field position differs between them.
+
+        Params:
+            sources (dict): number -> SectionSource
+            alignment (str): the cut's alignment
+            near (int): the section to take the place from. The nearest that
+                has the alignment and a point is used if it does not
+            pointOn (callable): section number -> the point there before any
+                transform, or None
+        Returns:
+            (tuple): x, y in the alignment's field; None if no section has one
+    """
+    for n in sorted(sources, key=lambda n: (abs(n - near), n)):
+        tform = sources[n].tforms.get(alignment)
+        if tform is None:
+            continue
+        point = pointOn(n)
+        if point is not None:
+            return tform.map(*point)
+    return None
+
+
+def crossings(outlines : list, tform : Transform, cut : Cut) -> list:
+    """Where the outlines cross a cut's line on one section.
+
+        Params:
+            outlines (list): (points, closed) pairs, before any transform
+            tform (Transform): the section's transform in the cut's alignment
+            cut (Cut): the cut
+        Returns:
+            (list): microns from the cut's center, in order, for each place
+                an edge crosses the line within the cut's width
+    """
+    found = []
+    for points, closed in outlines:
+        points = tform.mapPointsArray(points)
+        if closed and len(points) > 2:
+            points = np.vstack([points, points[:1]])
+        across = points[:, 1 - cut.axis] - cut.center[1 - cut.axis]
+        along = points[:, cut.axis] - cut.center[cut.axis]
+        a, b = across[:-1], across[1:]
+        # one end counts as on the line's far side, so a corner that sits on
+        # the line is crossed once
+        hit = (a < 0) != (b < 0)
+        t = a[hit] / (a[hit] - b[hit])
+        found.extend(along[:-1][hit] + t * (along[1:][hit] - along[:-1][hit]))
+    return sorted(float(v) for v in found if abs(v) <= cut.width / 2)

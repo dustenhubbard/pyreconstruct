@@ -1,0 +1,429 @@
+"""The side view: cuts down through the stack (backend/view/side_view.py) and
+the window that shows them (gui/popup/side_view.py).
+
+The series is made up. Every image is black with a 2 um square at the object
+and a 1 um square 3.5 um to its right, drawn at the same pixels on every
+section, so a transform alone decides where a square's edges land in a cut.
+"""
+
+import hashlib
+import os
+import time
+
+import numpy as np
+import pytest
+import zarr
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+
+from PyReconstruct.modules.backend.view import side_view as sv
+from PyReconstruct.modules.datatypes import Series, Trace, Transform
+
+pytestmark = pytest.mark.gui
+
+MAG = 0.02
+SIZE = 600                # pixels: 12 um
+OBJECT = (4.0, 6.0)       # field point the squares are placed around
+SECTIONS = 7
+WIDTH = 10.0
+COLUMN = WIDTH / sv.COLUMNS
+MOVED_X, MOVED_Y = 2, 4   # the sections "default" has out of place
+STEP_X, STEP_Y = 0.5, -0.3
+
+
+def picture():
+    """The image: rows from the top, as a file holds them."""
+    x = (np.arange(SIZE) + 0.5) * MAG
+    y = (SIZE - np.arange(SIZE) - 0.5) * MAG
+    near = (abs(x - 4) < 1)[None, :] & (abs(y - 6) < 1)[:, None]
+    far = (abs(x - 7.5) < 0.5)[None, :] & (abs(y - 6) < 0.5)[:, None]
+    return np.where(near | far, 200, 40).astype(np.uint8)
+
+
+def savePNG(path, pixels):
+    pixels = np.ascontiguousarray(pixels)
+    h, w = pixels.shape
+    assert QImage(pixels.data, w, h, w, QImage.Format.Format_Grayscale8).save(str(path))
+
+
+def about(scale):
+    """A scaling that keeps the object's center where it is."""
+    x, y = OBJECT
+    return Transform([scale, 0, x * (1 - scale), 0, scale, y * (1 - scale)])
+
+
+@pytest.fixture
+def made_up(qapp, tmp_path):
+    """The series, as (path of its .jser). "default" is off by a known step on
+    two sections; "local" is right at the object and wrong away from it."""
+    folder = tmp_path / "stack"
+    folder.mkdir()
+    files = []
+    for i in range(SECTIONS):
+        files.append(str(folder / f"s{i}.png"))
+        savePNG(files[-1], picture())
+    series = Series.new(files, "SIDEV", MAG, 0.05)
+    for n in range(SECTIONS):
+        section = series.loadSection(n)
+        dx = STEP_X if n == MOVED_X else 0
+        dy = STEP_Y if n == MOVED_Y else 0
+        section.tforms["default"] = Transform([1, 0, dx, 0, 1, dy])
+        section.tforms["local"] = about(1 + 0.1 * (n % 2))
+        trace = Trace("d1", (255, 220, 0))
+        trace.points = [(3, 5), (5, 5), (5, 7), (3, 7)]
+        trace.closed = True
+        section.addTrace(trace, log_event=False)
+        section.save()
+    series.setAttr("d1", "alignment", "local")
+    series.code = "SIDEV"
+    series.window = [2, 4, 4, 4]
+    series.save()
+    path = folder / "SIDEV.jser"
+    series.saveJser(str(path))
+    series.close()
+    return path
+
+
+@pytest.fixture
+def series(made_up):
+    s = Series.openJser(str(made_up))
+    yield s
+    s.modified = False
+    s.close()
+
+
+def cut(alignment="default", axis=sv.ALONG_X, center=OBJECT, width=WIDTH):
+    return sv.Cut(alignment, center, axis, width)
+
+
+def edges(row):
+    """Where a row turns bright or dark, in microns from the cut's center."""
+    bright = row.values > 120
+    at = np.flatnonzero(bright[1:] != bright[:-1]) + 1
+    return at * COLUMN - WIDTH / 2
+
+
+def rowsOf(series, *cuts):
+    return {n: sv.readRows(source, list(cuts)) for n, source in sv.sectionSources(series).items()}
+
+
+## ------------------------------------------------------------------ geometry
+
+def test_a_jump_shows_in_its_own_cut_by_its_own_amount(series):
+    rows = rowsOf(series, cut(axis=sv.ALONG_X), cut(axis=sv.ALONG_Y))
+    for n, (x_row, y_row) in rows.items():
+        dx = STEP_X if n == MOVED_X else 0
+        dy = STEP_Y if n == MOVED_Y else 0
+        assert edges(x_row) == pytest.approx([-1 + dx, 1 + dx, 3 + dx, 4 + dx], abs=1.5 * COLUMN)
+        assert edges(y_row) == pytest.approx([-1 + dy, 1 + dy], abs=1.5 * COLUMN)
+
+
+def test_a_local_alignment_is_good_at_the_object_and_bad_far_from_it(series):
+    rows = rowsOf(series, cut("local"), cut("default"))
+    local = np.array([edges(r[0]) for r in rows.values()])
+    full = np.array([edges(r[1]) for n, r in rows.items() if n != MOVED_X])
+    # the object's own edges, then those of the square 3.5 um away
+    assert np.ptp(local[:, :2], axis=0) == pytest.approx([0.1, 0.1], abs=2 * COLUMN)
+    assert np.ptp(local[:, 2:], axis=0) == pytest.approx([0.3, 0.4], abs=2 * COLUMN)
+    assert np.ptp(full, axis=0) == pytest.approx([0, 0, 0, 0], abs=1e-9)
+
+
+def test_a_rotated_transform_is_followed(series):
+    source = sv.sectionSources(series)[0]
+    x, y = OBJECT
+    source.tforms["turned"] = Transform([0, -1, x + y, 1, 0, y - x])  # a quarter turn about the object
+    x_row, y_row = sv.readRows(source, [cut("turned", sv.ALONG_X), cut("turned", sv.ALONG_Y)])
+    assert edges(x_row) == pytest.approx([-1, 1], abs=1.5 * COLUMN)
+    assert edges(y_row) == pytest.approx([-1, 1, 3, 4], abs=1.5 * COLUMN)
+
+
+def test_sections_of_another_size_and_pixel_size_line_up(series):
+    source = sv.sectionSources(series)[1]
+    savePNG(os.path.join(source.src_dir, source.src), picture()[::2, ::2])
+    source.mag = 2 * MAG
+    row, = sv.readRows(source, [cut()])
+    assert edges(row) == pytest.approx([-1, 1, 3, 4], abs=3 * COLUMN)
+
+
+def test_a_zarr_gives_the_rows_the_image_files_give(series, tmp_path):
+    plain = rowsOf(series, cut(), cut(axis=sv.ALONG_Y), cut("local"))
+    folder = str(tmp_path / "images.zarr")
+    group = zarr.open_group(folder, mode="w")
+    for scale in (1, 2, 4):
+        for n in range(SECTIONS):
+            group.create_dataset(f"scale_{scale}/s{n}.png", data=picture()[::scale, ::scale])
+    series.src_dir = folder
+    for n, rows in rowsOf(series, cut(), cut(axis=sv.ALONG_Y), cut("local")).items():
+        for a, b in zip(plain[n], rows):
+            assert edges(a) == pytest.approx(edges(b), abs=1.5 * COLUMN)
+
+
+def test_the_marks_are_where_the_trace_crosses_the_line():
+    # a U: the line at y = 0 meets both arms, not the trace's far left and right
+    u = np.array([(-2, -3), (2, -3), (1.5, 1), (1, 1), (1, -2), (-1, -2), (-1, 1), (-1.5, 1)], float)
+    line = cut(center=(0, 0))
+    found = sv.crossings([(u, True)], Transform.identity(), line)
+    assert found == pytest.approx([-1.625, -1, 1, 1.625])
+    moved = sv.crossings([(u, True)], Transform([1, 0, 0.25, 0, 1, 0]), line)
+    assert moved == pytest.approx([v + 0.25 for v in found])
+    # an open trace has no edge from its last point to its first
+    assert sv.crossings([(u[:3], False)], Transform.identity(), line) == pytest.approx([1.625])
+    # the other cut crosses the base twice; past the width nothing is marked
+    assert sv.crossings([(u, True)], Transform.identity(), cut(axis=sv.ALONG_Y, center=(0, 0))) == [-3, -2]
+    assert sv.crossings([(u, True)], Transform.identity(), cut(center=(0, 0), width=2.5)) == [-1, 1]
+
+
+def test_a_corner_on_the_line_is_marked_once():
+    diamond = np.array([(-1, 0), (0, 1), (1, 0), (0, -1)], float)
+    assert sv.crossings([(diamond, True)], Transform.identity(), cut(center=(0, 0))) == [-1, 1]
+
+
+def test_both_cuts_go_through_the_same_place_in_the_tissue(series):
+    sources = sv.sectionSources(series)
+    point = lambda n: OBJECT
+    x, y = OBJECT
+    assert sv.cutCenter(sources, "default", MOVED_X, point) == pytest.approx((x + STEP_X, y))
+    assert sv.cutCenter(sources, "local", MOVED_X, point) == pytest.approx(OBJECT)
+    # the section has no such transform: the nearest one that has it
+    del sources[MOVED_X].tforms["default"]
+    assert sv.cutCenter(sources, "default", MOVED_X, point) == pytest.approx(OBJECT)
+    assert sv.cutCenter(sources, "gone", MOVED_X, point) is None
+
+
+## ---------------------------------------------------------------------- gaps
+
+def test_a_section_without_an_image_or_a_transform_is_a_gap(series):
+    os.remove(os.path.join(series.src_dir, "s1.png"))
+    with open(os.path.join(series.src_dir, "s3.png"), "wb") as f:
+        f.write(b"not an image")
+    sources = sv.sectionSources(series)
+    del sources[5].tforms["local"]
+    rows = {n: sv.readRows(s, [cut("default"), cut("local")]) for n, s in sources.items()}
+    for n in (1, 3):
+        assert [r.problem for r in rows[n]] == [sv.NO_IMAGE] * 2
+        assert not rows[n][0].inside.any()
+    assert rows[5][0].inside.any() and not rows[5][1].inside.any()
+    assert rows[5][1].problem == 'no transform in "local"'
+    assert all(r.problem == "" for n in (0, 2, 4, 6) for r in rows[n])
+
+
+def test_a_transform_that_cannot_be_inverted_is_a_gap(series):
+    source = sv.sectionSources(series)[0]
+    source.tforms["flat"] = Transform([1, 1, 0, 1, 1, 0])
+    flat, good = sv.readRows(source, [cut("flat"), cut()])
+    assert "image not read" in flat.problem and good.inside.any()
+
+
+def test_past_the_image_is_a_gap_and_not_black(series):
+    source = sv.sectionSources(series)[0]
+    row, off = sv.readRows(source, [cut(), cut(center=(100, 100))])
+    # the image starts 4 um left of the object
+    assert np.flatnonzero(row.inside)[0] == pytest.approx(60, abs=1)
+    assert off.problem == sv.OFF_IMAGE and not off.inside.any()
+
+
+def test_fewer_large_image_files_are_read_at_once(series, monkeypatch):
+    source = sv.sectionSources(series)[0]
+    assert sv.readerCount(source) == sv.MAX_READERS
+    monkeypatch.setattr(sv, "READER_BYTES", 2 * SIZE * SIZE * 4)
+    assert sv.readerCount(source) == 2
+    monkeypatch.setattr(sv, "READER_BYTES", 1)
+    assert sv.readerCount(source) == 1
+
+
+## ------------------------------------------------------------------ the data
+
+def contents(folder):
+    found = {}
+    for root, _, files in os.walk(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            with open(path, "rb") as f:
+                found[path] = hashlib.sha256(f.read()).hexdigest()
+    return found
+
+
+def test_reading_leaves_the_series_and_its_files_alone(series):
+    folder = os.path.dirname(series.jser_fp)
+    before, window = contents(folder), list(series.window)
+    for n in series.sections:
+        assert len(sv.objectOutlines(series, n, "d1")) == 1
+    rowsOf(series, cut(), cut("local"))
+    assert contents(folder) == before
+    assert series.window == window and not series.modified
+
+
+def test_the_sections_in_the_field_are_read_from_memory(series):
+    section = series.loadSection(3)
+    section.tforms["default"] = Transform([1, 0, 2, 0, 1, 0])
+    section.removeTrace(section.contours["d1"][0], log_event=False)
+    sources = sv.sectionSources(series, [section])
+    assert sources[3].tforms["default"].tform[2] == 2
+    assert sv.sectionSources(series)[3].tforms["default"].tform[2] == 0
+    assert sv.objectOutlines(series, 3, "d1", [section]) == []
+    assert len(sv.objectOutlines(series, 3, "d1")) == 1
+
+
+## ---------------------------------------------------------------- the window
+
+@pytest.fixture
+def series_jser(made_up):
+    """What `main_window` opens, in these tests."""
+    return made_up
+
+
+def wait(window, seconds=20):
+    end = time.monotonic() + seconds
+    while window.waiting and not window.stopped.is_set():
+        assert time.monotonic() < end, "the side view did not finish"
+        QTest.qWait(5)
+
+
+@pytest.fixture
+def opened(main_window):
+    main_window.changeSection(3)
+    section = main_window.field.section
+    section.selected_traces = [section.contours["d1"][0]]
+    main_window.sideview_act.trigger()
+    wait(main_window.side_view)
+    yield main_window.side_view
+    main_window.side_view.cancel()
+
+
+def test_it_opens_on_the_object_beside_the_shown_alignment(opened):
+    assert opened.left.currentData() == "local"
+    assert opened.right.currentData() == "default"
+    assert opened.windowTitle() == "Side view: d1"
+    assert (opened.first.value(), opened.last.value()) == (0, SECTIONS - 1)
+    titles = {key: title.text() for key, title in opened.titles.items()}
+    assert titles[0, sv.ALONG_X] == "local (this object's alignment): cut along x, at y = 6.00 µm"
+    assert titles[1, sv.ALONG_Y] == "default: cut along y, at x = 4.00 µm"
+    for picture in opened.pictures.values():
+        assert all(row.inside.any() for row in picture.rows)
+
+
+def test_the_marks_sit_on_the_edges_in_the_image(opened):
+    for picture in opened.pictures.values():
+        for row, marks in zip(picture.rows, picture.marks):
+            assert edges(row)[:2] == pytest.approx(marks, abs=2 * COLUMN)
+
+
+def test_a_click_on_a_row_goes_to_its_section(opened, main_window):
+    picture = opened.pictures[1, sv.ALONG_X]
+    y = picture.AXIS + (5 + 0.5) * 0.05 * picture.rowScale()
+    QTest.mouseClick(picture, Qt.LeftButton, Qt.NoModifier, QPoint(200, round(y)))
+    assert main_window.field.section.n == 5
+    # the scale above the rows is not a row
+    QTest.mouseClick(picture, Qt.LeftButton, Qt.NoModifier, QPoint(200, 3))
+    assert main_window.field.section.n == 5
+
+
+def test_the_window_changes_nothing(main_window):
+    main_window.changeSection(3)
+    section = main_window.field.section
+    section.selected_traces = [section.contours["d1"][0]]
+    main_window.saveAllData()
+    series, folder = main_window.series, os.path.dirname(main_window.series.jser_fp)
+    state = (list(series.window), series.alignment, series.modified, section.isModified())
+    before = contents(folder)
+    main_window.openSideView()
+    window = main_window.side_view
+    wait(window)
+    window.width_um.setValue(4)
+    window.right.setCurrentIndex(window.right.findData("no-alignment"))
+    window.stretch.setCurrentIndex(3)
+    window.redraw()
+    wait(window)
+    assert contents(folder) == before
+    assert (list(series.window), series.alignment, series.modified, section.isModified()) == state
+
+
+def test_the_height_is_to_scale_and_says_when_it_is_not(opened):
+    picture = opened.pictures[0, sv.ALONG_X]
+    to_scale = SECTIONS * 0.05 / WIDTH * picture.pictureWidth()
+    assert picture.height() - picture.AXIS == pytest.approx(to_scale, abs=1)
+    notes = []
+    for each in opened.pictures.values():
+        each.paintNote = lambda painter, text: notes.append(text)
+    opened.grab()
+    assert notes == []
+    opened.stretch.setCurrentIndex(opened.stretch.findData(5))
+    assert picture.height() - picture.AXIS == pytest.approx(5 * to_scale, abs=1)
+    opened.grab()
+    assert set(notes) == {"Height stretched 5×"}
+
+
+def test_one_alignment_alone(opened):
+    opened.right.setCurrentIndex(0)
+    opened.redraw()
+    wait(opened)
+    assert set(opened.cuts) == {(0, sv.ALONG_X), (0, sv.ALONG_Y)}
+    assert opened.pictures[1, sv.ALONG_X].isHidden()
+
+
+def test_with_nothing_selected_it_cuts_the_middle_of_the_view(main_window):
+    main_window.changeSection(MOVED_X)
+    main_window.series.window = [2, 4, 4, 4]
+    main_window.field.section.selected_traces = []
+    main_window.openSideView()
+    window = main_window.side_view
+    wait(window)
+    assert window.name is None and not window.marks.isEnabled()
+    assert window.left.currentData() == "default" and window.right.currentData() is None
+    assert window.cuts[0, sv.ALONG_X].center == pytest.approx((4, 6))
+    assert all(marks == [] for marks in window.pictures[0, sv.ALONG_X].marks)
+
+
+def test_an_alignment_the_series_lost_is_named_and_not_used(main_window):
+    main_window.series.setAttr("d1", "alignment", "deleted one")
+    section = main_window.field.section
+    section.selected_traces = [section.contours["d1"][0]]
+    main_window.openSideView()
+    window = main_window.side_view
+    wait(window)
+    assert window.left.currentData() == "default"
+    assert '"deleted one" is not in the series' in window.message
+
+
+def test_cancel_stops_and_late_rows_are_dropped(opened, monkeypatch):
+    from PyReconstruct.modules.gui.popup import side_view as gui
+    import threading
+    gate = threading.Event()
+    real = gui.readRows
+
+    def held(source, cuts):
+        gate.wait(10)
+        return real(source, cuts)
+
+    monkeypatch.setattr(gui, "readRows", held)
+    opened.redraw()
+    try:
+        assert not opened.cancel_button.isHidden()
+        opened.cancel_button.click()
+        assert opened.message == f"Canceled: {SECTIONS} of {SECTIONS} sections were not read."
+        assert opened.cancel_button.isHidden()
+    finally:
+        gate.set()
+    QTest.qWait(50)
+    assert all(row is None for row in opened.pictures[0, sv.ALONG_X].rows)
+    opened.redraw()
+    wait(opened)
+    assert all(row is not None for row in opened.pictures[0, sv.ALONG_X].rows)
+
+
+def test_rows_already_sent_when_it_is_canceled_are_dropped(opened):
+    opened.redraw()
+    opened.readers.shutdown(wait=True)  # every row is sent, none is shown yet
+    opened.cancel()
+    QTest.qWait(50)
+    assert all(row is None for row in opened.pictures[0, sv.ALONG_X].rows)
+    assert opened.waiting == SECTIONS
+
+
+def test_it_closes_with_its_series(opened, main_window):
+    opened.redraw()
+    main_window.series.modified = False
+    main_window._releaseClosedSeries()
+    assert opened.isHidden() and opened.stopped.is_set()
+    assert opened.sources == {} and opened.pictures[0, sv.ALONG_X].numbers == []

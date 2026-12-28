@@ -560,6 +560,12 @@ _CROP_ZARR_ROW = (2, "act", "cropzarr_act")
 MENUBAR_EXPECTED.insert(
     MENUBAR_EXPECTED.index((2, "act", "scalezarr_act")) + 1, _CROP_ZARR_ROW
 )
+# Alignments > Side view... sits under Edit alignments...: it shows how well the
+# alignments chosen there line the sections up.
+MENUBAR_EXPECTED.insert(
+    MENUBAR_EXPECTED.index((1, "act", "changealignment_act")) + 1,
+    (1, "act", "sideview_act"),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -604,7 +610,7 @@ def test_menubar_action_and_submenu_counts():
     personal choices and the series defaults.
     """
     rows = _rows()
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 131
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 132
     assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 33
 
 

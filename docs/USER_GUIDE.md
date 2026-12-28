@@ -1372,6 +1372,36 @@ which writes its alignment on every section.
 
 ![The alignment dialog: a list of the alignments, default and no-alignment, with Remove, Rename and New buttons.](assets/images/user-guide/10-edit-alignments.png)
 
+### Checking an alignment from the side
+
+**Alignments ▸ Side view…** opens a window with cuts down through the stack. Each
+section gives one row of image, the first section at the top. Where the sections
+line up, shapes run smoothly from row to row. A section that is out of place
+steps sideways.
+
+Select a trace first and the cuts go through the middle of it. With nothing
+selected they go through the middle of the view. The top picture cuts along x and
+the one below along y, because a step along y doesn't show in a cut along x.
+
+![The side view of a traced dendrite in two alignments. In its own alignment, on the left, the outline runs smoothly but the tissue far from it is broken up. In the default alignment, on the right, the outline and the tissue step sideways at the same sections.](assets/images/user-guide/10-side-view.png)
+
+- **Alignment** and **Compare with** put two alignments next to each other. An
+  object with an alignment of its own starts with that one on the left. An
+  alignment fit to one object can be right there and wrong a few micrometers
+  away, and the picture shows how far it holds.
+- **Sections** and **Width** set how much to show. At first that is up to 50
+  sections on each side of the current one, 10 µm wide.
+- **Height** starts to scale, from the section thickness. A stretched picture
+  says so in its corner.
+- **Mark the object** marks each place where the object's trace crosses the cut.
+- Point at a row to read its section number, and click it to go to that section.
+- Blue is where there is no image: past its edge, a missing image file, or a
+  section without that alignment. Point at it to read which.
+
+The side view changes nothing in the series. After you edit a trace or a
+transform, click **Redraw**. Large PNG and JPG files take longest to read, and
+**Cancel** keeps the rows read so far.
+
 ### Adjusting a section's transform
 
 Before the first manual or assisted transform adjustment to an existing
