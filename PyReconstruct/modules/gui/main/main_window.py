@@ -9,7 +9,7 @@ import math
 import shutil
 import struct
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from time import monotonic
 
 from shiboken6 import isValid
@@ -67,6 +67,19 @@ UPDATE_NOTICE_KEY = "update_notice_version"
 # made from a .ser keeps the calibration in its files, and a saved series
 # keeps its own.
 NEW_SERIES_MAG = 0.002
+
+
+def _importLabels(window, *args):
+    """labelsToObjects, then a new undo history if it saved a section."""
+    written, field, failed = [], window.field, Exception
+    try:
+        imported = labelsToObjects(window.series, *args, written=written)
+        failed = ()
+        return imported
+    finally:
+        if written:
+            with suppress(failed):  # the import's own error is the one to show
+                field.series_states.startOver(filter(None, (field.section, field.b_section)))
 
 
 def windowGeometrySettings():
@@ -5228,12 +5241,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
 
-        imported = labelsToObjects(
-            self.series,
-            data_fp,
-            group_name,
-            labels
-        )
+        imported = _importLabels(self, data_fp, group_name, labels)
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
@@ -7067,11 +7075,7 @@ class MainWindow(QMainWindow):
         remembered = False
         for group in groups:
             if group in os.listdir(zarr_fp):
-                imported = labelsToObjects(
-                    self.series,
-                    zarr_fp,
-                    group,
-                )
+                imported = _importLabels(self, zarr_fp, group)
                 self.field.reload()
                 # the Section list's Autoseg labels column reads the first
                 # group that imported; List > Set autoseg labels picks another

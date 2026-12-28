@@ -976,6 +976,12 @@ You can't undo deleting sections or reordering sections, and each warns
 before running. Imported palettes and
 brightness/contrast profiles can't be undone either.
 
+You can't undo a label import from a Zarr either, whether you choose **Series ▸
+Import series data ▸ From neuroglancer zarr labels…**, right-click the overlay
+and choose **Import labels**, or click **Import Contours**. An import that adds
+labels also clears the undo history, so `Cmd+Z` can't take back an edit you
+made before it.
+
 ### Focus mode
 
 To work on one object, press `P`, then `Cmd+D` to clear the selection. Click

@@ -1051,6 +1051,7 @@ class FieldWidgetBase:
             ## was already displaying.
             new_section = self.series.loadSection(new_section_num)
             new_section_layer = SectionLayer(new_section, self.series)
+            self.series_states[new_section]  # its first undo goes back to this
 
             ## Nothing below this line can fail: the field moves from one whole
             ## state to another.
@@ -1199,6 +1200,8 @@ class FieldWidgetBase:
         # clear all the section states
         if clear_states:
             self.clearStates()
+        for section in filter(None, (self.section, self.b_section)):
+            self.series_states[section]  # as in changeSection
         # clear the selected traces
         self.section.selected_traces = []
         if self.b_section:

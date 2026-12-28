@@ -5,6 +5,7 @@ import itertools
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PyReconstruct.modules.datatypes import (
     Series,
@@ -14,6 +15,7 @@ from PyReconstruct.modules.datatypes import (
     Trace
 )
 from PyReconstruct.modules.datatypes.section import sameBCValue
+from PyReconstruct.modules.datatypes.store_open import fileIdentity
 from PyReconstruct.modules.datatypes.trace import copyObjDefaults
 from PyReconstruct.modules.datatypes.host_tree import HostTree
 
@@ -710,6 +712,7 @@ class SectionStates():
                 series (Series): the series that contains the sections
         """
         self.initialized = False
+        self.seen = None  # the section file and the copy of it, once found equal
         self.current_state = None
         self.undo_states = []
         self.redo_states = []
@@ -721,12 +724,13 @@ class SectionStates():
         if section and series:
             self.initialize(section, series)
     
-    def initialize(self, section : Section, series : Series):
+    def initialize(self, section : Section, series : Series, in_memory=False):
         """Create the section state manager.
         
             Params:
                 section (Section): the section object to store states for
                 series (Series): the series that contains the sections
+                in_memory (bool): True to write and read no file
         """
         # The welcome series' "hidden dir" is the bundled assets directory, not a
         # working copy: the app opens it in place from the install tree. Writing
@@ -739,7 +743,7 @@ class SectionStates():
         # are disabled in the menus -- so keep its baseline in memory. It holds a
         # single section with no contours, so there is nothing to gain from the
         # file path anyway.
-        if series.isWelcomeSeries():
+        if in_memory or series.isWelcomeSeries():
             contours_fp = None
         else:
             contours_fp = os.path.join(series.hidden_dir, f"{series.sections[section.n]}.s0")
@@ -765,6 +769,28 @@ class SectionStates():
         )
         self.initialized = True
     
+    def outdated(self, section : Section) -> bool:
+        """True if the first undo would take out an edit made without a step,
+        given the section as just read. Hiding does not count (findFlag)."""
+        if self.undo_states or section.isModified():
+            return False
+        def content(held, contours):
+            return (
+                {n: [t.getList()[:6] + t.getList()[7:] for t in c] for n, c in contours.items()},
+                {a: t.getList() for a, t in held.tforms.items()},
+                held.tform_changed or {},
+                [f.getList() for f in held.flags])
+        old = self.current_state
+        with suppress(Exception):  # the copy is gone, damaged or not a section
+            files = [p for p in (section.filepath, old.contours_fp) if p]
+            seen = [fileIdentity(os.stat(p)) for p in files]
+            if seen != self.seen and len({Path(p).read_bytes() for p in files}) == len(files) and (
+                    content(old, old.getContours()) != content(section, section.contours)):
+                return True
+            self.seen = seen
+            return False
+        return True
+
     def addState(self, section : Section, series : Series, merge=False):
         """Add a new undo state (called when an action is performed).
 
@@ -1605,7 +1631,7 @@ class SeriesStates():
             return self.section_states_dict[index]
         elif type(index) is Section:
             section_states = self.section_states_dict[index.n]
-            if not section_states.initialized:
+            if not section_states.initialized or section_states.outdated(index):
                 section_states.initialize(index, self.series)
             return section_states
     
@@ -1905,6 +1931,20 @@ class SeriesStates():
         self.series.emptied_group_viz = {}
         forgetDormantHostLinks(self.series)
     
+    def startOver(self, held):
+        """Drop every step, and copy each section seen again. The sections the
+        field holds, as last saved, are never without a copy."""
+        fresh, old = {n: SectionStates() for n in self.series.sections}, self.section_states_dict
+        for section in held:
+            fresh[section.n].initialize(section, self.series, in_memory=True)
+        vars(self).update(section_states_dict=fresh, undos=[], redos=[])
+        # only now, as an old step needs both
+        self.series.emptied_group_viz = {}
+        forgetDormantHostLinks(self.series)
+        for snum in [n for n, states in old.items() if states.initialized]:
+            with suppress(Exception):  # else it is copied when next read
+                self[self.series.loadSection(snum)]
+
     def canUndo(self, current_section : int = None, redo=False):
         """Checks if an undo is possible.
         
