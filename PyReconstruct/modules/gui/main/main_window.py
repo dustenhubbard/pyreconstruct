@@ -69,9 +69,9 @@ UPDATE_NOTICE_KEY = "update_notice_version"
 NEW_SERIES_MAG = 0.002
 
 
-def _importLabels(window, *args):
-    """labelsToObjects, then a new undo history if it saved a section."""
-    written, field, failed = [], window.field, Exception
+def _importLabels(window, written, *args):
+    """labelsToObjects, then a new undo history if it tried to save a section (written)."""
+    field, failed = window.field, Exception
     try:
         imported = labelsToObjects(window.series, *args, written=written)
         failed = ()
@@ -80,6 +80,14 @@ def _importLabels(window, *args):
         if written:
             with suppress(failed):  # the import's own error is the one to show
                 field.series_states.startOver(filter(None, (field.section, field.b_section)))
+
+
+def _showImportedGroups(window):
+    """List new groups in the Groups menu. Goes last: a stop here loses no label."""
+    for group, names in window.series.object_groups.groups.items():
+        if names & window.series.data["objects"].keys():  # the series data has one of its objects
+            window.series.groups_visibility.setdefault(group, True)
+    window.createMenuBar()
 
 
 def windowGeometrySettings():
@@ -5241,10 +5249,12 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
 
-        imported = _importLabels(self, data_fp, group_name, labels)
+        imported = _importLabels(self, written := [], data_fp, group_name, labels)
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
+        if written:
+            _showImportedGroups(self)
 
         if imported:  # a failure already showed its error window
             notify("Labels imported successfully.")
@@ -7073,22 +7083,30 @@ class MainWindow(QMainWindow):
         self.saveAllData()
         
         remembered = False
-        for group in groups:
-            if group in os.listdir(zarr_fp):
-                imported = _importLabels(self, zarr_fp, group)
-                self.field.reload()
-                # the Section list's Autoseg labels column reads the first
-                # group that imported; List > Set autoseg labels picks another
-                if imported and not remembered:
-                    self.series.setAutosegLabelsSource(
-                        os.path.abspath(zarr_fp), group
-                    )
-                    self.seriesModified(True)
-                    self.field.table_manager.autoseg_labels.sourceChanged(reread=True)
-                    remembered = True
-                if imported is False:  # stop after the error window
-                    break
-        
+        try:
+            for group in groups:
+                if group in os.listdir(zarr_fp):
+                    imported = _importLabels(self, written := [], zarr_fp, group)
+                    self.field.reload()
+                    # the Section list's Autoseg labels column reads the first
+                    # group that imported; List > Set autoseg labels picks another
+                    if imported and not remembered:
+                        self.series.setAutosegLabelsSource(
+                            os.path.abspath(zarr_fp), group
+                        )
+                        self.seriesModified(True)
+                        self.field.table_manager.autoseg_labels.sourceChanged(reread=True)
+                        remembered = True
+                    if imported is False:  # stop after the error window
+                        break
+                    if written:
+                        self.field.table_manager.recreateTables()
+                        _showImportedGroups(self)
+        except BaseException:
+            with suppress(Exception):  # the first error is the one to show
+                self.field.reload()  # or Save writes the field's old copy over the labels
+            raise
+
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""
 

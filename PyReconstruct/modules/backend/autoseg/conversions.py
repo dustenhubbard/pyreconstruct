@@ -1568,4 +1568,5 @@ def zarrToNewSeries(zarr_fp : str, label_groups : list, name : str):
         return None
 
     ## Return series
+    series.groups_visibility = series.initGroupViz()  # for View > Groups
     return series
