@@ -8,6 +8,7 @@ section, so a transform alone decides where a square's edges land in a cut.
 
 import hashlib
 import os
+import threading
 import time
 
 import numpy as np
@@ -223,13 +224,45 @@ def test_past_the_image_is_a_gap_and_not_black(series):
     assert off.problem == sv.OFF_IMAGE and not off.inside.any()
 
 
-def test_fewer_large_image_files_are_read_at_once(series, monkeypatch):
+def test_a_row_is_the_average_across_the_band(series, tmp_path):
+    # stripes one pixel wide along the cut: any one line is all dark or all bright
+    lines = np.indices((SIZE, SIZE))
+    for axis, stripes in ((sv.ALONG_X, lines[0]), (sv.ALONG_Y, lines[1])):
+        savePNG(tmp_path / "stripes.png", (stripes % 2 * 200).astype(np.uint8))
+        source = sv.sectionSources(series)[0]
+        source.src_dir, source.src = str(tmp_path), "stripes.png"
+        row, = sv.readRows(source, [cut(axis=axis, width=6.0)])
+        assert row.inside.all() and np.ptp(row.values) == 0
+        assert 60 < row.values[0] < 140
+
+
+def test_a_section_with_malformed_brightness_is_a_gap_of_its_own(series):
+    series.data["sections"][6]["bc_profiles"] = {"default": [5]}
+    rows = rowsOf(series, cut())
+    assert rows[6][0].problem == sv.BAD_BC and not rows[6][0].inside.any()
+    assert all(rows[n][0].inside.any() for n in range(6))
+
+
+def test_images_are_decoded_within_the_memory_limit(series):
     source = sv.sectionSources(series)[0]
-    assert sv.readerCount(source) == sv.MAX_READERS
-    monkeypatch.setattr(sv, "READER_BYTES", 2 * SIZE * SIZE * 4)
-    assert sv.readerCount(source) == 2
-    monkeypatch.setattr(sv, "READER_BYTES", 1)
-    assert sv.readerCount(source) == 1
+    assert sv.imageBytes(source) == SIZE * SIZE * 4
+    source.src_dir += "/images.zarr"
+    assert sv.imageBytes(source) == 0
+    memory = sv.ImageMemory(10)
+    entered = []
+
+    def take(size):
+        with memory.hold(size):
+            entered.append(size)
+
+    with memory.hold(4):
+        with memory.hold(6):
+            waiting = threading.Thread(target=take, args=(99,))
+            waiting.start()
+            waiting.join(0.1)
+            assert entered == []
+    waiting.join(10)
+    assert entered == [99] and memory.used == 0
 
 
 ## ------------------------------------------------------------------ the data
@@ -319,6 +352,114 @@ def test_a_click_on_a_row_goes_to_its_section(opened, main_window):
     assert main_window.field.section.n == 5
 
 
+def test_a_click_goes_to_the_row_that_is_drawn_there(qapp):
+    from PyReconstruct.modules.gui.popup.side_view import CutPicture
+    picture = CutPicture()
+    clicked = []
+    picture.clicked.connect(clicked.append)
+    for width in (440, 484, 700):
+        picture.resize(width, 100)
+        picture.setCut(cut(width=22), list(range(7)), [0.05] * 7)
+        picture.setMarksShown(False)
+        picture.setStretch(3)
+        for i in range(7):
+            picture.setRow(i, sv.Row(np.full(sv.COLUMNS, 20 * (i + 1), np.uint8), np.ones(sv.COLUMNS, bool)), [])
+        picture.show()
+        image = picture.grab().toImage()
+        ratio = image.devicePixelRatio()
+        clicked.clear()
+        drawn = []
+        for y in range(picture.AXIS, picture.height()):
+            drawn.append(image.pixelColor(int(100 * ratio), int(y * ratio)).red() // 20 - 1)
+            QTest.mouseClick(picture, Qt.LeftButton, Qt.NoModifier, QPoint(100, y))
+            assert f"Section {drawn[-1]}," in picture.describe(100, y)
+        assert clicked == drawn and set(drawn) == set(range(7))
+    picture.close()
+
+
+def test_a_click_does_not_go_on_while_a_transform_is_recorded(opened, main_window):
+    main_window.field.setPropagationMode(True)
+    opened.goToSection(5)
+    assert main_window.field.section.n == 3
+    assert "End propagation recording first" in opened.message
+    main_window.field.setPropagationMode(False)
+    opened.goToSection(5)
+    assert main_window.field.section.n == 5
+
+
+def test_redraw_follows_the_trace(opened, main_window):
+    field = main_window.field
+    other = field.section.contours["d1"][0].copy()
+    other.points = [(x, y + 2.5) for x, y in other.points]
+    field.section.addTrace(other, log_event=False)
+    field.section.translateTraces(0, 2)     # the selected one, now nearer the other's place
+    opened.redraw()
+    wait(opened)
+    assert opened.cuts[1, sv.ALONG_X].center == pytest.approx((4, 8))
+    assert -1 in np.round(opened.pictures[1, sv.ALONG_X].marks[3], 6)
+
+
+@pytest.mark.parametrize("change", ["delete", "rename"])
+def test_redraw_says_when_the_object_is_gone(opened, main_window, change):
+    main_window.saveAllData()
+    if change == "delete":
+        opened.series.deleteObjects(["d1"])
+    else:
+        opened.series.editObjectAttributes(["d1"], name="other")
+    main_window.field.reload()
+    opened.redraw()
+    wait(opened)
+    assert not opened.cuts and opened.pictures[1, sv.ALONG_X].numbers == []
+    assert opened.message.startswith('"d1" is no longer in the series.')
+
+
+def test_with_the_trace_gone_from_its_section_the_nearest_one_is_used(opened, main_window):
+    section = main_window.field.section
+    section.removeTrace(section.contours["d1"][0], log_event=False)
+    opened.redraw()
+    wait(opened)
+    # section 2, where "default" is off by the step in x
+    assert opened.cuts[1, sv.ALONG_X].center == pytest.approx((4 + STEP_X, 6))
+
+
+def insertSection(main_window, at):
+    """As the Section list does it."""
+    main_window.saveAllData()
+    renumbered = main_window.series.insertSection(at, "blank.png", MAG, 0.05)
+    main_window.series.data.refresh()
+    main_window.field.reload(clear_states=True)
+    return renumbered
+
+
+def test_rows_follow_their_section_when_sections_are_renumbered(opened, main_window):
+    insertSection(main_window, 2)
+    opened.goToSection(5)
+    assert main_window.field.section.src == "s5.png"
+    assert "This row is section 6 now" in opened.message
+    opened.redraw()
+    wait(opened)
+    assert opened.near == 4 and opened.sources[4].src == "s3.png"
+    assert opened.cuts[1, sv.ALONG_X].center == pytest.approx(OBJECT)
+    opened.goToSection(6)
+    assert main_window.field.section.src == "s5.png"
+    main_window.saveAllData()
+    opened.series.deleteSections([1])
+    opened.goToSection(1)
+    assert "Section 1 is no longer in the series" in opened.message
+
+
+def test_a_read_stops_when_the_sections_are_renumbered(opened, main_window):
+    opened.redraw()
+    insertSection(main_window, 0)
+    wait(opened)
+    assert opened.message == "The sections were renumbered. Click Redraw."
+    opened.redraw()
+    wait(opened)
+    picture = opened.pictures[1, sv.ALONG_X]
+    assert picture.numbers[:2] == [0, 1] and opened.files == main_window.series.sections
+    assert picture.rows[0].problem == sv.NO_IMAGE and picture.rows[1].inside.any()
+
+
 def test_the_window_changes_nothing(main_window):
     main_window.changeSection(3)
     section = main_window.field.section
@@ -388,7 +529,6 @@ def test_an_alignment_the_series_lost_is_named_and_not_used(main_window):
 
 def test_cancel_stops_and_late_rows_are_dropped(opened, monkeypatch):
     from PyReconstruct.modules.gui.popup import side_view as gui
-    import threading
     gate = threading.Event()
     real = gui.readRows
 
@@ -409,6 +549,44 @@ def test_cancel_stops_and_late_rows_are_dropped(opened, monkeypatch):
     assert all(row is None for row in opened.pictures[0, sv.ALONG_X].rows)
     opened.redraw()
     wait(opened)
+    assert all(row is not None for row in opened.pictures[0, sv.ALONG_X].rows)
+
+
+def test_cancel_also_drops_a_redraw_that_waits(opened):
+    opened.redraw()
+    opened.width_um.setValue(6)
+    assert opened.redraw_timer.isActive()
+    opened.cancel_button.click()
+    assert not opened.redraw_timer.isActive()
+
+
+def test_a_read_under_way_counts_for_the_next_redraw(opened, monkeypatch):
+    from PyReconstruct.modules.gui.popup import side_view as gui
+    gate, lock, now, most = threading.Event(), threading.Lock(), [0], [0]
+    real = gui.readRows
+
+    def held(source, cuts):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        gate.wait(10)
+        try:
+            return real(source, cuts)
+        finally:
+            with lock:
+                now[0] -= 1
+
+    monkeypatch.setattr(gui, "readRows", held)
+    monkeypatch.setattr(gui, "IMAGE_MEMORY", sv.ImageMemory(1))
+    try:
+        for _ in range(3):
+            opened.redraw()
+            QTest.qWait(50)
+        assert now == [1]
+    finally:
+        gate.set()
+    wait(opened)
+    assert most == [1]
     assert all(row is not None for row in opened.pictures[0, sv.ALONG_X].rows)
 
 

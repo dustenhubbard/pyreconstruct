@@ -1,7 +1,9 @@
 """The side view: a window that shows cuts down through the stack.
 
 It reads and draws. Nothing in it changes the series, the field's view or a
-file; a click on a row only moves the field to that section, as paging does.
+file. A click on a row moves the field to that section through changeSection,
+with all that paging does: a drawing under way ends and edits are written to
+the working files.
 """
 
 import math
@@ -32,13 +34,15 @@ from PyReconstruct.modules.backend.view.side_view import (
     ALONG_X,
     ALONG_Y,
     COLUMNS,
+    IMAGE_MEMORY,
+    MAX_READERS,
     Cut,
     Row,
     crossings,
     cutCenter,
+    imageBytes,
     objectOutlines,
     outlineCenter,
-    readerCount,
     readRows,
     sectionSources,
 )
@@ -53,10 +57,6 @@ STRETCHES = (1, 2, 3, 5, 10, 20)
 
 GAP = QColor(58, 84, 122)
 UNREAD = QColor(38, 38, 38)
-
-
-def _argb(color : QColor) -> int:
-    return color.rgba()
 
 
 def tickStep(span : float, count : int) -> float:
@@ -98,7 +98,7 @@ class CutPicture(QWidget):
         self.rows = [None] * len(numbers)
         self.marks = [[] for _ in numbers]
         # as drawn: gray where there is image, GAP where there is none
-        self.pixels = np.full((len(numbers), COLUMNS), _argb(UNREAD), np.uint32)
+        self.pixels = np.full((len(numbers), COLUMNS), UNREAD.rgba(), np.uint32)
         self.fitHeight()
         self.update()
 
@@ -107,7 +107,7 @@ class CutPicture(QWidget):
         self.marks[index] = marks
         gray = row.values.astype(np.uint32)
         self.pixels[index] = np.where(
-            row.inside, 0xFF000000 | gray << 16 | gray << 8 | gray, _argb(GAP)
+            row.inside, 0xFF000000 | gray << 16 | gray << 8 | gray, GAP.rgba()
         )
         self.update()
 
@@ -136,13 +136,19 @@ class CutPicture(QWidget):
         super().resizeEvent(event)
         self.fitHeight()
 
+    def _rowsOnLines(self, lines):
+        """The row each line of device pixels shows, counted from the top of
+        the picture: the one under the line's middle. Drawing and clicking both
+        ask here, so a click goes to the row that is seen."""
+        depth = (lines + 0.5) / self.devicePixelRatioF() / self.rowScale()
+        rows = np.searchsorted(self.edges, depth, side="right") - 1
+        return np.clip(rows, 0, len(self.numbers) - 1)
+
     def rowAt(self, y : float):
         """The row at a height in the widget, or None."""
-        if not self.numbers or y < self.AXIS:
+        if not self.numbers or not self.AXIS <= y < self.height():
             return None
-        depth = (y - self.AXIS) / self.rowScale()
-        index = int(np.searchsorted(self.edges, depth, side="right")) - 1
-        return index if 0 <= index < len(self.numbers) else None
+        return int(self._rowsOnLines(math.floor((y - self.AXIS) * self.devicePixelRatioF())))
 
     def describe(self, x : float, y : float) -> str:
         """What is under a point: the section, how far from the cut's center,
@@ -182,18 +188,16 @@ class CutPicture(QWidget):
         painter.end()
 
     def paintRows(self, painter, rect):
-        top = max(rect.top(), self.AXIS)
-        height = rect.bottom() + 1 - top
-        if height <= 0:
-            return
-        # one line per device pixel, each from the row under its middle
         ratio = self.devicePixelRatioF()
-        lines = math.ceil(height * ratio)
-        depth = ((np.arange(lines) + 0.5) / ratio + top - self.AXIS) / self.rowScale()
-        index = np.searchsorted(self.edges, depth, side="right") - 1
-        pixels = np.ascontiguousarray(self.pixels[np.clip(index, 0, len(self.numbers) - 1)])
-        image = QImage(pixels.data, COLUMNS, lines, COLUMNS * 4, QImage.Format_ARGB32)
-        painter.drawImage(QRectF(self.GUTTER, top, self.pictureWidth(), lines / ratio), image)
+        first = math.floor(max(0, rect.top() - self.AXIS) * ratio)
+        end = math.ceil((min(rect.bottom() + 1, self.height()) - self.AXIS) * ratio)
+        if end <= first:
+            return
+        pixels = np.ascontiguousarray(self.pixels[self._rowsOnLines(np.arange(first, end))])
+        image = QImage(pixels.data, COLUMNS, end - first, COLUMNS * 4, QImage.Format_ARGB32)
+        painter.drawImage(QRectF(
+            self.GUTTER, self.AXIS + first / ratio, self.pictureWidth(), (end - first) / ratio,
+        ), image)
 
     def paintMarks(self, painter, rect):
         painter.setPen(QPen(self.color, 2))
@@ -251,10 +255,16 @@ class SideViewWindow(QWidget):
         self.resize(1040, 720)
 
         self.name = None          # the object, or None for the view's middle
+        self.trace = None         # its selected trace
         self.near = None          # the section the cut's place is taken from
+        self.near_file = None     # and its file, which it keeps when renumbered
         self.place = None         # that place, before any transform
+        self.from_section = None  # the section the rows are read outward from
         self.outlines = {}        # section number -> the object's outlines
-        self.readers = None       # the threads of the running read
+        self.files = {}           # section number -> its file, as last drawn
+        # one pool for every read, so a read under way when the next one starts
+        # still counts toward the limit
+        self.readers = ThreadPoolExecutor(MAX_READERS, thread_name_prefix="side-view")
         self.stopped = threading.Event()  # set once that read is over
         self.stopped.set()
         self.waiting = 0          # sections it has still to read
@@ -380,7 +390,8 @@ class SideViewWindow(QWidget):
         its view when none is selected, and bring the window up."""
         section = self.mainwindow.field.section
         self.near = section.n
-        trace = section.selected_traces[0] if section.selected_traces else None
+        self.near_file = self.series.sections[section.n]
+        self.trace = trace = section.selected_traces[0] if section.selected_traces else None
         if trace is not None:
             self.name = trace.name
             color = QColor(*trace.color)
@@ -451,26 +462,30 @@ class SideViewWindow(QWidget):
 
     def redraw(self, *_):
         """Read every row again, with the controls as they are now."""
-        self.redraw_timer.stop()
         self.cancel()
         self._fillAlignments(self.left.currentData(), self.right.currentData())
         field = self.mainwindow.field
         self.live = [s for s in (field.section, field.b_section) if s is not None]
         self.outlines = {}
         self.sources = sectionSources(self.series, self.live)
+        self.files = dict(self.series.sections)
+        self.near = self.series.sectionOfFile(self.near_file, self.near)
         low, high = sorted((self.first.value(), self.last.value()))
         self._setRange(low, high)
         numbers = [n for n in self.sources if low <= n <= high]
         thicknesses = [self.sources[n].thickness for n in numbers]
-        self.on = self.series.sectionsToRead([self.name]) if self.name else set()
-
+        self.on = set()
+        if self.name is not None:
+            self.on = self.series.sectionsToRead([self.name]) | {s.n for s in self.live}
         self.problems = []
+        # with its section deleted, the object is looked for from the middle
+        near = self.near if self.near is not None else (low + high) // 2
         self.cuts = {}
         alignments = (self.left.currentData(), self.right.currentData())
         for column, alignment in enumerate(alignments):
             center = None
             if alignment is not None:
-                center = cutCenter(self.sources, alignment, self.near, self._pointOn)
+                center = cutCenter(self.sources, alignment, near, self._pointOn)
             for axis in (ALONG_X, ALONG_Y):
                 cut = Cut(alignment, center, axis, self.width_um.value()) if center else None
                 picture, title = self.pictures[column, axis], self.titles[column, axis]
@@ -483,7 +498,15 @@ class SideViewWindow(QWidget):
             self.grid.setColumnStretch(column, int(alignment is not None))
         self._applyLook()
 
+        lost = None
+        if self.name is None:
+            lost = "The section this was cut from" if self.near is None else None
+        elif not self.cuts and not any(self._outlinesOn(n) for n in self.sources):
+            lost = f'"{self.name}"'
+        if lost:
+            self.problems.insert(0, f"{lost} is no longer in the series. Select a trace and choose Side view again")
         self.numbers = numbers
+        self.from_section = near
         if numbers and self.cuts:
             self._startReading()
         else:
@@ -501,16 +524,31 @@ class SideViewWindow(QWidget):
 
     def _pointOn(self, n : int):
         """The cut's place on a section, before any transform."""
+        if self.name is not None:
+            outlines = self._outlinesOn(n)
+            if n == self.near and outlines:
+                self.place = self._tracePlace(outlines)
+                return self.place
+            return outlineCenter(outlines)
         if n == self.near:
             return self.place
-        if self.name is not None:
-            return outlineCenter(self._outlinesOn(n))
         # the same field point the view had, in the alignment the field shows
         here = self.sources[self.near].tforms.get(self.series.alignment) if self.near in self.sources else None
         there = self.sources[n].tforms.get(self.series.alignment)
         if here is None or there is None:
             return None
         return there.map(*here.map(*self.place), inverted=True)
+
+    def _tracePlace(self, outlines : list) -> tuple:
+        """The middle of the trace the window was opened on, where it is now.
+        An undo or a reload makes the section's traces anew: it is then the
+        object's trace nearest to where it last was."""
+        for section in self.live:
+            if section.n == self.near:
+                for trace, outline in zip(section.contours[self.name], outlines):
+                    if trace is self.trace:
+                        return outlineCenter([outline])
+        return min((outlineCenter([o]) for o in outlines), key=lambda c: math.dist(c, self.place))
 
     def _outlinesOn(self, n : int) -> list:
         """The object's outlines on a section, read once for each redraw."""
@@ -521,7 +559,7 @@ class SideViewWindow(QWidget):
                 self.outlines[n] = objectOutlines(self.series, n, self.name, self.live)
             except (OSError, ValueError, KeyError) as e:
                 self.outlines[n] = []
-                self.problems.append(f"the traces of section {n} could not be read ({e})")
+                self.problems.append(f"The traces of section {n} could not be read ({e})")
         return self.outlines[n]
 
     def _startReading(self):
@@ -530,16 +568,17 @@ class SideViewWindow(QWidget):
         keys, cuts = list(self.cuts), list(self.cuts.values())
 
         def read(index, source):
-            if not stopped.is_set():
+            if stopped.is_set():
+                return
+            with IMAGE_MEMORY.hold(imageBytes(source)):
+                if stopped.is_set():
+                    return
                 rows = readRows(source, cuts)
-                if not stopped.is_set():
-                    self.rows_read.emit((stopped, index, keys, rows))
+            if not stopped.is_set():
+                self.rows_read.emit((stopped, index, keys, rows))
 
-        self.readers = ThreadPoolExecutor(
-            readerCount(self.sources[self.numbers[0]]), thread_name_prefix="side-view",
-        )
         # from the cut's own section outward, so what matters comes first
-        for i in sorted(range(len(self.numbers)), key=lambda i: abs(self.numbers[i] - self.near)):
+        for i in sorted(range(len(self.numbers)), key=lambda i: abs(self.numbers[i] - self.from_section)):
             self.readers.submit(read, i, self.sources[self.numbers[i]])
         self.progress.setRange(0, len(self.numbers))
         self.progress.setValue(0)
@@ -554,6 +593,11 @@ class SideViewWindow(QWidget):
         if stopped is not self.stopped or stopped.is_set():
             return
         n = self.numbers[index]
+        if self._numberNow(n) != n:
+            # renumbered since this read began, and perhaps not done yet: its
+            # progress bar lets these signals in
+            self._finish("The sections were renumbered. Click Redraw.")
+            return
         outlines = self._outlinesOn(n)
         for key, row in zip(keys, rows):
             cut = self.cuts[key]
@@ -567,25 +611,23 @@ class SideViewWindow(QWidget):
 
     def _finish(self, text : str = None):
         self.stopped.set()
-        if self.readers is not None:
-            self.readers.shutdown(wait=False, cancel_futures=True)
-            self.readers = None
         self.live = []
         self.progress.hide()
         self.cancel_button.hide()
         if text is None:
             own = self.objectAlignment()
             if own and own not in self.series.alignmentNames():
-                self.problems.insert(0, f'the object\'s alignment "{own}" is not in the series')
-            text = "Click a row to go to that section. Blue: no image there."
+                self.problems.insert(0, f'The object\'s alignment "{own}" is not in the series')
+            text = "Click a row to go to that section. Blue: no image there." if self.cuts else ""
             if self.problems:
                 more = f" and {len(self.problems) - 1} more" if len(self.problems) > 1 else ""
-                text = f"Note: {self.problems[0]}{more}. {text}"
+                text = f"{self.problems[0]}{more}. {text}".strip()
         self._say(text)
 
     def cancel(self, *_):
-        """Stop reading. Rows read so far stay; a read under way finishes into
-        nothing."""
+        """Stop reading, and drop a redraw that waits for the controls to
+        settle. Rows read so far stay; a read under way finishes into nothing."""
+        self.redraw_timer.stop()
         if self.stopped.is_set():
             return
         left = self.waiting
@@ -605,15 +647,27 @@ class SideViewWindow(QWidget):
     def _showStatus(self, text : str):
         self.status.setText(text or self.message)
 
+    def _numberNow(self, n : int):
+        """The number that the section drawn as n has now, or None if it is no
+        longer in the series. Its file tells: that stays when sections are
+        inserted, deleted or renumbered."""
+        return self.series.sectionOfFile(self.files[n], n)
+
     def goToSection(self, n : int):
-        """Show a section in the field."""
-        if n not in self.series.sections:
+        """Show the section drawn as n in the field."""
+        now = self._numberNow(n)
+        if now is None:
             self._say(f"Section {n} is no longer in the series. Click Redraw.")
-        elif n != self.mainwindow.field.section.n:
-            self.mainwindow.changeSection(n)
+            return
+        if now != self.mainwindow.field.section.n:
+            if self.mainwindow.field.propagate_tform:
+                self._say("End propagation recording first: it would change the transform of the section you go to.")
+                return
+            self.mainwindow.changeSection(now)
+        if now != n:
+            self._say(f"This row is section {now} now. Click Redraw to number the rows again.")
 
     def closeEvent(self, event):
-        self.redraw_timer.stop()
         self.cancel()
         super().closeEvent(event)
 
@@ -621,5 +675,6 @@ class SideViewWindow(QWidget):
         """Close, and let go of everything read from the series."""
         self.close()
         self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
+        self.files, self.trace = {}, None
         for picture in self.pictures.values():
             picture.setCut(None, [], [])

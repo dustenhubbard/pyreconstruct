@@ -13,6 +13,8 @@ on the series it is given, which for the open series is the user's view.
 """
 
 import os
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -41,6 +43,7 @@ READER_BYTES = 2_000_000_000
 
 NO_IMAGE = "no image"
 OFF_IMAGE = "outside the image"
+BAD_BC = "its brightness and contrast could not be read"
 
 
 @dataclass
@@ -127,8 +130,13 @@ def sectionSources(series, live=()) -> dict:
     return sources
 
 
-def _shownBC(series, profiles : dict) -> tuple:
-    b, c = profiles[series.shownBCProfile(profiles)]
+def _shownBC(series, profiles : dict):
+    """The brightness and contrast a section is drawn with, or None if the
+    file holds something else there: that section alone is then a gap."""
+    try:
+        b, c = profiles[series.shownBCProfile(profiles)]
+    except (KeyError, TypeError, ValueError):
+        return None
     return b, c
 
 
@@ -142,6 +150,8 @@ def readRows(source : SectionSource, cuts : list) -> list:
         Returns:
             (list): a Row for each cut
     """
+    if source.bc is None:
+        return [Row(problem=BAD_BC) for _ in cuts]
     section = _Section(source)
     try:
         layer = ImageLayer(section, section.series)
@@ -199,16 +209,41 @@ def _sampledMask(sampled, shape : tuple) -> np.ndarray:
     return mask
 
 
-def readerCount(source : SectionSource) -> int:
-    """How many sections to read at once: fewer for very large image files,
-    each of which is held in memory whole while its row is read."""
+def imageBytes(source : SectionSource) -> int:
+    """The memory a section's image takes while its row is read: an image file
+    is decoded whole, a zarr gives only the part that is asked for."""
     if source.src_dir.endswith("zarr"):
-        return MAX_READERS
+        return 0
     size = QImageReader(os.path.join(source.src_dir, source.src)).size()
-    if not size.isValid():
-        return MAX_READERS
-    fit = READER_BYTES // max(1, size.width() * size.height() * 4)
-    return min(MAX_READERS, max(1, fit))
+    return size.width() * size.height() * 4 if size.isValid() else 0
+
+
+class ImageMemory:
+    """Keeps the images being decoded at once within a number of bytes, across
+    every reading thread. One image larger than that is read alone."""
+
+    def __init__(self, total : int):
+        self.total = total
+        self.used = 0
+        self._changed = threading.Condition()
+
+    @contextmanager
+    def hold(self, size : int):
+        """Wait until there is room for size bytes, and keep them until the
+        end of the block."""
+        size = min(size, self.total)
+        with self._changed:
+            self._changed.wait_for(lambda: self.used + size <= self.total)
+            self.used += size
+        try:
+            yield
+        finally:
+            with self._changed:
+                self.used -= size
+                self._changed.notify_all()
+
+
+IMAGE_MEMORY = ImageMemory(READER_BYTES)
 
 
 def objectOutlines(series, n : int, name : str, live=()) -> list:
@@ -244,7 +279,7 @@ def objectOutlines(series, n : int, name : str, live=()) -> list:
         if normalizeObjectName(key) != name:
             continue
         for row in rows:
-            xs, ys, _, closed = (row[1:] if len(row) == 9 else row)[:4]
+            xs, ys, _, closed = row[:4]
             if len(xs) > 1:
                 outlines.append((np.column_stack([xs, ys]).astype(float), bool(closed)))
     return outlines

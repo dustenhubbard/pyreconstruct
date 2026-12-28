@@ -1398,9 +1398,10 @@ the one below along y, because a step along y doesn't show in a cut along x.
 - Blue is where there is no image: past its edge, a missing image file, or a
   section without that alignment. Point at it to read which.
 
-The side view changes nothing in the series. After you edit a trace or a
-transform, click **Redraw**. Large PNG and JPG files take longest to read, and
-**Cancel** keeps the rows read so far.
+The side view only reads the series. Clicking a row does what paging to that
+section does, but not while propagation recording is on. After you edit a trace
+or a transform, or insert or delete sections, click **Redraw**. Large PNG and
+JPG files take longest to read, and **Cancel** keeps the rows read so far.
 
 ### Adjusting a section's transform
 
