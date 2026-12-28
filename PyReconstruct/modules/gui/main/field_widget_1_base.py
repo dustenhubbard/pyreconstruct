@@ -20,7 +20,7 @@ from PySide6.QtCore import (
 from PyReconstruct.modules.datatypes import Series, Section, Trace, Transform
 from PyReconstruct.modules.datatypes.transform import alignment_tform
 from PyReconstruct.modules.backend.view import SectionLayer, ZarrLayer
-from PyReconstruct.modules.backend.view.image_layer import dropReadAhead, dropReadBack
+from PyReconstruct.modules.backend.view.image_layer import dropReadAhead
 from PyReconstruct.modules.datatypes.section_read_ahead import READ_AHEAD
 from PyReconstruct.modules.backend.view.trace_layer import roiBoxBounds, traceInRoiBox
 from PyReconstruct.modules.backend.view.roi_follow import (
@@ -111,9 +111,6 @@ class FieldWidgetBase:
         self.defer_view : bool              = False
         self.view_stale : bool              = False
         self.view_read_ahead : int          = 0
-        # Reads the B section's image when a burst left it undrawn and the
-        # steps have paused (_readBackImage); made at the first such draw
-        self.image_back_timer = None
         # Keep whole every object with a trace touching the box on any
         # section: all its traces are shown on every section (roiKeep). The
         # series' traces are read once (SeriesSquares) and an edited object
@@ -227,8 +224,10 @@ class FieldWidgetBase:
             self.section_read_timer = QTimer(self)
             self.section_read_timer.setSingleShot(True)
             self.section_read_timer.timeout.connect(self._readAheadSection)
-        if self.image_back_timer is not None:
-            self.image_back_timer.stop()
+            # reads the image of a B section left undrawn, once steps pause
+            self.image_back_timer = QTimer(self)
+            self.image_back_timer.setSingleShot(True)
+            self.image_back_timer.timeout.connect(self._readBackImage)
         self.section_read_target = None
 
         ## Initialize hover columns from series option
@@ -469,20 +468,22 @@ class FieldWidgetBase:
         self.field_pixmap = view
         self.view_stale = False
 
-        ## A burst of steps can leave the B section's image unread. Read it
-        ## once the steps have paused after this draw (_readBackImage).
-        if stepped and self.b_section_layer is not None and getattr(
-                self.b_section_layer, "_image_pending", False):
-            if self.image_back_timer is None:
-                self.image_back_timer = QTimer(self)
-                self.image_back_timer.setSingleShot(True)
-                self.image_back_timer.timeout.connect(self._readBackImage)
-            self.image_back_timer.start(75)
-
         self.syncViewState()
 
         if update:
             self.update()
+
+        if stepped:
+            b_layer = self.b_section_layer
+            if b_layer is not None and b_layer._image_pending:
+                # a burst left the B section's image unread: read it once
+                # the steps have paused after this draw
+                self.image_back_timer.start(75)
+            # an image that could not be read stops the click that made this
+            # draw (_DrawBeforeInput), now that its section is on the screen
+            for layer in (self.section_layer, b_layer):
+                if layer is not None:
+                    layer.raiseLoadError()
 
     def prepareView(self):
         """The part of a redraw that sets the window, the scaling and the
@@ -1037,8 +1038,7 @@ class FieldWidgetBase:
                 if self.section.n in self.series.sections else 0)
         self.section_read_timer.stop()
         self.section_read_target = None
-        if self.image_back_timer is not None:
-            self.image_back_timer.stop()
+        self.image_back_timer.stop()
         if abs(step) != 1:
             READ_AHEAD.drop()
 
@@ -1051,12 +1051,12 @@ class FieldWidgetBase:
 
         else:
             ## Read the section and build its view BEFORE any field state
-            ## moves. A queued PNG step reads pixels on demand, so only
-            ## sections that need an image pay for the decode. Other layers
-            ## still open the image here. Both steps can touch the filesystem:
-            ## the section file, which the OS
-            ## may not have finished releasing after the save that precedes
-            ## every jump from a list, and whatever image the layer opens.
+            ## moves, because both can fail: they touch the section file,
+            ## which the OS may not have finished releasing after the save
+            ## that precedes every jump from a list, and whatever image the
+            ## layer opens. A queued PNG step leaves its image to the draw,
+            ## and one that cannot be read then shows the section without it
+            ## (SectionLayer.loadImage).
             ##
             ## This used to run the other way round, swapping first and then
             ## loading. The swap trades `section_layer` for `b_section_layer`,
@@ -1076,9 +1076,8 @@ class FieldWidgetBase:
                              and new_section.src.lower().endswith(".png")),
             )
 
-            ## Nothing below this line can fail: the field moves from one whole
-            ## state to another.
-            dropReadBack()  # read for the B section this change replaces
+            ## Nothing in this block reads the section or its image again: the
+            ## field moves from one whole state to another.
             self.b_section = self.section
             self.b_section_layer = self.section_layer
             self.section = new_section
@@ -1162,10 +1161,8 @@ class FieldWidgetBase:
     def _readBackImage(self):
         """Read the undrawn B section's image on another thread, so a step
         back to it does not decode it while drawing."""
-        if (self.series.closed or self.mainwindow.seriesTransitionRunning()
-                or self.view_stale or self.b_section_layer is None):
-            return
-        self.b_section_layer.readBack()
+        if self.b_section_layer is not None:
+            self.b_section_layer.readBack()
 
     def _readAheadSection(self):
         number = self.section_read_target
@@ -1202,9 +1199,6 @@ class FieldWidgetBase:
         """
         self.section_read_timer.stop()
         self.section_read_target = None
-        if self.image_back_timer is not None:
-            self.image_back_timer.stop()
-        dropReadBack()
         READ_AHEAD.drop()
 
         # the transforms may have been replaced on disk (an import, an undo

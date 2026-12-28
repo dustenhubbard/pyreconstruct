@@ -1,7 +1,7 @@
-from PySide6.QtGui import QPainter, QPixmap
-from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPainter, QPixmap
+from PySide6.QtCore import Qt, QTimer
 
-from .image_layer import ImageLayer, readBack
+from .image_layer import ImageLayer, _ReadAhead
 from .trace_layer import TraceLayer
 
 from PyReconstruct.modules.datatypes import (
@@ -11,6 +11,9 @@ from PyReconstruct.modules.datatypes import (
 
 
 class SectionLayer(ImageLayer, TraceLayer):
+
+    load_error = None    # what a deferred image load raised, until reported
+    _back_worker = None  # the last thread any layer's readBack started
 
     def __init__(self, section : Section, series : Series, load_image_layer=True, *, defer_image=False):
         """Create the section layer object.
@@ -29,17 +32,34 @@ class SectionLayer(ImageLayer, TraceLayer):
         TraceLayer.__init__(self, section, series)
     
     def __getattr__(self, name):
-        """A queued PNG step may never draw. Load on the first image request."""
-        if self.__dict__.get("_image_pending") and name in {
-            "image_found", "image", "base_corners", "bw", "bh", "_pixels", "_draw_image",
-        }:
+        """A queued PNG step may never draw. Load when image_found is read,
+        as everything that uses the image does first."""
+        if name == "image_found" and self.__dict__.get("_image_pending"):
             self.loadImage()
-            return getattr(self, name)
+            return self.image_found
         raise AttributeError(name)
 
     def loadImage(self):
-        super().loadImage()
+        """Load the image. The field shows a deferred image's section already,
+        so a load that raises leaves it without an image, like a missing file,
+        and the error is reported after."""
+        try:
+            super().loadImage()
+        except Exception as error:
+            if not self._image_pending:
+                raise
+            for name in ("bw", "bh", "base_corners", "_draw_image", "_pixels"):
+                self.__dict__.pop(name, None)
+            self.image, self.image_found = QImage(), False
+            self.load_error = error
+            QTimer.singleShot(0, self.raiseLoadError)
         self._image_pending = False
+
+    def raiseLoadError(self):
+        """Raise what the deferred load raised, once."""
+        error, self.load_error = self.load_error, None
+        if error is not None:
+            raise error
 
     def readAhead(self, section_num):
         # Take this section's prefetched image before replacing the one slot.
@@ -49,11 +69,14 @@ class SectionLayer(ImageLayer, TraceLayer):
 
     def readBack(self):
         """Start reading the pixels this layer has not loaded yet on another
-        thread, for a later draw. Nothing on this layer changes here: the
-        draw takes the image when it loads it (ImageLayer.loadImage)."""
-        # a series moved to a zarr since keeps no PNG to read
-        if self._image_pending and not self.series.src_dir.endswith("zarr"):
-            readBack(self.section.src_fp)
+        thread, for a later draw (ImageLayer.loadImage). The layer holds the
+        read, so its image goes when the layer does. One such read runs at a
+        time: behind a slow one, the draw reads the file itself."""
+        worker = SectionLayer._back_worker
+        if self._image_pending and not (worker and worker.is_alive()):
+            self.read_back = self.read_back or _ReadAhead()
+            self.read_back.start(self.section.src_fp)
+            SectionLayer._back_worker = self.read_back._worker
 
     def setGeometry(self, pixmap_dim : tuple, window : list):
         """Set the view size and window, and the scaling they give.

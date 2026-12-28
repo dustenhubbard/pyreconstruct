@@ -1,14 +1,20 @@
 """Page through distinct PNGs without reading skipped frames."""
+import gc
 import json
 from pathlib import Path
+import sys
 import threading
+import weakref
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
 
 from PyReconstruct.modules.backend.view import image_layer
-from test_section_steps_draw_last import START, keys, window  # noqa: F401
+from PyReconstruct.modules.gui.main.field_widget_5_mouse import STAMP
+from test_section_renumber_unsaved import open_section_table, select_section
+from test_section_steps_draw_last import START, keys, traces_saved, window  # noqa: F401
 
 pytestmark = pytest.mark.gui
 LIMIT = json.loads(Path(__file__).with_name("png_paging.json").read_text())
@@ -20,8 +26,6 @@ def pngs(window, tmp_path, monkeypatch):  # noqa: F811  (fixture)
     series.src_dir = str(tmp_path)
     slot = image_layer._ReadAhead()
     monkeypatch.setattr(image_layer, "_READ_AHEAD", slot)
-    back = image_layer._ReadAhead()
-    monkeypatch.setattr(image_layer, "_READ_BACK", back, raising=False)
     original = series.loadSection
     for n in range(START - 16, START):
         image = QImage(32, 24, QImage.Format_RGB32)
@@ -36,21 +40,76 @@ def pngs(window, tmp_path, monkeypatch):  # noqa: F811  (fixture)
 
     monkeypatch.setattr(series, "loadSection", load)
     calls = []
+    broken.clear()
 
     class CountImage(QImage):
         def __init__(self, *args):
+            if args and args[0] in broken:
+                raise OSError("read failure")
             super().__init__(*args)
             if args and isinstance(args[0], str):
                 calls.append((Path(args[0]).name, threading.current_thread()))
 
     monkeypatch.setattr(image_layer, "QImage", CountImage)
     yield window, calls
-    for reader in (slot, back):
-        reader.drop()
-        worker = reader._worker
-        if worker is not None:
-            worker.join(5)
-            assert not worker.is_alive()
+    slot.drop()
+    for worker in readers():
+        worker.join(5)
+        assert not worker.is_alive()
+
+
+broken = set()  # paths whose read raises
+
+
+def readers():
+    return [t for t in threading.enumerate() if t.name == "image-read-ahead"]
+
+
+def wait_for_reads(qtbot, calls, *sections):
+    """Wait until other threads have read these sections and kept the images."""
+    names = {f"{n}.png" for n in sections}
+    qtbot.waitUntil(lambda: names <= {
+        name for name, thread in calls if thread is not threading.main_thread()
+    } and not readers(), timeout=5000)
+
+
+@pytest.fixture
+def errors(window, monkeypatch):  # noqa: F811  (fixture)
+    """Each error reported, with the section on the screen at that time."""
+    seen = []
+    monkeypatch.setattr(sys, "excepthook", lambda kind, *_: seen.append(
+        (kind, None if window.field.view_stale else window.drawn[-1])))
+    return seen
+
+
+@pytest.fixture
+def held_read(monkeypatch):
+    """Hold the background read of one file: (names to hold, started, release)."""
+    names, started, release = set(), threading.Event(), threading.Event()
+    real = image_layer._ReadAhead._read
+
+    def read(path):
+        if Path(path).name in names:
+            started.set()
+            release.wait(10)
+        return real(path)
+
+    monkeypatch.setattr(image_layer._ReadAhead, "_read", staticmethod(read))
+    yield names, started, release
+    release.set()
+
+
+def assert_shows(mw, n):
+    """The field, the lists and the status bar are on section n, drawn."""
+    field = mw.field
+    assert (field.section.n, field.section_layer.section.n, field.table_manager.section.n,
+            mw.series.current_section, mw.drawn[-1]) == (n,) * 5
+    assert not field.view_stale
+    assert field.status_list[0] == f"Section: {n}"
+
+
+def click(mw):
+    QTest.mouseClick(mw.field, Qt.LeftButton, pos=mw.field.rect().center())
 
 
 def test_queued_png_reads(pngs):
@@ -120,13 +179,7 @@ def test_settled_step_uses_the_ready_png(pngs, qtbot, direction):
     previous = START - 14
     following = START - 16
     expected = previous if direction == Qt.Key_PageUp else following
-
-    def both_ready():
-        return {f"{previous}.png", f"{following}.png"} <= {
-            name for name, thread in calls if thread is not threading.main_thread()
-        }
-
-    qtbot.waitUntil(both_ready, timeout=5000)
+    wait_for_reads(qtbot, calls, previous, following)
     keys(mw, direction, 1)
     mw.drawPending()
     assert mw.field.section.n == expected
@@ -142,7 +195,7 @@ def test_replaced_previous_png_wins_after_a_burst(pngs, qtbot, tmp_path):
     mw.drawPending()
     previous = START - 14
     filename = f"{previous}.png"
-    qtbot.waitUntil(lambda: any(name == filename for name, _ in calls), timeout=5000)
+    wait_for_reads(qtbot, calls, previous)
     image = QImage(32, 24, QImage.Format_RGB32)
     image.fill(0xff0000fe)
     assert image.save(str(tmp_path / "replacement.png"))
@@ -164,12 +217,236 @@ def test_another_step_cancels_the_pending_read(pngs):
     assert not any(name == f"{START - 14}.png" for name, _ in calls)
 
 
-def test_close_drops_both_ready_images(pngs, qtbot):
+def test_close_drops_the_ready_image_and_a_late_read_is_harmless(pngs, qtbot):
     mw, _ = pngs
     keys(mw, Qt.Key_PageDown, 15)
     mw.drawPending()
-    slots = image_layer._READ_AHEAD, image_layer._READ_BACK
-    qtbot.waitUntil(lambda: all(slot._result is not None for slot in slots), timeout=5000)
+    slot = image_layer._READ_AHEAD
+    with slot._cond:
+        assert slot._cond.wait_for(lambda: slot._result is not None, 5)
     mw.series.modified = False
     assert mw.close()
-    assert all(slot._wanted is None and slot._result is None for slot in slots)
+    assert slot._wanted is None and slot._result is None
+    qtbot.waitUntil(lambda: not mw.field.image_back_timer.isActive() and not readers())
+
+
+@pytest.mark.parametrize("draw", ["timer", "click", "key"])
+@pytest.mark.parametrize("fails", ["read", "pixels"])
+def test_a_read_that_raises_shows_the_section_without_its_image(
+        pngs, errors, qtbot, tmp_path, monkeypatch, fails, draw):
+    mw, _ = pngs
+    field = mw.field
+    field.setMouseMode(STAMP)
+    before = field.field_pixmap.toImage()
+    n = START - 1
+    count, old_count = traces_saved(mw, n), traces_saved(mw, START)
+    if fails == "read":
+        broken.add(str(tmp_path / f"{n}.png"))
+    else:
+        real = image_layer._PixelView
+
+        def pixels(image):
+            if image.pixelColor(0, 0).blue() == n:
+                raise MemoryError("pixels")
+            return real(image)
+
+        monkeypatch.setattr(image_layer, "_PixelView", pixels)
+    keys(mw, Qt.Key_PageDown, 1)
+    if draw == "click":
+        click(mw)
+    elif draw == "key":
+        QTest.keyClick(field, Qt.Key_Shift)
+    qtbot.waitUntil(lambda: bool(errors))
+    QTest.qWait(20)
+    assert errors == [(OSError if fails == "read" else MemoryError, n)]
+    assert_shows(mw, n)
+    assert field.field_pixmap.toImage() != before
+    layer = field.section_layer
+    assert not layer.image_found and layer.image.isNull()
+    assert not {"bw", "bh", "base_corners", "_draw_image", "_pixels"} & set(vars(layer))
+    assert field.imageBounds() is None
+    # the click that came before the draw stamped nothing, and held no button
+    mw.saveAllData()
+    assert (traces_saved(mw, n), traces_saved(mw, START)) == (count, old_count)
+    assert not field.lclick
+    click(mw)
+    mw.saveAllData()
+    assert (traces_saved(mw, n), traces_saved(mw, START)) == (count + 1, old_count)
+    assert len(errors) == 1
+
+
+@pytest.mark.parametrize("blend", [False, True])
+def test_a_b_section_read_that_raises_shows_it_without_its_image(
+        pngs, errors, qtbot, tmp_path, blend):
+    mw, _ = pngs
+    field = mw.field
+    field.blend_sections = blend
+    b = START - 2
+    broken.add(str(tmp_path / f"{b}.png"))
+    field.setMouseMode(STAMP)
+    keys(mw, Qt.Key_PageDown, 3)
+    shown = START - 3
+    count = traces_saved(mw, shown)
+    if blend:
+        click(mw)
+        mw.saveAllData()
+        assert not field.lclick and traces_saved(mw, shown) == count
+    else:
+        mw.drawPending()
+        assert not errors
+        mw.flickerSections()
+        shown = b
+    qtbot.waitUntil(lambda: bool(errors))
+    QTest.qWait(20)
+    assert errors == [(OSError, shown)]
+    assert_shows(mw, shown)
+    layers = {field.section.n: field.section_layer, field.b_section.n: field.b_section_layer}
+    assert not layers[b].image_found
+    assert layers[START - 3].image.pixelColor(0, 0).blue() == START - 3
+    count = traces_saved(mw, shown)
+    click(mw)
+    mw.saveAllData()
+    assert traces_saved(mw, shown) == count + 1
+
+
+def test_a_jump_whose_read_raises_stays_on_the_section(pngs, tmp_path):
+    mw, _ = pngs
+    broken.add(str(tmp_path / f"{START - 5}.png"))
+    with pytest.raises(OSError):
+        mw.changeSection(START - 5)
+    assert mw.field.section.n == mw.field.section_layer.section.n == START
+    assert mw.series.current_section == START and mw.field.b_section is None
+
+
+def test_a_b_image_loaded_before_the_pause_is_not_read_again(pngs, qtbot):
+    mw, calls = pngs
+    keys(mw, Qt.Key_PageDown, 3)
+    mw.drawPending()
+    mw.field.blend_sections = True
+    mw.field.generateView()
+    qtbot.waitUntil(lambda: not mw.field.image_back_timer.isActive() and not readers())
+    assert [name for name, _ in calls].count(f"{START - 2}.png") == 1
+
+
+def test_a_step_back_does_not_wait_for_another_file(pngs, qtbot, held_read):
+    mw, calls = pngs
+    field = mw.field
+    names, started, release = held_read
+    names.add(f"{START - 2}.png")
+    keys(mw, Qt.Key_PageDown, 3)
+    mw.drawPending()
+    qtbot.waitUntil(started.is_set)
+    keys(mw, Qt.Key_PageDown, 3)
+    mw.drawPending()
+    qtbot.waitUntil(lambda: not field.image_back_timer.isActive())
+    late = threading.Timer(3, release.set)
+    late.start()
+    keys(mw, Qt.Key_PageUp, 1)
+    mw.drawPending()
+    waited = release.is_set()
+    late.cancel()
+    assert not waited
+    assert field.section_layer.image.pixelColor(0, 0).blue() == START - 5
+    # and no second read back began behind the slow one
+    assert [thread for name, thread in calls if name == f"{START - 5}.png"] == [
+        threading.main_thread()]
+    # once that read is over, the next pause reads back again
+    release.set()
+    wait_for_reads(qtbot, calls, START - 2)
+    keys(mw, Qt.Key_PageDown, 4)
+    mw.drawPending()
+    wait_for_reads(qtbot, calls, START - 8)
+
+
+@pytest.mark.parametrize("when", ["undrawn", "waiting", "reading", "ready"])
+def test_deleting_the_b_section_frees_its_image(
+        pngs, errors, qtbot, gui_dialogs, monkeypatch, held_read, when):
+    mw, calls = pngs
+    field = mw.field
+    names, started, release = held_read
+    b = START - 2
+    images = []
+    held = image_layer._ReadAhead._read
+
+    def read(path):
+        result = held(path)
+        if Path(path).name == f"{b}.png":
+            images.append(weakref.ref(result[1]))
+        return result
+
+    monkeypatch.setattr(image_layer._ReadAhead, "_read", staticmethod(read))
+    if when == "reading":
+        names.add(f"{b}.png")
+    # only an unlocked section can be deleted
+    section = mw.series.loadSection(b)
+    section.align_locked = False
+    section.save()
+    mw.series.data.refresh()
+    table = open_section_table(mw)
+    for _ in range(3):  # the list has the keyboard focus
+        mw.stepSection(down=True)
+    if when != "undrawn":
+        mw.drawPending()
+    if when == "ready":
+        wait_for_reads(qtbot, calls, b)
+        assert images[0]() is not None
+    elif when == "reading":
+        qtbot.waitUntil(started.is_set)
+    elif when == "waiting":
+        assert field.image_back_timer.isActive()
+    select_section(table, b)
+    table.deleteSections()
+    assert b not in mw.series.sections and field.b_section_layer is None
+    if when == "undrawn":
+        field.view_stale = True  # the list can also be rebuilt before the draw
+        mw.drawPending()
+    release.set()
+    qtbot.waitUntil(lambda: not field.image_back_timer.isActive() and not readers())
+    gc.collect()
+    assert not errors
+    assert len(images) == (when in ("reading", "ready"))
+    assert all(image() is None for image in images)
+
+
+def test_a_new_source_frees_the_image_read_for_the_old_one(pngs, qtbot, monkeypatch):
+    mw, calls = pngs
+    images = []
+    real = image_layer._ReadAhead._read
+
+    def read(path):
+        result = real(path)
+        if Path(path).name == f"{START - 2}.png":
+            images.append(weakref.ref(result[1]))
+        return result
+
+    monkeypatch.setattr(image_layer._ReadAhead, "_read", staticmethod(read))
+    keys(mw, Qt.Key_PageDown, 3)
+    mw.drawPending()
+    wait_for_reads(qtbot, calls, START - 2)
+    mw.field.b_section.src = f"{START - 9}.png"
+    keys(mw, Qt.Key_PageUp, 1)
+    mw.drawPending()
+    assert mw.field.section_layer.image.pixelColor(0, 0).blue() == START - 9
+    gc.collect()
+    assert images[0]() is None
+
+
+@pytest.mark.parametrize("source", ["zarr", "tif"])
+def test_only_a_png_waits_for_the_draw(pngs, tmp_path, monkeypatch, source):
+    mw, calls = pngs
+    if source == "zarr":
+        mw.series.src_dir = str(tmp_path / "images.zarr")
+    else:
+        load = mw.series.loadSection
+
+        def tif(n, *args, **kwargs):
+            section = load(n, *args, **kwargs)
+            section.src = f"{n}.tif"
+            return section
+
+        monkeypatch.setattr(mw.series, "loadSection", tif)
+    keys(mw, Qt.Key_PageDown, 1)
+    assert mw.field.view_stale
+    # the menus read the file type before the draw
+    assert mw.field.section_layer.is_zarr_file == (source == "zarr")
+    assert [name for name, _ in calls] == ([] if source == "zarr" else [f"{START - 1}.tif"])
