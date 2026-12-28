@@ -352,7 +352,7 @@ jobs:
           fi
 
   suite:
-    # A quarter of the tests on each of four machines. In December 2026 a job with
+    # The tests in four parts, each on its own machine. In December 2026 a job with
     # all of them took 26 to 39 minutes and was canceled at the 40-minute limit
     # with nothing failed. --part gives every test to exactly one part
     # (tests/suite_parts.py), and tests/test_suite_parts.py checks that the
@@ -553,7 +553,7 @@ jobs:
             part: 4
     name: test-python (${{ matrix.python }}${{ matrix.fonts && ', ' }}${{ matrix.fonts }}, part ${{ matrix.part }})
     runs-on: ubuntu-26.04   # the image `suite` pins, for its screenshot baselines
-    timeout-minutes: 40   # a quarter of the suite plus an apt retry, as in `suite`
+    timeout-minutes: 40   # one part of the suite plus an apt retry, as in `suite`
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
