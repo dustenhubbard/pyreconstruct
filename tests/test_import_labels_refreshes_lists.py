@@ -4,20 +4,30 @@
 every open list as it was, so an open Object List had no row for them until
 it was opened again. The import from the overlay rebuilt the lists. Neither
 gave its new groups an entry in `View` > `Groups`.
+
+A second error, or an interrupt, after the labels are in the files must not
+lose them: the lists save the section the field holds, and an old `Undo` goes
+back to before the import.
 """
+import inspect
+import sys
+from contextlib import contextmanager
+
 import numpy as np
 import pytest
 import zarr
 
 from PyReconstruct.modules.backend.autoseg import conversions
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
-from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import Section, Series
 from PyReconstruct.modules.gui.main import main_window as mw
+from PyReconstruct.modules.gui.main import menubar
 from tests import test_trace_import_rollback_gui as rollback
 from tests import test_zarr_label_import_grid as grid
 from tests.conftest import menu_action, submenu_at
 from tests.test_3d_scene_stale_mesh import ViewerStub
 from tests.test_first_undo_object_list import OTHER_SNUM, SNUM, _file, _start
+from tests.test_undo_keeps_imported_labels import _two
 from tests.test_undo_object_followups import _delete, _draw, _traces
 
 window, store, imports = rollback.window, rollback.store, grid.imports
@@ -26,6 +36,8 @@ pytestmark = pytest.mark.gui
 LABEL, SECOND = "autoseg_7", "autoseg_8"
 GROUP = "seg_labels_x"
 ROUTES = ["menu", "every label", "selected labels"]
+#: every label without the button, as Qt keeps what a slot raises
+CALLED = "every label, called"
 
 
 class Scene(ViewerStub):
@@ -63,6 +75,8 @@ def _import(window, dialogs, fp, route="menu", groups=("labels_x",)):
     layer = grid._show_labels(window, fp, "labels_x")
     if route == "every label":
         window.zarr_palette.bttn.click()
+    elif route == CALLED:
+        window.importLabels(all=True)
     else:
         layer.selected_ids = [7]
         window.importLabels()
@@ -367,3 +381,282 @@ def test_an_import_with_real_workers_is_listed_and_reopens(
     with Series.openJser(window.series.jser_fp) as again:
         assert {LABEL, SECOND} <= set(_file(again))
         assert again.groups_visibility[GROUP] is True
+
+
+# --------------------------------------------------------------------------
+# a second error, or an interrupt
+# --------------------------------------------------------------------------
+
+
+@contextmanager
+def _interrupt_at(line):
+    """KeyboardInterrupt the first time this line of main_window.py starts."""
+    hit = []
+
+    def trace(frame, event, arg):
+        if frame.f_code.co_filename != mw.__file__:
+            return None
+        if event == "line" and frame.f_lineno == line and not hit:
+            hit.append(line)
+            raise KeyboardInterrupt
+        return trace
+
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        yield hit
+    finally:
+        sys.settrace(before)
+
+
+def _code(function, after):
+    """(line number, its text) of the code in a function below a line."""
+    source, first = inspect.getsourcelines(function)
+    start = first + next(i for i, text in enumerate(source) if after in text)
+    lines, todo = set(), [function.__code__]
+    while todo:
+        code = todo.pop()
+        lines |= {line for *_, line in code.co_lines() if line}
+        todo += [c for c in code.co_consts if inspect.iscode(c)]
+    return [(n, source[n - first].strip()) for n in sorted(lines) if n > start]
+
+
+def _moments():
+    """Every line that runs once a menu or overlay import wrote its labels.
+
+    Left out on the overlay's route are the three lines of the undo reset,
+    where an interrupt lost the labels before this change too."""
+    old = ("if written:", "with suppress(failed)", "field.series_states.startOver")
+    shared = _code(mw._importLabels, "labelsToObjects(window.series")
+    if hasattr(mw, "_showImportedGroups"):
+        shared += _code(mw._showImportedGroups, '"""')
+    for route, function in (("menu", mw.MainWindow.importFromZarrLabels),
+                            (CALLED, mw.MainWindow.importLabels)):
+        own = _code(function, "imported = _importLabels(")
+        for line, text in shared + own:
+            if route == "menu" or (line, text) in own or not text.startswith(old):
+                yield pytest.param(route, line, id=f"{route}-{line}-{text[:30]}")
+
+
+def _fail_second(monkeypatch):
+    """The worker of the group labels_y fails before it writes."""
+    run = conversions.importSection
+
+    def section(data_zg, group, *args, **kwargs):
+        if group == "labels_y":
+            raise OSError("disk error")
+        return run(data_zg, group, *args, **kwargs)
+
+    monkeypatch.setattr(conversions, "importSection", section)
+
+
+@pytest.mark.parametrize("route, line", list(_moments()))
+def test_an_interrupt_after_the_labels_are_written_loses_none(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, route, line
+):
+    window, fp, groups = opened, _two_groups(tmp_path), ("labels_x", "labels_y")
+    _draw(window, "earlier")
+    if route == "menu":
+        _fail_second(monkeypatch)
+    with _interrupt_at(line) as hit, pytest.raises(KeyboardInterrupt):
+        _import(window, main_window_dialogs, fp, route, groups)
+    assert hit and LABEL in _file(window.series)
+    _draw(window, "later")
+    window.undo_act.trigger()
+    names = grid._reopened(window, tmp_path, SNUM)[0]
+    assert {LABEL, "earlier"} <= set(names) and "later" not in names
+
+
+@pytest.mark.parametrize("route", ["menu", CALLED])
+def test_undo_after_an_interrupt_in_the_group_work_keeps_both_contours(
+    opened, main_window_dialogs, imports, tmp_path, route
+):
+    """The step before the import would take a label of that name with it."""
+    window = opened
+    _draw(window, LABEL)
+    source, _ = inspect.getsourcelines(mw)
+    line = next(n for n, text in enumerate(source, 1) if "groups_visibility.setdefault" in text)
+    with _interrupt_at(line) as hit, pytest.raises(KeyboardInterrupt):
+        _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
+    assert hit and len(_file(window.series)[LABEL]) == 2
+    window.undo_act.trigger()
+    assert grid._reopened(window, tmp_path, SNUM)[0].count(LABEL) == 2
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize("route", ["menu", CALLED, "selected labels"])
+def test_a_stop_in_the_menu_rebuild_loses_no_label(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, route, error
+):
+    window = opened
+    _draw(window, "earlier")
+
+    def recent(*args):
+        raise error("stopped")
+
+    with monkeypatch.context() as m:
+        m.setattr(menubar, "getOpenRecentMenu", recent)
+        with pytest.raises(error, match="stopped"):
+            _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
+    assert LABEL in _names(window)
+    assert {LABEL, "earlier"} <= set(grid._reopened(window, tmp_path, SNUM)[0])
+
+
+def test_a_failed_import_drops_no_section_from_the_series_data(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch
+):
+    """OTHER_SNUM can't be read, in the import or after it."""
+    window, series = opened, opened.series
+    data, load = series.data, series.loadSection
+    window.changeSection(60)
+    _draw(window, "earlier")
+    window.changeSection(61)
+    series.setObjHosts(["BB"], ["AA"])
+    series.setAttr("BB", "comment", "a spine")
+    before = {name: set(obj.traces) for name, obj in data["objects"].items()}
+    ids = dict(data.object_ids.placed)
+
+    def unreadable(snum):
+        if snum == OTHER_SNUM:
+            raise OSError("disk error")
+        return load(snum)
+
+    with monkeypatch.context() as m:
+        m.setattr(series, "loadSection", unreadable)
+        _import(window, main_window_dialogs, _two(tmp_path))
+    assert set(data["sections"]) == set(series.sections)
+    after = {name: set(obj.traces) for name, obj in data["objects"].items()}
+    assert after == {**before, LABEL: {SNUM}}
+    assert ids.items() <= data.object_ids.placed.items()
+    assert series.getObjHosts("BB") == ["AA"] and series.getAttr("BB", "comment") == "a spine"
+    assert {LABEL, "earlier"} <= _names(window)
+    assert LABEL in _file(series) and "earlier" in _file(series, 60)
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("landed", [True, False])
+def test_after_a_save_that_failed_the_series_data_names_what_the_file_holds(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, landed, readable
+):
+    """The save raises after or before the file took the label. A section that
+    can't be read again keeps its row."""
+    window, series, load = opened, opened.series, opened.series.loadSection
+    write, tried = Section._writeFile, []
+
+    def fail(section, *args, **kwargs):
+        if section.n != OTHER_SNUM:
+            return write(section, *args, **kwargs)
+        tried.append(section.n)
+        if landed:
+            write(section, *args, **kwargs)
+        raise OSError("disk error")
+
+    def again(snum):
+        if tried and snum == OTHER_SNUM and not readable:
+            raise OSError("disk error")
+        return load(snum)
+
+    window.changeSection(60)
+    window.changeSection(61)
+    series.setAttr(LABEL, "comment", "a mitochondrion")
+    with monkeypatch.context() as m:
+        m.setattr(Section, "_writeFile", fail)
+        m.setattr(series, "loadSection", again)
+        _import(window, main_window_dialogs, grid._zarr(tmp_path, OTHER_SNUM))
+    row = {n for n, obj in series.data["objects"].items() if obj.isOn(OTHER_SNUM)}
+    held = set(_file(series, OTHER_SNUM))
+    assert tried == [OTHER_SNUM] and (LABEL in held) is landed
+    assert row == (held if readable else held | {LABEL})
+    # a name was taken out of the row, so it isn't trusted until the next save
+    assert (OTHER_SNUM in series.data.uncertainSections()) is (readable and not landed)
+    # leaving the row isn't deleting the object
+    assert series.getAttr(LABEL, "comment") == "a mitochondrion"
+
+
+def test_an_object_left_out_of_the_series_data_part_way_is_read_back(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch
+):
+    """A save takes the object out of the row, then fails to measure it again."""
+    window, data = opened, opened.series.data
+    _draw(window, LABEL)
+    window.saveAllData()
+    add = data.addTrace
+
+    def fail(trace, *args, **kwargs):
+        if imports and trace.name == LABEL:
+            raise ValueError("can't measure it")
+        return add(trace, *args, **kwargs)
+
+    run, seen = conversions.importSection, []
+
+    def section(*args, **kwargs):
+        with monkeypatch.context() as m:
+            m.setattr(data, "addTrace", fail)
+            try:
+                return run(*args, **kwargs)
+            finally:
+                seen.append(data["objects"][LABEL].isOn(SNUM))
+
+    monkeypatch.setattr(conversions, "importSection", section)
+    _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM))
+    assert seen == [False]
+    assert len(_file(window.series)[LABEL]) == 1
+    assert data["objects"][LABEL].isOn(SNUM) and LABEL in _names(window)
+
+
+@pytest.mark.parametrize("cleanup", ["lists", "reload"])
+@pytest.mark.parametrize("import_fails", [True, False])
+def test_the_error_the_user_meets_is_the_first_one(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, import_fails, cleanup
+):
+    window, saved = opened, []
+
+    def labels(*args, **kwargs):
+        result = conversions.labelsToObjects(*args, **kwargs)
+        if import_fails:
+            raise RuntimeError("the import")
+        return result
+
+    def fail(*args, **kwargs):
+        if imports:
+            raise OSError("the cleanup")
+
+    def save(real=window.saveAllData):
+        saved.append(bool(imports))
+        return real()
+
+    with monkeypatch.context() as m:
+        m.setattr(mw, "labelsToObjects", labels)
+        if cleanup == "lists":
+            m.setattr(window, "saveAllData", fail)
+        else:
+            m.setattr(window, "saveAllData", save)
+            m.setattr(window.field, "reload", fail)
+        error, text = (RuntimeError, "the import") if import_fails else (OSError, "the cleanup")
+        with pytest.raises(error, match=text):
+            _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM))
+    assert LABEL in _file(window.series)
+    if cleanup == "reload":  # nothing saved the copy the field still holds
+        assert import_fails is False or saved == [False]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_group_with_no_object_gets_no_row(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, route
+):
+    """The write of label 7 is refused; on the menu route label 8 goes first."""
+    window, write = opened, Section._writeFile
+
+    def refuse(section, *args, **kwargs):
+        if LABEL in section.contours:
+            raise OSError("disk error")
+        return write(section, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Section, "_writeFile", refuse)
+        _import(window, main_window_dialogs, _two_groups(tmp_path), route, ("labels_y", "labels_x"))
+    assert LABEL not in _names(window) and LABEL not in _file(window.series)
+    menu = _groups_menu(window)
+    assert GROUP not in menu
+    if route == "menu":
+        assert SECOND in _names(window) and menu["seg_labels_y"] is True

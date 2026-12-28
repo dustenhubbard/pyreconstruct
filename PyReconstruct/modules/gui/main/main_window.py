@@ -70,20 +70,24 @@ NEW_SERIES_MAG = 0.002
 
 
 def _importLabels(window, written, *args):
-    """labelsToObjects, then a new undo history and Groups menu if it saved a
-    section. written (list) gets the number of each section saved."""
-    before, field, failed = len(written), window.field, Exception
+    """labelsToObjects, then a new undo history if it tried to save a section (written)."""
+    field, failed = window.field, Exception
     try:
         imported = labelsToObjects(window.series, *args, written=written)
         failed = ()
         return imported
     finally:
-        if len(written) > before:
+        if written:
             with suppress(failed):  # the import's own error is the one to show
-                for group in window.series.object_groups.getGroupList():
-                    window.series.groups_visibility.setdefault(group, True)
                 field.series_states.startOver(filter(None, (field.section, field.b_section)))
-                window.createMenuBar()
+
+
+def _showImportedGroups(window):
+    """List new groups in the Groups menu. Goes last: a stop here loses no label."""
+    for group, names in window.series.object_groups.groups.items():
+        if names & window.series.data["objects"].keys():  # not if no write worked
+            window.series.groups_visibility.setdefault(group, True)
+    window.createMenuBar()
 
 
 def windowGeometrySettings():
@@ -5245,10 +5249,12 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
 
-        imported = _importLabels(self, [], data_fp, group_name, labels)
+        imported = _importLabels(self, written := [], data_fp, group_name, labels)
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
+        if written:
+            _showImportedGroups(self)
 
         if imported:  # a failure already showed its error window
             notify("Labels imported successfully.")
@@ -7076,7 +7082,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
         
-        remembered, finished, written = False, False, []
+        remembered, stopped, written = False, Exception, []
         try:
             for group in groups:
                 if group in os.listdir(zarr_fp):
@@ -7093,14 +7099,20 @@ class MainWindow(QMainWindow):
                         remembered = True
                     if imported is False:  # stop after the error window
                         break
-            else:
-                finished = True
+            stopped = ()
         finally:
             if written:
-                if not finished:  # the lists save what the field holds first
-                    self.field.reload()
-                # each section saved updated the series data, unless one failed
-                self.field.table_manager.recreateTables(refresh_data=not finished)
+                with suppress(stopped):  # the import's own error is the one to show
+                    if stopped or imported is False:
+                        self.field.reload()  # first: the lists save what it holds
+                        for snum in set(written):
+                            with suppress(Exception):  # unreadable: its row stays
+                                section = self.series.loadSection(snum)
+                                names = {n for n, o in self.series.data["objects"].items() if o.isOn(snum)}
+                                self.series.data.updateSection(section, update_traces=True, log_events=False,
+                                                               trace_names=names.union(section.contours))
+                    self.field.table_manager.recreateTables()
+                    _showImportedGroups(self)
 
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""

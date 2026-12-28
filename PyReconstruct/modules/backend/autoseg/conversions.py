@@ -1567,6 +1567,6 @@ def zarrToNewSeries(zarr_fp : str, label_groups : list, name : str):
             shutil.rmtree(images_dir, ignore_errors=True)
         return None
 
-    ## Return series, with its new groups in the Groups menu
-    series.groups_visibility = series.initGroupViz()
+    ## Return series
+    series.groups_visibility = series.initGroupViz()  # for View > Groups
     return series
