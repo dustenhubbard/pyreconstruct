@@ -8,6 +8,7 @@ reduction. The import now splits such an outline into its loops, and skips an
 outline that is a line or a speck at or below the pixel-dust default.
 """
 import numpy as np
+import pytest
 import zarr
 
 from PyReconstruct.modules.backend.autoseg import conversions
@@ -165,3 +166,21 @@ def test_every_loop_of_a_nested_result_is_kept(monkeypatch):
     split = conversions.splitSelfTouching(bow_tie)
 
     assert sorted(_area(ext) for ext in split) == [9.0, 16.0]
+
+
+@pytest.mark.parametrize("label, size, ids", [(0, 20, None), (9, 2, None), (7, 20, [9])],
+                         ids=["blank", "a speck", "another label"])
+def test_a_section_that_gets_no_trace_is_not_saved(tmp_path, real_series, label, size, ids):
+    labels = np.zeros((80, 80), dtype=np.uint64)
+    labels[5:5 + size, 5:5 + size] = label
+    path = real_series.loadSection(sorted(real_series.sections)[1]).filepath
+    with open(path, "ab") as f:  # a save would write the file without it
+        f.write(b" ")
+    with open(path, "rb") as f:
+        before = f.read()
+
+    snum = _import(tmp_path, real_series, labels, ids=ids)
+
+    with open(path, "rb") as f:
+        assert f.read() == before
+    assert _autoseg(real_series, snum) == {}

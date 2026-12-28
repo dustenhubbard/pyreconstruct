@@ -874,7 +874,7 @@ def getLabelsToObjectsData(data_fp: str, group: str, raw_attrs: dict = None, ser
     return data_zg, sections, section_start
 
 
-def labelsToObjects(series : Series, data_fp : str, group : str, ids: list = None, raw_attrs: dict = None) -> None:
+def labelsToObjects(series : Series, data_fp : str, group : str, ids: list = None, raw_attrs: dict = None, written: list = None) -> None:
     """Convert labels in a zarr file to objects in a series.
     
         Params:
@@ -884,6 +884,7 @@ def labelsToObjects(series : Series, data_fp : str, group : str, ids: list = Non
             ids (list): the labels to import (will import all if None)
             raw_attrs (dict): window, sections, true_mag and alignment to use
                 instead of the ones stored on the zarr's raw array
+            written (list): gets the number of each section about to be saved
         Returns:
             (bool) True if every section imported (None if group is missing)
     """
@@ -913,7 +914,8 @@ def labelsToObjects(series : Series, data_fp : str, group : str, ids: list = Non
             snum,
             series,
             ids,
-            raw_attrs
+            raw_attrs,
+            written
         )
 
     return threadpool.startAll(f"Converting {group} to contours...")
@@ -1330,7 +1332,7 @@ def import_placement(labels_array, raw, series=None, raw_attrs=None):
 
 
 def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
-                  min_area_px=Series.PIXEL_DUST_DEFAULT_PX):
+                  written=None, min_area_px=Series.PIXEL_DUST_DEFAULT_PX):
     """Import label data for a single section.
     
         Params:
@@ -1341,6 +1343,7 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
             ids (list): the ids to include in importing
             raw_attrs (dict): window, sections, true_mag and alignment to use
                 instead of the ones stored on the zarr's raw array
+            written (list): see labelsToObjects
             min_area_px (float): skip an outline at or below this area, in
                 pixels of its section (px^2); 0 keeps every outline with area
     """
@@ -1443,7 +1446,10 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
 
     ## save rewrites shared per-object aggregates, so it takes the lock too
     with _SHARED_SERIES_LOCK:
-        section.save()
+        if section.added_traces:
+            if written is not None:
+                written.append(snum)
+            section.save()
 
 
 def zarrToNewSeries(zarr_fp : str, label_groups : list, name : str):

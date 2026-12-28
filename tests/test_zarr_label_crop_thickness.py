@@ -70,10 +70,11 @@ class _ImportSection:
     tform = Transform.identity()
 
     def __init__(self, store, snum):
-        self.store, self.snum = store, snum
+        self.store, self.snum, self.added_traces = store, snum, []
 
     def addTrace(self, trace):
         self.store.setdefault(self.snum, set()).add(trace.name)
+        self.added_traces.append(trace)
 
     def save(self):
         pass

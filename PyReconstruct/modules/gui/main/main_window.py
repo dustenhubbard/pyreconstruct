@@ -9,7 +9,7 @@ import math
 import shutil
 import struct
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from time import monotonic
 
 from shiboken6 import isValid
@@ -70,14 +70,16 @@ NEW_SERIES_MAG = 0.002
 
 
 def _importLabels(window, *args):
-    """labelsToObjects, then a new undo history if a section file changed or can't be told."""
-    data, series = window.series.data, window.series
-    before = {n: data.fileState(n) for n in series.sections}
+    """labelsToObjects, then a new undo history if it saved a section."""
+    written, field, failed = [], window.field, Exception
     try:
-        return labelsToObjects(series, *args)
+        imported = labelsToObjects(window.series, *args, written=written)
+        failed = ()
+        return imported
     finally:
-        if any(data.fileState(n) != (data.filled.get(was) or was or 0) for n, was in before.items()):
-            window.field.series_states.startOver()
+        if written:
+            with suppress(failed):  # the import's own error is the one to show
+                field.series_states.startOver(filter(None, (field.section, field.b_section)))
 
 
 def windowGeometrySettings():

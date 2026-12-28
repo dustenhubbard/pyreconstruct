@@ -130,11 +130,6 @@ def test_new_series_from_zarr_stops_when_the_import_fails(tmp_path, monkeypatch)
     assert not (tmp_path / ".fresh").exists()
 
 
-def _data():
-    """The series data the undo history asks whether an import wrote a file."""
-    return types.SimpleNamespace(fileState=lambda snum: None, filled={})
-
-
 @pytest.mark.parametrize("imported, notified", [(False, []), (True, ["Labels imported successfully."])])
 def test_import_labels_only_reports_success_on_success(monkeypatch, imported, notified):
     from PyReconstruct.modules.gui.main import main_window
@@ -150,8 +145,7 @@ def test_import_labels_only_reports_success_on_success(monkeypatch, imported, no
             reload=noop,
             table_manager=types.SimpleNamespace(refresh=noop),
         ),
-        series=types.SimpleNamespace(
-            zarr_overlay_fp="fp", zarr_overlay_group="labels_x", sections={}, data=_data()),
+        series=types.SimpleNamespace(zarr_overlay_fp="fp", zarr_overlay_group="labels_x"),
         removeZarrLayer=noop,
         saveAllData=noop,
         seriesTransition=contextlib.nullcontext,
@@ -176,7 +170,7 @@ def test_menu_import_stops_only_on_a_failed_group(monkeypatch, results, attempte
     calls = []
     outcomes = iter(results)
 
-    def fake_labels_to_objects(series, zarr_fp, group):
+    def fake_labels_to_objects(series, zarr_fp, group, written):
         calls.append(group)
         return next(outcomes)
 
@@ -190,8 +184,7 @@ def test_menu_import_stops_only_on_a_failed_group(monkeypatch, results, attempte
     # a group that imports is remembered for the Section list's Autoseg
     # labels column (tests/test_autoseg_labels_column.py)
     window = types.SimpleNamespace(
-        series=types.SimpleNamespace(
-            setAutosegLabelsSource=lambda fp, group: None, sections={}, data=_data()),
+        series=types.SimpleNamespace(setAutosegLabelsSource=lambda fp, group: None),
         field=types.SimpleNamespace(
             reload=lambda: None,
             refuseWhileRoiBox=lambda: False,

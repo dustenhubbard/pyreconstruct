@@ -724,12 +724,13 @@ class SectionStates():
         if section and series:
             self.initialize(section, series)
     
-    def initialize(self, section : Section, series : Series):
+    def initialize(self, section : Section, series : Series, in_memory=False):
         """Create the section state manager.
         
             Params:
                 section (Section): the section object to store states for
                 series (Series): the series that contains the sections
+                in_memory (bool): True to write and read no file
         """
         # The welcome series' "hidden dir" is the bundled assets directory, not a
         # working copy: the app opens it in place from the install tree. Writing
@@ -742,7 +743,7 @@ class SectionStates():
         # are disabled in the menus -- so keep its baseline in memory. It holds a
         # single section with no contours, so there is nothing to gain from the
         # file path anyway.
-        if series.isWelcomeSeries():
+        if in_memory or series.isWelcomeSeries():
             contours_fp = None
         else:
             contours_fp = os.path.join(series.hidden_dir, f"{series.sections[section.n]}.s0")
@@ -1930,19 +1931,16 @@ class SeriesStates():
         self.series.emptied_group_viz = {}
         forgetDormantHostLinks(self.series)
     
-    def startOver(self):
-        """Drop every step, which would take out what changed the section files, and copy those again."""
-        had = {n: (s, s.current_state) for n, s in self.section_states_dict.items() if s.initialized}
-        self.clear()
-        for snum, (old, now) in had.items():
-            try:
+    def startOver(self, held):
+        """Drop every step, and copy each section seen again. The sections the
+        field holds, as last saved, are never without a copy."""
+        fresh, old = SeriesStates(self.series), self.section_states_dict
+        for section in held:
+            fresh[section.n].initialize(section, self.series, in_memory=True)
+        vars(self).update(vars(fresh))
+        for snum in [n for n, states in old.items() if states.initialized]:
+            with suppress(Exception):  # else it is copied when next read
                 self[self.series.loadSection(snum)]
-            except Exception:  # until it can be read, the copy is what its steps add up to
-                with suppress(Exception):
-                    parts = zip(*((s.getContours(), s.oids) for s in (*old.undo_states, now)))
-                    now.contours, now.oids = ({n: x for d in p for n, x in d.items()} for p in parts)
-                    old.undo_states, old.redo_states = [], []
-                    self.section_states_dict[snum] = old
 
     def canUndo(self, current_section : int = None, redo=False):
         """Checks if an undo is possible.

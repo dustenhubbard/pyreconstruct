@@ -4,20 +4,21 @@ The first `Undo` on a section put back a copy of the whole section, made when
 it was first seen. Labels imported later were not in it, so one drawing and
 one `Undo` removed them, and `Redo` brought back only the drawing. A section
 with nothing to undo now gets a new copy when its file holds something else,
-and a label import that changed a section ends the undo history, as an older step
+and a label import that added a trace ends the undo history, as an older step
 would go back to before it.
 """
 import os
 import shutil
+import sys
 
 import numpy as np
 import pytest
 import zarr
 
 from PyReconstruct.modules.backend.autoseg import conversions
-from PyReconstruct.modules.backend.func.state_manager import FieldState
+from PyReconstruct.modules.backend.func.state_manager import FieldState, SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
-from PyReconstruct.modules.datatypes import Flag, Series, Transform
+from PyReconstruct.modules.datatypes import Flag, Section, Series, Transform
 from PyReconstruct.modules.gui.dialog import FlagDialog
 from tests import test_trace_import_rollback_gui as rollback
 from tests import test_zarr_label_import_grid as grid
@@ -456,8 +457,8 @@ def _damaged(fp, z=0):
     return fp
 
 
-def _two(tmp_path):
-    """Label 7 on both sections."""
+def _two(tmp_path, blank=None):
+    """Label 7 on both sections, or on all but the slice `blank`."""
     zg = zarr.open_group(str(tmp_path / "two.zarr"), mode="w")
     raw = zg.create_dataset("raw", shape=(2, 100, 100), dtype=np.uint8)
     raw.attrs.update({
@@ -468,19 +469,35 @@ def _two(tmp_path):
     labels = zg.create_dataset(
         "labels_x", shape=(2, 100, 100), chunks=(1, 50, 50), dtype=np.uint64)
     labels[:, 20:40, 20:40] = 7
+    if blank is not None:
+        labels[blank] = 0
     labels.attrs.update({"voxel_size": [50, 4, 4], "offset": [0, 0, 0]})
     return str(tmp_path / "two.zarr")
 
 
-@pytest.mark.parametrize("how", ["damaged chunk", "worker"])
-@pytest.mark.parametrize("route", ["menu", "every label"])
-def test_an_import_that_wrote_nothing_keeps_the_history(
+def _bytes(series, snum):
+    with open(os.path.join(series.getwdir(), series.sections[snum]), "rb") as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("route, how", [
+    (route, how) for route in ("menu", "every label") for how in (
+        "blank", "specks", "damaged chunk", "worker")
+] + [("menu", "a file out of reach"), ("menu", "no such group"), ("selected labels", "no such label")])
+def test_an_import_that_adds_nothing_keeps_the_history(
     seen, main_window_dialogs, imports, tmp_path, monkeypatch, route, how
 ):
-    window, fp = seen, grid._zarr(tmp_path, SNUM)
-    if how == "damaged chunk":
+    """Section 62 was never saved, so a save would change its file."""
+    window, series = seen, seen.series
+    fp = grid._zarr(tmp_path, 62, at=(20, 22) if how == "specks" else (20, 40))
+    labels = zarr.open_group(fp, mode="a")["labels_x"]
+    if how == "blank":
+        labels[:] = 0
+    elif how == "no such label":
+        labels[:] = 8 * (labels[:] > 0)
+    elif how in ("damaged chunk", "a file out of reach"):
         _damaged(fp)
-    else:
+    elif how == "worker":
         def failed(*args, **kwargs):
             raise OSError("not started")
         monkeypatch.setattr(conversions, "importSection", failed)
@@ -489,7 +506,15 @@ def test_an_import_that_wrote_nothing_keeps_the_history(
     _draw(window, "earlier")
     drawn = _written(window)
     _away(window)  # the overlay would show an error for the damaged labels
+    untouched, away = _bytes(series, 62), series.loadSection(63).filepath
+    if how == "a file out of reach":
+        os.rename(away, away + ".away")
+    if how == "no such group":
+        shutil.move(os.path.join(fp, "labels_x"), str(tmp_path / "labels_x"))
     _import(window, main_window_dialogs, fp, route)
+    if how == "a file out of reach":
+        os.rename(away + ".away", away)
+    assert _bytes(series, 62) == untouched
     window.changeSection(SNUM)
     assert _written(window) == drawn
     assert window.undo_act.isEnabled()
@@ -498,37 +523,49 @@ def test_an_import_that_wrote_nothing_keeps_the_history(
         assert _written(window) == expected
 
 
-def test_a_section_file_that_cannot_be_told_starts_the_history_over(
-    seen, main_window_dialogs, imports, tmp_path
-):
-    """The import wrote nothing, but one file could not be looked at."""
-    window, series = seen, seen.series
-    _draw(window, "earlier")
-    away = series.loadSection(62).filepath
-    os.rename(away, away + ".away")
-    _import(window, main_window_dialogs, _damaged(grid._zarr(tmp_path, SNUM)), "menu")
-    os.rename(away + ".away", away)
-    assert LABEL not in _file(series)
-    assert not window.undo_act.isEnabled()
-
-
-@pytest.mark.parametrize("damaged", [0, 1])
+@pytest.mark.parametrize("other", ["damaged", "blank"])
+@pytest.mark.parametrize("without", [0, 1])
 @pytest.mark.parametrize("route", ["menu", "every label"])
-def test_an_import_that_wrote_one_of_two_sections_starts_the_history_over(
-    seen, main_window_dialogs, imports, tmp_path, route, damaged
+def test_an_import_that_adds_to_one_of_two_sections_starts_the_history_over(
+    seen, main_window_dialogs, imports, tmp_path, route, without, other
 ):
-    window, fp = seen, _damaged(_two(tmp_path), damaged)
+    window, series, snums = seen, seen.series, (SNUM, OTHER_SNUM)
+    fp = _two(tmp_path, without if other == "blank" else None)
+    if other == "damaged":
+        _damaged(fp, without)
     window.changeSection(SNUM)
     _draw(window, "earlier")
     _away(window)
+    # what a save would put in the current form
+    with open(series.loadSection(snums[without]).filepath, "ab") as f:
+        f.write(b" ")
+    untouched = _bytes(series, snums[without])
     _import(window, main_window_dialogs, fp, route)
+    assert _bytes(series, snums[without]) == untouched
     window.changeSection(SNUM)
-    first = {n: _written(window, n) for n in (SNUM, OTHER_SNUM)}
-    assert [LABEL in rows for rows in first.values()] == [bool(damaged), not damaged]
+    first = {n: _written(window, n) for n in snums}
+    assert [LABEL in rows for rows in first.values()] == [bool(without), not without]
     assert not window.undo_act.isEnabled()
     _draw(window, "later")
     window.undo()
     assert {n: _written(window, n) for n in first} == first
+
+
+def test_a_label_save_that_fails_starts_the_history_over(
+    seen, main_window_dialogs, imports, tmp_path, monkeypatch
+):
+    """It can have written the file before it failed."""
+    window, save = seen, Section.save
+    _draw(window, "earlier")
+
+    def fails(section, *args, **kwargs):
+        if LABEL in section.contours:
+            raise OSError("disk full")
+        return save(section, *args, **kwargs)
+    monkeypatch.setattr(Section, "save", fails)
+    _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), "menu")
+    assert LABEL not in _file(window.series)
+    assert not window.undo_act.isEnabled()
 
 
 @pytest.mark.parametrize("route", ["menu", "selected labels"])
@@ -599,26 +636,175 @@ def test_drawing_after_a_failed_reload_of_an_import_goes_back(
     assert window.series.data.object_ids.placed == ids
 
 
-def test_a_section_that_cannot_be_read_and_has_no_copy_does_not_stop_the_rest(
+def test_a_section_out_of_reach_while_the_history_starts_over_keeps_its_labels(
     seen, main_window_dialogs, imports, tmp_path, monkeypatch
 ):
-    window, load = seen, seen.series.loadSection
-    window.changeSection(OTHER_SNUM)
-    os.remove(window.field.series_states[60].current_state.contours_fp)
+    """It is not on the screen, and its labels and a trace drawn before the
+    import came after the copy it had."""
+    window, series, load = seen, seen.series, seen.series.loadSection
+    window.changeSection(SNUM)
+    _draw(window, "earlier")
+    window.field.placeFlag("before", 50, 60, (255, 0, 0), "")
+    window.saveAllData()
+    _away(window)
+    edit = _flag_list(window, monkeypatch)
+    run, lost = conversions.ThreadPoolProgBar.startAll, []
+
+    def run_and_lose(pool, *args):
+        done = run(pool, *args)
+        lost.append(SNUM)
+        return done
 
     def failing(snum):
-        if snum == 60 and imports:
+        if snum in lost:
             raise OSError("not readable")
         return load(snum)
     with monkeypatch.context() as m:
-        m.setattr(window.series, "loadSection", failing)
+        m.setattr(series, "loadSection", failing)
+        m.setattr(conversions.ThreadPoolProgBar, "startAll", run_and_lose)
         _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), "menu")
-    first = _written(window)
-    window.changeSection(60)
+    first = _file(series)
+    assert LABEL in first and "earlier" in first
+    assert not window.field.series_states[SNUM].initialized
+    edit()
+    window.undo()
+    assert _written(window) == first
     window.changeSection(SNUM)
     _draw(window, "later")
     window.undo()
-    assert _written(window) == first and LABEL in first
+    assert _written(window) == first
+
+
+def _draw_and_go_back(window):
+    """On the section shown: a drawing has its undo step, whatever came before."""
+    snum = window.field.section.n
+    first = _written(window, snum)
+    _draw(window, "later")
+    drawn = _written(window, snum)
+    assert drawn == {**first, "later": drawn["later"]}
+    for redo, expected in ((False, first), (True, drawn), (False, first)):
+        window.undo(redo=redo)
+        assert _written(window, snum) == expected
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["no step", "after a step"])
+@pytest.mark.parametrize("what", ["the folder", "the section", "the B section", "damaged"])
+@pytest.mark.parametrize("route", ["menu", "selected labels"])
+def test_drawing_after_the_files_were_out_of_reach_goes_back(
+    seen, main_window_dialogs, imports, tmp_path, monkeypatch, route, what, earlier
+):
+    """The import went well. Then the files of the sections held, their copies
+    too, are gone or damaged while the history starts over, and come back."""
+    window, series = seen, seen.series
+    window.changeSection(SNUM)
+    window.changeSection(OTHER_SNUM)
+    if earlier:
+        _draw(window, "earlier")
+        window.saveAllData()
+    folder, copies = series.getwdir(), series.hidden_dir
+    if what == "the folder":
+        gone = [folder]
+    else:
+        name = series.sections[SNUM if what == "the B section" else OTHER_SNUM]
+        gone = [os.path.join(folder, name), os.path.join(copies, name + ".s0")]
+    run = conversions.ThreadPoolProgBar.startAll
+
+    def run_and_lose(pool, *args):
+        done = run(pool, *args)
+        for path in gone:
+            os.rename(path, path + ".gone")
+            if what == "damaged":
+                with open(path, "w") as f:
+                    f.write("{")
+        return done
+    with monkeypatch.context() as m:
+        m.setattr(conversions.ThreadPoolProgBar, "startAll", run_and_lose)
+        with pytest.raises((OSError, ValueError)):
+            _import(window, main_window_dialogs, grid._zarr(tmp_path, 62), route)
+    for path in gone:
+        os.replace(path + ".gone", path)
+    states = window.field.series_states
+    assert states[SNUM].initialized and states[OTHER_SNUM].initialized
+    assert states.undos == states[OTHER_SNUM].undo_states == []
+    assert ("earlier" in _file(series, OTHER_SNUM)) is earlier
+    _draw_and_go_back(window)
+    window.undo()  # no step from before the import is left
+    assert ("earlier" in _written(window, OTHER_SNUM)) is earlier
+    window.changeSection(SNUM)
+    _draw_and_go_back(window)
+    assert len(_file(series, 62)[LABEL]) == 1
+
+
+def test_drawing_after_an_import_goes_back_with_one_section_shown_so_far(
+    store, window, main_window_dialogs, imports, tmp_path
+):
+    snum = window.field.section.n
+    assert window.field.b_section is None
+    _import(window, main_window_dialogs, grid._zarr(tmp_path, snum), "menu")
+    assert LABEL in _written(window, snum)
+    _draw_and_go_back(window)
+
+
+def test_an_interrupt_while_the_history_starts_over_leaves_drawing_as_it_was(
+    seen, main_window_dialogs, imports, tmp_path
+):
+    """Ctrl+C at each line of it in turn."""
+    window, series = seen, seen.series
+    window.changeSection(SNUM)
+    window.changeSection(OTHER_SNUM)
+    fp, code = grid._zarr(tmp_path, 62), SeriesStates.startOver.__code__
+    stopped = 0
+    while True:
+        line = 0
+
+        def stop(frame, event, arg):
+            nonlocal line
+            if frame.f_code is not code:
+                return None
+            if event == "line":
+                line += 1
+                if line > stopped:
+                    raise KeyboardInterrupt
+            return stop
+        _draw(window, "earlier")
+        before = sys.gettrace()
+        sys.settrace(stop)
+        try:
+            _import(window, main_window_dialogs, fp, "menu")
+        except KeyboardInterrupt:
+            pass
+        else:
+            break
+        finally:
+            sys.settrace(before)
+        stopped += 1
+        assert len(_file(series, 62)[LABEL]) == stopped
+        for snum in (window.field.b_section.n, window.field.section.n):
+            assert window.field.series_states[snum].initialized
+        _draw_and_go_back(window)
+    assert stopped > 10
+    assert not window.undo_act.isEnabled()
+
+
+@pytest.mark.parametrize("import_fails", [True, False])
+@pytest.mark.parametrize("route", ["menu", "selected labels"])
+def test_an_import_shows_its_own_error_before_that_of_the_history(
+    seen, main_window_dialogs, imports, tmp_path, monkeypatch, route, import_fails
+):
+    window, run = seen, conversions.ThreadPoolProgBar.startAll
+
+    def runs(pool, *args):
+        done = run(pool, *args)
+        if import_fails:
+            raise RuntimeError("the import")
+        return done
+
+    def fails(*args):
+        raise RuntimeError("the history")
+    monkeypatch.setattr(conversions.ThreadPoolProgBar, "startAll", runs)
+    monkeypatch.setattr(SeriesStates, "startOver", fails)
+    with pytest.raises(RuntimeError, match="the import" if import_fails else "the history"):
+        _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
 
 
 @pytest.mark.parametrize("damaged", [True, False], ids=["damaged chunk", "labels written"])
