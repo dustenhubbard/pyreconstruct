@@ -3601,11 +3601,7 @@ class MainWindow(QMainWindow):
         if (field is None or not getattr(field, "view_stale", False) or series is None
                 or getattr(series, "closed", False)):
             return
-        try:
-            field.generateView()
-        except KeyboardInterrupt:
-            field.generateView()  # the filter lets a press go on to the field
-            raise
+        field.generateView()
         # an image that could not be read stops the click that made this draw
         for layer in (field.section_layer, field.b_section_layer):
             if layer is not None:

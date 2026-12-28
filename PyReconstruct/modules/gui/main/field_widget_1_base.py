@@ -1037,11 +1037,12 @@ class FieldWidgetBase:
 
         ## The requested section may already be loaded as the B section -- the
         ## A/B flicker asks for exactly that. Swapping is then the whole change.
-        ## An image a burst left unread is read first, unless the draw waits.
+        ## An image that failed, or one left unread unless the draw waits, is read first.
         self.view_read_ahead = 0
         if self.b_section is not None and self.b_section.n == new_section_num:
-            if self.b_section_layer._image_pending and not self.defer_view:
-                self.b_section_layer.loadImage()
+            layer = self.b_section_layer
+            if layer.load_failed or (layer._image_pending and not self.defer_view):
+                layer.loadImage()
             self.swapABsections()
 
         else:

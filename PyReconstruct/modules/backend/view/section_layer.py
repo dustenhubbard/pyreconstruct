@@ -15,6 +15,7 @@ from PyReconstruct.modules.datatypes import (
 class SectionLayer(ImageLayer, TraceLayer):
 
     load_error = None    # what a deferred image load raised, until reported
+    load_failed = False  # the last deferred load raised
     _back_worker = None  # the last thread any layer's readBack started
 
     def __init__(self, section : Section, series : Series, load_image_layer=True, *, defer_image=False):
@@ -43,25 +44,25 @@ class SectionLayer(ImageLayer, TraceLayer):
 
     def loadImage(self):
         """Load the image. The field shows a deferred image's section already,
-        so a load that raises leaves it without an image, like a missing file,
-        and the error is reported after. After an interrupt the next draw loads."""
+        so a load that raises, or that Ctrl+C stops, leaves it without an image
+        until it is opened again, and the error is reported after."""
         try:
             super().loadImage()
+            self._image_pending = self.load_failed = False
         except BaseException as error:
-            if not self._image_pending:
-                raise
-            for name in ("image_found", "image", "bw", "bh", "base_corners", "_draw_image", "_pixels"):
-                self.__dict__.pop(name, None)
-            if not isinstance(error, Exception):
+            if not (self._image_pending or self.load_failed):
                 raise
             self.image, self.image_found = QImage(), False
-            self.load_error = error
+            for name in ("bw", "bh", "base_corners", "_draw_image", "_pixels"):
+                self.__dict__.pop(name, None)
+            self._image_pending, self.load_failed, self.load_error = False, True, error
             QTimer.singleShot(0, self.reportLoadError)
-        self._image_pending = False
 
     def raiseLoadError(self):
         """Raise what the deferred load raised, once."""
         error, self.load_error = self.load_error, None
+        if isinstance(error, KeyboardInterrupt):  # only an Exception stops the click
+            raise InterruptedError("An image read was interrupted") from error
         if error is not None:
             raise error
 

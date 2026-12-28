@@ -94,12 +94,12 @@ class ImageLayer():
                 self.image = _sampleableImage(loaded)
                 self.bw, self.bh = self.image.width(), self.image.height()
                 self.base_corners = [(0, 0), (0, self.bh), (self.bw, self.bh), (self.bw, 0)]
-                self.image_found = True
                 # what _sampleWindow draws from, read in place with no
                 # per-view copy; the same image unless alpha has to be
                 # premultiplied at full depth first
                 self._draw_image = _drawableImage(loaded, self.image)
                 self._pixels = _PixelView(self._draw_image)
+                self.image_found = True
 
     def readAhead(self, section_num : int) -> None:
         """Start reading another section's image, for a change to it later.
