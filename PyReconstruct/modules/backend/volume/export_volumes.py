@@ -144,7 +144,7 @@ def export3DObjects(series: Series, obj_names : list, output_dir : str, export_t
 
 
 def export3DData(series: Series, obj_names: list, output_fp: str, notify_user: bool=True) -> None:
-    """Export quantitative data from meshes."""
+    """Export the surface area and volume of objects as CSV."""
 
     sep = ","
     csv_str = f"Series{sep}Name{sep}MeshType{sep}SurfaceArea{sep}Volume\n"
@@ -175,6 +175,9 @@ def export3DData(series: Series, obj_names: list, output_fp: str, notify_user: b
                 obj_data = meshes[obj]
                 obj_type = type(obj_data).__name__.lower()
                 surface_area, volume = obj_data.measure()
+                if type(obj_data) is Surface:
+                    # the mesh's volume changes with its voxel size
+                    volume = series.data.getVolume(obj)
 
                 csv_str += f"{series_code}{sep}{obj}{sep}{obj_type}{sep}{surface_area}{sep}{volume}\n"
 

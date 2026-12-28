@@ -71,7 +71,7 @@ def test_spheres_rows_match_the_sphere_formulas(shapes, tmp_path):
         assert rows[name]["MeshType"] == "spheres"
 
 
-def test_surface_rows_still_come_from_the_mesh(shapes, tmp_path):
+def test_a_surface_row_has_the_meshs_area_and_the_traces_volume(shapes, tmp_path):
     from PyReconstruct.modules.backend.volume import export_volumes as ev
 
     shapes.setAttr("square", "3D_mode", "surface")
@@ -83,7 +83,8 @@ def test_surface_rows_still_come_from_the_mesh(shapes, tmp_path):
         row = next(csv.DictReader(fp))
 
     assert float(row["SurfaceArea"]) == pytest.approx(tm.area, rel=1e-12)
-    assert float(row["Volume"]) == pytest.approx(tm.volume, rel=1e-12)
+    assert float(row["Volume"]) == pytest.approx(shapes.data.getVolume("square"), rel=1e-12)
+    assert float(row["Volume"]) != pytest.approx(tm.volume, rel=1e-3)
 
 
 @pytest.mark.parametrize("radius,area,volume", [

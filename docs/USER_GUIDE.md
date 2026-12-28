@@ -1634,10 +1634,21 @@ The scene window has its own menu bar:
   exported with its shifts, and `_smooth-` and the z-trace's name are added to the
   file name.
 - **3D ▸ Export quantitative data**, in the same menu, writes each object's
-  surface area and volume to CSV. A Surface object is measured on its mesh, so
-  check the mesh and the 3D quality settings first; a Spheres object is measured
-  from its trace radii. Contours objects are skipped, and PyReconstruct lists any
-  object it couldn't measure. Smoothing along a z-trace never changes these numbers.
+  surface area and volume to CSV. Contours objects are skipped, and PyReconstruct
+  lists any object it couldn't measure. Smoothing along a z-trace never changes
+  these numbers.
+    - A Surface object's **surface area** is measured on its mesh, so check the mesh
+      and the 3D quality settings first. Its **volume** is the **Volume** in the
+      [Object list](#object-list): each closed trace's area × its section's thickness.
+    - Open traces add no volume, so an object with only open traces gets 0. A
+      negative trace subtracts its whole area, even where it reaches outside the
+      object. Where two traces of the object overlap, the shared area counts twice.
+      A trace that crosses itself can count too little, so repair it first with
+      **Series ▸ Clean up ▸ Repair self-crossing traces…**.
+    - A Spheres object is measured from its trace radii.
+    - Earlier versions measured a Surface object's volume on its mesh, which reads
+      high for curved and thin objects. Don't mix those volumes with new ones in one
+      analysis. Export them again.
 
 ---
 
