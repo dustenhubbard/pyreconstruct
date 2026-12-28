@@ -136,11 +136,16 @@ class CutPicture(QWidget):
         super().resizeEvent(event)
         self.fitHeight()
 
+    def _lineAt(self, y : float) -> float:
+        """The window's line of device pixels at a height in the widget. With a
+        screen scale such as 125% the widget may start between two lines."""
+        return self.mapTo(self.window(), QPointF(0, y)).y() * self.devicePixelRatioF()
+
     def _rowsOnLines(self, lines):
-        """The row each line of device pixels shows, counted from the top of
-        the picture: the one under the line's middle. Drawing and clicking both
-        ask here, so a click goes to the row that is seen."""
-        depth = (lines + 0.5) / self.devicePixelRatioF() / self.rowScale()
+        """The row each of the window's lines of device pixels shows: the one
+        under the line's middle. Drawing and clicking both ask here, so a click
+        goes to the row that is seen."""
+        depth = (lines + 0.5 - self._lineAt(self.AXIS)) / self.devicePixelRatioF() / self.rowScale()
         rows = np.searchsorted(self.edges, depth, side="right") - 1
         return np.clip(rows, 0, len(self.numbers) - 1)
 
@@ -148,7 +153,8 @@ class CutPicture(QWidget):
         """The row at a height in the widget, or None."""
         if not self.numbers or not self.AXIS <= y < self.height():
             return None
-        return int(self._rowsOnLines(math.floor((y - self.AXIS) * self.devicePixelRatioF())))
+        # a click on a line comes as its height in points, rounded
+        return int(self._rowsOnLines(math.floor(self._lineAt(y) + 1e-6)))
 
     def describe(self, x : float, y : float) -> str:
         """What is under a point: the section, how far from the cut's center,
@@ -188,15 +194,16 @@ class CutPicture(QWidget):
         painter.end()
 
     def paintRows(self, painter, rect):
-        ratio = self.devicePixelRatioF()
-        first = math.floor(max(0, rect.top() - self.AXIS) * ratio)
-        end = math.ceil((min(rect.bottom() + 1, self.height()) - self.AXIS) * ratio)
+        first = math.floor(self._lineAt(max(self.AXIS, rect.top())) + 1e-6)
+        end = math.ceil(self._lineAt(min(rect.bottom() + 1, self.height())) - 1e-6)
         if end <= first:
             return
         pixels = np.ascontiguousarray(self.pixels[self._rowsOnLines(np.arange(first, end))])
         image = QImage(pixels.data, COLUMNS, end - first, COLUMNS * 4, QImage.Format_ARGB32)
+        # on whole lines, so each is drawn from one row
+        ratio = self.devicePixelRatioF()
         painter.drawImage(QRectF(
-            self.GUTTER, self.AXIS + first / ratio, self.pictureWidth(), (end - first) / ratio,
+            self.GUTTER, (first - self._lineAt(0)) / ratio, self.pictureWidth(), (end - first) / ratio,
         ), image)
 
     def paintMarks(self, painter, rect):
@@ -256,6 +263,8 @@ class SideViewWindow(QWidget):
 
         self.name = None          # the object, or None for the view's middle
         self.trace = None         # its selected trace
+        self.outline = None       # and that trace's outline, as last drawn
+        self.alone = False        # whether it was the object's only one there
         self.near = None          # the section the cut's place is taken from
         self.near_file = None     # and its file, which it keeps when renumbered
         self.place = None         # that place, before any transform
@@ -364,8 +373,10 @@ class SideViewWindow(QWidget):
         # comes and goes with the height could switch on and off without end
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         scroll.setWidget(content)
+        self.scroll = scroll
 
         self.status = QLabel()
+        self.status.setWordWrap(True)  # a long message must not widen the window
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(200)
         self.cancel_button = QPushButton("Cancel")
@@ -395,7 +406,9 @@ class SideViewWindow(QWidget):
         if trace is not None:
             self.name = trace.name
             color = QColor(*trace.color)
-            self.place = outlineCenter([(np.array(list(trace.points), float), trace.closed)])
+            self.outline = (np.array(list(trace.points), float), trace.closed)
+            self.alone = len(section.contours[self.name]) == 1
+            self.place = outlineCenter([self.outline])
         else:
             self.name = None
             color = QColor(255, 255, 0)
@@ -442,9 +455,9 @@ class SideViewWindow(QWidget):
         middle = numbers.index(self.near)
         low, high = middle - SECTIONS_EACH_SIDE, middle + SECTIONS_EACH_SIDE
         if self.name is not None:
-            on = [numbers.index(n) for n in self.series.getObjectSections([self.name]) | {self.near} if n in numbers]
-            low = max(low, min(on) - SECTIONS_PAST_OBJECT)
-            high = min(high, max(on) + SECTIONS_PAST_OBJECT)
+            on = (self.series.getObjectSections([self.name]) | {self.near}) & set(numbers)
+            low = max(low, numbers.index(min(on)) - SECTIONS_PAST_OBJECT)
+            high = min(high, numbers.index(max(on)) + SECTIONS_PAST_OBJECT)
         self._setRange(numbers[max(0, low)], numbers[min(len(numbers) - 1, high)])
 
     def _setRange(self, first : int, last : int):
@@ -472,12 +485,15 @@ class SideViewWindow(QWidget):
         self.near = self.series.sectionOfFile(self.near_file, self.near)
         low, high = sorted((self.first.value(), self.last.value()))
         self._setRange(low, high)
+        low, high = self.first.value(), self.last.value()  # the last sections may be gone
         numbers = [n for n in self.sources if low <= n <= high]
         thicknesses = [self.sources[n].thickness for n in numbers]
         self.on = set()
         if self.name is not None:
             self.on = self.series.sectionsToRead([self.name]) | {s.n for s in self.live}
         self.problems = []
+        if self.name is not None and self.near is not None:
+            self._followTrace(self._outlinesOn(self.near))
         # with its section deleted, the object is looked for from the middle
         near = self.near if self.near is not None else (low + high) // 2
         self.cuts = {}
@@ -526,10 +542,7 @@ class SideViewWindow(QWidget):
         """The cut's place on a section, before any transform."""
         if self.name is not None:
             outlines = self._outlinesOn(n)
-            if n == self.near and outlines:
-                self.place = self._tracePlace(outlines)
-                return self.place
-            return outlineCenter(outlines)
+            return self.place if n == self.near and outlines else outlineCenter(outlines)
         if n == self.near:
             return self.place
         # the same field point the view had, in the alignment the field shows
@@ -539,16 +552,53 @@ class SideViewWindow(QWidget):
             return None
         return there.map(*here.map(*self.place), inverted=True)
 
-    def _tracePlace(self, outlines : list) -> tuple:
-        """The middle of the trace the window was opened on, where it is now.
-        An undo or a reload makes the section's traces anew: it is then the
-        object's trace nearest to where it last was."""
+    def _followTrace(self, outlines : list):
+        """Take the cut's place from the trace the window was opened on, where
+        it is now. When it can't be told from the object's other traces on its
+        section, the place stays and the window says so."""
+        if not outlines:
+            return
+        found = self._findTrace(outlines)
+        if found is None:
+            self.problems.append(
+                f'"{self.name}" has other traces on section {self.near}, so the cuts stay where they were. '
+                "To move them, select one there and click Redraw"
+            )
+            return
+        self.outline = outlines[found]
+        self.alone = len(outlines) == 1
+        self.place = outlineCenter([self.outline])
+
+    def _findTrace(self, outlines : list):
+        """Which of the object's outlines on its section is that trace's, or
+        None. An undo, or paging away and back, makes a section's traces anew:
+        it is then the one selected there, the only one there is, or the one
+        that has not changed."""
+        traces, selected = [], []
         for section in self.live:
             if section.n == self.near:
-                for trace, outline in zip(section.contours[self.name], outlines):
-                    if trace is self.trace:
-                        return outlineCenter([outline])
-        return min((outlineCenter([o]) for o in outlines), key=lambda c: math.dist(c, self.place))
+                traces = list(section.contours[self.name])
+                selected = section.selected_traces
+        for i, trace in enumerate(traces):
+            if trace is self.trace:
+                return i
+        chosen = [i for i, trace in enumerate(traces) if any(trace is t for t in selected)]
+        same = [i for i, (points, _) in enumerate(outlines) if self._unchanged(points)]
+        if len(chosen) == 1:
+            found = chosen[0]
+        elif self.alone and len(outlines) == 1:
+            found = 0
+        elif same:
+            found = same[0]
+        else:
+            return None
+        self.trace = traces[found] if traces else None
+        return found
+
+    def _unchanged(self, points) -> bool:
+        """Whether these are the points last drawn. Saving rounds them."""
+        last = self.outline[0]
+        return points.shape == last.shape and np.allclose(points, last, rtol=0, atol=1e-6)
 
     def _outlinesOn(self, n : int) -> list:
         """The object's outlines on a section, read once for each redraw."""
@@ -675,6 +725,6 @@ class SideViewWindow(QWidget):
         """Close, and let go of everything read from the series."""
         self.close()
         self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
-        self.files, self.trace = {}, None
+        self.files, self.trace, self.outline = {}, None, None
         for picture in self.pictures.values():
             picture.setCut(None, [], [])

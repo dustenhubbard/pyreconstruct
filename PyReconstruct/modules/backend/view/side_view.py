@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
-from PySide6.QtGui import QImageReader
+from PySide6.QtGui import QImage, QImageReader
 
 from PyReconstruct.modules.calc import centroid
 from PyReconstruct.modules.constants import fast_loads
@@ -40,6 +40,18 @@ MAX_ALONG, MAX_ACROSS = 4, 32
 MAX_READERS = 4
 # memory the images being decoded at once may take together
 READER_BYTES = 2_000_000_000
+# most memory a pixel takes in the formats that ImageLayer draws as they are or
+# brings down to 8-bit gray, and in any other: read at 16 bits a channel,
+# premultiplied at 16, and kept as two 8-bit copies
+BYTES_PER_PIXEL, BYTES_PER_DEEP_PIXEL = 4, 24
+SHALLOW = (
+    QImage.Format.Format_Grayscale8,
+    QImage.Format.Format_Grayscale16,
+    QImage.Format.Format_Indexed8,
+    QImage.Format.Format_RGB32,
+    QImage.Format.Format_ARGB32,
+    QImage.Format.Format_ARGB32_Premultiplied,
+)
 
 NO_IMAGE = "no image"
 OFF_IMAGE = "outside the image"
@@ -86,7 +98,7 @@ class _Series:
 
 
 class _Section:
-    """The part of a section that ImageLayer reads."""
+    """The part of a section that ImageLayer reads, in one alignment at a time."""
 
     src_fp = Section.src_fp
     zarr_key = Section.zarr_key
@@ -99,7 +111,12 @@ class _Section:
         self.src = source.src
         self.mag = source.mag
         self.bc = source.bc
-        self.tform = None
+        self.source = source
+        self.alignment = None
+
+    @property
+    def tform(self):
+        return self.source.tforms.get(self.alignment)
 
     def shownBC(self) -> tuple:
         return self.bc
@@ -162,7 +179,7 @@ def readRows(source : SectionSource, cuts : list) -> list:
         return [Row(problem=NO_IMAGE) for _ in cuts]
     rows = []
     for cut in cuts:
-        section.tform = source.tforms.get(cut.alignment)
+        section.alignment = cut.alignment
         if section.tform is None:
             rows.append(Row(problem=f'no transform in "{cut.alignment}"'))
             continue
@@ -214,8 +231,14 @@ def imageBytes(source : SectionSource) -> int:
     is decoded whole, a zarr gives only the part that is asked for."""
     if source.src_dir.endswith("zarr"):
         return 0
-    size = QImageReader(os.path.join(source.src_dir, source.src)).size()
-    return size.width() * size.height() * 4 if size.isValid() else 0
+    reader = QImageReader(os.path.join(source.src_dir, source.src))
+    if not reader.canRead():
+        return 0
+    size = reader.size()
+    if not size.isValid():
+        return READER_BYTES  # not said before it is decoded: read it alone
+    shallow = reader.imageFormat() in SHALLOW
+    return size.width() * size.height() * (BYTES_PER_PIXEL if shallow else BYTES_PER_DEEP_PIXEL)
 
 
 class ImageMemory:

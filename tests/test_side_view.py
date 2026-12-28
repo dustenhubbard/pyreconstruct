@@ -14,9 +14,10 @@ import time
 import numpy as np
 import pytest
 import zarr
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.backend.view import side_view as sv
 from PyReconstruct.modules.datatypes import Series, Trace, Transform
@@ -248,6 +249,8 @@ def test_images_are_decoded_within_the_memory_limit(series):
     assert sv.imageBytes(source) == SIZE * SIZE * 4
     source.src_dir += "/images.zarr"
     assert sv.imageBytes(source) == 0
+    source.src_dir = "nowhere"
+    assert sv.imageBytes(source) == 0
     memory = sv.ImageMemory(10)
     entered = []
 
@@ -263,6 +266,20 @@ def test_images_are_decoded_within_the_memory_limit(series):
             assert entered == []
     waiting.join(10)
     assert entered == [99] and memory.used == 0
+
+
+@pytest.mark.parametrize("name", ["Grayscale8", "Grayscale16", "RGB32", "ARGB32", "RGBA64"])
+def test_no_image_takes_more_memory_than_is_kept_for_it(series, tmp_path, name):
+    image = QImage(64, 64, getattr(QImage.Format, f"Format_{name}"))
+    image.fill(QColor(120, 30, 80, 100))
+    assert image.save(str(tmp_path / "a.png"))
+    source = sv.sectionSources(series)[0]
+    source.src_dir, source.src = str(tmp_path), "a.png"
+    section = sv._Section(source)
+    layer = sv.ImageLayer(section, section.series)
+    held = {id(i): i.sizeInBytes() for i in (layer.image, layer._draw_image)}
+    decoded = QImage(str(tmp_path / "a.png")).sizeInBytes()
+    assert max(decoded, sum(held.values())) <= sv.imageBytes(source)
 
 
 ## ------------------------------------------------------------------ the data
@@ -352,29 +369,47 @@ def test_a_click_on_a_row_goes_to_its_section(opened, main_window):
     assert main_window.field.section.n == 5
 
 
-def test_a_click_goes_to_the_row_that_is_drawn_there(qapp):
+@pytest.mark.parametrize("ratio", [1, 1.25, 1.5, 1.75, 2])
+def test_a_click_goes_to_the_row_that_is_drawn_there(opened, monkeypatch, ratio):
+    """In the whole window, where a picture can start between two lines of the
+    screen, at every line that shows."""
     from PyReconstruct.modules.gui.popup.side_view import CutPicture
-    picture = CutPicture()
-    clicked = []
-    picture.clicked.connect(clicked.append)
-    for width in (440, 484, 700):
-        picture.resize(width, 100)
-        picture.setCut(cut(width=22), list(range(7)), [0.05] * 7)
-        picture.setMarksShown(False)
-        picture.setStretch(3)
-        for i in range(7):
+    monkeypatch.setattr(CutPicture, "devicePixelRatioF", lambda self: ratio)
+    opened.marks.setChecked(False)
+    opened.stretch.setCurrentIndex(opened.stretch.findData(10))
+    QTest.qWait(1)
+    bar, view = opened.scroll.verticalScrollBar(), opened.scroll.viewport()
+    top = view.mapTo(opened, QPoint(0, 0)).y()
+    clicked, seen, starts = [], set(), set()
+    for picture in opened.pictures.values():
+        picture.clicked.disconnect()
+        picture.clicked.connect(clicked.append)
+        for i in range(SECTIONS):
             picture.setRow(i, sv.Row(np.full(sv.COLUMNS, 20 * (i + 1), np.uint8), np.ones(sv.COLUMNS, bool)), [])
-        picture.show()
-        image = picture.grab().toImage()
-        ratio = image.devicePixelRatio()
-        clicked.clear()
-        drawn = []
-        for y in range(picture.AXIS, picture.height()):
-            drawn.append(image.pixelColor(int(100 * ratio), int(y * ratio)).red() // 20 - 1)
-            QTest.mouseClick(picture, Qt.LeftButton, Qt.NoModifier, QPoint(100, y))
-            assert f"Section {drawn[-1]}," in picture.describe(100, y)
-        assert clicked == drawn and set(drawn) == set(range(7))
-    picture.close()
+    for at in {0, 1, 2, 3, bar.maximum() // 2, bar.maximum()}:
+        bar.setValue(at)
+        image = QImage(round(opened.width() * ratio), round(opened.height() * ratio), QImage.Format.Format_RGB32)
+        image.setDevicePixelRatio(ratio)
+        opened.render(image)
+        for picture in opened.pictures.values():
+            origin = picture.mapTo(opened, QPoint(0, 0))
+            starts.add((origin.y() + picture.AXIS) * ratio % 1)
+            first = max(origin.y() + picture.AXIS, top) * ratio
+            end = min(origin.y() + picture.height(), top + view.height()) * ratio
+            for line in range(int(first) + 1, int(end) - 1):
+                drawn = image.pixelColor(int((origin.x() + 100) * ratio), line).red() // 20 - 1
+                y = line / ratio - origin.y()
+                clicked.clear()
+                where = QPointF(100, y)
+                QApplication.sendEvent(picture, QMouseEvent(
+                    QEvent.MouseButtonRelease, where, picture.mapToGlobal(where),
+                    Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+                ))
+                assert clicked == [drawn], (at, line)
+                assert f"Section {drawn}," in picture.describe(100, y)
+                seen.add(drawn)
+    assert seen == set(range(SECTIONS))
+    assert ratio in (1, 2) or len(starts) > 1
 
 
 def test_a_click_does_not_go_on_while_a_transform_is_recorded(opened, main_window):
@@ -387,16 +422,102 @@ def test_a_click_does_not_go_on_while_a_transform_is_recorded(opened, main_windo
     assert main_window.field.section.n == 5
 
 
+def addNear(main_window, away):
+    """Give the object a second trace on the shown section."""
+    section = main_window.field.section
+    other = section.contours["d1"][0].copy()
+    other.points = [(x, y + away) for x, y in other.points]
+    section.addTrace(other, log_event=False)
+    main_window.field.saveState()
+
+
+def moveFirst(main_window, dy):
+    """Move the object's first trace on the shown section, select none, and
+    give the trace back: a move changes the order."""
+    section = main_window.field.section
+    section.selected_traces = [moved] = [section.contours["d1"][0]]
+    section.translateTraces(0, dy)
+    main_window.field.saveState()
+    section.selected_traces = []
+    return moved
+
+
+def pageAway(main_window):
+    """Far enough for section 3 to be read again, and back."""
+    for n in (5, 6, 3):
+        main_window.changeSection(n)
+
+
+def redrawn(window):
+    """Where the cuts go through after Redraw, along y, in "default"."""
+    window.redraw_button.click()
+    wait(window)
+    return window.cuts[1, sv.ALONG_X].center[1]
+
+
 def test_redraw_follows_the_trace(opened, main_window):
-    field = main_window.field
-    other = field.section.contours["d1"][0].copy()
-    other.points = [(x, y + 2.5) for x, y in other.points]
-    field.section.addTrace(other, log_event=False)
-    field.section.translateTraces(0, 2)     # the selected one, now nearer the other's place
-    opened.redraw()
-    wait(opened)
-    assert opened.cuts[1, sv.ALONG_X].center == pytest.approx((4, 8))
+    addNear(main_window, 0.5)
+    moveFirst(main_window, 2)     # past the other one, which is now nearer to the old place
+    assert redrawn(opened) == pytest.approx(8)
     assert -1 in np.round(opened.pictures[1, sv.ALONG_X].marks[3], 6)
+
+
+def test_redraw_follows_the_only_trace_after_paging_and_undo(opened, main_window):
+    field = main_window.field
+    pageAway(main_window)
+    moveFirst(main_window, 2)
+    assert redrawn(opened) == pytest.approx(8)
+    field.undoState()
+    assert redrawn(opened) == pytest.approx(6)
+    field.undoState(redo=True)
+    assert redrawn(opened) == pytest.approx(8)
+    main_window.changeSection(5)
+    main_window.changeSection(6)
+    assert redrawn(opened) == pytest.approx(8)
+
+
+def test_redraw_does_not_take_another_trace_for_the_one_it_followed(opened, main_window):
+    field = main_window.field
+    addNear(main_window, 3)
+    pageAway(main_window)
+    # made anew by the reload, but not changed
+    assert redrawn(opened) == pytest.approx(6)
+    assert "other traces" not in opened.message
+    pageAway(main_window)
+    moved = moveFirst(main_window, 4)     # to 10, with the other at 9
+    assert redrawn(opened) == pytest.approx(6)
+    assert opened.message.startswith('"d1" has other traces on section 3, so the cuts stay where they were.')
+    assert "more" not in opened.message
+    field.section.selected_traces = [moved]
+    assert redrawn(opened) == pytest.approx(10)
+    assert "other traces" not in opened.message
+    field.section.selected_traces = []
+    field.undoState()
+    assert redrawn(opened) == pytest.approx(10)
+    assert "other traces" in opened.message
+    field.undoState(redo=True)
+    assert redrawn(opened) == pytest.approx(10)
+    assert "other traces" not in opened.message
+
+
+def test_the_trace_that_is_left_is_not_taken_for_a_deleted_one(opened, main_window):
+    addNear(main_window, 3)
+    redrawn(opened)
+    section = main_window.field.section
+    section.removeTrace(section.contours["d1"][0], log_event=False)
+    assert redrawn(opened) == pytest.approx(6)
+    assert "other traces" in opened.message
+
+
+def test_redraw_after_the_last_section_shown_is_deleted(opened, main_window):
+    opened.first.setValue(SECTIONS - 1)
+    redrawn(opened)
+    assert opened.pictures[1, sv.ALONG_X].numbers == [SECTIONS - 1]
+    main_window.saveAllData()
+    opened.series.deleteSections([SECTIONS - 1])
+    opened.series.data.refresh()
+    redrawn(opened)
+    assert opened.pictures[1, sv.ALONG_X].numbers == [SECTIONS - 2]
 
 
 @pytest.mark.parametrize("change", ["delete", "rename"])
@@ -581,7 +702,11 @@ def test_a_read_under_way_counts_for_the_next_redraw(opened, monkeypatch):
     try:
         for _ in range(3):
             opened.redraw()
-            QTest.qWait(50)
+            end = time.monotonic() + 10
+            while not now[0]:
+                assert time.monotonic() < end, "no read began"
+                QTest.qWait(5)
+        QTest.qWait(50)
         assert now == [1]
     finally:
         gate.set()
