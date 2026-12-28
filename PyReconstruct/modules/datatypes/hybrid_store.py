@@ -296,11 +296,6 @@ def unpackRow(shape, npts, xy, rest, exact : bool = False) -> list:
     return loads(rest)
 
 
-## A row with more brackets than this may be nested past orjson's limit of 254
-## (`readSectionEncoded`); a trace row has about ten
-FRAGMENT_BRACKETS = 200
-
-
 def rowBytes(shape, npts, xy, rest) -> bytes:
     """The stored trace row as `fast_dumps` writes it, from an orjson section.
 
@@ -315,6 +310,41 @@ def rowBytes(shape, npts, xy, rest) -> bytes:
         # "[[x...],[y...]]" and "[rest...]" into one row "[[x...],[y...],rest...]"
         return b"[" + coords[1:-1] + b"," + rest[1:]
     return rest
+
+
+## A row with more brackets than this may be nested past orjson's limit of 254
+## (`rowIsAsLoaded`); a trace row has about ten
+FRAGMENT_BRACKETS = 200
+
+
+def rowIsAsLoaded(shape, npts, xy, rest, seen : set) -> bool:
+    """True when `rowBytes` gives what loading the row and encoding it gives.
+
+    False for a row a damaged disk or another program changed: `rowBytes`
+    copies `rest` unread, so it would write what a load refuses. Also False
+    for a row that may be nested past orjson's limit, which orjson does not
+    check inside a fragment.
+
+        Params:
+            seen (set): the `rest` values that passed. Most rows of a section
+                share a few, so each is read once.
+    """
+    if shape == 0 and not (
+        type(npts) is int and npts > 0 and len(xy) == 16 * npts
+        and rest[:1] == b"[" and rest != b"[]"
+    ):
+        return False
+    if rest in seen:
+        return True
+    if rest.count(b"[") + rest.count(b"{") > FRAGMENT_BRACKETS:
+        return False
+    try:
+        if orjson_dumps(fast_loads(rest)) != rest:
+            return False
+    except (TypeError, ValueError, RecursionError):
+        return False
+    seen.add(rest)
+    return True
 
 
 def packSection(snum : int, section_data : dict) -> tuple:
@@ -579,7 +609,7 @@ class HybridStore():
         header["contours"] = contours
         return header
 
-    def readSectionEncoded(self, snum : int) -> dict:
+    def readSectionEncoded(self, snum : int, checked : bool = False) -> dict:
         """`readSection`, for a caller that only writes the section with `fast_dumps`.
 
         The same dict, except that each contour's traces are one JSON
@@ -588,8 +618,8 @@ class HybridStore():
         encoding a list per trace: an open from the store writes every
         section file this way (store_open.py). A section with unsaved work,
         or one stored with the stdlib writer, or no orjson: `readSection`.
-        So is one with a row that may be nested past orjson's limit, which
-        orjson does not check inside a fragment.
+        With `checked`, so is one with a row that loading would not give back
+        as it is stored (`rowIsAsLoaded`).
         """
         row = self.con.execute(
             "SELECT header, exact FROM section WHERE snum=?", (snum,)
@@ -601,11 +631,12 @@ class HybridStore():
         header = fast_loads(row[0])
         names = header["contours"]
         rows : dict = {name: [] for name in names}
+        seen : set = set()
         for cpos, shape, npts, xy, rest in self.con.execute(
             "SELECT cpos, shape, npts, xy, rest FROM trace WHERE snum=? ORDER BY cpos, ord",
             (snum,),
         ):
-            if rest.count(b"[") + rest.count(b"{") > FRAGMENT_BRACKETS:
+            if checked and not rowIsAsLoaded(shape, npts, xy, rest, seen):
                 return self.readSection(snum)
             rows[names[cpos]].append(rowBytes(shape, npts, xy, rest))
         header["contours"] = {
@@ -615,7 +646,7 @@ class HybridStore():
 
     def sectionPart(self, snum : int):
         """The section as a .jser holds it (``orjson([[section]])[2:-2]``), or
-        None when its row does not read back or orjson refuses it.
+        None when a row does not read back or orjson refuses it.
 
         For the .jser writer (`KeyedSection.encoded`), which checks the bytes
         against the section's key and loads the section when they differ.
@@ -623,7 +654,7 @@ class HybridStore():
         if not have_orjson():
             return None
         try:
-            return memoryview(orjson_dumps([[self.readSectionEncoded(snum)]]))[2:-2]
+            return memoryview(orjson_dumps([[self.readSectionEncoded(snum, checked=True)]]))[2:-2]
         except (TypeError, ValueError):
             return None
 

@@ -560,6 +560,70 @@ def test_close_refuses_a_store_section_changed_under_its_key(
     store_save.release(series)
 
 
+## how a stored trace row was damaged: (column, new value of it from its rest)
+ROW_DAMAGE = {
+    "count": ("npts", lambda rest: -1),
+    "opening": ("rest", lambda rest: b"!" + rest[1:]),
+    "inside": ("rest", lambda rest: rest[:1] + b"!" + rest[2:]),
+    "empty": ("rest", lambda rest: b"[]"),
+    "spaced": ("rest", lambda rest: rest[:1] + b" " + rest[1:]),
+}
+
+
+@pytest.mark.parametrize("key_too", [False, True], ids=["row", "row-and-key"])
+@pytest.mark.parametrize("damage", sorted(ROW_DAMAGE))
+@pytest.mark.parametrize("write", ["close", "export"])
+def test_a_damaged_row_is_never_written_as_it_is_stored(
+    write, damage, key_too, tmp_path, switch_on, store_mode, monkeypatch,  # noqa: F811
+):
+    """The store's own bytes are written only where loading the section and
+    encoding it gives the same: any other row ends as it does with no bytes
+    taken from the store."""
+    from PyReconstruct.modules.datatypes import store_recovery
+
+    def run(sub, load_only):
+        fp = _written_by_this_app(tmp_path / sub)
+        series = _open(fp)
+        section = series.loadSection(1)
+        section.thickness = 0.1
+        section.save()
+        series.save()
+        assert series.saveToStore()
+        _notices(series)
+        # no other source holds the section as saved
+        section.thickness = 0.2
+        section.save()
+        before = fp.read_bytes()
+        store = store_save.heldStore(series).store
+        row_id, rest = store.con.execute(
+            "SELECT id, rest FROM trace WHERE snum=1 AND shape=0 AND npts>1 LIMIT 1"
+        ).fetchone()
+        column, value = ROW_DAMAGE[damage]
+        store.con.execute(f"UPDATE trace SET {column}=? WHERE id=?", (value(rest), row_id))
+        if key_too:
+            key = hashlib.sha256(fast_dumps(store.readSectionEncoded(1))).digest()
+            store.con.execute("UPDATE section_key SET key=? WHERE snum=1", (key,))
+        out = fp if write == "close" else tmp_path / sub / "out.jser"
+        with monkeypatch.context() as m:
+            if load_only:
+                m.setattr(hybrid_store.HybridStore, "sectionPart", lambda self, snum: None)
+            try:
+                if write == "close":
+                    series.close()
+                else:
+                    store_save.release(series)
+                    store_recovery.exportStore(str(fp), str(out))
+                error = None
+            except (ValueError, series_module.SeriesSaveError) as e:
+                error = type(e)
+            finally:
+                store_save.release(series)
+        written = out.read_bytes() if out.exists() else None
+        return error, None if written == before else written
+
+    assert run("new", load_only=False) == run("loaded", load_only=True)
+
+
 def test_save_as_refuses_a_store_section_changed_under_its_key(
     tmp_path, switch_on, store_mode, monkeypatch,  # noqa: F811
 ):
