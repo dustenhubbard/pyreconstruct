@@ -1213,6 +1213,16 @@ class FieldWidgetBase:
         # notify that the series has been modified
         self.mainwindow.seriesModified(True)
     
+    def holdPassCopy(self, written) -> None:
+        """Put the pass's own copy in place of the held ones, reading no file.
+        A close that saves the field then cannot write an older one."""
+        if written.series is not self.series:
+            return
+        if self.section is not None and self.section.n == written.n:
+            self.section = self.section_layer.section = written
+        if self.b_section is not None and self.b_section.n == written.n:
+            self.b_section = self.b_section_layer.section = written
+
     def refreshPassWrite(self, written) -> None:
         """Reload the held copies of a section a pass over the files wrote.
 
@@ -1232,6 +1242,7 @@ class FieldWidgetBase:
         # the field's own copy, saved during the pass (the save prompt)
         if written is self.section or written is self.b_section:
             return
+        self.holdPassCopy(written)
         self.roiDataChanged()
         shown = self.section is not None and self.section.n == written.n
         error = None

@@ -409,7 +409,9 @@ class FlagTableWidget(DataTable):
                 state = getattr(section, "_written_state", None)
                 if told or self.series.data.sameFile(section.n, state):
                     if self.showsOpenSeries():
-                        # before the pass closes its progress window
+                        # before the pass closes its progress window, and
+                        # before Ctrl+C can stop the field's own refresh
+                        self.mainwindow.field.holdPassCopy(section)
                         self.mainwindow.seriesModified(True)
                     if not told:
                         self.series.passWroteSection(section)

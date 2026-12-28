@@ -127,10 +127,11 @@ class QtProgressReporter(ProgressReporter):
     (same scaling) and ``was_canceled`` reads ``wasCanceled``, so cancellation
     is preserved.
 
-    Without Cancel, Escape and the close button do nothing: the window stays
-    up until the last value (StaysUp). The caller calls ``finish()`` in a
-    finally, or an error would leave the window there for good.
+    Without Cancel, Escape and the close button do nothing (StaysUp) from the
+    first ``set_progress``, inside the caller's try, to ``finish()`` after it.
     """
+
+    _guard = None  # set for a window without Cancel
 
     def __init__(self, text: str = "", cancel: bool = True, eta: bool = False):
         super().__init__(text, cancel, eta)
@@ -139,7 +140,7 @@ class QtProgressReporter(ProgressReporter):
         # the text-mode BasicProgbar is not a window
         if not cancel and hasattr(self._progbar, "installEventFilter"):
             from PyReconstruct.modules.gui.utils.utils import StaysUp
-            StaysUp(self._progbar)
+            self._guard = StaysUp(self._progbar)
         self._finished = False
 
     def set_progress(self, percent):
@@ -148,6 +149,8 @@ class QtProgressReporter(ProgressReporter):
         # it a second time now that the display delay is zero.
         if self._finished:
             return
+        if self._guard is not None:
+            self._progbar.installEventFilter(self._guard)
         self._finished = percent >= 100
         if self.eta:
             self.note_progress(percent)
@@ -156,6 +159,14 @@ class QtProgressReporter(ProgressReporter):
             if eta and hasattr(self._progbar, "setLabelText"):
                 self._progbar.setLabelText(f"{self.text}\n{eta}")
         self._progbar.setValue(percent)
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            # an error or Ctrl+C can stop the last update before the window goes
+            if self._guard is not None:
+                self._progbar.reset()
 
     def was_canceled(self):
         return self._progbar.wasCanceled()

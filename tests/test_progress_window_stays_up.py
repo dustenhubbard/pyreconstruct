@@ -9,13 +9,14 @@ series.
 A window from getProgbar alone can be hidden, as before: two of its callers
 leave it up after some errors, and it would then block the program for good.
 """
+import io
 import os
 import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox, QWidget
 
@@ -60,6 +61,8 @@ def parent(qtbot, monkeypatch):
 @pytest.fixture
 def reporter(parent):
     reporter = QtProgressReporter("Working...", cancel=False)
+    # the work it is for has begun
+    reporter.set_progress(0)
     yield reporter
     reporter.finish()
 
@@ -137,7 +140,14 @@ class Stopped(Exception):
 
 def _save(series, m, stop, tmp_path):
     from PyReconstruct.modules.datatypes import lazy_sections
-    m.setattr(lazy_sections, "workingSection", stop)
+    read, seen = lazy_sections.workingSection, []
+
+    def second(*args):
+        # the first is read before the first progress update
+        seen.append(args)
+        return read(*args) if len(seen) == 1 else stop()
+
+    m.setattr(lazy_sections, "workingSection", second)
     series.saveJser(str(tmp_path / "saved.jser"))
 
 
@@ -153,13 +163,13 @@ def _write_store(series, m, stop, tmp_path):
     from PyReconstruct.modules.datatypes import store_save
     snums = sorted(series.sections)
     store = SimpleNamespace(
-        sectionNumbers=lambda: snums, seriesData=dict, logText=str,
+        sectionNumbers=lambda: snums, seriesData=dict, logText=str, readSection=stop,
     )
     m.setattr(store_save, "heldStore", lambda series: SimpleNamespace(store=store))
     m.setattr(store_save, "_keys", lambda store: {n: ("key",) for n in snums})
     m.setattr(store_save, "keysCurrent", lambda store: False)
     m.setattr(store_save, "_noteWriting", lambda *a, **k: None)
-    m.setattr(module, "_atomicWrite", stop)
+    m.setattr(module, "_atomicWrite", lambda fp, write: write(io.BytesIO()))
     store_save.writeJser(series)
 
 
@@ -232,6 +242,119 @@ def test_a_finished_one_does_not_keep_the_app_from_quitting(qapp, reporter):
     reporter.finish()
     assert not bar.isVisible()
     assert bar.windowHandle().close()
+
+
+# --- the window goes when Ctrl+C or an error stops the reporter itself --------
+
+def _no_window_left(qapp, bar):
+    return not bar.isVisible() and qapp.activeModalWidget() is None
+
+
+def _once(m, owner, name, error, when=lambda *args: True):
+    """Raise the error the next time the method is called with such arguments."""
+    real, raised = getattr(owner, name), []
+
+    def method(*args, **kwargs):
+        if not raised and when(*args):
+            raised.append(True)
+            raise error
+        return real(*args, **kwargs)
+
+    m.setattr(owner, name, method)
+    return raised
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError])
+def test_an_interrupted_last_update_takes_it_down(
+        qapp, parent, real_series, monkeypatch, error):
+    real_series.setProgressReporter(QtProgressReporter)
+    with monkeypatch.context() as m, pytest.raises(error):
+        _once(m, QtProgressReporter, "note_progress", error,
+              lambda reporter, percent: percent == 100)
+        for _ in real_series.enumerateSections():
+            bar = qapp.activeModalWidget()
+    assert _no_window_left(qapp, bar)
+    assert not real_series.sectionPassRunning()
+
+
+def test_an_error_in_the_time_estimate_as_a_pass_is_closed_takes_it_down(
+        qapp, parent, real_series, monkeypatch):
+    real_series.setProgressReporter(QtProgressReporter)
+    sections = real_series.enumerateSections()
+    next(sections)
+    bar = qapp.activeModalWidget()
+    with monkeypatch.context() as m, pytest.raises(MemoryError, match="estimate"):
+        _once(m, QtProgressReporter, "eta_text", MemoryError("estimate"))
+        sections.close()
+    assert _no_window_left(qapp, bar)
+
+
+def test_an_interrupted_finish_takes_it_down(qapp, reporter, monkeypatch):
+    bar = qapp.activeModalWidget()
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        _once(m, QtProgressReporter, "set_progress", KeyboardInterrupt)
+        reporter.finish()
+    assert _no_window_left(qapp, bar)
+
+
+@pytest.mark.parametrize("way", DISMISS)
+def test_one_no_work_has_begun_for_can_be_hidden(qapp, parent, real_series, way):
+    """Ctrl+C before the caller has the reporter: nothing will finish it."""
+    class Interrupted(QtProgressReporter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            raise KeyboardInterrupt
+
+    real_series.setProgressReporter(Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        next(real_series.enumerateSections())
+    bar = qapp.activeModalWidget()
+    try:
+        DISMISS[way](bar)
+        assert _no_window_left(qapp, bar)
+    finally:
+        bar.hide()
+
+
+def test_it_goes_with_the_work_if_nothing_finished_it(
+        qapp, parent, real_series, monkeypatch):
+    """Ctrl+C on the way to finish(), in the program's event loop. A question
+    asked during the work has a loop of its own and leaves it up."""
+    from PyReconstruct.modules.datatypes.series import SeriesIterator
+    real_series.setProgressReporter(QtProgressReporter)
+    loop, bars, up = QEventLoop(), [], []
+
+    def ask():
+        box = QMessageBox(parent)
+        QTimer.singleShot(20, box.reject)
+        box.exec()
+
+    def work():
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            _once(m, SeriesIterator, "finishProgress", KeyboardInterrupt)
+            for _ in real_series.enumerateSections():
+                bars.append(qapp.activeModalWidget())
+                if len(bars) == 1:
+                    ask()
+                DISMISS["Escape"](bars[0])
+                up.append(bars[0].isVisible())
+        # as after an interrupted last update
+        bars[0].show()
+
+    def run():
+        try:
+            work()
+        finally:
+            # after the work, however long it took: the loop has to wait once
+            QTimer.singleShot(100, loop.quit)
+
+    QTimer.singleShot(0, run)
+    loop.exec()
+    try:
+        assert len(up) == len(real_series.sections) and all(up)
+        assert _no_window_left(qapp, bars[0])
+    finally:
+        bars[0].hide()
 
 
 # --- work without a reporter that leaves its window up after an error --------
@@ -660,3 +783,94 @@ def test_a_section_an_outer_pass_wrote_does_not_count(
     assert series.modified == wrote
     assert series.loadSection(7).flags[0].resolved == wrote
     assert _undo_redo(window) == (wrote, not wrote)
+
+
+# --- the field's own copies of a section written before Ctrl+C --------------
+
+@pytest.mark.parametrize("how", ["yes", "cancel", "restart"])
+@pytest.mark.parametrize("held", ["shown", "B"])
+@pytest.mark.parametrize("at", ["hook", "refresh"])
+def test_a_close_after_an_interrupted_refresh_keeps_the_flag(
+        window, qapp, gui_dialogs, main_window_dialogs, errors, monkeypatch,
+        at, held, how):
+    """The field has the section, shown or as the B section, and Ctrl+C comes
+    before it took what the pass wrote. A close saves the field first."""
+    from PyReconstruct.modules.gui.main import main_window
+    window.show()
+    table, _ = _start_mixed(window, gui_dialogs, "none")
+    window.changeSection(7)
+    if held == "B":
+        window.changeSection(16)
+    _select(table, ["5", "7", "9"])
+    series, path, asked = window.series, window.series.jser_fp, []
+
+    def ask(*args):
+        asked.append(series.loadSection(7).flags[0].resolved)
+        return "cancel" if how == "cancel" else "yes"
+
+    def close():
+        if how == "restart":
+            # an update from source that ends now; its window was hidden
+            window._onSourceUpdateDone(QWidget())
+        else:
+            window.close()
+
+    monkeypatch.setattr(main_window, "saveNotify", ask)
+    monkeypatch.setattr(main_window.os, "system", lambda *args: 0)
+    series.setProgressReporter(QtProgressReporter)
+
+    def interrupt(*args):
+        if not series.sectionPassRunning():
+            return False
+        QTimer.singleShot(0, close)
+        return True
+
+    with monkeypatch.context() as m:
+        if at == "hook":
+            raised = _once(m, series, "_pass_write_hook", KeyboardInterrupt, interrupt)
+        else:
+            raised = _once(m, window.field, "roiDataChanged", KeyboardInterrupt, interrupt)
+        table.resolve_act.trigger()
+
+    assert raised == [True]
+    assert [type(e) for e in errors] == [KeyboardInterrupt]
+    assert asked == [True]
+    assert qapp.activeModalWidget() is None
+    if how != "cancel":
+        assert series.closed
+        reopened = Series.openJser(path, progress=NullProgressReporter)
+        try:
+            assert reopened.loadSection(7).flags[0].resolved
+        finally:
+            reopened.close()
+        return
+    assert not series.closed and series.modified
+    window.saveAllData()
+    assert series.loadSection(7).flags[0].resolved
+    if held == "shown":
+        main_window_dialogs.linked_undo_responses = ["all", "all"]
+    window.undo_act.trigger()
+    assert not series.loadSection(7).flags[0].resolved
+    window.redo_act.trigger()
+    assert series.loadSection(7).flags[0].resolved
+
+
+@pytest.mark.parametrize("held", ["shown", "B"])
+def test_the_field_has_what_any_pass_wrote_if_its_refresh_is_interrupted(
+        window, main_window_dialogs, monkeypatch, held):
+    window.changeSection(7)
+    if held == "B":
+        window.changeSection(16)
+    field, series = window.field, window.series
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        _once(m, field, "roiDataChanged", KeyboardInterrupt)
+        for _, section in series.enumerateSections(
+                show_progress=False, section_numbers=[7]):
+            section.thickness = 0.123
+            section.save()
+    copy, layer = (
+        (field.section, field.section_layer) if held == "shown"
+        else (field.b_section, field.b_section_layer)
+    )
+    assert copy.n == 7 and copy.thickness == 0.123
+    assert layer.section is copy
