@@ -473,17 +473,10 @@ class FieldWidgetBase:
         if update:
             self.update()
 
-        if stepped:
-            b_layer = self.b_section_layer
-            if b_layer is not None and b_layer._image_pending:
-                # a burst left the B section's image unread: read it once
-                # the steps have paused after this draw
-                self.image_back_timer.start(75)
-            # an image that could not be read stops the click that made this
-            # draw (_DrawBeforeInput), now that its section is on the screen
-            for layer in (self.section_layer, b_layer):
-                if layer is not None:
-                    layer.raiseLoadError()
+        b_layer = self.b_section_layer
+        if stepped and b_layer is not None and b_layer._image_pending:
+            # a burst left the B section's image unread: read it after a pause
+            self.image_back_timer.start(75)
 
     def prepareView(self):
         """The part of a redraw that sets the window, the scaling and the
@@ -1043,10 +1036,12 @@ class FieldWidgetBase:
             READ_AHEAD.drop()
 
         ## The requested section may already be loaded as the B section -- the
-        ## A/B flicker asks for exactly that. Swapping is then the whole change
-        ## and nothing is read from disk.
+        ## A/B flicker asks for exactly that. Swapping is then the whole change.
+        ## An image a burst left unread is read first, unless the draw waits.
         self.view_read_ahead = 0
         if self.b_section is not None and self.b_section.n == new_section_num:
+            if self.b_section_layer._image_pending and not self.defer_view:
+                self.b_section_layer.loadImage()
             self.swapABsections()
 
         else:

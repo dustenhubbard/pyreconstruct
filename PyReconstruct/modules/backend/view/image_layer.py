@@ -82,7 +82,7 @@ class ImageLayer():
             # the file is still the one it was read from; else read it now
             self.image = _READ_AHEAD.take(src_path)
             if self.image is None and self.read_back is not None:
-                self.image = self.read_back.take(src_path)
+                self.image = self.read_back.take(src_path, wait=False)
             self.read_back = None
             if self.image is None:
                 self.image = QImage(src_path)
@@ -706,10 +706,10 @@ class _ReadAhead:
             image = None
         return before, image
 
-    def take(self, path : str):
+    def take(self, path : str, wait=True):
         """The image read ahead for path, or None.
 
-        Waits for the read of path when it is under way or pending. A request
+        Waits for its read, or forgets that read when wait is False. A request
         for another file is left where it is: a layer built for some other
         purpose (a snap, the brightness and contrast optimizer) must not cost
         the next section change its image. The next start replaces it.
@@ -717,7 +717,7 @@ class _ReadAhead:
         with self._cond:
             if path != self._wanted:
                 return None
-            while (self._result is None and self._wanted == path
+            while (wait and self._result is None and self._wanted == path
                    and self._worker is not None):
                 self._cond.wait()
             result = self._result if self._wanted == path else None

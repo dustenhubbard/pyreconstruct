@@ -1,3 +1,5 @@
+import sys
+
 from PySide6.QtGui import QImage, QPainter, QPixmap
 from PySide6.QtCore import Qt, QTimer
 
@@ -42,17 +44,19 @@ class SectionLayer(ImageLayer, TraceLayer):
     def loadImage(self):
         """Load the image. The field shows a deferred image's section already,
         so a load that raises leaves it without an image, like a missing file,
-        and the error is reported after."""
+        and the error is reported after. After an interrupt the next draw loads."""
         try:
             super().loadImage()
-        except Exception as error:
+        except BaseException as error:
             if not self._image_pending:
                 raise
-            for name in ("bw", "bh", "base_corners", "_draw_image", "_pixels"):
+            for name in ("image_found", "image", "bw", "bh", "base_corners", "_draw_image", "_pixels"):
                 self.__dict__.pop(name, None)
+            if not isinstance(error, Exception):
+                raise
             self.image, self.image_found = QImage(), False
             self.load_error = error
-            QTimer.singleShot(0, self.raiseLoadError)
+            QTimer.singleShot(0, self.reportLoadError)
         self._image_pending = False
 
     def raiseLoadError(self):
@@ -61,6 +65,12 @@ class SectionLayer(ImageLayer, TraceLayer):
         if error is not None:
             raise error
 
+    def reportLoadError(self):
+        """Report it from the timer, where a raise could end a command that reads events."""
+        if self.load_error is not None:
+            error, self.load_error = self.load_error, None
+            sys.excepthook(type(error), error, error.__traceback__)
+
     def readAhead(self, section_num):
         # Take this section's prefetched image before replacing the one slot.
         if self._image_pending:
@@ -68,15 +78,17 @@ class SectionLayer(ImageLayer, TraceLayer):
         super().readAhead(section_num)
 
     def readBack(self):
-        """Start reading the pixels this layer has not loaded yet on another
-        thread, for a later draw (ImageLayer.loadImage). The layer holds the
-        read, so its image goes when the layer does. One such read runs at a
-        time: behind a slow one, the draw reads the file itself."""
+        """Start reading the pixels this layer has not loaded yet on another thread, for
+        a later draw (ImageLayer.loadImage), which never waits for it. The layer holds the
+        read, so its image goes when the layer does. One such read runs at a time."""
         worker = SectionLayer._back_worker
         if self._image_pending and not (worker and worker.is_alive()):
             self.read_back = self.read_back or _ReadAhead()
-            self.read_back.start(self.section.src_fp)
-            SectionLayer._back_worker = self.read_back._worker
+            try:
+                self.read_back.start(self.section.src_fp)
+                SectionLayer._back_worker = self.read_back._worker
+            except (RuntimeError, MemoryError):
+                self.read_back = None
 
     def setGeometry(self, pixmap_dim : tuple, window : list):
         """Set the view size and window, and the scaling they give.

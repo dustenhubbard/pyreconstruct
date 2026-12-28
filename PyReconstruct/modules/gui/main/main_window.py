@@ -3576,7 +3576,15 @@ class MainWindow(QMainWindow):
         if (field is None or not getattr(field, "view_stale", False) or series is None
                 or getattr(series, "closed", False)):
             return
-        field.generateView()
+        try:
+            field.generateView()
+        except KeyboardInterrupt:
+            field.generateView()  # the filter lets a press go on to the field
+            raise
+        # an image that could not be read stops the click that made this draw
+        for layer in (field.section_layer, field.b_section_layer):
+            if layer is not None:
+                layer.raiseLoadError()
 
     def isSectionStepKey(self, event) -> bool:
         """True for a key event that is a Next or Previous section shortcut."""
