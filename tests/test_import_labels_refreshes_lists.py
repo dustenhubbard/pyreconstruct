@@ -9,6 +9,7 @@ A second error, or an interrupt, after the labels are in the files must not
 lose them: the lists save the section the field holds, and an old `Undo` goes
 back to before the import.
 """
+import csv
 import inspect
 import sys
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ import zarr
 from PyReconstruct.modules.backend.autoseg import conversions
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.datatypes import Section, Series
+from PyReconstruct.modules.datatypes.series_data import ObjectData, TraceData
 from PyReconstruct.modules.gui.main import main_window as mw
 from PyReconstruct.modules.gui.main import menubar
 from tests import test_trace_import_rollback_gui as rollback
@@ -576,9 +578,12 @@ def test_after_a_save_that_failed_the_series_data_names_what_the_file_holds(
 def test_an_object_left_out_of_the_series_data_part_way_is_read_back(
     opened, main_window_dialogs, imports, tmp_path, monkeypatch
 ):
-    """A save takes the object out of the row, then fails to measure it again."""
+    """A save takes the object out of the row, then fails to measure it again.
+    It is on another section too, so only the file says it belongs on this one."""
     window, data = opened, opened.series.data
-    _draw(window, LABEL)
+    for snum in (OTHER_SNUM, SNUM):
+        window.changeSection(snum)
+        _draw(window, LABEL)
     window.saveAllData()
     add = data.addTrace
 
@@ -602,6 +607,144 @@ def test_an_object_left_out_of_the_series_data_part_way_is_read_back(
     assert seen == [False]
     assert len(_file(window.series)[LABEL]) == 1
     assert data["objects"][LABEL].isOn(SNUM) and LABEL in _names(window)
+
+
+def test_every_section_the_import_tried_is_read_again(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch
+):
+    """The first section's write is refused, and the second one lands."""
+    window, data, write, tried = opened, opened.series.data, Section._writeFile, []
+
+    def refuse(section, *args, **kwargs):
+        if LABEL in section.contours:
+            tried.append(section.n)
+            if section.n == SNUM:
+                raise OSError("disk error")
+        return write(section, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Section, "_writeFile", refuse)
+        _import(window, main_window_dialogs, _two(tmp_path))
+    assert tried == [SNUM, OTHER_SNUM]
+    assert LABEL not in _file(window.series) and LABEL in _file(window.series, OTHER_SNUM)
+    assert set(data["objects"][LABEL].traces) == {OTHER_SNUM}
+
+
+def _counts(window, dialogs, name, fp):
+    """An object's Count in the Object List, and in the CSV exported from it."""
+    table = _table(window)
+    column = list(table.model.headers).index("Count")
+    listed = next(row[column] for row in _cells(window) if row[0] == name)
+    dialogs.file_responses.append(str(fp))
+    table.export()
+    with open(fp, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    exported = next(row[rows[0].index("Count")] for row in rows if row[0] == name)
+    return int(listed), int(exported)
+
+
+@pytest.mark.parametrize("error", [MemoryError, KeyboardInterrupt])
+@pytest.mark.parametrize("name", ["BB", LABEL])
+def test_a_second_error_while_reading_back_changes_no_count(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, name, error
+):
+    """The second group fails on OTHER_SNUM. Reading SNUM back then stops at
+    the second trace of an object: one the import never touched, or one the
+    user drew under the name of a label."""
+    window, series = opened, opened.series
+    data, write, measure = series.data, Section._writeFile, TraceData.__init__
+    fp = _two(tmp_path)
+    group = zarr.open_group(fp, mode="a")
+    group["labels_y"] = np.where(group["labels_x"][:] == 7, 8, 0).astype(np.uint64)
+    group["labels_y"].attrs.update(dict(group["labels_x"].attrs))
+    if name == LABEL:
+        _draw(window, LABEL)
+    series.setObjHosts([name], ["AA"])
+    series.setAttr(name, "comment", "a spine")
+    columns = series.getOption("object_columns")
+    series.setOption("object_columns", [(k, on or k == "Count") for k, on in columns])
+    window.field.table_manager.recreateTables()
+    refused, measured = [], []
+
+    def refuse(section, *args, **kwargs):
+        if SECOND in section.contours and section.n == OTHER_SNUM:
+            refused.append(section.n)
+            raise OSError("disk error")
+        return write(section, *args, **kwargs)
+
+    def stop(row, trace, *args, **kwargs):
+        if refused and trace.name == name:
+            measured.append(name)
+            if len(measured) == 2:
+                raise error("stopped")
+        measure(row, trace, *args, **kwargs)
+
+    reaches, interrupted = name == LABEL, False
+    with monkeypatch.context() as m:
+        m.setattr(Section, "_writeFile", refuse)
+        m.setattr(TraceData, "__init__", stop)
+        try:
+            _import(window, main_window_dialogs, fp, groups=("labels_x", "labels_y"))
+        except KeyboardInterrupt:
+            interrupted = True
+    assert interrupted is (reaches and error is KeyboardInterrupt)
+    if interrupted:  # the lists are as they were, and the section isn't trusted
+        assert SNUM in data.uncertainSections()
+        window.field.table_manager.recreateTables()
+    else:  # the other section was still read back
+        assert set(data["objects"][SECOND].traces) == {SNUM}
+    assert refused == [OTHER_SNUM] and (len(measured) >= 2 if reaches else measured == [])
+    total = 3 if reaches else 2  # label 7 is on OTHER_SNUM too
+    assert data["objects"][name].countOn(SNUM) == 2 and data.getCount(name) == total
+    assert _counts(window, main_window_dialogs, name, tmp_path / "objects.csv") == (total, total)
+    assert (SNUM, name) in data.object_ids.placed
+    assert series.getObjHosts(name) == ["AA"] and series.getAttr(name, "comment") == "a spine"
+    assert grid._reopened(window, tmp_path, SNUM)[0].count(name) == 2
+
+
+@pytest.mark.parametrize("at, again", [("before", False), ("after", False), ("before", True)])
+def test_an_object_whose_first_trace_was_never_stored_gets_no_row(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, at, again
+):
+    """The import stops on either side of the object's first section entry, and
+    then, for `again`, reading the section back stops too."""
+    window, series, objects = opened, opened.series, opened.series.data["objects"]
+    source, first = inspect.getsourcelines(ObjectData.addTrace)
+    line = first + next(i for i, text in enumerate(source) if "self.traces[section.n] = []" in text)
+    line += 2 * (at == "after")
+    code, hit, stopped = ObjectData.addTrace.__code__, [], []
+    _draw(window, "autoseg_9")
+    series.setAttr(LABEL, "comment", "a mitochondrion")
+    add = ObjectData.addTrace
+
+    def trace(frame, event, arg):
+        if frame.f_code is not code:
+            return None
+        if event == "line" and frame.f_lineno == line and frame.f_locals["trace"].name == LABEL and not hit:
+            hit.append(LABEL in objects)
+            raise MemoryError("stopped")
+        return trace
+
+    def fail(row, new, *args, **kwargs):
+        if again and hit and new.name == "autoseg_9":
+            stopped.append(new.name)
+            raise MemoryError("stopped again")
+        return add(row, new, *args, **kwargs)
+
+    before = sys.gettrace()
+    with monkeypatch.context() as m:
+        m.setattr(ObjectData, "addTrace", fail)
+        try:
+            sys.settrace(trace)
+            _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM))
+        finally:
+            sys.settrace(before)
+    assert hit == [True] and bool(stopped) is again
+    assert LABEL not in _file(series) and LABEL not in objects
+    assert LABEL not in _names(window) and GROUP not in _groups_menu(window)
+    assert objects["autoseg_9"].countOn(SNUM) == 1 and "autoseg_9" in _names(window)
+    assert series.getAttr(LABEL, "comment") == "a mitochondrion"
+    assert LABEL in series.object_groups.getGroupObjects(GROUP)
 
 
 @pytest.mark.parametrize("cleanup", ["lists", "reload"])

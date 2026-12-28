@@ -55,7 +55,7 @@ from PyReconstruct.modules.constants.settings_domain import (
 )
 from PyReconstruct.modules.datatypes.series_owner import app_display_name
 from PyReconstruct.modules.gui.utils.app_icon import window_icon, apply_holiday_dock_icon
-from PyReconstruct.modules.backend.autoseg.conversions import label_import_problem
+from PyReconstruct.modules.backend.autoseg.conversions import label_import_problem, readLabelsBack
 
 # The newer version the launch check found and the user has not opened yet.
 # Per app (settings_domain.PER_APP_KEYS): the two flavors follow different
@@ -85,7 +85,7 @@ def _importLabels(window, written, *args):
 def _showImportedGroups(window):
     """List new groups in the Groups menu. Goes last: a stop here loses no label."""
     for group, names in window.series.object_groups.groups.items():
-        if names & window.series.data["objects"].keys():  # not if no write worked
+        if names & window.series.data["objects"].keys():  # the series data has one of its objects
             window.series.groups_visibility.setdefault(group, True)
     window.createMenuBar()
 
@@ -7106,11 +7106,8 @@ class MainWindow(QMainWindow):
                     if stopped or imported is False:
                         self.field.reload()  # first: the lists save what it holds
                         for snum in set(written):
-                            with suppress(Exception):  # unreadable: its row stays
-                                section = self.series.loadSection(snum)
-                                names = {n for n, o in self.series.data["objects"].items() if o.isOn(snum)}
-                                self.series.data.updateSection(section, update_traces=True, log_events=False,
-                                                               trace_names=names.union(section.contours))
+                            with suppress(Exception):  # its rows stay as they were
+                                readLabelsBack(self.series, snum)
                     self.field.table_manager.recreateTables()
                     _showImportedGroups(self)
 

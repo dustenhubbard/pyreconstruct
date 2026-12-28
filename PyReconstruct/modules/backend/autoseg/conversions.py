@@ -1453,6 +1453,24 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
             section.save()
 
 
+def readLabelsBack(series, snum):
+    """Make a section's imported names in the series data match its file. No other
+    object changes. If it stops part way, each name has the rows it had before (one
+    with none is left out), and the error is raised again."""
+    section, objects = series.loadSection(snum), series.data["objects"]
+    names = {n for n, o in objects.items() if o.isOn(snum) or o.isEmpty()}.union(section.contours)
+    names = {n for n in names if n.startswith(AUTOSEG_TRACE_PREFIX)}
+    kept = {n: (objects[n], dict(objects[n].traces)) for n in names if n in objects and not objects[n].isEmpty()}
+    try:
+        series.data.updateSection(section, update_traces=True, log_events=False, trace_names=names)
+    except BaseException:
+        for name in names - kept.keys():
+            objects.pop(name, None)
+        for name, (obj, rows) in kept.items():
+            objects[name], obj.traces = obj, rows
+        raise
+
+
 def zarrToNewSeries(zarr_fp : str, label_groups : list, name : str):
     """Create a new series from a neuroglancer zarr.
     
