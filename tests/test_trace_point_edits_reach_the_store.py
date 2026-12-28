@@ -19,18 +19,27 @@ groups, each checked with the instrument its path allows:
 - Series methods (smoothing an object, the self-crossing repair, copying
   traces to sections) load and save each section themselves, and the save
   rebuilds the store and reports any drift it finds. After each, no drift
-  report may appear and the reloaded points must show the edit.
+  report may appear and the reloaded points must show the edit. Smoothing an
+  object must also need no resyncColumnarStore() before a save.
 - A planted direct edit shows that the store check, the generation and the
   cached bounds each see it, that resyncColumnarStore() clears it, and that
   a save reports it and leaves a current store.
 """
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from PyReconstruct.modules.backend.func.state_manager import SeriesStates
+from PyReconstruct.modules.backend.settings_store import DictSettingsStore
 from PyReconstruct.modules.backend.view.trace_layer import TraceLayer, pointBounds
-from PyReconstruct.modules.datatypes import Trace
-from PyReconstruct.modules.datatypes.section import ColumnarDualWriteMismatch
+from PyReconstruct.modules.datatypes import Series, Trace
+from PyReconstruct.modules.datatypes.section import (
+    ColumnarDualWriteMismatch,
+    Section,
+)
 
 
 # the save's report of a store that an edit outside Section left behind
@@ -117,6 +126,14 @@ def _translate(section, trace):
         pytest.param(lambda s, t: s.editTraceRadius([t], 0.9), id="editTraceRadius"),
         pytest.param(lambda s, t: s.editTraceShape([t], SQUARE), id="editTraceShape"),
         pytest.param(lambda s, t: s.setMag(s.mag * 2), id="setMag"),
+        pytest.param(
+            lambda s, t: s.setTraceGeometry(t, [(x + 0.3, y) for x, y in t.points]),
+            id="setTraceGeometry",
+        ),
+        pytest.param(
+            lambda s, t: s.setTraceGeometry(t, [*t.points, (0.25, 0.75)]),
+            id="setTraceGeometry-one-more-point",
+        ),
     ],
 )
 def test_a_section_edit_moves_the_store_and_the_bounds(section, layer, operation):
@@ -129,6 +146,22 @@ def test_a_section_edit_moves_the_store_and_the_bounds(section, layer, operation
     assert _points(trace) != before, "the operation did not move the points"
     assert trace in section.contours[trace.name].getTraces()
     _storeIsCurrent(section, layer, generation, "a Section edit")
+
+
+def test_new_points_keep_the_trace_its_row_and_its_id(section):
+    trace = _firstTrace(section)
+    store, rows = section._columns, section._columns.rowsForContour(trace.name)
+    ids = [section.traceID(t) for t in section.tracesAsList()]
+    section.clearTracking()
+
+    section.setTraceGeometry(trace, list(SQUARE))
+
+    assert trace.points == SQUARE
+    assert section._columns is store
+    assert store.rowsForContour(trace.name) == rows
+    assert store.getPoints(rows[0]) == SQUARE
+    assert [section.traceID(t) for t in section.tracesAsList()] == ids
+    assert section.getAllModifiedNames() == {trace.name}
 
 
 def test_a_merge_from_another_magnification_moves_both_stores(real_series, section, layer):
@@ -175,6 +208,77 @@ def test_smoothing_an_object_leaves_no_drift_for_the_save_to_find(real_series, c
         for n in numbers
     }
     assert after != before, "smoothing did not move the points"
+
+
+def test_smoothing_an_object_needs_no_resync_before_the_save(real_series, monkeypatch):
+    saved, rebuilt = [], []
+    save, resync = Section.save, Section.resyncColumnarStore
+
+    def checkedSave(self, *args, **kwargs):
+        self._assertColumnsMatchObjectModel("smoothing, before the save")
+        assert self.getAllModifiedNames() == {OBJECT}
+        saved.append(self.n)
+        return save(self, *args, **kwargs)
+
+    def countedResync(self):
+        if self._columns is not None:  # the first build is not a repair
+            rebuilt.append(self.n)
+        return resync(self)
+
+    monkeypatch.setattr(Section, "save", checkedSave)
+    monkeypatch.setattr(Section, "resyncColumnarStore", countedResync)
+    real_series.smoothObject([OBJECT], log_event=False)
+
+    assert sorted(saved) == sorted(real_series.getObjectSections([OBJECT]))
+    assert rebuilt == []
+
+
+def test_undo_and_redo_of_smoothing_an_object_give_back_the_same_files(real_series):
+    def files():
+        return {
+            n: Path(real_series.loadSection(n).filepath).read_bytes()
+            for n in sorted(real_series.sections)
+        }
+
+    # the fixture's files are in an older form, which any first save rewrites
+    for n in real_series.sections:
+        real_series.loadSection(n).save()
+    states = SeriesStates(real_series)
+    before = files()
+
+    real_series.smoothObject([OBJECT], states, log_event=False)
+    after = files()
+    assert after != before
+
+    states.undoState()
+    assert files() == before
+    states.undoState(redo=True)
+    assert files() == after
+
+
+def test_a_fractional_color_does_not_stop_smoothing_partway(tmp_path):
+    """The store keeps a color as whole numbers, so a file color of 1.5 leaves
+    a row that differs from its trace before any edit. Smoothing goes on."""
+    name = "dendrite01"
+    data = json.loads(
+        (Path(__file__).parent / "fixtures" / "parity_series.jser").read_text()
+    )
+    for n in (0, 1):
+        row = data["sections"][n]["contours"][name][0]
+        row[0], row[1] = [1, 2, 2, 1], [1, 1, 2, 2]
+        row[2] = [1.5, 2, 3]
+    path = tmp_path / "odd.jser"
+    path.write_text(json.dumps(data))
+    series = Series.openJser(str(path))
+    series.setSettingsStore(DictSettingsStore())
+    try:
+        series.smoothObject([name], log_event=False)
+        for n in (0, 1):
+            trace = series.loadSection(n).contours[name][0]
+            assert len(trace.points) > 4, f"section {n} was not smoothed"
+            assert list(trace.color) == [1.5, 2, 3]
+    finally:
+        series.close()
 
 
 def test_repairing_a_self_crossing_trace_leaves_no_drift(real_series, section, capsys):
@@ -235,6 +339,109 @@ def test_smoothing_the_selection_in_the_field(main_window):
 
     assert [_points(t) for t in traces] != before, "smoothing did not move the points"
     _storeIsCurrent(section, layer, generation, "smoothTraces")
+
+
+@pytest.mark.gui
+def test_smoothing_names_a_trace_too_small_to_smooth(main_window, monkeypatch):
+    """The skipped trace keeps its points and is still named as modified, and
+    a color the store cannot hold does not stop the command before it."""
+    field = main_window.field
+    section = field.section
+    fits, tiny = _aTrace("fits"), _aTrace("tiny", [(x / 500, y / 500) for x, y in SQUARE])
+    fits.color = (1.5, 2, 3)
+    section.addTrace(tiny, log_event=False)
+    section.contours["fits"] = type(section.contours["tiny"])("fits", [fits])
+    section.resyncColumnarStore()
+    field.saveState()
+    before = _points(tiny)
+    named = []
+    save_state = field.saveState
+
+    def namesThenSave(*args, **kwargs):
+        named.append(set(section.getAllModifiedNames()))
+        return save_state(*args, **kwargs)
+
+    monkeypatch.setattr(field, "saveState", namesThenSave)
+    section.selected_traces = [fits, tiny]
+    field.smoothTraces()
+
+    assert named[0] == {"fits", "tiny"}
+    assert _points(tiny) == before
+    assert _points(fits) != SQUARE
+    row = section._columns.rowsForContour("fits")[0]
+    assert section._columns.getPoints(row) == _points(fits)
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("gone_first", [True, False])
+def test_smoothing_leaves_out_a_deleted_trace_still_in_the_selection(
+    main_window, monkeypatch, gone_first
+):
+    """Deleting a trace while the mouse button is down on it can leave it in the
+    selection. The other selected traces are smoothed, and one undo takes only
+    that back."""
+    window = main_window
+    field = window.field
+    section = field.section
+    gone, live = _aTrace("gone"), _aTrace("live")
+    for trace in (gone, live):
+        section.addTrace(trace, log_event=False)
+    field.saveState()
+    section.selected_traces = [gone]
+    field.deleteTraces()
+    logged = []
+    monkeypatch.setattr(window.series, "addLog", lambda *a: logged.append(a))
+
+    section.selected_traces = [gone, live] if gone_first else [live, gone]
+    window.smoothSelection()
+
+    smoothed = _points(live)
+    assert len(smoothed) > len(SQUARE)
+    assert _points(gone) == SQUARE
+    assert logged == [("live", section.n, "Smoothed trace(s)")]
+    section._assertColumnsMatchObjectModel("smoothTraces")
+
+    window.undo()
+    assert _points(section.contours["live"][0]) == SQUARE
+    assert not section.contours.get("gone")
+    window.undo(redo=True)
+    assert _points(section.contours["live"][0]) == smoothed
+    window.undo()
+
+    window.saveToJser()
+    with Series.openJser(window.series.jser_fp) as reopened:
+        saved = reopened.loadSection(section.n)
+        assert _points(saved.contours["live"][0]) == SQUARE
+        assert "gone" not in saved.contours
+
+
+@pytest.mark.gui
+def test_smoothing_only_traces_the_section_does_not_hold_changes_nothing(
+    main_window, monkeypatch
+):
+    """Changing the section while the mouse button is down on a trace can put it
+    in the next section's selection."""
+    window = main_window
+    field = window.field
+    before = field.section
+    trace = _aTrace("elsewhere")
+    before.addTrace(trace, log_event=False)
+    field.saveState()
+    window.changeSection(next(n for n in sorted(window.series.sections) if n != before.n))
+    section = field.section
+    assert section is not before
+    held = [(t.name, _points(t)) for t in section.tracesAsList()]
+    logged, states = [], []
+    monkeypatch.setattr(window.series, "addLog", lambda *a: logged.append(a))
+    monkeypatch.setattr(field, "saveState", lambda *a, **k: states.append(a))
+
+    section.selected_traces = [trace]
+    window.smoothSelection()
+
+    assert _points(trace) == SQUARE
+    assert [(t.name, _points(t)) for t in section.tracesAsList()] == held
+    assert section.getAllModifiedNames() == set()
+    assert logged == [] and states == []
 
 
 @pytest.mark.gui

@@ -441,24 +441,31 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## edits a section's traces or contours WITHOUT going through a `Section`
 ## mutator, so no dual-write hook sees it -- and every one of them was a
 ## `ColumnarDualWriteMismatch` raised in a real session before it called the
-## repair. There are TWELVE sites across the four modules -- eleven rows below,
-## and the `state_manager.py` row carries two:
+## repair. The rows marked NO LONGER edit through `Section` now and call no
+## repair:
 ##
-##   state_manager.py         undoState, redoState        whole-dict / per-key rebind
+##   state_manager.py         undoState, redoState        NO LONGER: contours go back
+##                                                        through
+##                                                        Section.replaceContours
 ##   series.py                deleteObjects               NO LONGER: every trace now
 ##                                                        goes through removeTrace and
 ##                                                        only an EMPTY key is deleted
 ##                                                        (the mass-delete regression,
 ##                                                        2026-08-28)
-##   series.py                hideObjects                 trace.setHidden in place
-##   series.py                hideAllTraces               trace.setHidden in place
-##   series.py                restoreObjectVisibility     trace.setHidden in place
-##   series.py                smoothObject                trace.smooth in place
-##   series.py                combineDuplicateTraces      trace.mergeTags in place
+##   series.py                hideObjects                 NO LONGER: these three
+##   series.py                hideAllTraces               hide and show through
+##   series.py                restoreObjectVisibility     Section.setTraceAttribute
+##   series.py                smoothObject                NO LONGER: writes points
+##                                                        through
+##                                                        Section.setTraceGeometry
+##   series.py                combineDuplicateTraces      NO LONGER: merges tags through
+##                                                        Section.setTraceAttribute
 ##   conversions.py           seriesToLabels group delete contour keys deleted
-##   field_widget_2_trace.py  findFlag import-conflict    trace.hidden in place
-##   field_widget_2_trace.py  smoothTraces                trace.smooth in place
-##   field_widget_2_trace.py  cutTrace tag merge          trace.tags.add in place
+##   field_widget_2_trace.py  findFlag import-conflict    NO LONGER: hides and shows
+##                                                        through the same
+##   field_widget_2_trace.py  smoothTraces                NO LONGER: the same as
+##                                                        smoothObject
+##   field_widget_2_trace.py  cutTrace tag merge          NO LONGER: the same
 ##
 ## READ THE COUNT ABOVE AS A WARNING, NOT AS A RESULT. It has been "five, six,
 ## seven" (the original PR), then "eight" (a reviewer read `findFlag`), then
@@ -487,17 +494,14 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## which modules perform an out-of-class EDIT, and the edit is the thing that
 ## goes wrong.
 REPAIR_SITES = {
-    "modules/backend/func/state_manager.py": "undoState / redoState",
-    "modules/datatypes/series.py": (
-        "hideObjects / hideAllTraces / "
-        "restoreObjectVisibility / smoothObject / combineDuplicateTraces"
-        # deleteObjects left this list 2026-08-28: it now routes every trace
-        # through removeTrace and deletes only the emptied key
-    ),
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
-    "modules/gui/main/field_widget_2_trace.py": (
-        "findFlag's import-conflict hide / smoothTraces / cutTrace's tag merge"
-    ),
+    # series.py left this list: deleteObjects routes every trace through
+    # removeTrace and deletes only the emptied key, hideObjects, hideAllTraces,
+    # restoreObjectVisibility and combineDuplicateTraces write through
+    # Section.setTraceAttribute, and smoothObject through
+    # Section.setTraceGeometry. So did field_widget_2_trace.py: cutTrace and
+    # findFlag use the first, smoothTraces the second. So did
+    # state_manager.py: undo and redo go through Section.replaceContours.
 }
 
 
@@ -505,9 +509,9 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
     """`Section` still owns every write to the store. The repair is public.
 
     Replaces `test_nothing_outside_section_py_knows_the_harness_exists`, whose
-    assertion is now false: three modules legitimately name
-    `resyncColumnarStore`, because always-on made their out-of-class trace and
-    contour edits into crashes that only a rebuild can fix.
+    assertion is now false: a module outside may legitimately name
+    `resyncColumnarStore`, because always-on made an out-of-class trace or
+    contour edit into a crash that only a rebuild can fix.
 
     What survives, and is the property that actually protects the design, is
     narrower and sharper than "nobody has heard of it": **nothing outside
@@ -542,7 +546,7 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         if path.resolve() == SECTION_SOURCE:
             continue
-        relative = str(path.relative_to(PACKAGE_ROOT))
+        relative = path.relative_to(PACKAGE_ROOT).as_posix()
         names = identifiers(ast.parse(path.read_text(encoding="utf-8")))
 
         hits = sorted(
@@ -566,6 +570,89 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
         f"so adding or losing one is a design change: {sorted(repair_callers)} "
         f"against {sorted(REPAIR_SITES)}"
     )
+
+
+## The functions outside `section.py` that set, replace or delete an entry of a
+## section's `contours`, or the whole dict.
+CONTOUR_REBINDS = {
+    "modules/backend/autoseg/conversions.py::exportTraces":
+        "REPAIRED: deletes the group's contours, then resyncColumnarStore()",
+    "modules/backend/func/xml_json_conversions.py::sectionJSONtoXML":
+        "NOT A SECTION: a legacy XML section, which has no store",
+    "modules/datatypes/series.py::deleteObjects":
+        "EMPTY KEY: every trace went through removeTrace first",
+    "modules/datatypes/series.py::deleteTracesFromSections":
+        "EMPTY KEY: every trace went through removeTrace first",
+}
+
+_DICT_WRITERS = ("clear", "pop", "popitem", "setdefault", "update")
+
+
+def _contourRebinds(tree):
+    """The functions that write to `<something>.contours`, `self.contours` of a
+    class of their own left out. Nested functions count as the outer one."""
+    def isContours(node):
+        return (
+            isinstance(node, ast.Attribute) and node.attr == "contours"
+            and not (isinstance(node.value, ast.Name) and node.value.id == "self")
+        )
+
+    def writes(node):
+        targets = []
+        if isinstance(node, (ast.Assign, ast.Delete)):
+            targets = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            return node.func.attr in _DICT_WRITERS and isContours(node.func.value)
+        return any(
+            isContours(t.value if isinstance(t, ast.Subscript) else t)
+            for t in targets
+        )
+
+    found = set()
+
+    def walk(node, name):
+        for child in ast.iter_child_nodes(node):
+            inside = name
+            if inside is None and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside = child.name
+            if writes(child):
+                found.add(inside)
+            walk(child, inside)
+
+    walk(tree, None)
+    return found
+
+
+def test_no_module_outside_section_py_replaces_a_contour():
+    """`Section.replaceContours` is how other code replaces contours.
+
+    Replacing them directly leaves the store on the traces that were there, and
+    the user's next edit raises.
+    """
+    found = set()
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        relative = path.relative_to(PACKAGE_ROOT).as_posix()
+        # the legacy reader's own Section classes have no store
+        if path.resolve() == SECTION_SOURCE or "legacy" in relative:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        found |= {f"{relative}::{name}" for name in _contourRebinds(tree)}
+    assert found == set(CONTOUR_REBINDS)
+
+
+@pytest.mark.parametrize("line", [
+    "section.contours = state.getContours()",
+    "section.contours[name] = Contour(name)",
+    "self.section.contours[name] = Contour(name)",
+    "del section.contours[name]",
+    "section.contours |= other",
+    "section.contours.update(other)",
+    "section.contours.pop(name)",
+])
+def test_the_contour_scan_catches_a_planted_write(line):
+    assert _contourRebinds(ast.parse(f"def undo():\n    {line}")) == {"undo"}
 
 
 # =============================================================================
@@ -593,8 +680,7 @@ STORE_BACKED_COLUMNS = (
 )
 
 ## `Trace`'s own mutating methods: the same eight columns reached through a call
-## instead of an assignment, and `hideObjects` and its two siblings are exactly
-## this shape.
+## instead of an assignment, and `smoothObject` is exactly this shape.
 ##
 ## DERIVED FROM `trace.py` BY AST, NOT HAND-LISTED. The hand-written version of
 ## this tuple named two of the nine, and that single fact is what let
@@ -841,9 +927,8 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "only casefolded export filename strings, with no trace or store edit",
     "modules/datatypes/contour.py::Contour.importTraces.addDuplicate":
         "REPAIRED by its only caller: `Section.importTraces` is the sole "
-        "caller of `Contour.importTraces`, and it ends in `_dualWriteResync()` "
-        "on both sections precisely because the merge rebinds trace lists and "
-        "mergeTags edits tags in place",
+        "caller of `Contour.importTraces`, and it ends in `replaceContours()` "
+        "on both sections, which builds each store from its section's traces",
     "modules/datatypes/series.py::Series.copyObjects":
         "DETACHED: renames `trace.copy()`, then addTrace",
     "modules/datatypes/series.py::Series.repairSelfCrossingTraces":
@@ -852,19 +937,10 @@ OUT_OF_CLASS_TRACE_EDITS = {
         "copy inserted (addTrace), both store-aware",
     "modules/datatypes/series.py::Series.copyTracesToSections":
         "DETACHED: `new_trace = trace.copy()`, re-projected, then addTrace",
-    "modules/datatypes/series.py::Series.combineDuplicateTraces.combineInSection":
-        "REPAIRED: mergeTags in place on the trace kept under its own name, "
-        "then resyncColumnarStore() before its own save(). It reads .contours "
-        "only to note each trace's place for `removed`, and renames through "
-        "editTraceAttributes, which replaces the trace with a renamed copy",
     "modules/datatypes/series.py::Series._mergedDuplicateTrace":
         "DETACHED: writes only `merged = donor.copy()`, which no section "
         "holds until combineInSection adds it with addTrace; the traces it "
         "is given are only read",
-    "modules/datatypes/series.py::Series.hideAllTraces":
-        "REPAIRED: setHidden in place, then resyncColumnarStore()",
-    "modules/datatypes/series.py::Series.hideObjects.edit":
-        "REPAIRED: setHidden in place, then resyncColumnarStore()",
     "modules/datatypes/series.py::Series.importFlags":
         "NOT A TRACE: `o_flag.magScale(...)` is a Flag; the store does not "
         "shadow flags",
@@ -874,46 +950,29 @@ OUT_OF_CLASS_TRACE_EDITS = {
     "modules/datatypes/series.py::Series.importZtraces":
         "NOT A TRACE: `o_ztrace.magScale(...)` is a Ztrace; the store does not "
         "shadow ztraces",
-    "modules/datatypes/series.py::Series.restoreObjectVisibility":
-        "REPAIRED: setHidden in place, then resyncColumnarStore()",
-    "modules/datatypes/series.py::Series.smoothObject":
-        "REPAIRED: `Trace.smooth` rewrites points in place on traces the "
-        "section holds, then resyncColumnarStore() before its own save(). The "
-        "NINTH site, and a crash on a shipped menu action -- it passed the "
-        "scan because `smooth` was not in TRACE_COLUMN_SETTERS",
     "modules/datatypes/series.py::Series.splitObject":
         "DETACHED: removeTrace, then renames `trace.copy()`, then addTrace",
     "modules/gui/dialog/trace.py::TraceDialog.__init__":
         "DETACHED: `ct = trace.copy()` then ct.resize(1), to render the shape "
         "preview; the caller's trace is only read",
-    "modules/gui/dialog/trace_palette.py::TracePaletteDialog.getStructure":
-        "DETACHED: `t_copy = t.copy()` then t_copy.resize(1), same shape "
-        "preview as TraceDialog",
+    "modules/gui/dialog/palette_table.py::unitShape":
+        "DETACHED: `unit = trace.copy()`, then centered and resized to 1, to "
+        "write or draw a palette button's shape; the button is only read",
+    "modules/gui/dialog/palette_table.py::withCellText":
+        "DETACHED: `new = trace.copy()` of a palette button, then one cell of "
+        "the copy is set; the button is only read, and no section holds either",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.copyTracesToSections":
         "DETACHED: `field_trace = trace.copy()` before .points is re-projected",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.cutTrace":
-        "REPAIRED: `example_trace.tags.add(tag)` merges tags in place on "
-        "`section.selected_traces[0]` -- the list is copied, the traces are "
-        "not -- then resyncColumnarStore(). The TWELFTH site. It survived "
-        "even the widened scan until two further gaps were closed: the write "
-        "is an in-place mutation of the column's own container (not an "
-        "assignment and not a Trace method), and the reach is "
-        "`selected_traces`, not `.contours`",
-    "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.findFlag":
-        "REPAIRED: writes .hidden in place on the import-conflict path, then "
-        "resyncColumnarStore(). This is the eighth site, and the one this scan "
-        "exists because nothing structural caught",
+        "DETACHED: `piece_base = trace.copy()` takes the combined tags before "
+        "newTrace adds each piece. A trace the cut missed gets its tags "
+        "through Section.setTraceAttribute",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.newTrace":
         "DETACHED: `new_trace = base_trace.copy()`; .points, .closed, add() "
         "and smooth() all run before addTrace puts it in the section",
     "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.placeGrid":
         "DETACHED: `exc_trace`/`inc_trace` are `ref_trace.copy()` products "
         "used as grid stamps; nothing written is in a section yet",
-    "modules/gui/main/field_widget_2_trace.py::FieldWidgetTrace.smoothTraces":
-        "REPAIRED: `trace.smooth()` in place on the section's own selection, "
-        "then resyncColumnarStore(). The ELEVENTH site, found by a reviewer as "
-        "a SCAN GAP rather than as a crash: it takes its traces as a parameter "
-        "and named no section at all, so the reach predicate could not see it",
     "modules/gui/main/field_widget_7_view.py::FieldWidgetView.setTracingTrace":
         "DETACHED: `t = trace.copy()` before .name is stripped of increment "
         "characters; the copy becomes the tracing template",
@@ -950,8 +1009,9 @@ def _qualifiedFunctions(tree):
 def _nodesOwnedBy(function):
     """`function`'s own nodes, excluding any function nested inside it.
 
-    Attribution is to the INNERMOST enclosing function, so `hideObjects.edit`
-    answers for its own `setHidden` and `hideObjects` does not answer twice.
+    Attribution is to the INNERMOST enclosing function, so
+    `combineDuplicateTraces.combineInSection` answers for its own `mergeTags`
+    and `combineDuplicateTraces` does not answer twice.
     """
     owned = []
     pending = list(function.body) + list(function.decorator_list)
@@ -1050,7 +1110,7 @@ def _namesDerivedFromParameters(function, nodes):
 def _namesDerivedFromSectionTraces(nodes):
     """Local names that hold traces taken off a section's trace lists.
 
-    `FieldWidgetTrace.cutTrace` does
+    `FieldWidgetTrace.cutTrace` did
 
         traces = self.section.selected_traces.copy()
         example_trace = traces[0]
@@ -1149,7 +1209,8 @@ def _reachesTracesThroughASection(nodes, function=None, writes=None):
     other two was a live crash hiding behind its absence.
 
     **Through a section's contours**, the original test: the function itself
-    names `.contours`, `.tracesAsList()` or `.getTraces()`.
+    names `.contours`, `.tracesAsList()`, `.tracesOnSection()` or
+    `.getTraces()`.
 
     **Through its own parameters**: the function is *handed* traces already
     resolved, and writes a store-backed column on one of them. A function of
@@ -1161,8 +1222,8 @@ def _reachesTracesThroughASection(nodes, function=None, writes=None):
     "received as a parameter" has to count as reach.
 
     **Through a section's trace lists** (`SECTION_TRACE_ATTRIBUTES`): the
-    selection, the temp-hide list, the group-hide list. `cutTrace` merges tags
-    in place on `self.section.selected_traces` and satisfies neither of the
+    selection, the temp-hide list, the group-hide list. `cutTrace` merged tags
+    in place on `self.section.selected_traces` and satisfied neither of the
     other two arms. Same class, third hiding place.
 
     The last two arms are deliberately conditioned on the function actually
@@ -1177,7 +1238,7 @@ def _reachesTracesThroughASection(nodes, function=None, writes=None):
         if isinstance(node, ast.Attribute) and node.attr == "contours":
             return ".contours"
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in ("tracesAsList", "getTraces"):
+            if node.func.attr in ("tracesAsList", "tracesOnSection", "getTraces"):
                 return f".{node.func.attr}()"
 
     if function is None or not writes:
@@ -1320,9 +1381,9 @@ def test_no_module_outside_section_py_edits_a_store_backed_trace_column():
 
     So this scans for the shape instead of counting instances: a function
     outside `section.py` that reaches traces through a section
-    (`.contours`, `.tracesAsList()`, `.getTraces()`) **and** writes one of the
-    eight store-backed columns, either by assignment or through `Trace`'s own
-    setters. Every such function must be in `OUT_OF_CLASS_TRACE_EDITS` with a
+    (`.contours`, `.tracesAsList()`, `.tracesOnSection()`, `.getTraces()`)
+    **and** writes one of the eight store-backed columns, either by assignment
+    or through `Trace`'s own setters. Every such function must be in `OUT_OF_CLASS_TRACE_EDITS` with a
     stated reason it is safe.
 
     A new one fails here, at review time, with the file and line in the message
@@ -1340,7 +1401,7 @@ def test_no_module_outside_section_py_edits_a_store_backed_trace_column():
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         if path.resolve() == SECTION_SOURCE:
             continue
-        relative = str(path.relative_to(PACKAGE_ROOT))
+        relative = path.relative_to(PACKAGE_ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
 
         for qualified, function in _qualifiedFunctions(tree):
@@ -1416,22 +1477,23 @@ def test_the_edit_scan_catches_a_planted_out_of_class_write(tmp_path):
         f"the edit scan did not catch a planted in-place write: {reported}"
     )
 
-    ## And the setter form, which is what series.py's three sites use.
-    planted.write_text(
-        "def hideEverything(section):\n"
-        "    for trace in section.tracesAsList():\n"
-        "        trace.setHidden(True)\n",
-        encoding="utf-8",
-    )
-    tree = ast.parse(planted.read_text(encoding="utf-8"))
-    qualified, function = _qualifiedFunctions(tree)[0]
-    owned = _nodesOwnedBy(function)
-    writes = _storeBackedColumnWrites(owned, function)
-    assert (
-        _reachesTracesThroughASection(owned, function, writes)
-        == ".tracesAsList()"
-    )
-    assert _writeDescriptions(writes) == ["line 3: .setHidden(...)"]
+    ## And the setter form, through each method that hands out held traces.
+    for call, reach in (
+        ("tracesAsList()", ".tracesAsList()"),
+        ("tracesOnSection(chosen)", ".tracesOnSection()"),
+    ):
+        planted.write_text(
+            "def hideEverything(section):\n"
+            f"    for trace in section.{call}:\n"
+            "        trace.setHidden(True)\n",
+            encoding="utf-8",
+        )
+        tree = ast.parse(planted.read_text(encoding="utf-8"))
+        qualified, function = _qualifiedFunctions(tree)[0]
+        owned = _nodesOwnedBy(function)
+        writes = _storeBackedColumnWrites(owned, function)
+        assert _reachesTracesThroughASection(owned, function, writes) == reach
+        assert _writeDescriptions(writes) == ["line 3: .setHidden(...)"]
 
 
 def test_the_edit_scan_catches_the_two_shapes_that_slipped_past_it(tmp_path):
@@ -1769,8 +1831,9 @@ def test_the_in_place_attribute_mutators_reach_the_store(
     """The four mutators that never leave the contour need their own hooks.
 
     `hideTraces`, `hideOtherTraces`, `unhideAllTraces` and `closeTraces` write a
-    trace attribute in place and do not go through addTrace/removeTrace, so the
-    primitives do not cover them. Two are driven here; the other two below.
+    trace attribute in place, through `setTraceAttribute`, and do not go
+    through addTrace/removeTrace, so the primitives do not cover them. Two are
+    driven here; the other two below.
     """
     trace = _anyTrace(real_section)
     drive(real_section, trace)
@@ -1860,9 +1923,9 @@ def test_importTraces_rebuilds_the_store_from_the_result(real_series):
     """The one path that replaces contour lists wholesale instead of mutating.
 
     `Contour.importTraces` rebinds `self.traces` outright, so there is no
-    sequence of row operations to mirror and the store is rebuilt from the
-    object model afterwards. Stated as a limit in the source and pinned here:
-    what is guaranteed is that the two agree once the import returns.
+    sequence of row operations to mirror, and `replaceContours` builds the store
+    from the result. What is guaranteed is that the two agree once the import
+    returns.
     """
     numbers = sorted(real_series.sections)
     keeper = _busiest([real_series.loadSection(n) for n in numbers])
@@ -2119,7 +2182,7 @@ def test_the_check_reports_every_divergent_field_not_only_the_first(real_section
 
 
 def test_resyncing_repairs_a_corrupted_store(real_section):
-    """The escape hatch the import path uses, and its only guarantee.
+    """The escape hatch for an edit from outside `Section`, and its only guarantee.
 
     `resyncColumnarStore` throws the store away and rebuilds it from the object
     model, so it *cannot* report a divergence that happened before it ran. That
@@ -2160,8 +2223,8 @@ def _driftReports(capsys) -> str:
 def _undoStyleRestore(section):
     """An out-of-class whole-dict rebind to equal-valued copies.
 
-    The shape `backend/func/state_manager.py` restores a section with. Every
-    trace is a `Contour.copy()` product: equal field for field to the trace it
+    The shape `backend/func/state_manager.py` restored a section with, before
+    it went through `Section.replaceContours`. Every trace is a `Contour.copy()` product: equal field for field to the trace it
     replaces, and a different object.
     """
     section.contours = {
@@ -2368,6 +2431,10 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
     sites is the complete set"), realised. No structural test could have found
     it, which is why `test_no_module_outside_section_py_edits_a_store_backed_
     trace_column` now exists beside it.
+
+    `findFlag` then rebuilt the store after the writes. It now writes each
+    trace through `Section.setTraceAttribute`, so the store stays the same
+    object, and it still names no contour as modified.
     """
     from PyReconstruct.modules.datatypes.flag import Flag
     from PyReconstruct.modules.gui.main.field_widget_2_trace import (
@@ -2388,6 +2455,15 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
 
     field = _StubFieldForFindFlag(real_series, real_section)
 
+    ## One trace starts hidden in the conflict, so both writes are needed.
+    real_section.hideTraces(
+        [real_section.contours[conflicted][0]], True, log_event=False
+    )
+    real_section.clearTracking()
+    store = real_section._columns
+    generation = store.generation
+    ids = [real_section.traceID(t) for t in real_section.tracesAsList()]
+
     ## The real, shipped function.
     FieldWidgetTrace.findFlag(field, flag)
 
@@ -2402,6 +2478,11 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
 
     ## And the store came with it. Before the fix this raised, and kept raising.
     real_section._assertColumnsMatchObjectModel("after findFlag")
+    assert real_section._columns is store, "the visit rebuilt the store"
+    assert store.generation > generation
+    assert [real_section.traceID(t) for t in real_section.tracesAsList()] == ids
+    ## The visit is not recorded as a change to the contours.
+    assert real_section.getAllModifiedNames() == set()
     real_section.save()
 
     ## The user's next edit, which is what actually used to blow up: the raise
@@ -2410,47 +2491,50 @@ def test_clicking_an_import_conflict_flag_leaves_the_section_saveable(
     real_section.save()
 
 
-def test_findFlag_without_the_repair_really_would_have_drifted(
-    real_section, real_series, monkeypatch, capsys
+def test_a_fractional_color_does_not_stop_a_visit_to_a_flag(
+    real_section, real_series
 ):
-    """The fix is load-bearing, not decorative.
-
-    A repair call is only worth a line if removing it breaks something. With
-    `resyncColumnarStore` neutered for this section alone -- after its store is
-    built, so the section is in exactly the state a real one is in -- the same
-    click drifts the store and `save()` names the drifted column. This is the
-    failure a user would have hit.
-
-    Neutering the method wholesale would ALSO disable `__init__`'s build, which
-    leaves the section storeless and makes every check return on its first line
-    -- a false pass that looks like a fix. The store is already built here, so
-    patching the bound method on this one instance reverts exactly the call
-    this fixup added and nothing else.
-
-    **The assertion changed with the save-time rebuild and the claim did not.**
-    `save()` used to
-    raise `ColumnarDualWriteMismatch` here; it now rebuilds and reports. The
-    drift is the same drift, in the same column, caused by the same click --
-    what changed is that it costs the user a line in the log rather than an
-    unsaveable section. Neutering the repair is also what makes the rebuild
-    itself observable: with the real repair in place there is nothing left to
-    report by the time `save()` runs.
-    """
+    """The store keeps a color as whole numbers, so a file color of 1.5 leaves
+    a row that differs from its trace before any edit. The visit goes on."""
     from PyReconstruct.modules.datatypes.flag import Flag
     from PyReconstruct.modules.gui.main.field_widget_2_trace import (
         FieldWidgetTrace
     )
 
-    assert real_section._columns is not None, "the store was never built"
-    monkeypatch.setattr(real_section, "resyncColumnarStore", lambda: None)
-
     conflicted = sorted(real_section.contours, key=str)[0]
+    for trace in real_section.tracesAsList():
+        trace.color = (1.5, 0, 0)
+    real_section.resyncColumnarStore()
     flag = Flag(
         f"import-conflict_{conflicted}", 0, 0, real_section.n, (255, 0, 0)
     )
     real_section.flags.append(flag)
 
-    FieldWidgetTrace.findFlag(_StubFieldForFindFlag(real_series, real_section), flag)
+    field = _StubFieldForFindFlag(real_series, real_section)
+    FieldWidgetTrace.findFlag(field, flag)
+
+    assert field.generated == 1, "findFlag did not run to completion"
+    store = real_section._columns
+    for name, contour in real_section.contours.items():
+        assert [t.hidden for t in contour] == [name != conflicted] * len(contour)
+        assert [
+            store.getFlag(row, "hidden") for row in store.rowsForContour(name)
+        ] == [t.hidden for t in contour]
+
+
+def test_hiding_in_place_without_the_repair_really_drifts(real_section, capsys):
+    """A direct write to `hidden` leaves the store stale until the next save.
+
+    These are the writes `findFlag` made before it went through
+    `Section.setTraceAttribute`, with no repair after them. Reported by the
+    save-time rebuild rather than raised by a save-time comparison.
+    """
+    assert real_section._columns is not None, "the store was never built"
+
+    conflicted = sorted(real_section.contours, key=str)[0]
+    for name, contour in real_section.contours.items():
+        for trace in contour:
+            trace.hidden = name != conflicted
 
     capsys.readouterr()
     real_section.save()          # no longer raises: it rebuilds
@@ -2484,14 +2568,16 @@ def _aSmoothableObject(series):
 
 
 def test_smoothing_an_object_leaves_every_touched_section_saveable(real_series):
-    """`Series.smoothObject` -- the NINTH out-of-class edit site.
+    """`Series.smoothObject`, once the NINTH out-of-class edit site.
 
     "Smooth object traces" is a shipped menu action on the object list.
-    `smoothObject` reaches traces through `section.contours`, rewrites `points`
-    in place with `Trace.smooth`, and then calls `section.save()` itself -- so
+    `smoothObject` reaches traces through `section.contours`, rewrote `points`
+    in place with `Trace.smooth`, and then calls `section.save()` itself, so
     the mismatch used to raise inside the operation's own save, aborting a
     multi-section pass partway through and leaving every later section
-    un-smoothed.
+    un-smoothed. It now writes the points through `Section.setTraceGeometry`;
+    `tests/test_trace_point_edits_reach_the_store.py` checks the store before
+    each of those saves.
 
     It survived the static scan that was built to end this whole class, because
     the scan's setter list named two of the nine `Trace` methods that write a
@@ -2512,55 +2598,30 @@ def test_smoothing_an_object_leaves_every_touched_section_saveable(real_series):
         real_series.loadSection(number).save()
 
 
-def test_smoothObject_without_the_repair_really_would_have_drifted(
-    real_series, monkeypatch, capsys
-):
-    """The `smoothObject` repair is load-bearing.
+def test_smoothing_in_place_without_the_repair_really_drifts(real_section, capsys):
+    """`Trace.smooth` on a trace the section holds leaves the store stale.
 
-    `smoothObject` loads its own sections through `enumerateSections`, so the
-    sections it edits are not ones this test can get hold of and prepare first.
-    Neutering the method wholesale would therefore also disable `__init__`'s
-    build, leave every section storeless, and make every check return on its
-    first line -- a false pass shaped exactly like a fix. Written that way, this
-    test reported no drift at all.
-
-    So the patch reverts the REPAIR and not the BUILD: a section's first call --
-    `__init__`'s -- is passed through, and every later one, which is what this
-    fixup added, is dropped.
+    These are the writes `Series.smoothObject` and
+    `FieldWidgetTrace.smoothTraces` made before they went through
+    `Section.setTraceGeometry`, with no repair after them. Reported by the
+    save-time rebuild rather than raised by a save-time comparison.
     """
-    from PyReconstruct.modules.datatypes.section import Section
+    assert real_section._columns is not None, "the store was never built"
+    trace = next(t for t in real_section.tracesAsList() if len(t.points) >= 6)
+    before = list(trace.points)
 
-    name = _aSmoothableObject(real_series)
-    original = Section.resyncColumnarStore
-    built = []
-
-    def onlyTheBuild(self):
-        if self._columns is None:   # __init__'s call: the store must exist
-            original(self)
-            built.append(self.n)
-            return
-        return                      # the repair this fixup added: reverted
-
-    monkeypatch.setattr(Section, "resyncColumnarStore", onlyTheBuild)
+    assert trace.smooth(window=10, spacing=0.004)
+    assert trace.points != before, "no drift was possible"
 
     capsys.readouterr()
-    ## It no longer raises INSIDE the operation, which is the user-visible half
-    ## of the save-time rebuild: `smoothObject` calls `section.save()` in its
-    ## own loop, so the raise used to abort a multi-section pass partway
-    ## through and leave every later section un-smoothed. The pass now
-    ## completes.
-    real_series.smoothObject([name], log_event=False)
+    real_section.save()          # no longer raises: it rebuilds
     message = _driftReports(capsys)
 
-    assert built, (
-        "no section ever built a store, so the check never ran and this would "
-        "have passed for the wrong reason"
-    )
     assert message, "the drift went unreported, so nothing signals the edit"
-    assert "points:" in str(message), (
-        "the drift was caught but not attributed to `points`: "
-        f"{message}"
+    assert "points:" in message, (
+        f"the drift was caught but not attributed to `points`: {message}"
     )
+    real_section._assertColumnsMatchObjectModel("after the rebuild at save")
 
 
 def test_deleting_duplicate_traces_leaves_the_section_saveable(real_section):
@@ -2573,13 +2634,10 @@ def test_deleting_duplicate_traces_leaves_the_section_saveable(real_section):
     operation is run on.
 
     Driven at the mechanism: the call, the receiver and the ordering are the
-    operation's own, and this is the test that attributes the drift to `tags`.
-    It does NOT pin the production repair -- deleting
-    `series.py`'s `resyncColumnarStore()` call leaves it green, because it never
-    calls `combineDuplicateTraces`. `test_a_planted_duplicate_pair_is_merged_and_
-    persisted_by_the_real_operation` below is the one that goes red for that,
-    and it is what the "pinned by a test that reverts the repair" claim rests
-    on.
+    operation's as it was, and this is the test that attributes the drift to
+    `tags`. The operation now merges tags through `Section.setTraceAttribute`;
+    `test_a_planted_duplicate_pair_is_merged_and_persisted_by_the_real_operation`
+    below drives it.
     """
     name = next(
         c for c in sorted(real_section.contours, key=str)
@@ -2591,7 +2649,7 @@ def test_deleting_duplicate_traces_leaves_the_section_saveable(real_section):
     second.tags = {"a_regression_tag"}
     real_section.resyncColumnarStore()   # start from a store that agrees
 
-    first.mergeTags(second)              # combineDuplicateTraces' exact call
+    first.mergeTags(second)              # an edit outside Section
     real_section.resyncColumnarStore()   # ...and its repair
     real_section.save()
 
@@ -2844,10 +2902,8 @@ def test_a_refused_scalpel_cut_leaves_the_section_saveable(
     get refused, and keeps raising.
 
     `test_merging_tags_across_a_selection_leaves_the_section_saveable` above
-    reproduces that merge inline and therefore passes whatever `cutTrace` does;
-    deleting the production repair leaves it green. This calls the real method
-    with nothing patched but `notify`, so the repair is what keeps the final
-    `save()` from raising.
+    reproduces that merge inline and therefore passes whatever `cutTrace` does.
+    This calls the real method with nothing patched but `notify`.
     """
     local_series_settings(main_window)
     field = main_window.field
@@ -2887,14 +2943,13 @@ def test_a_refused_scalpel_cut_leaves_the_section_saveable(
 def test_smoothing_the_selection_leaves_the_section_saveable(
     main_window, local_series_settings
 ):
-    """`FieldWidgetTrace.smoothTraces`, driven -- the pin for the ELEVENTH site.
+    """`FieldWidgetTrace.smoothTraces`, driven. It was once the ELEVENTH site.
 
     "Smooth traces" is a shipped field action on the selection. `traces` is the
-    section's own selection, not copies, so `Trace.smooth` rewrites `points` in
-    place on traces the section holds, from outside `Section`, where no
-    dual-write hook sees it. `field_interaction` then calls `saveState()` and
-    `generateView()`, neither of which repairs the store, so the drift survives
-    to whichever later `Section.save()` happens first.
+    section's own selection, not copies. `Trace.smooth` rewrote `points` in
+    place on them, from outside `Section`, where no dual-write hook sees it,
+    and a rebuild of the store followed. The points now go through
+    `Section.setTraceGeometry`, so the store is current with no rebuild.
 
     This is the sibling of `Series.smoothObject` and it had no test of any kind
     until now -- deleting its repair left all 5,939 tests green.
@@ -2919,6 +2974,8 @@ def test_smoothing_the_selection_leaves_the_section_saveable(
     ## Baseline: the store agrees before the smooth.
     field.section.save()
     field.section.selected_traces = list(traces)
+    store = field.section._columns
+    ids = [field.section.traceID(t) for t in field.section.tracesAsList()]
 
     ## The real, shipped method.
     field.smoothTraces()
@@ -2929,56 +2986,11 @@ def test_smoothing_the_selection_leaves_the_section_saveable(
         "would have passed for the wrong reason"
     )
 
-    ## The store came with it.
+    ## The store came with it, and it is the same store with the same ids.
+    field.section._assertColumnsMatchObjectModel("after smoothTraces")
+    assert field.section._columns is store, "the smoothing rebuilt the store"
+    assert [field.section.traceID(t) for t in field.section.tracesAsList()] == ids
     field.section.save()
-
-
-@pytest.mark.gui
-def test_smoothTraces_without_the_repair_really_would_have_drifted(
-    main_window, local_series_settings, monkeypatch, capsys
-):
-    """The `smoothTraces` repair is load-bearing, and the drift is in `points`.
-
-    Same shape as `test_smoothObject_without_the_repair_really_would_have_
-    drifted`: the patch reverts the REPAIR and not the BUILD. Neutering
-    `resyncColumnarStore` wholesale would also disable `__init__`'s call, leave
-    the section storeless and make every check return on its first line -- a
-    false pass shaped exactly like a fix. The store is already built by the time
-    the window is up, so patching the bound method on this one section reverts
-    exactly the call this fixup added and nothing else.
-
-    The section is repaired again at the end. Left drifted, it takes the
-    `main_window` fixture's own teardown down with it, which reports as an error
-    beside the pass and buries the result.
-    """
-    local_series_settings(main_window)
-    field = main_window.field
-    section = field.section
-    name = next(
-        c for c in sorted(section.contours, key=str)
-        if section.contours[c]
-        and all(len(t.points) >= 3 for t in section.contours[c])
-    )
-    section.save()
-
-    assert section._columns is not None, "the store was never built"
-    original = type(section).resyncColumnarStore
-    monkeypatch.setattr(section, "resyncColumnarStore", lambda: None)
-
-    section.selected_traces = list(section.contours[name])
-    field.smoothTraces()
-
-    capsys.readouterr()
-    section.save()
-    message = _driftReports(capsys)
-
-    assert message, "the drift went unreported, so nothing signals the edit"
-    assert "points:" in message, (
-        f"the drift was caught but not attributed to `points`: {message}"
-    )
-
-    ## Hand the section back consistent, or teardown's save raises too.
-    original(section)
 
 
 def test_merging_tags_across_a_selection_leaves_the_section_saveable(
@@ -2998,11 +3010,9 @@ def test_merging_tags_across_a_selection_leaves_the_section_saveable(
 
     Driven at the mechanism: the selection, the receiver and the in-place
     `tags.add` are the widget's own, and this is the test that shows the same
-    state both raises without the repair and saves with it. It does NOT pin the
-    production repair -- it never calls `cutTrace`, so deleting the call in
-    `field_widget_2_trace.py` leaves it green.
-    `test_a_refused_scalpel_cut_leaves_the_section_saveable` above is the one
-    that goes red for that.
+    state both drifts without the repair and saves with it. It never calls
+    `cutTrace`, which now writes tags through `Section.setTraceAttribute`;
+    `tests/test_knife_source_traces.py` drives that.
     """
     name = next(
         c for c in sorted(real_section.contours, key=str)
@@ -3105,11 +3115,11 @@ def test_mass_delete_of_several_objects_on_one_section(real_series):
 def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series):
     """The undo restore, driven through `SectionStates` itself.
 
-    `undoState` replaces `section.contours` from outside `Section` -- the whole
-    dict on the single-state branch, one key at a time on the multi-state one --
-    and both branches end in the repair. Without it the `addTrace` at the bottom
-    of this test raises `ColumnarDualWriteMismatch`, which is a crash in the
-    user's face on the first stroke after Ctrl+Z.
+    `undoState` puts back all the contours, or just the changed names, through
+    `Section.replaceContours`. Set on `section.contours` directly, they leave
+    the store behind, and the `addTrace` at the bottom of this test raises
+    `ColumnarDualWriteMismatch`, which is a crash in the user's face on the
+    first stroke after Ctrl+Z.
     """
     from PyReconstruct.modules.backend.func.state_manager import SectionStates
 
@@ -3138,7 +3148,7 @@ def test_a_section_edited_after_an_undo_does_not_raise(real_section, real_series
 
 
 def test_a_section_edited_after_a_redo_does_not_raise(real_section, real_series):
-    """Same for `redoState`, which restores contour keys one at a time.
+    """Same for `redoState`, which restores only the contours its state holds.
 
     Asserted on the store rather than on how much the redo restored: what this
     test owns is that the rebind leaves a consistent store and a section that
@@ -3414,10 +3424,8 @@ def test_a_no_op_rebuild_does_not_re_identify_an_unchanged_trace(real_section):
 
     It used not to: a trace that nothing touched came out of a rebuild under a
     new id, because the rebuild issued fresh ids instead of carrying the old
-    ones. `resyncColumnarStore()` is reached from fourteen call sites -- undo,
-    redo, six in `series.py`, autoseg, three in the field widget,
-    `Section.__init__` and `_dualWriteResync` -- and `save()` rebuilds as well,
-    so that re-identification ran several times a second.
+    ones. Every undo, redo, import and save rebuilds the store, so that
+    re-identification ran several times a second.
 
     An id is a birth certificate. Re-minting one makes "the same trace,
     edited" indistinguishable from "a different trace" to anything that later
@@ -3567,7 +3575,7 @@ def test_a_thirteenth_edit_site_would_no_longer_cost_the_session(real_section):
     between "the count is finally correct" and "the count no longer decides
     whether a user can save".
 
-    Four shapes at once, chosen to span both classes the twelve known sites
+    Four shapes at once, chosen to span both classes the known sites
     fall into: a value written in place, geometry rewritten in place, a whole
     contour dropped, and the undo-style rebind that leaves every value matching
     and every row-map key discarded.
@@ -3597,7 +3605,7 @@ def test_a_thirteenth_edit_site_would_no_longer_cost_the_session(real_section):
 def test_an_unrepaired_out_of_class_edit_still_raises_before_the_next_save(
     real_section
 ):
-    """Why the twelve repair calls STAY, and the scan that finds them with them.
+    """Why the repair calls STAY, and the scan that finds them with them.
 
     It would be easy to read "the rebuild removes the missed-site class" as
     "the repair calls are now redundant". They are not, and this is the test
@@ -3683,7 +3691,7 @@ def test_a_shadow_mismatch_no_longer_costs_the_save(real_section, capsys):
     added = _aTrace(real_section, name="reaches_disk_probe")
     real_section.addTrace(added, log_event=False)
 
-    ## And an out-of-class in-place write, the `findFlag`/`hideObjects` shape,
+    ## And an out-of-class in-place write, the `findFlag` shape,
     ## which drifts the shadow copy without touching the object model's
     ## correctness.
     victim = _anyTrace(real_section)

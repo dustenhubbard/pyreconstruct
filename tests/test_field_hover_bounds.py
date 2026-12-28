@@ -312,6 +312,19 @@ def test_a_moved_trace_is_found_before_a_redraw(field):
     assert got is trace
 
 
+def test_a_trace_with_new_points_is_found_before_a_redraw(field):
+    """setTraceGeometry with as many points as before: only the store's
+    generation tells the hover that its bounds are old."""
+    _draw(field, _windows(field)["whole"])
+    trace = _far_trace(field)
+    target = (6.0, 5.6)
+    old, xy = _screen(field, *trace.points[0]), _screen(field, *target)
+    assert _same(field, *xy)[0] is not trace
+    field.section.setTraceGeometry(trace, _circle(*target, 0.1, len(trace.points)))
+    assert _same(field, *xy)[0] is trace
+    assert _same(field, *old)[0] is not trace
+
+
 def test_points_replaced_outside_the_section_are_read_from_the_trace(field):
     """A trace given a new list of another length, with no section edit,
     takes its bounds from its own points, as the draw's cull does."""

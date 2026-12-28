@@ -585,6 +585,15 @@ has one in range: PyReconstruct says why and keeps the current profile. If it
 refuses the profile you selected in the profiles dialog, or can't check it in
 the section file, it leaves the other changes in the dialog unapplied.
 
+Before the first brightness or contrast change to a profile in an open series,
+**Preserve Profile** asks whether to work in a copy. **Yes** asks for a name and
+switches to a copy, so the original stays as it was. **No** changes the current
+profile and first keeps a copy, named like `original (backup)`. **Cancel**
+changes nothing. To change the current profile without the question or a backup,
+check **Change the current profile without asking or saving a backup** under
+**Series ▸ Options… ▸ View**. PyReconstruct then keeps no copy of the earlier
+values. Alignment changes still ask.
+
 To set several sections at once, select them in the Section list, right-click
 and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
 it was acquired. **Edit ▸ Undo** takes back the change on every section.
@@ -749,8 +758,9 @@ For **Closed Trace** you can also pick a fixed **shape** (freehand **Trace**,
 traces** merges a new closed trace with the closed traces it overlaps, when
 they have the same name and are both positive or both negative. **Only merge
 selected traces** is checked by default, so only selected traces merge; clear
-it to include unselected traces. **Apply rolling average while scribbling**
-smooths a scribbled line when you release the mouse button.
+it to include unselected traces. Hidden traces are left alone unless **Toggle
+show all** is on. **Apply rolling average while scribbling** smooths a scribbled
+line when you release the mouse button.
 
 ![A new closed trace, drawn freehand in orange beside the star.](assets/images/user-guide/06-closed-trace-drawn.png)
 
@@ -854,6 +864,31 @@ its traces `sp01`, `sp02`, and so on.
 
 A series can have more than one palette. **Series ▸ Trace palette ▸ Edit all
 palettes…** (`Cmd+Shift+P`, or the **☰** button) opens them all, one tab each.
+Each palette is a table with a row for each preset, in button order. Nothing
+changes in the series until you press **OK**.
+
+- Double-click a cell to edit it, or press `Enter`. **Color** opens a dialog.
+- **Shape** and **Stamp Radius** are shown but can't be changed here, and
+  **Paste** and **Fill down** leave them as they are. To change them,
+  right-click the preset in the palette.
+- Drag or `Shift`-click to select a rectangle of cells.
+- **Copy** (`Cmd+C`) and **Paste** (`Cmd+V`) work within a palette, between
+  palettes and with a spreadsheet. A paste starts at the top left of the
+  selection. To paste one cell into many, select them all first.
+- **Fill down** (`Cmd+D`) copies the top selected row into the rows below it.
+  In names, the last number goes up by 1 and keeps its zeros: `d10_plen_01` is
+  followed by `d10_plen_02`. For another step, type the first two names and
+  select at least three rows: `d10_plen_02` and `d10_plen_04` are followed by
+  `d10_plen_06`. A name with no number is copied as it is.
+- **Add buttons** puts a copy of each selected preset below the selection.
+  **Remove buttons** removes every selected row. A palette keeps at least one.
+- **Undo** (`Cmd+Z`) and **Redo** take back one change at a time while the
+  editor is open. Changes to the tabs count too.
+- Click **+** to add a palette. Right-click a tab to rename, duplicate, move or
+  delete that palette, or drag the tab to move it.
+
+The number keys pick the first 20 presets. A key past the end of a shorter
+palette does nothing.
 
 In the same menu, **Reset current palette** restores the default presets,
 **Export as CSV…** saves the current palette, and **Import from CSV…** adds a
@@ -907,7 +942,8 @@ last. For z-traces, choose **Ztrace ▸ Edit z-trace attributes…**.
 
 Also in the field menu:
 
-- **Select all traces** (`Cmd+A`) / **Deselect all traces** (`Cmd+D`).
+- **Select all traces** (`Cmd+A`) / **Deselect all traces** (`Cmd+D`). Hidden
+  traces are left out unless **Toggle show all** is on.
 - The **View** submenu has toggles; most put a colored border on the field:
     - **Toggle hide all** (`H`, red border) hides every trace, and **Toggle
       show all** (`A`, green border) shows every trace, hidden ones too.
@@ -939,6 +975,12 @@ look at what came back, and press `Cmd+Y` if you need to put it back.
 You can't undo deleting sections or reordering sections, and each warns
 before running. Imported palettes and
 brightness/contrast profiles can't be undone either.
+
+You can't undo a label import from a Zarr either, whether you choose **Series ▸
+Import series data ▸ From neuroglancer zarr labels…**, right-click the overlay
+and choose **Import labels**, or click **Import Contours**. An import that adds
+labels also clears the undo history, so `Cmd+Z` can't take back an edit you
+made before it.
 
 ### Focus mode
 
@@ -1035,7 +1077,8 @@ On the **Traces** tab, check **Import traces**, then choose what comes in:
   pick, as they are grouped in the other series. With both filters set, an
   object must pass both.
 - **Import object attributes** also brings in object groups, hosts, user
-  columns and 3D settings.
+  columns and 3D settings, but not
+  [z-trace smoothing](#smoothing-an-object-along-a-z-trace).
 
 The other options decide what happens where two traces of the same object
 overlap on a section, one from each series. Hold the pointer on an option
@@ -1501,6 +1544,35 @@ list and choose **3D ▸ Edit 3D settings…**:
 
 The same dialog sets the object's **Opacity**, from 0 to 1.
 
+### Smoothing an object along a z-trace
+
+Sections that are off by a little give a jagged object in 3D. If you have a
+z-trace through the object and a smoothed copy of it, PyReconstruct can take the
+jumps out: it shifts each section of the object by the smoothed z-trace minus the
+raw one.
+
+1. In the Z-trace list, right-click the z-trace and choose **Smooth**. Leave
+   **Create new ztrace** checked, so you keep the raw one.
+2. In the Object list, right-click the object and choose **3D ▸ Smooth along
+   z-trace…**. Select more than one object to shift them together, for example a
+   dendrite and its spines.
+3. Pick the **Raw z-trace** and the **Smoothed z-trace**. PyReconstruct shows the
+   largest shift before it changes anything.
+
+Only the 3D scene and exported meshes change. The traces, the alignment, the
+lists and **3D ▸ Export quantitative data** stay as they are. In the scene, the
+text for a smoothed object starts with its name and the smoothed z-trace's, and a
+double-click still goes to the traces.
+
+- The object and both z-traces need the same alignment.
+- A section without a point on both z-traces gets a shift between those of the
+  nearest sections that have one. Past the ends it gets the shift of the last one.
+- If you edit either z-trace, the object is rebuilt with it. If you delete one,
+  the object is no longer smoothed, and PyReconstruct tells you.
+- **3D ▸ Remove z-trace smoothing** shows the object as traced again.
+- The series file keeps the setting. An import from another series and a copy of
+  the object leave it out.
+
 ### 3D quality settings
 
 **Scene ▸ 3D settings…** in the scene window and **Series ▸ Options… ▸ View** in
@@ -1558,11 +1630,14 @@ The scene window has its own menu bar:
   Surface and Spheres objects export; Contours objects and z-trace tubes don't.
   Collada needs the `pycollada` package, which the installers don't include;
   without it the item is disabled and reads **Collada (.dae) (not installed)**.
+  An object [smoothed along a z-trace](#smoothing-an-object-along-a-z-trace) is
+  exported with its shifts, and `_smooth-` and the z-trace's name are added to the
+  file name.
 - **3D ▸ Export quantitative data**, in the same menu, writes each object's
   surface area and volume to CSV. A Surface object is measured on its mesh, so
   check the mesh and the 3D quality settings first; a Spheres object is measured
   from its trace radii. Contours objects are skipped, and PyReconstruct lists any
-  object it couldn't measure.
+  object it couldn't measure. Smoothing along a z-trace never changes these numbers.
 
 ---
 
@@ -1829,6 +1904,18 @@ feature…** open the form there with your version and OS already filled in.
 If you report another way, choose **Help ▸ Diagnostics ▸ Copy diagnostic
 report…**, click **Copy report to clipboard** and paste the report in.
 
+If something goes wrong, a window shows an error report. **Report a bug on
+GitHub** and **Email developers** fill in the report for you. PyReconstruct
+replaces home folders it recognizes with `~` and your user name with `USER`
+where it can. Names and paths can still appear, so check the text before you
+send it. Either link can leave out the middle of a long report. **Copy report to
+clipboard** keeps the full text, including file paths.
+
+If PyReconstruct says it could not open your email program or web browser from
+that window, write to `issues@pyreconstruct.org`. If the message has a **Copy
+email text** button, click it and paste the report into your email. The copy has
+every line, with home folders and your user name replaced the same way.
+
 To write by email, choose **Help ▸ Diagnostics ▸ Email developers ▸ Bug
 report…** or **Feature request…**. Your mail program opens a new email with a
 few questions and your PyReconstruct version, operating system and Python
@@ -1837,9 +1924,10 @@ You can also attach a short screen recording and say what you're doing as you
 record. Check it for anything private first. PyReconstruct never records,
 attaches or sends anything itself.
 
-If PyReconstruct says it could not open your email program, click **Copy email
-text** and paste it into an email to `issues@pyreconstruct.org`. If neither an
-email nor a message appears, write to the same address and paste in the
+If PyReconstruct says it could not open your email program, write to
+`issues@pyreconstruct.org`. If the message has a **Copy email text** button,
+click it and paste the questions and setup details into your email. If neither
+an email nor a message appears, write to the same address and paste in the
 diagnostic report.
 
 ---

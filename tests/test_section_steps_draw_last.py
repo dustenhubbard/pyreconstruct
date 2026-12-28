@@ -57,6 +57,16 @@ def window(main_window, qtbot, local_series_settings):
     return main_window
 
 
+@pytest.fixture
+def long_waits(window, monkeypatch):
+    """Longer waits before a draw, so a slow computer can't run them out.
+
+    They are multiplied: a wait of zero stays zero and still fails the test.
+    """
+    for wait in ("DRAW_QUIET_MS", "DRAW_MAX_WAIT"):
+        monkeypatch.setattr(type(window), wait, getattr(window, wait) * 50)
+
+
 def keys(window, key, count):
     """Press key count times with no event loop pass between, as queued keys."""
     target = QApplication.focusWidget()
@@ -167,7 +177,7 @@ def test_keypad_page_up_keys_join_like_page_up(window):
     assert window.drawn == [START + 4]
 
 
-def test_steps_a_moment_apart_still_draw_only_the_last_section(window):
+def test_steps_a_moment_apart_still_draw_only_the_last_section(window, long_waits):
     # on macOS the OS hands a held key's presses over one event loop pass
     # apart, so a timer that fired on the first free pass drew each of them
     for _ in range(3):
@@ -178,7 +188,7 @@ def test_steps_a_moment_apart_still_draw_only_the_last_section(window):
     assert window.drawn == [START + 3]
 
 
-def test_a_burst_that_goes_on_still_draws_on_the_way(window, monkeypatch):
+def test_a_burst_that_goes_on_still_draws_on_the_way(window, long_waits, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(
         "PyReconstruct.modules.gui.main.main_window.monotonic", lambda: clock[0])

@@ -16,10 +16,9 @@ Four paths, each found after the palette index clamp for #530:
 """
 import pytest
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog, QMessageBox
 
 from PyReconstruct.modules.datatypes import Series
-from PyReconstruct.modules.gui.dialog.quick_dialog import QuickTabDialog
 
 pytestmark = pytest.mark.gui
 
@@ -44,8 +43,8 @@ def run_palette_dialog(monkeypatch):
         def exec_(self):
             action(self)
             self.accept()
-            return self.responses, True
-        monkeypatch.setattr(QuickTabDialog, "exec", exec_)
+            return self.result()
+        monkeypatch.setattr(QDialog, "exec", exec_)
     return install
 
 

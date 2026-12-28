@@ -25,13 +25,20 @@ Driven through the real window, the real lists and the real scene history,
 under both store settings, with the 3D viewer built offscreen as the 3D
 scene tests build it.
 """
+import os
+
 import pytest
 
 from tests import test_trace_import_rollback_gui as rollback
 from tests.test_held_copy_object_commands import (  # noqa: F401  (fixture)
     answers,
 )
-from tests.test_held_copy_object_commands import OTHER, _moved_and_undone, _scene
+from tests.test_held_copy_object_commands import (
+    OTHER,
+    _moved_and_undone,
+    _scene,
+    _section_reads,
+)
 from tests.test_held_copy_scene_reads import (
     _everything,
     _launches,
@@ -297,8 +304,8 @@ def _live_copy(window, snum):
 def _assert_the_ztrace_mesh(window, viewer, name):
     """name's mesh in the scene is a tube along the z-trace's own points:
     each point, mapped by its section's alignment and set at its section's
-    z, is inside the mesh's bounds, and no vertex is farther from the line
-    through them than the tube's radius."""
+    z, is inside the mesh's bounds, and every vertex is the tube's radius
+    away from the line through them (the test's z-trace is straight)."""
     import numpy as np
 
     from PyReconstruct.modules.datatypes.transform import alignment_tform
@@ -327,7 +334,10 @@ def _assert_the_ztrace_mesh(window, viewer, name):
             best = min(best, np.linalg.norm(v - (a + t * ab)))
         return best
 
-    assert max(distance(v) for v in verts) <= radius * 1.01 + 1e-6
+    assert radius > 0
+    # the mesh keeps its vertices in single precision
+    assert [distance(v) for v in verts] == pytest.approx(
+        [radius] * len(verts), rel=0.01, abs=1e-6)
 
 
 @pytest.mark.parametrize("held_as", ["shown", "kept", "none (control)"])
@@ -381,8 +391,8 @@ def test_adding_a_ztrace_opens_the_3d_window_on_a_held_copy(
         store, window, main_window_dialogs, held_notices, answers,  # noqa: F811  (fixture)
         monkeypatch, tmp_path, held_as):
     """With no 3D window open, Add to scene from the Z-trace List on a held
-    copy, shown or kept, or on a section that reads: no notice, and the 3D
-    window opens on the z-trace; the held section's file is not written and
+    copy, shown or kept, or on a section that reads: no notice, no section
+    read, and the 3D window opens on the z-trace; the held section's file is not written and
     its copy in the field is the same."""
     if held_as == "none (control)":
         _with_both(window)
@@ -393,6 +403,7 @@ def test_adding_a_ztrace_opens_the_3d_window_on_a_held_copy(
             window, monkeypatch, tmp_path, held_as, prepare=_with_both)
     opened = _no_viewer(window, monkeypatch)
     saves = _saves(window, monkeypatch)
+    reads = _section_reads(window, monkeypatch)
     held_notices.clear()
     on_disk = _held_file(window, first)
     copy, traces = _live_copy(window, first)
@@ -400,7 +411,7 @@ def test_adding_a_ztrace_opens_the_3d_window_on_a_held_copy(
     _ztrace_command(window, monkeypatch, "addto3D_act")
 
     assert raised[1:] == []
-    assert held_notices == []
+    assert held_notices == [] and reads == []
     assert saves and opened == [([AXIS], True)]
     assert _held_file(window, first) == on_disk
     assert _live_copy(window, first) == (copy, traces)
@@ -573,8 +584,8 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
     """The round trip: an object of another series in the scene, the scene
     saved, that series replaced by one without the object, then Add to
     scene > From save file... with that file. No question is asked about
-    another series; the worker builds nothing, the scene and its history
-    stay as they were, and Redo still brings back a move undone in the
+    another series; the worker builds nothing, one notice names the object,
+    the scene and its history stay as they were, and Redo still brings back a move undone in the
     scene."""
     _store_off_only(store)
     from PyReconstruct.modules.gui.popup import custom_plotter
@@ -587,7 +598,7 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
     saved = str(tmp_path / "saved-scene.json")
     monkeypatch.setattr(custom_plotter.FileDialog, "get", lambda *a, **k: saved)
     viewer.saveScene()
-    viewer.clearScene()
+    viewer.plt.clear()
     window.series.saveJser(path)
     obj = _moved_and_undone(window, viewer, OTHER)
     notes, asked, saves = _watched(window, monkeypatch, viewer)
@@ -595,7 +606,9 @@ def test_a_saved_scene_whose_other_series_lost_its_object_keeps_redo(
 
     viewer.loadScene(saved, add_only=True)
 
-    assert errors == [] and notes == [] and asked == []
+    assert notes == [
+        f"The object(s) {rollback.IMPORTED} do not exist in {os.path.basename(path)}."]
+    assert errors == [] and asked == []
     assert _everything(viewer) == before
 
     viewer.undo(redo=True)
@@ -624,7 +637,10 @@ def test_a_saved_scene_takes_one_step_per_group_that_adds(
 
     viewer.loadScene(one, add_only=True)
 
-    assert errors == [] and notes == [] and asked == []
+    assert notes == [
+        f"The object(s) {GONE_ELSEWHERE} do not exist in {os.path.basename(path)}."]
+    assert errors == [] and asked == []
+    notes.clear()
     assert _names(viewer) == [OTHER]
     assert len(viewer.undo_states) == undos + 1
 

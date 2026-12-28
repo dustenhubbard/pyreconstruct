@@ -171,7 +171,7 @@ class FieldWidgetMouse(FieldWidgetData):
             self.single_click or time.time() - self.click_time <= self.max_click_time
         )
     
-    def autoMerge(self):
+    def autoMerge(self, drawn : list = None):
         """Automatically merge the newly drawn trace into overlapping traces.
 
         Called by pencilRelease and lineRelease right after newTrace, so the
@@ -180,13 +180,20 @@ class FieldWidgetMouse(FieldWidgetData):
         with the same sign are eligible. By default existing traces must also
         be selected; turning off auto_merge_selected_only allows unselected
         overlap targets too.
-        Non-overlapping traces always remain separate.
+        Non-overlapping traces always remain separate, and so does a trace the
+        field does not draw: the merged trace would take its hidden state, and
+        the new trace would vanish.
 
         The existing traces go first in the merge list, so the merged trace
         keeps the pre-existing trace's attributes (mergeTraces takes them from
         the first trace): a user extending a trace expects its color and tags
         to survive, not the palette's fresh copy. A manual merge is untouched
         and still takes the first selected trace's attributes.
+
+            Params:
+                drawn (list): the object's traces the field drew before the new
+                    one was added, which can turn a hidden group back on (the
+                    ones it draws now by default)
         """
         if not self.series.getOption("auto_merge"):
             return
@@ -209,9 +216,12 @@ class FieldWidgetMouse(FieldWidgetData):
         selected_only = (
             self.series.getOption("auto_merge_selected_only") or self.roi_box_on
         )
+        drawn = set(self.drawnTraces(contour) if drawn is None else drawn)
         traces_to_merge = []
         for t in contour:
             if t is new_trace or not t.closed or t.negative != new_trace.negative:
+                continue
+            if t not in drawn:
                 continue
             if selected_only and t not in self.section.selected_traces:
                 continue
@@ -953,6 +963,7 @@ class FieldWidgetMouse(FieldWidgetData):
             with self.fieldOperation():
                 name = self.tracing_trace.name
                 contour_before = len(self.section.contours.get(name, []))
+                drawn = self.drawnTraces(self.section.contours.get(name, []))
                 self.newTrace(
                     self.current_trace,
                     self.tracing_trace,
@@ -962,7 +973,7 @@ class FieldWidgetMouse(FieldWidgetData):
 
                 created = len(self.section.contours.get(name, [])) > contour_before
                 if created and closed and len(self.current_trace) > 2:
-                    self.autoMerge()
+                    self.autoMerge(drawn)
                 
             self.current_trace = []
     
@@ -1005,6 +1016,7 @@ class FieldWidgetMouse(FieldWidgetData):
                 # refresh cannot erase.
                 name = self.tracing_trace.name
                 contour_before = len(self.section.contours.get(name, []))
+                drawn = self.drawnTraces(self.section.contours.get(name, []))
 
                 # the draw and its auto-merge are one operation for the ROI
                 # box; a Scissors cut is not, since the trace it holds still
@@ -1034,7 +1046,7 @@ class FieldWidgetMouse(FieldWidgetData):
                         self.saveState()
 
                     if recreated and closed and len(self.current_trace) > 2:
-                        self.autoMerge()
+                        self.autoMerge(drawn)
 
             self.current_trace = []
 

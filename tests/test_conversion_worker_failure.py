@@ -170,7 +170,7 @@ def test_menu_import_stops_only_on_a_failed_group(monkeypatch, results, attempte
     calls = []
     outcomes = iter(results)
 
-    def fake_labels_to_objects(series, zarr_fp, group):
+    def fake_labels_to_objects(series, zarr_fp, group, written):
         calls.append(group)
         return next(outcomes)
 

@@ -81,6 +81,9 @@ default_settings = {
     "show_flags": "unresolved",  # MFO
     "display_closest": True,  # MFO
     "flag_size": 14,  # MFO
+    # True changes the current brightness/contrast profile without the Preserve
+    # Profile question, so no copy or backup of its values is saved
+    "bc_edit_in_place": False,  # MFO
 
     # mouse tools
     "pointer": ["lasso", "exc"],  # MFO

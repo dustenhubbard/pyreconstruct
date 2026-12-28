@@ -23,8 +23,12 @@ Importing the constants modules is Qt-free, so the tests run headless.
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from PyReconstruct.modules.backend.func import error_report
 from PyReconstruct.modules.constants import developers, websites
+
+pytestmark = pytest.mark.usefixtures("zebrafinch")
 
 _FORMS_DIR = Path(__file__).resolve().parents[1] / ".github" / "ISSUE_TEMPLATE"
 

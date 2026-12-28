@@ -202,15 +202,12 @@ def refuseWhileHeld(field) -> bool:
     (Delete, Hide, Show all objects, Edit attributes and the rest) load
     those sections from their files and then read the field's two copies
     again (reload); Change object alignment rebuilds the lists from every
-    section file after its edit, and an object's Add to scene saves and then
-    builds its mesh from the section files that can hold it and any whose
-    file may not match the series' list (a z-trace's reads no section). A
-    held copy is one PyReconstruct could not read again after a failed
-    import (Section.predatesPutBack), so the command would stop at that
-    read part-way, with an undo step recorded and the read error shown as a
-    crash (Add to scene: a Save for nothing, then a Task Error). It is
-    refused whole, with the held-copy notice, before it saves the field or
-    changes any section.
+    section file after its edit. A held copy is one PyReconstruct could not
+    read again after a failed import (Section.predatesPutBack), so the
+    command would stop at that read part-way, with an undo step recorded and
+    the read error shown as a crash. It is refused whole, with the held-copy
+    notice, before it saves the field or changes any section. Add to scene
+    reads fewer sections and has its own check (refuseMeshesWhileHeld).
 
     Both copies count, the one shown and the one kept for the section shown
     before it: reading the field again reads both.
@@ -228,6 +225,37 @@ def refuseWhileHeld(field) -> bool:
         return False
     notify(heldSectionNotice(other.n))
     return True
+
+
+def refuseMeshesWhileHeld(field, obj_names) -> bool:
+    """Refuse to add objects to the 3D scene if building their meshes reads a
+    section the field holds a held copy of (refuseWhileHeld).
+
+    A build reads the sections that can hold the objects: those the series
+    lists them on, and any whose file may hold more than the series lists
+    (Series.sectionsToRead). It would stop at a held one in a Task Error, so
+    the add is refused whole. A file can change while the series is saved or
+    the 3D window is made, so the commands check before both and the add
+    checks again right before it builds.
+
+        Params:
+            field: the main window's field
+            obj_names (iterable): the objects to build, all in the series
+        Returns:
+            (bool): True if the add was refused
+    """
+    held = [
+        section.n
+        for section in (field.section, getattr(field, "b_section", None))
+        if getattr(section, "predatesPutBack", lambda: False)() is True
+    ]
+    if not held:
+        return False
+    to_read = field.series.sectionsToRead(obj_names)
+    unreadable = [snum for snum in held if snum in to_read]
+    if unreadable:
+        notify(heldSectionNotice(unreadable[0]))
+    return bool(unreadable)
 
 
 class FieldWidgetObject(FieldWidgetTrace):
@@ -257,7 +285,7 @@ class FieldWidgetObject(FieldWidgetTrace):
     #  - updating any other related objects that are not selected
     #  - refreshing the entire table
     def object_function(update_objects: bool, reload_field: bool, roi_box_ok: bool = False,
-                        reads_sections: bool = False):
+                        reads_sections: bool = False, builds_meshes: bool = False):
         """Wrapper for functions on objects that are accessible through both the field and the object list.
         
         Handles determining the object names to pass to its functions and saving the mainwindow data.
@@ -275,7 +303,9 @@ class FieldWidgetObject(FieldWidgetTrace):
         holds a held copy (refuseWhileHeld), before anything changes. That is
         every command that reloads the field (reload_field), and any other
         that reads the section files itself (reads_sections), such as
-        rebuilding the lists from them or building 3D meshes from them.
+        rebuilding the lists from them. One that builds 3D meshes
+        (builds_meshes) is refused only if a held section is one the build
+        reads (refuseMeshesWhileHeld).
         """
         def decorator(fn):
             def wrapper(self, *args, **kwargs):
@@ -306,6 +336,9 @@ class FieldWidgetObject(FieldWidgetTrace):
                     return
 
                 if (reload_field or reads_sections) and refuseWhileHeld(self):
+                    return
+
+                if builds_meshes and refuseMeshesWhileHeld(self, selected_names):
                     return
 
                 ## Check for locked objects
@@ -1099,10 +1132,10 @@ class FieldWidgetObject(FieldWidgetTrace):
         self.mainwindow.seriesModified(True)
         self.reload()
 
-    # builds the meshes from every section file, after a Save and a step in
-    # the scene's own undo history
+    # builds the meshes from the files of the sections that can hold the
+    # objects, after a Save
     @object_function(update_objects=False, reload_field=False, roi_box_ok=True,
-                     reads_sections=True)
+                     builds_meshes=True)
     def addTo3D(self, obj_names : list):
         """Generate a 3D view of an object"""
         self.mainwindow.addTo3D(obj_names)
@@ -1368,6 +1401,94 @@ class FieldWidgetObject(FieldWidgetTrace):
         
         return True
     
+    @object_function(update_objects=False, reload_field=False, roi_box_ok=True)
+    def smoothAlongZtrace(self, obj_names : list):
+        """Shift objects' sections in 3D by a smoothed minus a raw ztrace."""
+        ztrace_names = sorted(self.series.ztraces)
+        if len(ztrace_names) < 2:
+            notify(
+                "Smoothing along a z-trace needs a raw and a smoothed z-trace. "
+                "Smooth in the Z-trace list makes the smoothed one."
+            )
+            return False
+
+        # offer the z-traces in use, else the object's own and its smoothed copy
+        current = self.series.getAttr(obj_names[0], "3D_smooth")
+        if not isinstance(current, dict):
+            current = {}
+        source, target = current.get("source"), current.get("target")
+        if source not in ztrace_names:
+            source = f"{obj_names[0]}_zlen"
+        if source not in ztrace_names:
+            source = None
+        if target not in ztrace_names:
+            copies = [n for n in ztrace_names if source and n.startswith(f"{source}_smooth")]
+            target = copies[0] if copies else None
+
+        shown = ", ".join(sorted(obj_names)[:5])
+        if len(obj_names) > 5:
+            shown += f" and {len(obj_names) - 5} more"
+        structure = [
+            [f"{'Objects' if len(obj_names) > 1 else 'Object'}: {shown}"],
+            ["Raw z-trace:", (True, "combo", ztrace_names, source)],
+            ["Smoothed z-trace:", (True, "combo", ztrace_names, target)],
+        ]
+        response, confirmed = QuickDialog.get(self, structure, "Smooth Along Z-trace")
+        if not confirmed:
+            return False
+        source, target = response
+
+        # check every object, and find the largest shift and what is filled in
+        problems, largest, filled = [], 0, 0
+        for name in obj_names:
+            shifts, problem = self.series.ztraceSmoothingShifts(name, source, target)
+            if problem:
+                problems.append(problem)
+                continue
+            on = set(self.series.data["objects"][name].traces)
+            largest = max(largest, *(math.hypot(*shifts[snum]) for snum in on))
+            filled = max(filled, len(
+                on - self.series.ztraceSmoothingSections(name, source, target)
+            ))
+        if problems:
+            notify("\n\n".join(dict.fromkeys(problems)))
+            return False
+
+        message = (
+            f"The largest shift is {largest:.3g} µm.\n\n"
+            "Only the 3D scene and exported meshes change. The traces and every "
+            "measurement stay as they are."
+        )
+        if filled:
+            message += (
+                f"\n\nUp to {filled} section(s) of an object have no point on both "
+                "z-traces. They take a shift between those of their neighbors."
+            )
+        if not notifyConfirm(message):
+            return False
+
+        self.series_states.addState()
+        self.series.setZtraceSmoothing(obj_names, source, target)
+        self.table_manager.updateObjects(obj_names)
+        self.mainwindow.seriesModified(True)
+
+        return True
+
+    @object_function(update_objects=False, reload_field=False, roi_box_ok=True)
+    def removeZtraceSmoothing(self, obj_names : list):
+        """Show objects in 3D as traced again."""
+        smoothed = [n for n in obj_names if self.series.getAttr(n, "3D_smooth")]
+        if not smoothed:
+            notify("The selected objects are not smoothed along a z-trace.")
+            return False
+
+        self.series_states.addState()
+        self.series.removeZtraceSmoothing(smoothed)
+        self.table_manager.updateObjects(smoothed)
+        self.mainwindow.seriesModified(True)
+
+        return True
+
     @object_function(update_objects=True, reload_field=False)
     def bulkCurate(self, names : list, curation_status : str):
         """Set the curation status for multiple selected objects.

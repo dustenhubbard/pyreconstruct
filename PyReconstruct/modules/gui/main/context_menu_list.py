@@ -270,7 +270,9 @@ def get_context_menu_list_obj(self, list_ops=None, is_in_field=True):
                     },
                 ("exportmeshdata", "Export quantitative data", "", self.export3DData),
                 None,
-                ("editobj3D_act", "Edit 3D settings...", "", self.edit3D)
+                ("editobj3D_act", "Edit 3D settings...", "", self.edit3D),
+                ("smoothobjztrace_act", "Smooth along z-trace...", "", self.smoothAlongZtrace),
+                ("unsmoothobjztrace_act", "Remove z-trace smoothing", "", self.removeZtraceSmoothing)
             ]
         },
         {

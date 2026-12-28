@@ -1070,6 +1070,7 @@ class FieldWidgetBase:
                 defer_image=(self.defer_view and not self.series.src_dir.endswith("zarr")
                              and new_section.src.lower().endswith(".png")),
             )
+            self.series_states[new_section]  # its first undo goes back to this
 
             ## Nothing in this block reads the section or its image again: the
             ## field moves from one whole state to another.
@@ -1224,6 +1225,8 @@ class FieldWidgetBase:
         # clear all the section states
         if clear_states:
             self.clearStates()
+        for section in filter(None, (self.section, self.b_section)):
+            self.series_states[section]  # as in changeSection
         # clear the selected traces
         self.section.selected_traces = []
         if self.b_section:

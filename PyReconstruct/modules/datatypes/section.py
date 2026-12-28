@@ -3,7 +3,9 @@ import sys
 import json
 import math
 from collections import namedtuple
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import wraps
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Union
 
@@ -214,11 +216,14 @@ def seriesMag(mags) -> float:
 ##
 ##   * **Per mutation, targeted**: the row the mutation just wrote is compared
 ##     against the trace it mirrors, plus the store's live row count against the
-##     section's trace count. O(1) in the section for the single-row paths,
-##     O(section) only where the mutation itself already is. This catches every
-##     routing bug -- a dropped write, a write that landed on the wrong value, a
-##     write that carried seven of the eight columns -- at the mutation that
-##     caused it, which is what the harness existed to do.
+##     section's trace count. An edit of many traces counts the section's traces
+##     before its first change and at its end, and checks the store's row count
+##     at each trace between (`oneEdit`). O(1) in the section for the single-row
+##     paths, O(section) only where the mutation itself already is. This catches
+##     every routing bug -- a dropped write, a write that landed on the wrong
+##     value, a write that carried seven of the eight columns -- at the mutation
+##     that caused it, which is what the harness existed to do.
+##     `setTraceAttribute(check=False)` leaves the row comparison out.
 ##   * **Whole section**: run at `save()`, which is already O(section) and is
 ##     not a per-frame path. That is where drift no per-row check can see is
 ##     dealt with: drift caused by something mutating a section's traces or
@@ -228,25 +233,21 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The calls outside this module are, at this writing, ten:
+## constantly. The one call outside this module, at this writing:
 ##
-##     backend/func/state_manager.py    SectionStates._restoreState (rebind)
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
-##     datatypes/series.py              Series.hideObjects          (in place)
-##     datatypes/series.py              Series.hideAllTraces        (in place)
-##     datatypes/series.py              Series.restoreObjectVisibility (in place)
-##     datatypes/series.py              Series.smoothObject         (in place)
-##     datatypes/series.py              Series.combineDuplicateTraces (in place)
-##     gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag   (in place)
-##     gui/main/field_widget_2_trace.py FieldWidgetTrace.smoothTraces (in place)
-##     gui/main/field_widget_2_trace.py FieldWidgetTrace.cutTrace   (in place)
 ##
-## `undoState` and `redoState` share the one call in `_restoreState`.
-## `Series.deleteObjects` was once on this list and no longer needs the
-## repair: it routes every trace through `removeTrace`. `cutTrace` calls it
-## only after merging tags onto traces the cut missed. Read the list as a
-## snapshot. The current one is what a search for `resyncColumnarStore(`
-## outside this module finds, and the tests that hold the rule are
+## Undo and redo (`SectionStates`) were on this list and no longer need the
+## repair: they put their contours back through `replaceContours`. Nor does
+## `Series.deleteObjects`: it routes every trace through `removeTrace`. Nor do
+## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
+## `findFlag`, which hide and show traces through `setTraceAttribute`, nor
+## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it,
+## nor `Series.smoothObject` and `smoothTraces`, which write points through
+## `setTraceGeometry`.
+## Read the list as a snapshot. The current one is what a search for
+## `resyncColumnarStore(` outside this module finds, and the tests that hold
+## the rule are
 ## `test_no_module_outside_section_py_edits_a_store_backed_trace_column` and
 ## `test_an_unrepaired_out_of_class_edit_still_raises_before_the_next_save` in
 ## `tests/test_section_columnar_dual_write.py`.
@@ -328,13 +329,13 @@ def seriesMag(mags) -> float:
 ## window BETWEEN the out-of-class edit and the next save, and that window is
 ## where most of the sites actually bit, and where drawing and hover read:
 ##
-##   * a REBIND (undo and redo through `_restoreState`, autoseg's group delete
-##     in `exportTraces`) leaves
+##   * a REBIND (autoseg's group delete in `exportTraces`, and undo and redo
+##     before they went through `replaceContours`) leaves
 ##     `_column_rows` keyed on discarded `Trace` objects, so the next hooked
 ##     mutation touching a surviving trace goes through `_rowFor` and raises
 ##     "holds no row for" -- before any save runs.
-##   * an IN-PLACE write (the `setHidden` / `smooth` / `mergeTags` / tag-set
-##     sites) leaves one row's value stale, so the next hooked
+##   * an IN-PLACE write (which the `hidden`, `smooth`, `mergeTags` and
+##     tag-set sites made) leaves one row's value stale, so the next hooked
 ##     mutation of that same trace runs `_assertRowMatchesTrace`, which compares
 ##     the whole row, and raises on the column that drifted.
 ##
@@ -528,6 +529,15 @@ def _rowsAgree(before, before_rows, after, after_rows) -> bool:
             return False
 
     return True
+
+
+def _oneEdit(method):
+    """Make a Section method that edits many traces one edit (`oneEdit`)."""
+    @wraps(method)
+    def edit(self, *args, **kwargs):
+        with self.oneEdit(method.__name__):
+            return method(self, *args, **kwargs)
+    return edit
 
 
 def _storeDrift(before, before_map, after, after_map) -> list:
@@ -746,6 +756,11 @@ class Section():
     ## first.
     _columns = None
     _column_rows : dict = {}
+    ## True while a method that edits many traces runs (`oneEdit`), and the
+    ## rows the store must hold at that point of it (None until the edit adds
+    ## or removes its first trace)
+    _in_one_edit = False
+    _edit_rows : Optional[int] = None
     ## `{Trace: id}` for traces just built from the section file, alive only
     ## between the derivation in `__init__` and the first store build, which
     ## consumes it as `carried_ids`. `None` at every other moment, and `None`
@@ -905,15 +920,28 @@ class Section():
         Every writer of a section transform comes here (the field's edits
         through the `tform` setter, and the three transform imports), except
         the two that rewrite the whole set: `Series.modifyAlignments`, which
-        moves the stamps with the names, and the undo restore, which restores
-        them. A transform equal to the one it replaces is not a change and is
-        not stamped: undo records a section only when it is modified, and the
-        old matrix is what says it was.
+        moves the stamps with the names, and `restoreTransforms`, which puts
+        both back for an undo or a redo. A transform equal to the one it
+        replaces is not a change and is not stamped: undo records a section
+        only when it is modified, and the old matrix is what says it was.
         """
         old = self.tforms.get(alignment)
         self.tforms[alignment] = new_tform
         if old is None or not old.equals(new_tform):
             self.stampTransformChange(alignment)
+
+    def restoreTransforms(self, tforms, tform_changed : dict):
+        """Put back every alignment's transform and the times they changed.
+
+        For an undo or a redo: the times are put back, not stamped anew.
+
+            Params:
+                tforms (dict): alignment -> its transform
+                tform_changed (dict): alignment -> the time it changed
+        """
+        self.tforms = tforms
+        self.tform_changed = tform_changed
+        self._dualWriteTransformChange()
 
     def stampTransformChange(self, alignment : str, when : Optional[str] = None):
         """Record that `alignment`'s transform on this section changed now."""
@@ -2016,6 +2044,20 @@ class Section():
                 trace_list.append(trace)
         return trace_list
     
+    def tracesOnSection(self, traces : list) -> list[Trace]:
+        """Return the given traces that this section holds, in the same order.
+
+        The selection can keep a trace that the section does not hold, when a
+        trace was deleted or the section changed while the mouse button was
+        down on that trace. A command that writes traces one by one would stop
+        there with an error, after changing the traces before it.
+
+            Params:
+                traces (list): the traces to look for
+        """
+        held = set(self.tracesAsList())
+        return [trace for trace in traces if trace in held]
+
     def setAlignLocked(self, align_locked : bool):
         """Set the alignment locked status of the section.
         
@@ -2092,9 +2134,11 @@ class Section():
     # this harness and is pinned by its tests rather than left as a reading.
     #
     # What the two primitives do NOT cover is the mutators that write a trace
-    # attribute in place and never leave the contour: `hideTraces`,
-    # `hideOtherTraces`, `unhideAllTraces` and `closeTraces` -- one
-    # `setAttribute` each -- and `setMag`, which rewrites every trace's
+    # attribute in place and never leave the contour: `setTraceAttribute`,
+    # which `hideTraces`, `hideOtherTraces`, `unhideAllTraces`, `closeTraces`,
+    # `findFlag` and the series-wide hide and show go through, one
+    # `setAttribute` per value, `setTraceGeometry`, which the two smoothing
+    # commands go through, one `setCoordinates` per trace, and `setMag`, which rewrites every trace's
     # coordinates through `Trace.magScale`, one `setCoordinates` each plus a
     # transform change, checked once for the batch because a whole-section
     # rewrite is one mutation. Those get their own hooks. The `tform` setter
@@ -2102,43 +2146,23 @@ class Section():
     # generation counter; the store's own docstring says why that must not be
     # skipped even though nothing this slice does reads the counter.
     #
-    # `importTraces` is the one method here that replaces whole contour trace
-    # *lists* rather than going through any of the above: `Contour.importTraces`
-    # rebinds `self.traces` outright, and the history shortcut swaps one Contour
-    # object for another. There is no sequence of per-row mutations to mirror, so
-    # the store is rebuilt from the object model at the end of it instead of
-    # pretending to have tracked it. That is honest but limited, and the limit is
-    # worth stating plainly: the consistency check proves nothing about the
-    # inside of an import. Modelling an import as store operations is later work.
+    # `importTraces` goes through none of the above. It merges on copies of the
+    # contours and hands the result to `replaceContours`, which builds the store
+    # from it. There are no per-row changes to mirror, so the consistency check
+    # says nothing about the inside of an import.
     #
     # Paths that edit a section's traces or contours from OUTSIDE this class are
     # the reason always-on was more than deleting an `if`. Under the gate they
     # were unreachable with a store present, and the comment here said only that
     # they "owe the resync". They are on hot user paths, and with a store
     # always present every one of them was a `ColumnarDualWriteMismatch`
-    # raised in a real session. At this writing ten calls outside this
-    # module make the repair, `resyncColumnarStore()`:
-    #
-    #   backend/func/state_manager.py    SectionStates._restoreState
-    #   backend/autoseg/conversions.py   exportTraces (group deletion)
-    #   datatypes/series.py              Series.hideObjects
-    #   datatypes/series.py              Series.hideAllTraces
-    #   datatypes/series.py              Series.restoreObjectVisibility
-    #   datatypes/series.py              Series.smoothObject
-    #   datatypes/series.py              Series.combineDuplicateTraces
-    #   gui/main/field_widget_2_trace.py FieldWidgetTrace.findFlag
-    #   gui/main/field_widget_2_trace.py FieldWidgetTrace.smoothTraces
-    #   gui/main/field_widget_2_trace.py FieldWidgetTrace.cutTrace
-    #
-    # Undo and redo share the one call in `_restoreState`. The module header
-    # says which earlier sites no longer need the repair, and which tests
-    # hold the rule; a search for `resyncColumnarStore(` outside this module
-    # gives the current list.
+    # raised in a real session. The ones that remain make the repair,
+    # `resyncColumnarStore()`. The module header lists them, says which
+    # earlier sites no longer need it, and names the tests that hold the rule.
     #
     # Two shapes, and the second is the one that keeps being missed: a *rebind*
     # (the contour dict or a key is replaced) and an *in-place write* (a trace
-    # the section still holds has one of the eight columns written on it). The
-    # first two rows are rebinds and the other eight are in-place writes.
+    # the section still holds has one of the eight columns written on it).
     #
     # That is a real limit on this design, not a fixed bug: a new such site
     # added later fails the same way. What it costs is smaller now that `save()`
@@ -2185,10 +2209,9 @@ class Section():
         """Build (or rebuild) the parallel store from the object model.
 
         The public repair for a section whose traces or contours were edited
-        from outside this class, and the only way a store is ever created.
-        `__init__` calls it once per section, and the import path and the
-        out-of-class edit sites (listed in the module header) call it after
-        they are done.
+        from outside this class. `__init__` calls it once per section, and the
+        out-of-class edit sites (listed in the module header) call it after they
+        are done.
 
         The work itself is `_rebuildColumnarStore`, which this delegates to and
         which `save()` reaches independently through its own rebuild. The split
@@ -2226,7 +2249,8 @@ class Section():
     def _rebuildColumnarStore(self):
         """Throw the store away and build a new one from the object model.
 
-        The work behind `resyncColumnarStore` (the public repair) and behind
+        The work behind `resyncColumnarStore` (the public repair), behind
+        `replaceContours` (undo, redo and import) and behind
         `_rebuildColumnarStoreForSave` (the rebuild every `save()` runs). Read
         `resyncColumnarStore`'s docstring for the generation-counter and
         identity-map reasoning, which belongs to this method and is documented
@@ -2328,6 +2352,9 @@ class Section():
             ),
         )
         self._column_rows = {}
+        ## An edit under way (`oneEdit`) counts again before its next change:
+        ## the new store holds what is on the section now.
+        self._edit_rows = None
 
         ## `fromSection` walks `sorted(contours, key=str)` and each contour's
         ## traces in list order, so the rows it appended for a contour line up
@@ -2501,7 +2528,7 @@ class Section():
             ## round-trips) while costing the user the rest of the session.
             ##
             ## The check itself is NOT weakened: `resyncColumnarStore`, the
-            ## import path and every section load still raise on it, and
+            ## import and every section load still raise on it, and
             ## `test_building_a_store_still_checks_the_row_arity` still pins
             ## that. What changed is only that `save()` stopped being one of
             ## the places it can crash.
@@ -2547,17 +2574,6 @@ class Section():
         """
         print(f"WARNING: {message}", file=sys.stderr)
 
-    def _dualWriteResync(self):
-        """Rebuild the store, if there is one.
-
-        The `__new__`-tolerant form. `resyncColumnarStore` is the one callers
-        outside this class use, because a caller that has a real `Section` in
-        its hand wants a rebuild rather than a silent skip.
-        """
-        if self._columns is None:
-            return
-        self.resyncColumnarStore()
-
     def _rowFor(self, trace : Trace, operation : str) -> int:
         """The store row mirroring `trace`, or raise saying it has none."""
         row = self._column_rows.get(trace)
@@ -2585,7 +2601,7 @@ class Section():
             tags=trace.tags,
         )
         self._assertRowMatchesTrace(trace, "addTrace")
-        self._assertLiveCountMatches("addTrace")
+        self._assertRowCountAfter("addTrace", 1)
 
     def _dualWriteRemove(self, trace : Trace):
         """Mirror a `removeTrace` into the store, then check the row it retired."""
@@ -2605,15 +2621,30 @@ class Section():
                 f"in the store, holding {self._columns.getName(row)!r}, after "
                 f"the trace it mirrors left the section"
             )
-        self._assertLiveCountMatches("removeTrace")
+        self._assertRowCountAfter("removeTrace", -1)
 
-    def _dualWriteAttribute(self, trace : Trace, attribute : str, value):
-        """Mirror an in-place scalar attribute write into the store."""
+    def _dualWriteAttribute(self, trace : Trace, attribute : str, value, check=True):
+        """Mirror an in-place write of a flag or the tags into the store.
+
+        `check=False` skips the row comparison; see `setTraceAttribute`.
+        """
         if self._columns is None:
             return
         operation = f"a {attribute} write"
-        self._columns.setAttribute(self._rowFor(trace, operation), attribute, value)
-        self._assertRowMatchesTrace(trace, operation)
+        row = self._rowFor(trace, operation)
+        if attribute == "tags":
+            self._columns.setTags(row, value)
+        else:
+            self._columns.setAttribute(row, attribute, value)
+        if check:
+            self._assertRowMatchesTrace(trace, operation)
+
+    def _dualWriteGeometry(self, trace : Trace):
+        """Mirror an in-place write of one trace's points into the store."""
+        if self._columns is None:
+            return
+        row = self._rowFor(trace, "a points write")
+        self._columns.setCoordinates(row, trace.points)
 
     def _dualWriteAllCoordinates(self, operation : str):
         """Mirror a geometry rewrite that touched every trace on the section.
@@ -2684,6 +2715,69 @@ class Section():
                 + "\n  ".join(differences)
             )
 
+    @contextmanager
+    def oneEdit(self, operation : str):
+        """Make the traces added and removed inside one edit to the row count
+        check.
+
+        `_assertLiveCountMatches` counts the section's traces over every
+        contour. Run after each trace added or removed, it made recoloring,
+        moving or deleting k traces cost k walks of the section. Here it runs
+        twice: before the first trace the edit adds or removes, so a section
+        whose count is already wrong is refused with every trace still on it,
+        and when the outermost such edit ends. At each trace between, the
+        store's own row count is checked against the count it started from,
+        and so is the row written or removed. A rebuild of the store during
+        the edit (an import) starts the count again. The count at the end is
+        the net one since the last rebuild, and it is made only if the edit
+        added or removed a trace through this class after it. So a trace put
+        on a contour from outside this class is found there, unless another
+        was taken off the same way or the store was rebuilt after it. An edit
+        that adds and removes no trace counts nothing. An edit that raises
+        leaves with its own error.
+
+            Params:
+                operation (str): what is being done, for the message
+        """
+        if self._in_one_edit:
+            yield
+            return
+        self._in_one_edit = True
+        try:
+            yield
+            if self._edit_rows is not None and self._columns is not None:
+                self._assertLiveCountMatches(operation)
+        finally:
+            self._in_one_edit = False
+            self._edit_rows = None
+
+    def _checkCountBeforeEdit(self, operation : str):
+        """Check the row count before the first trace a `oneEdit` changes."""
+        if (self._in_one_edit and self._edit_rows is None
+                and self._columns is not None):
+            self._assertLiveCountMatches(f"an edit made before this {operation}")
+            self._edit_rows = len(self._column_rows)
+
+    def _assertRowCountAfter(self, operation : str, change : int):
+        """Check the row count after one trace was added (1) or removed (-1).
+
+        O(contours) on its own; inside a `oneEdit`, O(1): the store's rows and
+        the row map must both have moved by `change`.
+        """
+        if self._edit_rows is None:
+            self._assertLiveCountMatches(operation)
+            return
+        self._edit_rows += change
+        store : Any = self._columns
+        if not (len(store) == len(self._column_rows) == self._edit_rows):
+            raise ColumnarDualWriteMismatch(
+                f"the columnar store diverged from the object model after "
+                f"{operation} on section {self.n}:\n  the store holds "
+                f"{len(store)} live row(s) and the row map holds "
+                f"{len(self._column_rows)}, where this edit should have left "
+                f"{self._edit_rows}"
+            )
+
     def _assertLiveCountMatches(self, operation : str):
         """The store holds one live row per trace on the section, and no more.
 
@@ -2692,8 +2786,10 @@ class Section():
         *replacement* -- an undo restore swaps every trace for an equal-valued
         copy and the count is unchanged -- which is the case
         `_assertColumnsMatchObjectModel`'s identity comparison exists for.
+        A method that edits many traces runs it before its first change and at
+        its end (`oneEdit`).
         """
-        traces = sum(len(contour) for contour in self.contours.values())
+        traces = sum([len(contour.traces) for contour in self.contours.values()])
         if len(self._columns) != traces or len(self._column_rows) != traces:
             raise ColumnarDualWriteMismatch(
                 f"the columnar store diverged from the object model after "
@@ -2740,7 +2836,9 @@ class Section():
         which needs no `materializeTrace` per row and is where the cost went.
 
         The per-mutation net is unchanged: `_assertRowMatchesTrace` and
-        `_assertLiveCountMatches` still raise, still on every hooked mutation.
+        `_assertLiveCountMatches` still raise, on every hooked mutation; inside
+        a `oneEdit` the section's traces are counted before the first change
+        and at the end, and the store's rows at every one.
 
         **Empty contours are skipped on the object side.** `Section.contours`
         keeps a key whose `Contour` has been emptied -- `removeTrace` never
@@ -2863,8 +2961,9 @@ class Section():
         # do not add trace if less than two points
         if len(trace.points) < 2:
             return
+        self._checkCountBeforeEdit("addTrace")
         # force trace to be open if only two points
-        elif len(trace.points) == 2:
+        if len(trace.points) == 2:
             trace.closed = False
         # add to log
         if log_event:
@@ -2907,6 +3006,7 @@ class Section():
                 log_event (bool): true if the event should be logged
         """
         if trace.name in self.contours:
+            self._checkCountBeforeEdit("removeTrace")
             self.contours[trace.name].remove(trace)
             self.removed_traces.append(trace)
             self._dualWriteRemove(trace)  # test-only; see the harness block above
@@ -2938,6 +3038,7 @@ class Section():
             if log_event:
                 self._addLog(None, "Delete flag(s)")
 
+    @_oneEdit
     def editTraceAttributes(self, traces : list[Trace], name : str, color : tuple, tags : set, mode : tuple, add_tags=False, log_event=True, tag_choices : dict = None):
         """Change the name and/or color of a trace or set of traces.
 
@@ -2960,6 +3061,10 @@ class Section():
                     selection disagreed on leaves every trace's value alone.
         """
         for trace in traces.copy():
+            # remove the trace before its highlight: a removal that is refused
+            # leaves the selection as it was
+            self.removeTrace(trace, log_event=False)
+
             # check if trace was highlighted
             if trace in self.selected_traces:
                 self.selected_traces.remove(trace)
@@ -2967,8 +3072,7 @@ class Section():
             else:
                 selected = False
             
-            # remove the trace and modify
-            self.removeTrace(trace, log_event=False)
+            # modify a copy
             new_trace = trace.copy()
             if name is not None:
                 new_trace.name = name
@@ -3024,6 +3128,7 @@ class Section():
         if not a: a = self.series.alignment
         return self.tforms[a]
 
+    @_oneEdit
     def editTraceRadius(self, traces : list[Trace], new_rad : float, log_event=True):
         """Change the radius of a trace or set of traces.
         
@@ -3045,6 +3150,7 @@ class Section():
             if log_event:
                 self._addLog(trace.name, "Modify radius")
     
+    @_oneEdit
     def editTraceShape(self, traces : list[Trace], new_shape : list, log_event=True):
         """Change the shape of a trace or set of traces.
         
@@ -3282,6 +3388,83 @@ class Section():
         for trace in to_select:
             self.addSelectedTrace(trace)
 
+    def setTraceAttribute(
+        self, trace : Trace, attribute : str, value, check=True, mark=True
+    ):
+        """Write a trace's flag or tags in place, on the trace and its row.
+
+        The trace keeps its place in its contour, its row in the store and its
+        id. The trace and its row change together, so a reader that runs
+        before the next save gets the new value from either copy. The trace's
+        name is added to modified_contours unless `mark` is False. Logging and
+        the selection stay with the caller.
+
+            Params:
+                trace (Trace): the trace to change; the section must hold it
+                attribute (str): "hidden", "closed" or "tags"
+                value: the new flag (bool), or the whole new tag set (set),
+                    which the trace then holds, so pass one of its own
+                check (bool): False leaves out the comparison of the whole row
+                    with the trace. The row can differ from the start: a color
+                    read as 1.5 is stored as 1. It is for a command that must
+                    not stop there: one that writes many sections and saves
+                    each one, or one with more edits to make after this. The
+                    next save compares the store.
+                mark (bool): False does not add the trace's name to
+                    modified_contours. It does not hide the write: a name
+                    already there stays, and the next edit of that contour or
+                    a refresh of the whole section picks up the new value
+        """
+        setattr(trace, attribute, value)
+        self._dualWriteAttribute(trace, attribute, value, check)
+        if mark:
+            self.modified_contours.add(trace.name)
+
+    def setTraceGeometry(self, trace : Trace, points : list):
+        """Replace a trace's points in place, on the trace and its row.
+
+        The trace keeps its place in its contour, its row in the store and its
+        id, at any number of points. The trace and its row change together, so
+        the draw and the hover, which read bounds from the store, get the new
+        ones before the next save. The trace's name is added to
+        modified_contours. Logging and the selection stay with the caller.
+
+        The rest of the row is not compared with the trace, as with
+        `check=False` in setTraceAttribute, since the callers smooth many
+        traces in one command. The next save compares the store.
+
+            Params:
+                trace (Trace): the trace to change; the section must hold it
+                points (list): the new points, which the trace then holds
+        """
+        trace.points = points
+        self._dualWriteGeometry(trace)
+        self.modified_contours.add(trace.name)
+
+    def replaceContours(self, contours : dict, whole=False):
+        """Replace contours with others, in the store too.
+
+        When only some contours are replaced, a name the section has keeps its
+        place and a new name goes to the end. When all are, the order is the
+        order of `contours`. The store is built again from the result. If that
+        raises, the section keeps the contours and the store it had. A trace
+        the section already held keeps its id, and any other trace gets a new
+        one. Tracking, logging and the selection stay with the caller.
+
+            Params:
+                contours (dict): name -> its new Contour, which the section
+                    then holds
+                whole (bool): True to replace all the contours, so that a name
+                    not given is gone
+        """
+        before = self.contours, self._columns, self._column_rows
+        self.contours = contours if whole else {**self.contours, **contours}
+        try:
+            self._rebuildColumnarStore()
+        except BaseException:
+            self.contours, self._columns, self._column_rows = before
+            raise
+
     def hideOtherTraces(self, keep : list = None, log_event=True):
         """Hide every trace on THIS section except the given ones (the selected
         traces by default).
@@ -3309,9 +3492,7 @@ class Section():
             if trace in keep_set or trace.hidden:
                 continue
             modified = True
-            trace.setHidden(True)
-            self._dualWriteAttribute(trace, "hidden", True)  # test-only
-            self.modified_contours.add(trace.name)
+            self.setTraceAttribute(trace, "hidden", True)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
 
@@ -3337,9 +3518,7 @@ class Section():
 
         for trace in traces:
             modified = True
-            trace.setHidden(hide)
-            self._dualWriteAttribute(trace, "hidden", hide)  # test-only
-            self.modified_contours.add(trace.name)
+            self.setTraceAttribute(trace, "hidden", hide)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
         
@@ -3422,9 +3601,7 @@ class Section():
 
         for trace in traces:
             modified = True
-            trace.closed = closed
-            self._dualWriteAttribute(trace, "closed", closed)  # test-only
-            self.modified_contours.add(trace.name)
+            self.setTraceAttribute(trace, "closed", closed)
             if log_event:
                 self._addLog(trace.name, "Modify trace(s)")
         
@@ -3443,14 +3620,13 @@ class Section():
             hidden = trace.hidden
             if hidden:
                 modified = True
-                trace.setHidden(False)
-                self._dualWriteAttribute(trace, "hidden", False)  # test-only
-                self.modified_contours.add(trace.name)
+                self.setTraceAttribute(trace, "hidden", False)
                 if log_event:
                     self._addLog(trace.name, "Modify trace(s)")
         
         return modified
     
+    @_oneEdit
     def makeNegative(self, traces : list = None, negative=True, log_event=True):
         """Make a set of traces negative.
 
@@ -3475,6 +3651,7 @@ class Section():
         
         return modified
         
+    @_oneEdit
     def deleteTraces(self, traces : Union[List, None] = None, flags : Union[List, None] = None, log_event=True):
         """Delete selected traces and flags.
         
@@ -3511,6 +3688,7 @@ class Section():
 
         return modified
     
+    @_oneEdit
     def translateTraces(self, dx : float, dy : float, log_event=True):
         """Translate the selected traces.
         
@@ -3635,6 +3813,12 @@ class Section():
             dt_str : str=None
     ):
         """Import the traces from another section.
+
+        If the merge stops, or a store cannot be built before the save, this
+        section keeps the contours and the store it had. Tags merged, points
+        scaled and flags added by then stay. An error in the save comes after
+        the section has the result. After any error the caller must not go on
+        with either section.
         
             Params:
                 other (Section): the section with traces to import
@@ -3655,7 +3839,12 @@ class Section():
         if group_filters:
 
             other_groups = other.series.object_groups.getGroupDict()
-        
+
+        ## The merge works on copies. Both sections get the result at the end,
+        ## each with its store (replaceContours)
+        contours = self.contours.copy()
+        o_contours = other.contours.copy()
+
         for cname in all_contour_names:
 
             if not passesFilters(cname, regex_filters):
@@ -3678,19 +3867,18 @@ class Section():
             ## Flag as modified
             self.modified_contours.add(cname)
 
-            ## Create empty contour if does not exist
-            if cname not in self.contours:
-                self.contours[cname] = Contour(cname, [])
-                
-            if cname not in other.contours:
-                other.contours[cname] = Contour(cname, [])
+            ## Copy the contour, or create an empty one if it does not exist
+            contours[cname] = Contour(cname, [*contours.get(cname, ())])
+
+            if cname not in o_contours:
+                o_contours[cname] = Contour(cname, [])
             
             ## Adjust contours in other series to match current series mag
             mags_match = abs(other.mag - self.mag) <= 1e-8
 
             if not mags_match:
                 
-                for trace in other.contours[cname]:
+                for trace in o_contours[cname]:
                     trace.magScale(other.mag, self.mag)
 
             # Check the histories to find which contour has been modified since
@@ -3729,8 +3917,8 @@ class Section():
                     # neither -- the current series', which the two contours are
                     # being assumed to already agree on
                     take_other = modified_since_diverge[1]
-                    keeper = other.contours[cname] if take_other else self.contours[cname]
-                    donor = self.contours[cname] if take_other else other.contours[cname]
+                    keeper = o_contours[cname] if take_other else contours[cname]
+                    donor = contours[cname] if take_other else o_contours[cname]
 
                     # the traces the shortcut would destroy outright
                     orphans = tracesWithoutCounterpart(donor, keeper)
@@ -3750,7 +3938,7 @@ class Section():
                         history_orphans = orphans
                     else:
                         if take_other:
-                            self.contours[cname] = other.contours[cname]
+                            contours[cname] = Contour(cname, o_contours[cname].getTraces())
                         if orphans:
                             # a removal recorded by a human is being propagated;
                             # it is allowed to destroy work, but never silently
@@ -3761,15 +3949,15 @@ class Section():
                                 if take_other else
                                 "this series' history records it as deliberately removed",
                             )
-                        if self.contours[cname].isEmpty(): del(self.contours[cname])  # remove contour from self if empty
+                        if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
                         continue
 
             # import the contour
             ## self.mag, not other.mag: the loop above has already brought the
             ## other series' traces onto this section's magnification with
             ## Trace.magScale, so the comparison happens entirely in these units.
-            conflict_traces_s, conflict_traces_o = self.contours[cname].importTraces(
-                other.contours[cname], threshold, keep_above, self.mag
+            conflict_traces_s, conflict_traces_o = contours[cname].importTraces(
+                o_contours[cname], threshold, keep_above, self.mag
             )
 
             # A history shortcut was declined above because it would have
@@ -3788,7 +3976,7 @@ class Section():
 
             # if one or both series have no conflicts, no need to flag them or check for favor below the threshold
             if not conflict_traces_s or not conflict_traces_o:
-                if self.contours[cname].isEmpty(): del(self.contours[cname])  # remove contour from self if empty
+                if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
                 continue
 
             # iterate through conflict pool and favor the requested traces
@@ -3809,7 +3997,7 @@ class Section():
                         ## trace", and this site deletes a trace on the answer.
                         if trace1.overlaps(trace2, threshold=0, open_curve=False):
                             traces2.remove(trace2)
-                            self.contours[cname].remove(trace2)
+                            contours[cname].remove(trace2)
                             removed_by_policy.append(trace2)
                 # clear favored traces, as they will never be conflicts
                 traces1.clear()
@@ -3844,24 +4032,12 @@ class Section():
                     x, y = trace.getCentroid()
                     self.flags.append(Flag(f"import-conflict_{trace.name}", x, y, self.n, trace.color))
             
-            if self.contours[cname].isEmpty(): del(self.contours[cname])  # remove contour from self if empty
+            if contours[cname].isEmpty(): del(contours[cname])  # remove contour from self if empty
 
-        # An import rebinds whole contour trace lists rather than going through
-        # addTrace/removeTrace, so there is no sequence of row operations to
-        # mirror. Rebuild the store from the result instead of pretending it was
-        # tracked -- which is honest but limited, and the limit is worth stating
-        # plainly: the consistency check proves nothing about the inside of an
-        # import, only that the two agree once it returns. Modelling an import
-        # as store operations is later work.
-        #
-        # `other` is rebuilt too, because the mag loop above rewrote ITS traces'
-        # coordinates in place and the loop over `other.contours` above created
-        # empty contours on it. `_dualWriteResync` on both rather than
-        # `resyncColumnarStore`, because either side may be a `Section.__new__`
-        # stand-in that never built a store, and inventing one here would turn a
-        # deliberate test shortcut into a construction error.
-        self._dualWriteResync()
-        other._dualWriteResync()
+        ## The other section keeps its own traces. Those of the names merged were
+        ## scaled above, and each merged name it lacked has an empty contour
+        other.replaceContours(o_contours, whole=True)
+        self.replaceContours(contours, whole=True)
 
         self.save()
 

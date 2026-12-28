@@ -12,8 +12,8 @@ By contributing, you agree that your work is licensed under
 ## Reporting a bug
 
 Open an [issue](https://github.com/dustenhubbard/PyReconstruct/issues). PyReconstruct
-links there from **Help ▸ Report a bug...** and **Help ▸ Request a feature...**, and
-fills in your version and OS for you.
+links there from **Help ▸ Diagnostics ▸ Report a bug...** and **Help ▸ Diagnostics ▸
+Request a feature...**, and fills in your version and OS for you.
 
 Tell me what you did, what you expected, and what happened instead. The log from
 **View log file** usually saves a round trip. If you would rather write than file an

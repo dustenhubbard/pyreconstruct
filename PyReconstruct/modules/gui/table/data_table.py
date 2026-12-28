@@ -624,6 +624,11 @@ class DataTable(QDockWidget):
         This must be overwritten in child classes.
         """
 
+    def clearRows(self):
+        """Empty the list; the next createTable fills it again."""
+        if self.table is not None:
+            self.table.setRowCount(0)
+
     def createTable(self, progress=None):
         """Create the table widget.
         

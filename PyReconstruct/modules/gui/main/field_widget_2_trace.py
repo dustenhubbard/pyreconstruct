@@ -417,24 +417,14 @@ class FieldWidgetTrace(FieldWidgetBase):
         if flag.name.startswith("import-conflict_") and not held:
             flag_cname = flag.name[flag.name.find("_")+1:]
             for cname, contour in self.section.contours.items():
-                if cname == flag_cname:
-                    for trace in contour:
-                        trace.hidden = False
-                else:
-                    for trace in contour:
-                        trace.hidden = True
-            # `hidden` is written on the trace in place, from outside
-            # `Section`, so no dual-write hook saw it and the columnar store
-            # still holds the old flags. Rebuild from the result. Not optional
-            # -- every `Section` carries a store and `hidden` is one of the
-            # eight columns it mirrors. Without this, clicking an
-            # import-conflict flag drifts the store on an ordinary user path
-            # (import traces -> conflict flags -> click one), and the next edit
-            # to one of these traces raises `ColumnarDualWriteMismatch` at the
-            # user. The next SAVE no longer does -- it rebuilds the store and
-            # logs the drift instead -- but the edit usually comes first.
-            # See `series.py`'s `hideObjects` for the same shape.
-            self.section.resyncColumnarStore()
+                for trace in contour:
+                    # mark=False: the visit itself marks no contour as
+                    # changed. check=False: a row that differed before must
+                    # not stop the visit halfway
+                    self.section.setTraceAttribute(
+                        trace, "hidden", cname != flag_cname,
+                        check=False, mark=False
+                    )
 
         # set the selected flags: only a flag the field draws
         if self.flagDrawn(flag):
@@ -600,13 +590,11 @@ class FieldWidgetTrace(FieldWidgetBase):
             if self.section.selected_traces:
 
                 # Focus mode needs one of the object's traces to edit. With
-                # none of them drawn (Hide all keeps a selection; Select all
-                # takes a hidden trace inside the ROI box whose shown
-                # siblings are outside it), it would start with nothing
-                # selected: the next arrow key would move the section, and a
-                # focus-mode click would give a trace the previous focused
-                # object's name. So it is refused before the tool, a drag,
-                # the selection, focus or the clipboard changes.
+                # none of them drawn (Hide all keeps a selection), it would
+                # start with nothing selected: the next arrow key would move
+                # the section, and a focus-mode click would give a trace the
+                # previous focused object's name. So it is refused before the
+                # tool, a drag, the selection, focus or the clipboard changes.
                 name = self.section.selected_traces[-1].name
                 if not self.focusEntryTraces(name):
                     notify(FOCUS_NOTHING_SHOWN)
@@ -630,9 +618,8 @@ class FieldWidgetTrace(FieldWidgetBase):
                 traces = self.focusEntryTraces(name)
                 if not traces:
                     # What the switch left selected can be a trace the field
-                    # does not draw: a drawing merged into a hidden trace
-                    # keeps its hidden bit, and a box that follows the object
-                    # moves when the drawing ends. Keep only the traces the
+                    # does not draw: a box that follows the object moves
+                    # when the drawing ends. Keep only the traces the
                     # next nudge would move in sight, box included: inside a
                     # field operation the redraw leaves the box rule for later.
                     live = {id(t) for t in self.section.tracesAsList()}
@@ -704,10 +691,15 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.generateView(generate_image=False)
     
     def selectAllTraces(self):
+        """Select every trace the field shows, and nothing else."""
         # disable if trace layer is hidden
         if self.hide_trace_layer:
             return
         self.section.selectAllTraces()
+        # a selected trace that isn't drawn would move unseen with an arrow key
+        self.section.selected_traces = self.drawnTraces(
+            self.section.selected_traces
+        )
         self.generateView(generate_image=False)
 
     def invertTraceSelection(self):
@@ -1016,13 +1008,32 @@ class FieldWidgetTrace(FieldWidgetBase):
             return
         for group in hidden:
             viz[group] = True
-        # traces_group_hide was filled when each section loaded; rebuild it for
-        # the groups still hidden, on both the shown section and the one the
-        # A/B flicker swaps back in without reloading
+        self.applyGroupVisibility()
+
+    def applyGroupVisibility(self):
+        """Hide the traces of the groups now hidden, and no others.
+
+        traces_group_hide was filled when each section loaded; it is rebuilt
+        on both the shown section and the one the A/B flicker swaps back in
+        without reloading.
+        """
         for section in (self.section, getattr(self, "b_section", None)):
             if section is not None:
                 section.traces_group_hide = []
-                section.setGroupVisibility(viz)
+                section.setGroupVisibility(self.series.groups_visibility)
+
+    def redrawGroups(self):
+        """Redraw after a group is shown or hidden from the Groups menu.
+
+        An open scissors cut is backed out first, so the trace being cut is
+        hidden or shown with its group. A trace no longer drawn is deselected;
+        Show all draws every one, and deselects the hidden ones when it ends.
+        """
+        self.cancelOpenScissorsCut()
+        self.applyGroupVisibility()
+        if not self.show_all_traces:
+            self.deselectUnshownTraces()
+        self.generateView()
 
     def syncTracingDefaults(self):
         """Copy the current palette button's object defaults onto the tracing
@@ -1076,7 +1087,9 @@ class FieldWidgetTrace(FieldWidgetBase):
                 log_event (bool): True if the action should be logged
         """
 
-        if len(self.section.selected_traces) == 0:
+        traces = self.section.tracesOnSection(self.section.selected_traces)
+
+        if len(traces) == 0:
             notify("Select trace you would like to cut.")
             return False
 
@@ -1085,26 +1098,24 @@ class FieldWidgetTrace(FieldWidgetBase):
         # `usingLocked()` branch, and that branch reads `tracing_trace` (the
         # palette's name for a new trace) rather than the object being cut, so
         # neither one guards this. The check belongs here, against the selection.
-        if self.refuseLockedTraces(self.section.selected_traces):
+        if self.refuseLockedTraces(traces):
             return False
 
-        if len(set(t.name for t in self.section.selected_traces)) > 1:
+        if len(set(t.name for t in traces)) > 1:
             notify("Select a single object to cut at a time.")
             return False
 
         ## Make sure selected traces are all closed or all open
         
-        closed = self.section.selected_traces[0].closed
+        closed = traces[0].closed
         
-        for t in self.section.selected_traces[1:]:
+        for t in traces[1:]:
             
             if t.closed != closed:
                 
                 notify("Select traces that are all exclusively open or closed.")
                 return False
         
-        traces = self.section.selected_traces.copy()
-
         example_trace = traces[0]
         combined_tags = set().union(*(trace.tags for trace in traces))
 
@@ -1180,9 +1191,9 @@ class FieldWidgetTrace(FieldWidgetBase):
         # Successful cuts still combine the selection's tags. Missed traces
         # keep their original coordinates rather than a rounded pixel copy.
         for trace in untouched:
-            trace.tags |= combined_tags
-        if untouched:
-            self.section.resyncColumnarStore()
+            self.section.setTraceAttribute(
+                trace, "tags", trace.tags | combined_tags, check=False
+            )
         self.section.deleteTraces([trace for trace, _ in replacements], log_event=False)
 
         for trace, pieces in replacements:
@@ -1409,18 +1420,19 @@ class FieldWidgetTrace(FieldWidgetBase):
             return False
 
         # paste traces
-        for trace in self.clipboard:
+        with self.section.oneEdit("paste"):
+            for trace in self.clipboard:
             
-            self.newTrace(
-                trace.points,
-                trace,
-                points_as_pix=False,
-                closed=trace.closed,
-                reduce_points=False,
-                log_event=False,
-            )
-            self.series.addLog(trace.name, self.section.n, "Create trace(s)")
-            self.mainwindow.mouse_palette.incrementButton()
+                self.newTrace(
+                    trace.points,
+                    trace,
+                    points_as_pix=False,
+                    closed=trace.closed,
+                    reduce_points=False,
+                    log_event=False,
+                )
+                self.series.addLog(trace.name, self.section.n, "Create trace(s)")
+                self.mainwindow.mouse_palette.incrementButton()
         
         return True
     
@@ -1847,27 +1859,21 @@ class FieldWidgetTrace(FieldWidgetBase):
     def smoothTraces(self, traces: list):
         """Smooth traces."""
 
+        traces = self.section.tracesOnSection(traces)
+
         for trace in traces:
 
+            # a trace too small to smooth is marked and logged too
             self.section.modified_contours.add(trace.name)
             # the trace's object may carry its own window
-            trace.smooth(self.series.getSmoothWindow(trace.name), spacing=0.004)
+            points = trace.smoothedPoints(
+                self.series.getSmoothWindow(trace.name), spacing=0.004
+            )
+            if points is not None:
+                self.section.setTraceGeometry(trace, points)
             self.series.addLog(trace.name, self.section.n, "Smoothed trace(s)")
 
-        if traces:
-
-            # `traces` is the section's own selection, not copies, so
-            # `Trace.smooth` has just rewritten `points` in place on traces the
-            # section holds -- from outside `Section`, where no dual-write hook
-            # sees it. `field_interaction` calls `saveState()` and
-            # `generateView()` and neither repairs the store, so without this
-            # the drift survives to whichever later edit touches one of these
-            # traces and raises `ColumnarDualWriteMismatch` on an unrelated
-            # action. A save in between now rebuilds and logs it rather
-            # than raising, which narrows the failure without closing it.
-            self.section.resyncColumnarStore()
-
-        return True
+        return bool(traces)
         
     @trace_function
     @field_interaction
@@ -2031,7 +2037,13 @@ class FieldWidgetTrace(FieldWidgetBase):
                 scroll_pos = vscroll.value()
             
             else:
-                selected_ztraces = self.section.selected_ztraces.copy()
+                # the field selects points: name each z-trace once, in the
+                # order selected, and leave out any that is gone or that a
+                # new one of the same name replaced
+                selected_ztraces = list(dict.fromkeys(
+                    ztrace.name for ztrace, _ in self.section.selected_ztraces
+                    if self.series.ztraces.get(ztrace.name) is ztrace
+                ))
             
             # check that conditions are met
             if not selected_ztraces:
@@ -2048,6 +2060,15 @@ class FieldWidgetTrace(FieldWidgetBase):
             
             # reset the scroll bar position if applicable
             if vscroll: vscroll.setValue(scroll_pos)
+
+            # a z-trace that is gone or replaced is no longer selected, on
+            # either section the field holds: an arrow key would move it unseen
+            for section in (self.section, self.b_section):
+                if section is not None:
+                    section.selected_ztraces = [
+                        (ztrace, i) for ztrace, i in section.selected_ztraces
+                        if self.series.ztraces.get(ztrace.name) is ztrace
+                    ]
 
             # call to update ztraces
             self.table_manager.updateZtraces()
@@ -2208,6 +2229,12 @@ class FieldWidgetTrace(FieldWidgetBase):
         # save the series state
         self.series_states.addState()
         
-        self.series.deleteZtraces(names)
+        unsmoothed = self.series.deleteZtraces(names)
+        if unsmoothed:
+            self.table_manager.updateObjects(unsmoothed)
+            notify(
+                "These objects are no longer smoothed in 3D, because a z-trace "
+                f"they used was deleted: {', '.join(sorted(unsmoothed))}."
+            )
 
         return True

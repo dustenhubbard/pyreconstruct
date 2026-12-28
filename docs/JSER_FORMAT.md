@@ -879,12 +879,13 @@ never stored. Two notes:
   of the same object is pruned on load and will not be written back.
 
 **`obj_attrs`** maps an object name to a flat attribute object. PyReconstruct uses
-exactly ten attribute keys. Any other key in an entry is ignored and kept as it is:
+exactly eleven attribute keys. Any other key in an entry is ignored and kept as it is:
 
 | Attribute | JSON type | Legal values | Default when absent |
 | --- | --- | --- | --- |
 | `3D_mode` | string | `"surface"`, `"spheres"`, `"contours"` | `"surface"` |
 | `3D_opacity` | number | `0.0` to `1.0` inclusive | `1` |
+| `3D_smooth` | object | `{"source": string, "target": string, "window": integer}`; `source` and `target` name the raw and the smoothed z-trace | absent: drawn as traced |
 | `last_user` | string | username | `""` |
 | `curation` | array of 3 | `[curated, user, date]`; `curated` boolean, `date` as `YY-MM-DD` | absent |
 | `curation_by` | string | username of whoever set the current `curation` status | absent |
@@ -903,6 +904,11 @@ log, `curation_by` is the author of the log row.
 `smooth_window` is left out, not written as the setting's value, when the object follows
 the setting, so a later change to `roll_window` still reaches it. A value that is not a
 positive integer is ignored and the setting applies.
+
+`3D_smooth` shifts the object's sections in the 3D scene and in exported meshes by the
+`target` z-trace minus the `source` one. The shifts are never stored. `window` is written
+as `4` and not read. A setting that names a missing z-trace, or has no `target`, is kept
+and the object is drawn as traced.
 
 Absent and null are not distinguishable: setting an attribute to `null` deletes the key,
 and an object whose attribute set becomes empty is removed from `obj_attrs` entirely. A
@@ -1611,10 +1617,11 @@ re-checked.
 | Host tree shape, hostless objects omitted | `PyReconstruct/modules/datatypes/host_tree.py` (`HostTree.getDict`) |
 | Host tree accepts a bare string | `PyReconstruct/modules/datatypes/host_tree.py` (`HostTree.add`) |
 | Redundant hosts pruned on read | `PyReconstruct/modules/datatypes/host_tree.py` (`HostTree.checkRedundantHosts`) |
-| The ten `obj_attrs` keys and their defaults; other keys kept | `PyReconstruct/modules/datatypes/series.py` (`Series.getAttr`, `Series.getSmoothWindow`; `Series.__init__` and `Series.getDict` pass `obj_attrs` through) |
+| The eleven `obj_attrs` keys and their defaults; other keys kept | `PyReconstruct/modules/datatypes/series.py` (`Series.getAttr`, `Series.getSmoothWindow`; `Series.__init__` and `Series.getDict` pass `obj_attrs` through) |
 | Null attribute deletes the key and empties the entry | `PyReconstruct/modules/datatypes/series.py` (`Series.setAttr`) |
 | `3D_mode` legal values | `PyReconstruct/modules/backend/volume/generate_volumes.py` (`generateVolumes`), `PyReconstruct/modules/gui/main/field_widget_3_object.py` (`FieldWidgetObject.edit3D`) |
 | `3D_opacity` range | `PyReconstruct/modules/gui/main/field_widget_3_object.py` (`FieldWidgetObject.edit3D`) |
+| `3D_smooth` shape, and drawn as traced when it can't be used | `PyReconstruct/modules/datatypes/series.py` (`Series.setZtraceSmoothing`, `Series.getZtraceSmoothing`) |
 | `curation` triple shape | `PyReconstruct/modules/datatypes/series.py` (`Series.setCuration`), `PyReconstruct/modules/gui/table/object.py` (`ObjectTableWidget.getItems`) |
 | `curation_by` set and cleared with `curation`, and restored from the log author | `PyReconstruct/modules/datatypes/series.py` (`Series.setCuration`, `Series.updateCurationFromHistory`), `PyReconstruct/modules/gui/table/object.py` (`ObjectTableWidget.getItems`) |
 | `smooth_window` falls back to `roll_window`, and is removed rather than written as the setting's value | `PyReconstruct/modules/datatypes/series.py` (`Series.getSmoothWindow`), `PyReconstruct/modules/gui/main/field_widget_3_object.py` (`FieldWidgetObject.editAttributes`) |

@@ -1,6 +1,6 @@
 from typing import Union
 
-from .objects_3D import Surface, Spheres, Contours, Ztrace3D
+from .objects_3D import Surface, Spheres, Contours, Ztrace3D, meshTform
 
 from PyReconstruct.modules.datatypes import Series
 
@@ -66,6 +66,8 @@ def generateVolumes(series_like : Series_like_obj, objs : dict, ztraces : dict, 
             obj_data[name] = Spheres(*args)
         elif mode == "contours":
             obj_data[name] = Contours(*args)
+    for name, item in obj_data.items():
+        item.shifts, item.smoothing, item.smoothing_problem = series.getZtraceSmoothing(name)
 
     # iterate through all sections and gather points (and colors)
     report = progress if progress is not None else (lambda percent: None)
@@ -81,11 +83,12 @@ def generateVolumes(series_like : Series_like_obj, objs : dict, ztraces : dict, 
         for obj_name in obj_data.keys():
             if obj_name in section.contours:
                 # get the transform sepcific to the object
-                alignment = series.getAttr(obj_name, "alignment")
-                if not alignment:
-                    tform = section.tform
-                else:
-                    tform = section.tforms[alignment]
+                shifts = obj_data[obj_name].shifts
+                tform = meshTform(
+                    section,
+                    series.getAttr(obj_name, "alignment"),
+                    shifts[snum] if shifts else None,
+                )
                 for trace in section.contours[obj_name]:
                     # collect all points if generating a full surface
                     obj_data[obj_name].addTrace(trace, snum, tform)
@@ -118,6 +121,10 @@ def generateVolumes(series_like : Series_like_obj, objs : dict, ztraces : dict, 
             except Exception as error:
                 failures.append({"name": name, "type": kind, "error": str(error)})
             else:
+                # the scene labels a smoothed object and reads its points back
+                mesh["shifts"] = item.shifts
+                mesh["smoothing"] = item.smoothing
+                mesh["smoothing_problem"] = item.smoothing_problem
                 mesh_data_list.append(mesh)
 
     report(100)

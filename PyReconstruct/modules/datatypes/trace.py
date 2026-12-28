@@ -4,7 +4,7 @@ import weakref
 from array import array
 from itertools import chain
 from operator import is_
-from typing import Union
+from typing import Optional, Union
 from xml.sax.saxutils import escape
 
 import numpy as np
@@ -1192,9 +1192,32 @@ class Trace():
                     skipped for having too few points or for being too small
         """
 
-        if len(self.points) < 3:
+        smoothed = self.smoothedPoints(window, spacing)
+
+        if smoothed is None:
 
             return False
+
+        self.points = smoothed
+
+        return True
+
+    def smoothedPoints(
+        self, window: int, spacing: Union[int, float]
+    ) -> Optional[list]:
+        """The points smoothing would give this trace. The trace is not changed.
+
+        For a trace that a section holds: pass the result to
+        Section.setTraceGeometry, which writes the trace and its row together.
+
+            Returns:
+                (list): the new points, or None for a trace that smoothing
+                    skips; see `smooth`
+        """
+
+        if len(self.points) < 3:
+
+            return None
 
         unsmoothed = Points(self.points, self.closed)
 
@@ -1204,7 +1227,7 @@ class Trace():
 
         if not smoothed:
 
-            return False
+            return None
 
         if smoothed[0] == smoothed[-1]:
 
@@ -1222,11 +1245,9 @@ class Trace():
 
         if len(smoothed) < min_points:
 
-            return False
+            return None
 
-        self.points = smoothed
-
-        return True
+        return smoothed
 
     @staticmethod
     def get_scale_bar():

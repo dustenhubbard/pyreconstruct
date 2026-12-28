@@ -699,8 +699,8 @@ class SectionColumns():
                 generation (int): the count this store's monotonic generation
                     resumes from. Defaults to 0, a store with no history. The
                     one caller that passes anything else is
-                    `Section.resyncColumnarStore`, which throws a store away and
-                    builds a replacement -- an undo, a redo, an import, an
+                    `Section._rebuildColumnarStore`, which throws a store away
+                    and builds a replacement -- an undo, a redo, an import, an
                     object deletion. The counter is documented above as
                     monotonic and never reset by anything, and a replacement
                     restarting at 0 would hand every cache a generation below

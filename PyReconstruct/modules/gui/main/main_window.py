@@ -9,7 +9,7 @@ import math
 import shutil
 import struct
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from time import monotonic
 
 from shiboken6 import isValid
@@ -47,7 +47,7 @@ from PyReconstruct.modules.gui.table.history import setAsideText
 from .wheel_steps import WheelSteps, zoom_factor
 from .field_widget_4_data import tformRefusal
 from . import field_widget_2_trace
-from .field_widget_3_object import refuseWhileHeld
+from .field_widget_3_object import refuseMeshesWhileHeld, refuseWhileHeld
 from PyReconstruct.modules.constants import removeSeriesFiles
 from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 from PyReconstruct.modules.constants.settings_domain import (
@@ -67,6 +67,19 @@ UPDATE_NOTICE_KEY = "update_notice_version"
 # made from a .ser keeps the calibration in its files, and a saved series
 # keeps its own.
 NEW_SERIES_MAG = 0.002
+
+
+def _importLabels(window, *args):
+    """labelsToObjects, then a new undo history if it saved a section."""
+    written, field, failed = [], window.field, Exception
+    try:
+        imported = labelsToObjects(window.series, *args, written=written)
+        failed = ()
+        return imported
+    finally:
+        if written:
+            with suppress(failed):  # the import's own error is the one to show
+                field.series_states.startOver(filter(None, (field.section, field.b_section)))
 
 
 def windowGeometrySettings():
@@ -1288,6 +1301,8 @@ class MainWindow(QMainWindow):
                 "The image names were not changed."
             )
             return False
+        if refuseWhileHeld(self.field):
+            return False
         dialog = MatchImageNamesDialog(self, series, series_names, match, zarr_dir)
         if not dialog.exec():
             return False
@@ -1351,6 +1366,8 @@ class MainWindow(QMainWindow):
         # Finder meanwhile closes that series and opens another in its place
         if series is not self.series:
             notify(f"{series.name} was closed, so its image names were not changed.")
+            return False
+        if refuseWhileHeld(self.field):
             return False
 
         # the loop reloads every section from disk and field.reload() swaps the
@@ -2858,6 +2875,9 @@ class MainWindow(QMainWindow):
             Params:
                 jser_fp (str): the filepath for the series to import from
         """
+        if refuseWhileHeld(self.field):
+            return
+
         if jser_fp is None:
             jser_fp = FileDialog.get(
                 "file",
@@ -2909,6 +2929,9 @@ class MainWindow(QMainWindow):
             Params:
                 tforms_file (str): the filepath for the transforms file
         """
+        if refuseWhileHeld(self.field):
+            return
+
         self.saveAllData()
         # get file from user
         if tforms_fp is None:
@@ -2969,6 +2992,8 @@ class MainWindow(QMainWindow):
             Params:
                 swift_fp (str): the filepath for the transforms file
         """
+        if refuseWhileHeld(self.field):
+            return
 
         self.saveAllData()
         
@@ -4232,6 +4257,9 @@ class MainWindow(QMainWindow):
     
     def modifyAlignments(self):
         """Open dialog to modify alignments."""
+        if refuseWhileHeld(self.field):
+            return
+
         self.saveAllData()
         
         alignments = list(self.field.section.tforms.keys())
@@ -4516,8 +4544,6 @@ class MainWindow(QMainWindow):
 
     def changeBCProfiles(self):
         """Open dialog to modify and change brightness/contrast profiles."""
-        self.saveAllData()
-        
         bc_profiles = list(self.field.section.bc_profiles.keys())
 
         response, confirmed = BCProfilesDialog(
@@ -4536,6 +4562,12 @@ class MainWindow(QMainWindow):
                 if k != v:
                     modified = True
                     break
+            if modified:
+                # not before the dialog: picking a profile reads no section
+                # file, so it works while a section is held
+                if refuseWhileHeld(self.field):
+                    return
+                self.saveAllData()
             if modified and profile_name is not None:
                 # The profile picked with the edit ("" is a name; None is no
                 # pick) is checked as the edit leaves the displayed section's
@@ -5199,6 +5231,9 @@ class MainWindow(QMainWindow):
         if not self.field.zarr_layer or not self.field.zarr_layer.is_labels:
             return
 
+        if refuseWhileHeld(self.field):
+            return
+
         # get necessary data
         data_fp = self.series.zarr_overlay_fp
         group_name = self.series.zarr_overlay_group
@@ -5214,12 +5249,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
 
-        imported = labelsToObjects(
-            self.series,
-            data_fp,
-            group_name,
-            labels
-        )
+        imported = _importLabels(self, data_fp, group_name, labels)
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
@@ -5636,9 +5666,15 @@ class MainWindow(QMainWindow):
             
             if ztraces:
                 self.viewer.addToScene([], names)
+            elif refuseMeshesWhileHeld(self.field, names):
+                return
             else:
                 self.viewer.addToScene(names, [])
         
+        # the add was refused with no 3D window open, or the window was
+        # closed while the meshes were built
+        if self.viewer.is_closed:
+            return
         self.viewer.activateWindow()
         
     def removeFrom3D(self, obj_names: list, ztraces: Union[List, None]=None):
@@ -6385,6 +6421,9 @@ class MainWindow(QMainWindow):
             sections = list(self.series.sections.keys())
         if not sections:
             return
+        # whichever are chosen: every section gets the profile
+        if refuseWhileHeld(self.field):
+            return
         chosen = sorted(sections)
         if len(chosen) == len(self.series.sections):
             which = "every section"
@@ -6686,6 +6725,9 @@ class MainWindow(QMainWindow):
         else:
             self.viewer.loadScene(load_fp)
         
+        # refused with no 3D window open, or closed during the build
+        if self.viewer.is_closed:
+            return
         self.viewer.setFocus()
     
     def setTheme(self, new_theme=None):
@@ -6998,7 +7040,7 @@ class MainWindow(QMainWindow):
         so a Finder open is refused until the last section is written.
         """
         # acts across the series, outside the ROI box too
-        if self.field.refuseWhileRoiBox():
+        if self.field.refuseWhileRoiBox() or refuseWhileHeld(self.field):
             return
 
         zarr_fp = FileDialog.get(
@@ -7041,11 +7083,7 @@ class MainWindow(QMainWindow):
         remembered = False
         for group in groups:
             if group in os.listdir(zarr_fp):
-                imported = labelsToObjects(
-                    self.series,
-                    zarr_fp,
-                    group,
-                )
+                imported = _importLabels(self, zarr_fp, group)
                 self.field.reload()
                 # the Section list's Autoseg labels column reads the first
                 # group that imported; List > Set autoseg labels picks another
@@ -7062,14 +7100,13 @@ class MainWindow(QMainWindow):
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""
 
-        # the reload below reads the sections from their files, so an edit
-        # not yet written there (a trace just drawn) has to be written first
-        self.saveAllData()
-
         group_viz = self.series.groups_visibility
         group_viz[group] = not group_viz[group]
 
-        self.field.reload()
+        # no section file changes, so none is read again, and this works
+        # while a section is held
+        self.field.redrawGroups()
+        self.seriesModified(True)
     
     def saveFieldView(self, save_to_file=False) -> None:
         """Export mainwindow to clipboard."""

@@ -24,7 +24,7 @@ from .section import Section, drawableBCValue, hasMag, sameBCValue, seriesMag, u
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
 from .trace_id import TraceIDIssuer
-from .transform import Transform
+from .transform import Transform, alignment_tform
 from .obj_group_dict import ObjGroupDict
 from .tag_sets import TagSets
 from .series_data import SeriesData
@@ -35,7 +35,7 @@ from .filters import passesFilters
 from .trace_import_rollback import TraceImportRollback
 from . import collector, lazy_sections, local_stores, section_map, store_open, store_recovery, store_save, working_baseline
 
-from PyReconstruct.modules.calc import centroid, traceGeometry
+from PyReconstruct.modules.calc import centroid, sectionShifts, traceGeometry
 
 from PyReconstruct.modules.constants import (
     createHiddenDir,
@@ -1800,6 +1800,15 @@ class Series():
             if stubs:
                 # before any stub is in place, so cleanup keeps the store
                 lazy_sections.recordFolder(store, hidden_dir)
+            # the state of each section's file as unpacked: once in place,
+            # another program can replace it before the series data notes it.
+            # Imported by name: test_store_recovery.py opens a series with an
+            # older store_open in place of the module, which lacks this.
+            from .store_open import fileIdentity
+            unpacked = {
+                n: fileIdentity(os.stat(os.path.join(work_dir, name)))
+                for n, name in sections.items()
+            }
             for name in sorted(os.listdir(work_dir), key=lambda n: n == series_name):
                 os.replace(
                     os.path.join(work_dir, name), os.path.join(hidden_dir, name)
@@ -1817,7 +1826,7 @@ class Series():
                 lazy_sections.attach(series, stubs)
 
             # gather the series data
-            series.data.recordFiles()
+            series.data.recordFiles(unpacked)
             if store is not None:
                 store.fillSeriesData(series)
             else:
@@ -4389,6 +4398,13 @@ class Series():
                 for g in groups:
                     self.ztrace_groups.add(g, new_name)
                 self.ztrace_groups.removeObject(name)
+                # objects smoothed along the ztrace follow it to the new name
+                for obj_name in self.smoothedAlong([name]):
+                    smoothing = dict(self.getAttr(obj_name, "3D_smooth"))
+                    for key in ("source", "target"):
+                        if smoothing.get(key) == name:
+                            smoothing[key] = new_name
+                    self.setAttr(obj_name, "3D_smooth", smoothing)
         if new_color:
             ztrace.color = new_color
         
@@ -4439,11 +4455,18 @@ class Series():
             if log_event:
                 self.addLog(name, None, "Smooth ztrace")
 
-    def deleteZtraces(self, names : list, log_event=True):
-        """Delete a list of ztraces:
+    def deleteZtraces(self, names : list, log_event=True) -> list:
+        """Delete a list of ztraces. An object smoothed along one of them is
+        no longer smoothed.
+
             Params:
                 names (list): the names of the ztraces
+            Returns:
+                (list): the objects whose ztrace smoothing was removed
         """
+        unsmoothed = self.smoothedAlong(names)
+        self.removeZtraceSmoothing(unsmoothed, log_event)
+
         for name in names:
             del(self.ztraces[name])
             self.modified_ztraces.add(name)
@@ -4451,7 +4474,138 @@ class Series():
 
             if log_event:
                 self.addLog(name, None, "Delete ztrace")
-        
+
+        return unsmoothed
+
+    #### Smoothing objects in 3D along a ztrace ####################################################
+
+    def smoothedAlong(self, ztrace_names) -> list:
+        """The objects smoothed in 3D along any of these ztraces, as the raw
+        or the smoothed one.
+
+            Params:
+                ztrace_names (iterable): the names of the ztraces
+            Returns:
+                (list): the names of the objects
+        """
+        # a list: a damaged file can hold a name that can't be hashed
+        ztrace_names = list(ztrace_names)
+        return [
+            obj_name for obj_name, attrs in self.obj_attrs.items()
+            if isinstance(attrs.get("3D_smooth"), dict)
+            and any(attrs["3D_smooth"].get(k) in ztrace_names for k in ("source", "target"))
+        ]
+
+    def ztraceSmoothingShifts(self, obj_name : str, source : str, target : str) -> tuple:
+        """The shift each section of an object gets in 3D: the smoothed
+        ztrace's point minus the raw one's (calc.sectionShifts).
+
+            Params:
+                obj_name (str): the object to smooth
+                source (str): the raw ztrace
+                target (str): the smoothed ztrace
+            Returns:
+                (dict): section number : (dx, dy) in field coordinates, for
+                    every section of the series; None if there is a problem
+                (str): why the object can't be smoothed along them; empty if
+                    it can
+        """
+        for name in (source, target):
+            if name not in self.ztraces:
+                return None, f"There is no z-trace named {name}."
+        if source == target:
+            return None, "The raw and the smoothed z-trace are the same."
+        if obj_name not in self.data["objects"]:
+            return None, f"{obj_name} has no traces."
+
+        ## The shifts mean nothing in an alignment the ztraces were not
+        ## smoothed in. None follows the series alignment, and so does a name
+        ## that no longer exists (transform.alignment_tform).
+        first = self.data["sections"][min(self.sections)]["tforms"]
+        used = {}
+        for name, is_ztrace in ((obj_name, False), (source, True), (target, True)):
+            alignment = self.getAttr(name, "alignment", ztrace=is_ztrace)
+            used[name, is_ztrace] = alignment if alignment in first else self.alignment
+        if len(set(used.values())) > 1:
+            return None, "The alignments differ. " + ", ".join(
+                f"{name} uses {alignment}" for (name, _), alignment in used.items()
+            ) + "."
+        alignment = used[obj_name, False]
+
+        def fieldPoints(name):
+            return [
+                (*alignment_tform(self, snum, alignment).map(x, y), snum)
+                for x, y, snum in self.ztraces[name].points if snum in self.sections
+            ]
+
+        if not self.ztraceSmoothingSections(obj_name, source, target):
+            return None, f"{source} and {target} share no section that {obj_name} is on."
+        return sectionShifts(fieldPoints(source), fieldPoints(target), self.sections), ""
+
+    def ztraceSmoothingSections(self, obj_name : str, source : str, target : str) -> set:
+        """The sections of an object that both ztraces have a point on. Its
+        other sections take an interpolated shift."""
+        shared = set(self.data["objects"][obj_name].traces)
+        for name in (source, target):
+            shared &= {snum for _, _, snum in self.ztraces[name].points}
+        return shared
+
+    def getZtraceSmoothing(self, obj_name : str) -> tuple:
+        """The shifts the 3D scene and exported meshes give an object.
+
+            Params:
+                obj_name (str): the name of the object
+            Returns:
+                (dict): section number : (dx, dy); None if it is not smoothed
+                (str): the label of its smoothing for a mesh; empty if none
+                (str): why its smoothing can't be used; empty if it can, or
+                    if it has none
+        """
+        smoothing = self.getAttr(obj_name, "3D_smooth")
+        if not smoothing:
+            return None, "", ""
+        source = target = None
+        if isinstance(smoothing, dict):
+            source, target = smoothing.get("source"), smoothing.get("target")
+        if not (isinstance(source, str) and isinstance(target, str)):
+            shifts, problem = None, "It needs a raw and a smoothed z-trace."
+        else:
+            shifts, problem = self.ztraceSmoothingShifts(obj_name, source, target)
+        if problem:
+            return None, "", f"{obj_name} is shown without its z-trace smoothing. {problem}"
+        return shifts, f"smooth-{target}", ""
+
+    def setZtraceSmoothing(self, obj_names : list, source : str, target : str, log_event=True):
+        """Smooth objects in 3D along a ztrace. Only the names of the ztraces
+        are stored: the shifts are worked out each time a mesh is built.
+
+            Params:
+                obj_names (list): the names of the objects
+                source (str): the raw ztrace
+                target (str): the smoothed ztrace
+                log_event (bool): True if event should be logged
+        """
+        for obj_name in obj_names:
+            # "window" is for other versions that read it; with a target it
+            # has no effect
+            self.setAttr(obj_name, "3D_smooth", {"source": source, "target": target, "window": 4})
+            if log_event:
+                self.addLog(obj_name, None, f"Smooth in 3D along ztrace {source} toward {target}")
+        self.modified = True
+
+    def removeZtraceSmoothing(self, obj_names : list, log_event=True):
+        """Show objects in 3D as traced again.
+
+            Params:
+                obj_names (list): the names of the objects
+                log_event (bool): True if event should be logged
+        """
+        for obj_name in obj_names:
+            self.setAttr(obj_name, "3D_smooth", None)
+            if log_event:
+                self.addLog(obj_name, None, "Remove ztrace smoothing")
+            self.modified = True
+
     def rename(self, new_name : str):
         """Rename the series.
         
@@ -4491,22 +4645,23 @@ class Series():
 
         def edit(section):
             modified = False
-            for obj_name in obj_names:
-                if obj_name in section.contours:
-                    # Iterate a COPY: removeTrace removes from the very list
-                    # being walked, and walking it live skips every other
-                    # trace. The skipped ones died anyway (the del below), but
-                    # the columnar store never heard, and the end-of-section
-                    # resync that repaired it came too late for a multi-object
-                    # delete: the guard fired on the NEXT object's first
-                    # removal, mid-edit, on the same section (a user's
-                    # report, 2026-08-28, deleting every object on beta-3).
-                    # With every trace routed through removeTrace the store
-                    # keeps step by itself and no resync is needed at all.
-                    for trace in list(section.contours[obj_name]):
-                        section.removeTrace(trace)
-                    del(section.contours[obj_name])
-                    modified = True
+            with section.oneEdit("deleteObjects"):
+                for obj_name in obj_names:
+                    if obj_name in section.contours:
+                        # Iterate a COPY: removeTrace removes from the very list
+                        # being walked, and walking it live skips every other
+                        # trace. The skipped ones died anyway (the del below), but
+                        # the columnar store never heard, and the end-of-section
+                        # resync that repaired it came too late for a multi-object
+                        # delete: the guard fired on the NEXT object's first
+                        # removal, mid-edit, on the same section (a user's
+                        # report, 2026-08-28, deleting every object on beta-3).
+                        # With every trace routed through removeTrace the store
+                        # keeps step by itself and no resync is needed at all.
+                        for trace in list(section.contours[obj_name]):
+                            section.removeTrace(trace)
+                        del(section.contours[obj_name])
+                        modified = True
             return modified  # deleting object will automatically be logged
 
         self._forEachObjectSection(
@@ -4630,20 +4785,21 @@ class Series():
 
             modified = False
 
-            for obj_name in obj_names:
+            with section.oneEdit("copyObjects"):
+                for obj_name in obj_names:
 
-                if obj_name in section.contours:
+                    if obj_name in section.contours:
 
-                    traces = section.contours[obj_name].getTraces()
-                    copy_name = f"{obj_name}_copy"
+                        traces = section.contours[obj_name].getTraces()
+                        copy_name = f"{obj_name}_copy"
                     
-                    for trace in traces:
+                        for trace in traces:
 
-                        copy_trace = trace.copy()
-                        copy_trace.name = copy_name
-                        section.addTrace(copy_trace, log_event=False)
+                            copy_trace = trace.copy()
+                            copy_trace.name = copy_name
+                            section.addTrace(copy_trace, log_event=False)
 
-                    modified = True
+                        modified = True
 
             if modified:
                 section.save()
@@ -4698,12 +4854,13 @@ class Series():
                 skipped.append(snum)
                 continue
 
-            for trace in traces:
-                new_trace = trace.copy()
-                # re-project the shared field coordinates through this section's
-                # own inverse transform so the trace occupies the same field x-y
-                new_trace.points = [inv_tform.map(*p) for p in trace.points]
-                section.addTrace(new_trace, log_event=log_event)
+            with section.oneEdit("copyTracesToSections"):
+                for trace in traces:
+                    new_trace = trace.copy()
+                    # re-project the shared field coordinates through this section's
+                    # own inverse transform so the trace occupies the same field x-y
+                    new_trace.points = [inv_tform.map(*p) for p in trace.points]
+                    section.addTrace(new_trace, log_event=log_event)
 
             section.save()
             copied_to.append(snum)
@@ -4744,14 +4901,15 @@ class Series():
             section_numbers=sorted(holding)
         ):
             modified = False
-            for name in names:
-                if name in section.contours:
-                    # a copy of the list: removeTrace edits the list being walked
-                    # (see deleteObjects)
-                    for trace in list(section.contours[name]):
-                        section.removeTrace(trace)
-                    del(section.contours[name])
-                    modified = True
+            with section.oneEdit("deleteTracesFromSections"):
+                for name in names:
+                    if name in section.contours:
+                        # a copy of the list: removeTrace edits the list being walked
+                        # (see deleteObjects)
+                        for trace in list(section.contours[name]):
+                            section.removeTrace(trace)
+                        del(section.contours[name])
+                        modified = True
             if modified:
                 section.save()
                 deleted_from.append(snum)
@@ -4779,8 +4937,9 @@ class Series():
                     (tags is None)
                 ):
                     to_del.append(trace)
-            for trace in to_del:
-                section.removeTrace(trace)
+            with section.oneEdit("deleteAllTraces"):
+                for trace in to_del:
+                    section.removeTrace(trace)
             return bool(to_del)
 
         self._forEachObjectSection(
@@ -4974,13 +5133,16 @@ class Series():
 
                 if obj:
 
-                    smoothed_any = False
-
                     for index, trace in enumerate(obj.traces):
 
-                        if trace.smooth(window=windows[obj_name], spacing=0.004):
+                        points = trace.smoothedPoints(
+                            window=windows[obj_name], spacing=0.004
+                        )
 
-                            smoothed_any = True
+                        if points is not None:
+
+                            section.setTraceGeometry(trace, points)
+                            section_modified = True
 
                         else:
 
@@ -4997,7 +5159,7 @@ class Series():
                                     tuple(round(c, 4) for c in trace.points[0])
                                     if num_points else None
                                 ),
-                                # Trace.smooth only returns falsy for these two
+                                # smoothedPoints only returns None for these two
                                 # reasons, distinguishable by the point count:
                                 # too few points to start with, or a trace so
                                 # small that smoothing would collapse it.
@@ -5019,11 +5181,6 @@ class Series():
                                 },
                             })
 
-                    if smoothed_any:
-
-                        section.modified_contours.add(obj_name)
-                        section_modified = True
-
             # counted once the section is smoothed: a skipped trace and its
             # lookalikes keep their points, so the count is the scan-time one
             self._recordLookalikes(section, malformed[section_start:])
@@ -5031,19 +5188,6 @@ class Series():
             # only re-serialize sections that actually changed (previously every
             # section was saved, recomputing its full geometry index each time)
             if section_modified:
-
-                # `Trace.smooth` rewrote `points` in place on traces the section
-                # already holds, from outside `Section`, so no dual-write hook
-                # saw it and the store still carries the unsmoothed points.
-                # Without this rebuild the drifted rows survive until
-                # something notices: the `section.save()` on the next line
-                # rebuilds the store and writes the drift to the log, and
-                # the user's next edit to one of these traces raises
-                # `ColumnarDualWriteMismatch` in their face. Once per section
-                # rather than once per contour: `resyncColumnarStore` rebuilds
-                # the whole section's store either way, and `section_modified` is
-                # true exactly when some contour set `smoothed_any`.
-                section.resyncColumnarStore()
 
                 section.save()
 
@@ -6226,7 +6370,6 @@ class Series():
                     positions[id(trace)] = i
 
             used = set()
-            tag_changed = set()
             changed = False
             for choice, plan in section_plans:
                 members = choice[0]["members"]
@@ -6277,14 +6420,17 @@ class Series():
                 new_tags = None
                 if plan["kept"] is not None:
                     kept_trace = found[id(plan["kept"])]
+                    all_tags = set(kept_trace.tags).union(
+                        *(found[id(m)].tags for m in plan["removed"])
+                    )
                     if to_rename:
-                        new_tags = set(kept_trace.tags)
+                        new_tags = all_tags
+                    else:
+                        section.setTraceAttribute(
+                            kept_trace, "tags", all_tags, check=False
+                        )
                     for member in plan["removed"]:
                         trace = found[id(member)]
-                        if to_rename:
-                            new_tags |= trace.tags
-                        else:
-                            kept_trace.mergeTags(trace)
                         if removed is not None:
                             removed.append(
                                 (snum, trace.name, positions[id(trace)])
@@ -6295,8 +6441,6 @@ class Series():
                                 trace.name, snum,
                                 f"Combine duplicate traces (kept '{target}')",
                             )
-                    if not to_rename:
-                        tag_changed.add(kept_trace.name)
                     changed = changed or bool(plan["removed"])
 
                 if to_rename:
@@ -6316,12 +6460,6 @@ class Series():
                 combined.append(choice)
 
             if changed:
-                ## mergeTags rewrote the kept traces' tags in place, outside
-                ## Section: name their contours as modified so the undo state
-                ## records them, and rebuild the columnar store, which no hook
-                ## told about the new tags (see Section.resyncColumnarStore)
-                section.modified_contours.update(tag_changed)
-                section.resyncColumnarStore()
                 # here, not after the pass: a series opened at a later
                 # progress update closes this one, and asks to save it only
                 # if it is marked modified. Before the save, which can stop
@@ -6575,17 +6713,10 @@ class Series():
                 if name in section.contours:
                     contour = section.contours[name]
                     for trace in contour:
-                        trace.setHidden(hide)
+                        section.setTraceAttribute(trace, "hidden", hide, check=False)
                         modified = True
+                    # an emptied contour counts as modified too
                     section.modified_contours.add(name)
-            if modified:
-                # `setHidden` writes the trace in place, from outside `Section`,
-                # so no dual-write hook saw it and the columnar store still
-                # holds the old flag. Rebuild from the result. Not optional --
-                # `Section.save()` would rebuild the store anyway and log the
-                # drift, but the user's next edit to one of these traces
-                # raises `ColumnarDualWriteMismatch` in their face first.
-                section.resyncColumnarStore()
             return modified
 
         self._forEachObjectSection(
@@ -6683,17 +6814,13 @@ class Series():
                 if not flags or name not in section.contours:
                     continue
                 contour = section.contours[name]
-                contour_modified = False
                 for i, hidden in enumerate(flags[:len(contour)]):
                     if contour[i].hidden != hidden:
-                        contour[i].setHidden(hidden)
-                        contour_modified = True
-                if contour_modified:
-                    section.modified_contours.add(name)
-                    modified = True
+                        section.setTraceAttribute(
+                            contour[i], "hidden", hidden, check=False
+                        )
+                        modified = True
             if modified:
-                # In-place `setHidden` from outside `Section`; see hideObjects.
-                section.resyncColumnarStore()
                 section.save()
                 changed_any = True
 
@@ -6720,11 +6847,10 @@ class Series():
             writes_after=log_event,
         ):
             for trace in section.tracesAsList():
-                trace.setHidden(hidden)
+                section.setTraceAttribute(trace, "hidden", hidden, check=False)
+            # an emptied contour counts as modified too
             for name in section.contours:
                 section.modified_contours.add(name)
-            # In-place `setHidden` from outside `Section`; see hideObjects.
-            section.resyncColumnarStore()
             section.save()
         
         if log_event:
@@ -6844,7 +6970,8 @@ class Series():
         return removed
 
     def importObjAttrs(self, other, regex_filters=[], restrict_to=[]):
-        """Import the object attributes from another series.
+        """Import the object attributes from another series, except ztrace
+        smoothing: its ztraces can be missing or different here.
         
             Params:
                 other (Series): the other series
@@ -6866,6 +6993,8 @@ class Series():
             for attr_name, attr_value in obj_data.items():
                 # skip user column data
                 if attr_name == "user_columns":
+                    continue
+                if attr_name == "3D_smooth":
                     continue
                 if attr_name == "curation_by" and "curation" in obj_data:
                     continue  # imported with the status it belongs to

@@ -2,8 +2,10 @@ import os
 import json
 import shutil
 import itertools
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from PyReconstruct.modules.datatypes import (
     Series,
@@ -13,6 +15,7 @@ from PyReconstruct.modules.datatypes import (
     Trace
 )
 from PyReconstruct.modules.datatypes.section import sameBCValue
+from PyReconstruct.modules.datatypes.store_open import fileIdentity
 from PyReconstruct.modules.datatypes.trace import copyObjDefaults
 from PyReconstruct.modules.datatypes.host_tree import HostTree
 
@@ -343,6 +346,24 @@ def restoreObjectIds(series : Series, section : Section, names, oids : dict):
             ids.place(section.n, name, oid)
         else:
             ids.ensure(section.n, name)
+
+def namesToMeasure(series : Series, snum : int, before : dict, after : dict) -> set:
+    """The names (name -> contour) whose trace rows a restore changes, or
+    that the series data has another number of traces of."""
+    def same(a, b):
+        # the file's rows take longer, as every point is rounded: only if the
+        # fields differ, or hold arrays, which can't be compared like this
+        for read in (vars, lambda trace: trace.getList(False)):
+            with suppress(Exception):
+                if len(a) == len(b) and all(read(x) == read(y) for x, y in zip(a, b)):
+                    return True
+        return False
+    listed = {n: o.countOn(snum) for n, o in series.data["objects"].items()}
+    return {
+        name for name in before.keys() | after.keys() | listed.keys()
+        if not same(before.get(name, ()), after.get(name, ()))
+        or listed.get(name, 0) != len(after.get(name, ()))
+    }
 
 def captureKeptIds(series : Series, names, tree=None) -> dict:
     """The ids the host tree keeps for each named object while it has no
@@ -691,21 +712,25 @@ class SectionStates():
                 series (Series): the series that contains the sections
         """
         self.initialized = False
+        self.seen = None  # the section file and the copy of it, once found equal
         self.current_state = None
         self.undo_states = []
         self.redo_states = []
         # name -> alignment pin, for each object the last undo or redo
         # recreated (see recreatedAlignments)
         self.restored_alignments = {}
+        # the other names whose traces the last undo changed (namesToMeasure)
+        self.restored_names = set()
         if section and series:
             self.initialize(section, series)
     
-    def initialize(self, section : Section, series : Series):
+    def initialize(self, section : Section, series : Series, in_memory=False):
         """Create the section state manager.
         
             Params:
                 section (Section): the section object to store states for
                 series (Series): the series that contains the sections
+                in_memory (bool): True to write and read no file
         """
         # The welcome series' "hidden dir" is the bundled assets directory, not a
         # working copy: the app opens it in place from the install tree. Writing
@@ -718,7 +743,7 @@ class SectionStates():
         # are disabled in the menus -- so keep its baseline in memory. It holds a
         # single section with no contours, so there is nothing to gain from the
         # file path anyway.
-        if series.isWelcomeSeries():
+        if in_memory or series.isWelcomeSeries():
             contours_fp = None
         else:
             contours_fp = os.path.join(series.hidden_dir, f"{series.sections[section.n]}.s0")
@@ -744,6 +769,28 @@ class SectionStates():
         )
         self.initialized = True
     
+    def outdated(self, section : Section) -> bool:
+        """True if the first undo would take out an edit made without a step,
+        given the section as just read. Hiding does not count (findFlag)."""
+        if self.undo_states or section.isModified():
+            return False
+        def content(held, contours):
+            return (
+                {n: [t.getList()[:6] + t.getList()[7:] for t in c] for n, c in contours.items()},
+                {a: t.getList() for a, t in held.tforms.items()},
+                held.tform_changed or {},
+                [f.getList() for f in held.flags])
+        old = self.current_state
+        with suppress(Exception):  # the copy is gone, damaged or not a section
+            files = [p for p in (section.filepath, old.contours_fp) if p]
+            seen = [fileIdentity(os.stat(p)) for p in files]
+            if seen != self.seen and len({Path(p).read_bytes() for p in files}) == len(files) and (
+                    content(old, old.getContours()) != content(section, section.contours)):
+                return True
+            self.seen = seen
+            return False
+        return True
+
     def addState(self, section : Section, series : Series, merge=False):
         """Add a new undo state (called when an action is performed).
 
@@ -813,8 +860,8 @@ class SectionStates():
         Undo and redo differ only in where the traces and z-traces come from
         (`_restoreUndoTraces`, `_restoreRedoTraces`) and in which way the
         stacks turn. Everything else is this one routine, so a fix to the
-        logging, transforms, flags, modified names or the store resync reaches
-        both directions at once.
+        logging, transforms, flags or modified names reaches both directions
+        at once.
 
             Params:
                 section (Section): the section to restore
@@ -830,6 +877,7 @@ class SectionStates():
         # the state being returned to: its transforms and flags are restored
         # whole, whichever branch restored the traces
         target_state = source[-1]
+        self.restored_names = set()
 
         if redo:
             modified_contours, modified_ztraces = self._restoreRedoTraces(
@@ -850,8 +898,9 @@ class SectionStates():
         # that state; the times are put back, not stamped anew, so an undo
         # shows the time of the change it returns to
         before = section.tforms
-        section.tforms = target_state.getTforms()
-        section.tform_changed = target_state.getTformChanged()
+        section.restoreTransforms(
+            target_state.getTforms(), target_state.getTformChanged()
+        )
         for alignment, tform in section.tforms.items():
             old = before.get(alignment)
             if old is not None and not old.equals(tform):
@@ -865,6 +914,14 @@ class SectionStates():
         if flist_1 != flist_2:
             series.addLog(None, section.n, "Modify flag(s)")
         section.flags = restored_flags
+
+        if self.restored_names:
+            # the step neither made nor deleted these: no log, no new pin, and
+            # a renamed object's attributes, groups and hosts stay on its name
+            series.data.updateSection(
+                section, update_traces=True, log_events=False,
+                trace_names=self.restored_names
+            )
 
         # edit the undo/redo stacks and the current state
         # stamped as it goes onto the stack, the same way addState stamps the
@@ -881,18 +938,6 @@ class SectionStates():
         section.modified_contours = section.modified_contours.union(modified_contours)
         # add modified ztrace names to the series object
         series.modified_ztraces = series.modified_ztraces.union(modified_ztraces)
-
-        # An undo or redo replaces the section's contours from outside
-        # `Section`, either the whole dict at once or one key at a time, so
-        # there is no sequence of row operations for the columnar store's
-        # mutation hooks to have mirrored: the store is left describing exactly
-        # the traces this restore just discarded, and its row map is keyed on
-        # them. Rebuild it from the result. Not optional -- every `Section`
-        # carries a store as of 2026-08-05, and without this the first edit
-        # after an undo raises `ColumnarDualWriteMismatch` in the user's face.
-        # The rebuild at `save()` does not cover this: the edit comes before
-        # the save.
-        section.resyncColumnarStore()
 
     def _restoreUndoTraces(self, section : Section, series : Series):
         """Put back the traces and z-traces the current state changed.
@@ -922,7 +967,11 @@ class SectionStates():
             state = self.undo_states[0]
             # restore contours
             modified_contours = self.current_state.getModifiedContours()
-            section.contours = state.getContours()
+            before, first = section.contours, state.getContours()
+            # this also takes back changes with no undo step, such as a script's
+            others = namesToMeasure(series, section.n, before, first)
+            self.restored_names = others - modified_contours
+            section.replaceContours(first, whole=True)
             restored_oids = getattr(state, "oids", {})
             # restore ztraces
             modified_ztraces = self.current_state.getModifiedZtraces()
@@ -948,6 +997,7 @@ class SectionStates():
             last_changed_ztraces = self.current_state.getModifiedZtraces() - ztraces_before.keys()
             modified_contours = last_changed_contours.copy()
             modified_ztraces = self.current_state.getModifiedZtraces()
+            restored_contours = {}
             # each contour's id comes from the state its traces come from
             restored_oids = {}
             for state in reversed(self.undo_states):
@@ -955,7 +1005,7 @@ class SectionStates():
                 state_ztraces = state.getZtraces()
                 for contour in last_changed_contours.copy():
                     if contour in state_contours:
-                        section.contours[contour] = state_contours[contour]
+                        restored_contours[contour] = state_contours[contour]
                         state_oids = getattr(state, "oids", {})
                         if contour in state_oids:
                             restored_oids[contour] = state_oids[contour]
@@ -973,7 +1023,8 @@ class SectionStates():
             # if the contour was not found (aka it was just created)
             if last_changed_contours:
                 for contour in last_changed_contours:
-                    section.contours[contour] = Contour(contour)
+                    restored_contours[contour] = Contour(contour)
+            section.replaceContours(restored_contours)
 
         restoreObjectIds(series, section, modified_contours, restored_oids)
         restoreKeptIds(series, getattr(self.current_state, "kept_before", {}))
@@ -1008,8 +1059,7 @@ class SectionStates():
         state_contours = redo_state.getContours()
         modified_contours = redo_state.getModifiedContours()
         existed = {n for n in state_contours if n in series.data["objects"]}
-        for contour_name in state_contours:
-            section.contours[contour_name] = state_contours[contour_name]
+        section.replaceContours(state_contours)
         restoreObjectIds(
             series, section, state_contours, getattr(redo_state, "oids", {})
         )
@@ -1077,6 +1127,18 @@ def restoreZtraceOnSection(orig_ztrace : Ztrace, new_ztrace : Ztrace, snum : int
         orig_ztrace.color,
         restored_points
     )
+
+def paletteButton(series : Series, token : str, index : int):
+    """The trace at a place in the palette with this token, or None.
+
+    Found by token so a renamed tab still matches and a new palette under the
+    old name does not."""
+    for name, other in getattr(series, "palette_tokens", {}).items():
+        if other == token:
+            palette = series.palette_traces.get(name, [])
+            return palette[index] if 0 <= index < len(palette) else None
+    return None
+
 
 def applyColumnChange(trace, remove=None, add=None) -> bool:
     """Change one custom column value on a palette button, only if the button
@@ -1147,6 +1209,7 @@ class SeriesState():
         # empty for every other kind of series state.
         self.palette_changes = []
         self.palette_changes_applied = True
+        self.palette_untaken = set()  # removals with no value to take
         # section number : the section's mag before this state's action.
         # Populated only by a magnification change (FieldWidget.setMag).
         self.mags = {}
@@ -1206,6 +1269,7 @@ class SeriesState():
         button edit made after this one."""
         self.palette_changes = list(changes)
         self.palette_changes_applied = True
+        self.palette_untaken = set()
 
     def swapPaletteChanges(self, series : Series):
         """Undo or redo the recorded button changes, whichever is due. Each
@@ -1213,27 +1277,22 @@ class SeriesState():
         if not getattr(self, "palette_changes", None):
             return
 
-        tokens = getattr(series, "palette_tokens", {})
-        by_token = {token: name for name, token in tokens.items()}
-
-        def button(token, index):
-            """The button at this place in the palette the change was made
-            in, found by token so a renamed tab still matches and a new
-            palette under the old name does not."""
-            name = by_token.get(token)
-            palette = series.palette_traces.get(name, []) if name else []
-            return palette[index] if 0 <= index < len(palette) else None
-
         if self.palette_changes_applied:
-            for token, index, before, after in reversed(self.palette_changes):
-                trace = button(token, index)
-                if trace is not None:
+            for change in reversed(self.palette_changes):
+                token, index, before, after = change
+                trace = paletteButton(series, token, index)
+                # only a value this step took off the button goes back on
+                if trace is not None and change not in self.palette_untaken:
                     applyColumnChange(trace, remove=after, add=before)
         else:
-            for token, index, before, after in self.palette_changes:
-                trace = button(token, index)
+            self.palette_untaken = set()
+            for change in self.palette_changes:
+                token, index, before, after = change
+                trace = paletteButton(series, token, index)
                 if trace is not None:
-                    applyColumnChange(trace, remove=before, add=after)
+                    done = applyColumnChange(trace, remove=before, add=after)
+                    if after is None and not done:
+                        self.palette_untaken.add(change)
         self.palette_changes_applied = not self.palette_changes_applied
 
     def recordBCProfiles(self, snum : int, before : dict, after : dict):
@@ -1572,7 +1631,7 @@ class SeriesStates():
             return self.section_states_dict[index]
         elif type(index) is Section:
             section_states = self.section_states_dict[index.n]
-            if not section_states.initialized:
+            if not section_states.initialized or section_states.outdated(index):
                 section_states.initialize(index, self.series)
             return section_states
     
@@ -1693,6 +1752,29 @@ class SeriesStates():
         newest series state. Called right after the edit."""
         if self.undos and changes:
             self.undos[-1].recordPaletteChanges(changes)
+
+    def movePaletteButtons(self, moved : dict):
+        """Follow buttons the palette editor moved, so an undo or redo still
+        changes the button it was recorded for, and the copies of it. A
+        removed button's changes are dropped.
+
+            Params:
+                moved (dict): palette token -> {old place: [(palette token,
+                    new place, True if a copy of the button is there)]}
+        """
+        for state in self.undos + self.redos:
+            changes, untaken = [], set()
+            for change in state.palette_changes:
+                token, place, before, after = change
+                places = [(token, place, False)]
+                if token in moved:
+                    places = moved[token].get(place, [])
+                for *button, copied in places:
+                    changes.append((*button, before, after))
+                    # a value removed before the copy was made was never its own
+                    if change in state.palette_untaken or (copied and after is None):
+                        untaken.add(changes[-1])
+            state.palette_changes, state.palette_untaken = changes, untaken
 
     def addSectionUndo(self, snum : int):
         """Flag the section's latest undo state as part of the most recent series undo.
@@ -1849,6 +1931,20 @@ class SeriesStates():
         self.series.emptied_group_viz = {}
         forgetDormantHostLinks(self.series)
     
+    def startOver(self, held):
+        """Drop every step, and copy each section seen again. The sections the
+        field holds, as last saved, are never without a copy."""
+        fresh, old = {n: SectionStates() for n in self.series.sections}, self.section_states_dict
+        for section in held:
+            fresh[section.n].initialize(section, self.series, in_memory=True)
+        vars(self).update(section_states_dict=fresh, undos=[], redos=[])
+        # only now, as an old step needs both
+        self.series.emptied_group_viz = {}
+        forgetDormantHostLinks(self.series)
+        for snum in [n for n, states in old.items() if states.initialized]:
+            with suppress(Exception):  # else it is copied when next read
+                self[self.series.loadSection(snum)]
+
     def canUndo(self, current_section : int = None, redo=False):
         """Checks if an undo is possible.
         
@@ -2118,7 +2214,7 @@ class SeriesStates():
             section_states.current_state, "keeps_emptied", False
         )
         step = SectionStep(
-            objects=_changedObjects(section),
+            objects=_changedObjects(section) | section_states.restored_names,
             ztraces=set(series.modified_ztraces),
             tform_moved=not section.tform.equals(tform_before),
         )

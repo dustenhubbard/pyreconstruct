@@ -166,6 +166,24 @@ def traceVoxels(points : list, xmin : float, ymin : float, vres : float, shape :
     return flat // shape[1], flat % shape[1]
 
 
+def meshTform(section, alignment : str = None, shift : tuple = None) -> Transform:
+    """The transform that places an object's traces on a section in 3D.
+
+        Params:
+            section (Section): the section
+            alignment (str): the object's alignment, or None for the series'
+            shift (tuple): the section's (dx, dy) if the object is smoothed
+                along a ztrace, or None
+        Returns:
+            (Transform): the alignment, then the shift
+    """
+    tform = section.tforms[alignment] if alignment else section.tform
+    if shift is None:
+        return tform
+    a, b, c, d, e, f = tform.getList()
+    return Transform([a, b, c + shift[0], d, e, f + shift[1]])
+
+
 class Object3D():
 
     def __init__(self, name, series : Series, color=None, alpha=None, tform=None):
@@ -175,6 +193,10 @@ class Object3D():
         self.alpha = alpha
         self.tform = tform
         self.extremes = []  # xmin, xmax, ymin, ymax, zmin, zmax
+        # set if the object is smoothed along a ztrace (Series.getZtraceSmoothing)
+        self.shifts = None  # section number : (dx, dy)
+        self.smoothing = ""  # the label
+        self.smoothing_problem = ""  # why its smoothing was left out
     
     def addToExtremes(self, x, y, s):
         """Keep track of the extreme values."""

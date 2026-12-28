@@ -495,7 +495,7 @@ def _import(monkeypatch, series, fp, picked, results):
     monkeypatch.setattr(mw.QuickDialog, "get", staticmethod(lambda *a, **k: ([picked], True)))
     monkeypatch.setattr(
         mw, "labelsToObjects",
-        lambda series, zarr_fp, group: events.append(("import", group)) or results[group],
+        lambda series, zarr_fp, group, written: events.append(("import", group)) or results[group],
     )
     labels = SimpleNamespace(
         sourceChanged=lambda reread=False: events.append(("column", reread))

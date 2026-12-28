@@ -7,9 +7,9 @@ open or was picked in `Edit all palettes...`. Loading now drops empty
 palettes, and the dialog refuses to save one.
 """
 import pytest
+from PySide6.QtWidgets import QDialog
 
 from PyReconstruct.modules.datatypes import Series
-from PyReconstruct.modules.gui.dialog.quick_dialog import QuickTabDialog
 
 pytestmark = pytest.mark.gui
 
@@ -100,8 +100,8 @@ def run_palette_dialog(monkeypatch):
         def exec_(self):
             action(self)
             self.accept()
-            return self.responses, True
-        monkeypatch.setattr(QuickTabDialog, "exec", exec_)
+            return self.result()
+        monkeypatch.setattr(QDialog, "exec", exec_)
     return install
 
 
