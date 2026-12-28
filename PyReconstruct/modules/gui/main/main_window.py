@@ -55,7 +55,7 @@ from PyReconstruct.modules.constants.settings_domain import (
 )
 from PyReconstruct.modules.datatypes.series_owner import app_display_name
 from PyReconstruct.modules.gui.utils.app_icon import window_icon, apply_holiday_dock_icon
-from PyReconstruct.modules.backend.autoseg.conversions import label_import_problem, readLabelsBack
+from PyReconstruct.modules.backend.autoseg.conversions import label_import_problem
 
 # The newer version the launch check found and the user has not opened yet.
 # Per app (settings_domain.PER_APP_KEYS): the two flavors follow different
@@ -7082,11 +7082,11 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
         
-        remembered, stopped, written = False, Exception, []
+        remembered = False
         try:
             for group in groups:
                 if group in os.listdir(zarr_fp):
-                    imported = _importLabels(self, written, zarr_fp, group)
+                    imported = _importLabels(self, written := [], zarr_fp, group)
                     self.field.reload()
                     # the Section list's Autoseg labels column reads the first
                     # group that imported; List > Set autoseg labels picks another
@@ -7099,17 +7099,13 @@ class MainWindow(QMainWindow):
                         remembered = True
                     if imported is False:  # stop after the error window
                         break
-            stopped = ()
-        finally:
-            if written:
-                with suppress(stopped):  # the import's own error is the one to show
-                    if stopped or imported is False:
-                        self.field.reload()  # first: the lists save what it holds
-                        for snum in set(written):
-                            with suppress(Exception):  # its rows stay as they were
-                                readLabelsBack(self.series, snum)
-                    self.field.table_manager.recreateTables()
-                    _showImportedGroups(self)
+                    if written:
+                        self.field.table_manager.recreateTables()
+                        _showImportedGroups(self)
+        except BaseException:
+            with suppress(Exception):  # the first error is the one to show
+                self.field.reload()  # or Save writes the field's old copy over the labels
+            raise
 
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""
