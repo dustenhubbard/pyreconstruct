@@ -1432,6 +1432,14 @@ class FieldWidgetTrace(FieldWidgetBase):
         
         return True
     
+    def setTraceAttributes(self, traces : list, **attributes):
+        """Give traces these attributes (Section.editTraceAttributes). A new
+        name can put a trace in a hidden group: one no longer drawn is
+        deselected, or the next arrow key would move it unseen."""
+        self.section.editTraceAttributes(traces, **attributes)
+        if not self.show_all_traces:
+            self.deselectUnshownTraces()
+
     @field_interaction
     def pasteAttributes(self):
         if not self.clipboard:
@@ -1451,7 +1459,7 @@ class FieldWidgetTrace(FieldWidgetBase):
         if self.refuseLockedDestination(name):
             return False
 
-        self.section.editTraceAttributes(
+        self.setTraceAttributes(
             traces=self.section.selected_traces.copy(),
             name=name,
             color=color,
@@ -1684,7 +1692,7 @@ class FieldWidgetTrace(FieldWidgetBase):
         if self.refuseLockedDestination(name):
             return
 
-        self.section.editTraceAttributes(
+        self.setTraceAttributes(
             traces=traces.copy(),
             name=name,
             color=color,
@@ -1769,7 +1777,7 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         # set attributes to be the first object selected
         if merge_attrs_only is True:
-            self.section.editTraceAttributes(
+            self.setTraceAttributes(
                 to_merge,
                 name=first_trace.name,
                 color=first_trace.color,
