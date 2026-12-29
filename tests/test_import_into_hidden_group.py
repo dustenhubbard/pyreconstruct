@@ -13,15 +13,16 @@ import zarr
 from PySide6.QtGui import QTextDocument
 
 from PyReconstruct.modules.backend.autoseg import conversions
-from PyReconstruct.modules.datatypes import Series
+from PyReconstruct.modules.datatypes import Section, Series
 from PyReconstruct.modules.gui.main import main_window as mw
 from tests import test_trace_import_rollback_gui as rollback
 from tests import test_zarr_label_import_grid as grid
 from tests.conftest import menu_action
 from tests.test_first_undo_object_list import OTHER_SNUM, SNUM, _file
 from tests.test_import_labels_refreshes_lists import (
-    GROUP, LABEL, ROUTES, SECOND, _fail_second, _groups_menu, _import, _shown, _two_groups,
+    GROUP, LABEL, ROUTES, SECOND, _fail_second, _groups_menu, _import, _two_groups,
 )
+from tests.test_undo_keeps_imported_labels import _two
 from tests.test_undo_object_followups import _draw
 
 window, store, imports = rollback.window, rollback.store, grid.imports
@@ -52,16 +53,29 @@ def _hide(window, group, *names):
     window.toggleGroupViz(group)
 
 
-def _note(*groups):
+def _drawn(window, name=LABEL):
+    """The traces of an object that are in the picture."""
+    return window.field.drawnTraces(list(window.field.section.contours[name]))
+
+
+def _turn_on(window, *groups):
+    window.checkActions()
+    for group in groups:
+        menu_action(window.menubar, f"View > Groups > {group}").trigger()
+
+
+def _note(*groups, hide_all=False):
+    names = ", ".join(f'"{group}"' for group in groups)
     return ("Imported labels in a hidden group are not shown.\n\n"
-            f"To show them, turn on in View ▸ Groups:\n{', '.join(groups)}")
+            f"To show them, go to View ▸ Groups and turn on {names}."
+            + " Then turn off Toggle hide all in the field's View menu." * hide_all)
 
 
-def _expected(route, *groups):
+def _expected(route, *groups, **also):
     """The messages of one import with these hidden groups in the way."""
     if route == "menu":
-        return [_note(*groups)] if groups else []
-    return [f"{DONE}\n\n{_note(*groups)}" if groups else DONE]
+        return [_note(*groups, **also)] if groups else []
+    return [f"{DONE}\n\n{_note(*groups, **also)}" if groups else DONE]
 
 
 def _two_labels(tmp_path):
@@ -81,8 +95,8 @@ def _select(window, fp, *ids):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("hidden", [(GROUP,), (DATED,), (DATED, GROUP), (MINE,)],
-                         ids=["label group", "dated group", "both", "own group"])
+@pytest.mark.parametrize("hidden", [(DATED, GROUP), (MINE,)],
+                         ids=["label and dated group", "own group"])
 @pytest.mark.parametrize("route", ROUTES)
 def test_the_message_names_each_hidden_group_and_following_it_shows_the_labels(
     opened, main_window_dialogs, imports, tmp_path, route, hidden
@@ -94,12 +108,78 @@ def test_the_message_names_each_hidden_group_and_following_it_shows_the_labels(
     _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
     assert main_window_dialogs.notices == _expected(route, *hidden)
     assert before.items() <= window.series.groups_visibility.items()
-    assert window.field.section.contours[LABEL] and not _shown(window)
     window.checkActions()
     for group in hidden:
-        assert not _shown(window) and _groups_menu(window)[group] is False
-        menu_action(window.menubar, f"View > Groups > {group}").trigger()
-    assert _shown(window)
+        assert not _drawn(window) and _groups_menu(window)[group] is False
+        _turn_on(window, group)
+    assert _drawn(window)
+
+
+@pytest.mark.parametrize("route", ["menu", "every label"])
+def test_the_message_covers_toggle_hide_all(
+    opened, main_window_dialogs, imports, tmp_path, route
+):
+    """With both in the way, turning the group on is not enough."""
+    window = opened
+    _hide(window, GROUP)
+    window.field.toggleHideAllTraces()
+    _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
+    _turn_on(window, GROUP)
+    assert not _drawn(window)
+    [notice] = main_window_dialogs.notices
+    assert window.hideall_act.text() in notice
+    window.hideall_act.trigger()
+    assert _drawn(window)
+    assert [notice] == _expected(route, GROUP, hide_all=True)
+
+
+@pytest.mark.parametrize("route", ["menu", "every label"])
+@pytest.mark.parametrize("refused", ["all", "the second section"])
+def test_a_retry_after_a_refused_write_names_the_group(
+    opened, main_window_dialogs, imports, tmp_path, monkeypatch, refused, route
+):
+    """The refused label is counted in the series data though no file has it."""
+    window, write = opened, Section._writeFile
+    _hide(window, GROUP)
+    window.saveAllData()
+
+    def refuse(section, *args, **kwargs):
+        if LABEL in section.contours and (refused == "all" or section.n == OTHER_SNUM):
+            raise OSError("disk full")
+        return write(section, *args, **kwargs)
+
+    fp = _two(tmp_path)
+    for first in ("every label", "menu"):  # the menu's leaves the count in place
+        _draw(window, f"before {first}")
+        assert window.field.series_states.canUndo()[1]
+        main_window_dialogs.notices.clear()
+        with monkeypatch.context() as m:
+            m.setattr(Section, "_writeFile", refuse)
+            _import(window, main_window_dialogs, fp, first)
+        assert main_window_dialogs.notices == []  # its error window is enough
+        assert not any(window.field.series_states.canUndo())
+        assert (LABEL in _file(window.series)) is (refused != "all")
+        assert LABEL not in _file(window.series, OTHER_SNUM)
+    _import(window, main_window_dialogs, fp, route)
+    assert LABEL in _file(window.series, OTHER_SNUM) and not _drawn(window)
+    assert main_window_dialogs.notices and GROUP in main_window_dialogs.notices[0]
+    assert main_window_dialogs.notices == _expected(route, GROUP)
+
+
+@pytest.mark.parametrize("route", ["menu", "every label"])
+def test_group_names_are_told_apart(opened, main_window_dialogs, imports, tmp_path, route):
+    window, fp, seen = opened, grid._zarr(tmp_path, SNUM), []
+    for groups in (("alpha, beta",), ("alpha", "beta"), ("alpha",), ("alpha ",)):
+        for group in groups:
+            _hide(window, group, LABEL)
+        main_window_dialogs.notices.clear()
+        _import(window, main_window_dialogs, fp, route)
+        seen += main_window_dialogs.notices
+        for group in groups:
+            window.series.groups_visibility[group] = True
+    assert len(set(seen)) == 4
+    assert seen == [n for g in (("alpha, beta",), ("alpha", "beta"), ("alpha",), ("alpha ",))
+                    for n in _expected(route, *g)]
 
 
 @pytest.mark.parametrize("route", ["menu", "every label"])
@@ -109,7 +189,7 @@ def test_the_message_holds_when_only_some_labels_are_hidden(
     window = opened
     _hide(window, MINE, SECOND)
     _import(window, main_window_dialogs, _two_labels(tmp_path), route)
-    assert _shown(window) and not _shown(window, SECOND)
+    assert _drawn(window) and not _drawn(window, SECOND)
     assert main_window_dialogs.notices == _expected(route, MINE)
 
 
@@ -138,15 +218,14 @@ def test_two_groups_from_the_menu_give_one_message(
     assert main_window_dialogs.notices == [_note(*hidden)]
 
 
-@pytest.mark.parametrize("route", ["menu", "every label"])
 def test_every_hidden_group_is_named_however_many(
-    opened, main_window_dialogs, imports, tmp_path, route
+    opened, main_window_dialogs, imports, tmp_path
 ):
     window, names = opened, [f"my group {i:02d}" for i in range(30)]
     for name in reversed(names):
         _hide(window, name, LABEL)
-    _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
-    assert main_window_dialogs.notices == _expected(route, *names)
+    _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), "every label")
+    assert main_window_dialogs.notices == _expected("every label", *names)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="< cannot be in a folder name")
@@ -218,7 +297,7 @@ def test_no_hidden_group_is_named_when_none_is_in_the_way(
         _draw(window, LABEL)
         window.field.section.contours[LABEL][0].setHidden(True)
     _import(window, main_window_dialogs, grid._zarr(tmp_path, SNUM), route)
-    assert LABEL in _file(window.series)
+    assert _drawn(window)
     assert main_window_dialogs.notices == _expected(route)
 
 

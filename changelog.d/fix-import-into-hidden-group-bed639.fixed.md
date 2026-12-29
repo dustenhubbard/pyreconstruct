@@ -1,2 +1,2 @@
-- **PyReconstruct now tells you when imported labels are in a hidden group.**
-  The message names each hidden group to turn on in View ▸ Groups.
+- **PyReconstruct now lists the groups hiding imported labels.** Turn them on in
+  View ▸ Groups.
