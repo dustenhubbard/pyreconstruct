@@ -2,8 +2,8 @@
 
 ``Surface.generateVolume`` filled every positive trace of a section and then
 cleared every negative trace, so a positive trace drawn inside a negative one
-(an island in a hole) was cleared along with the hole. The mesh, and the volume
-``3D ▸ Export quantitative data`` measures from it, lost the island.
+(an island in a hole) was cleared along with the hole. The mesh, and the surface
+area ``3D ▸ Export quantitative data`` measures on it, lost the island.
 
 The fill now draws the same way and then fills each island back in, less the
 voxels of the negatives ``islandCuts`` lists for it. A section with no island

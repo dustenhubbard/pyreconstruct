@@ -5713,13 +5713,16 @@ class MainWindow(QMainWindow):
         export3DObjects(self.series, obj_names, export_dir, export_type)
 
     def export3DData(self, obj_names):
-        """Export quantitative data from meshes."""
+        """Export the surface area and volume of objects as CSV."""
         
         notify(
-            f"3D surface area and volume measurements depend on the meshing algorithm "
-            f"implemented in PyReconstruct. We recommend verifying proper mesh quality by "
-            f"inspecting objects in the 3D scene before analyzing quantitative data.\n\n"
-            f"Click OK to specificy where to save this data."
+            "A Surface object's volume is each closed trace's area × its section's thickness, "
+            "like the Volume in the Object list. Open traces add nothing. Its surface area is "
+            "measured on the 3D mesh, so check the mesh first. Spheres objects use their trace "
+            "radii.\n\n"
+            "Surface volumes exported by earlier versions came from the mesh. Export them again "
+            "before comparing volumes.\n\n"
+            "Click OK to choose where to save the CSV."
         )
         
         self.saveAllData()
