@@ -329,13 +329,14 @@ def wait(window, seconds=20):
 
 
 def holdReads(monkeypatch):
-    """Hold the reading threads until the event this gives is set."""
+    """Hold the reading threads until the event this gives is set. No time
+    limit, so set it in a `finally`."""
     from PyReconstruct.modules.gui.popup import side_view as gui
     gate = threading.Event()
     real = gui.readRows
 
     def held(source, cuts):
-        gate.wait(10)
+        gate.wait()
         return real(source, cuts)
 
     monkeypatch.setattr(gui, "readRows", held)
@@ -913,8 +914,8 @@ def test_an_alignment_the_series_lost_is_named_and_not_used(main_window):
 
 def test_cancel_stops_and_late_rows_are_dropped(opened, monkeypatch):
     gate = holdReads(monkeypatch)
-    opened.redraw()
     try:
+        opened.redraw()
         assert not opened.cancel_button.isHidden()
         opened.cancel_button.click()
         assert opened.message == f"Canceled: {SECTIONS} of {SECTIONS} sections were not read."
