@@ -982,6 +982,11 @@ and choose **Import labels**, or click **Import Contours**. An import that adds
 labels also clears the undo history, so `Cmd+Z` can't take back an edit you
 made before it.
 
+When a hidden group keeps imported labels out of view, a message lists the
+groups to turn on in **View ▸ Groups**. If **Toggle hide all** is on, turn it
+off too. With **Toggle show all** on, hidden groups are shown and there's no
+message about them.
+
 ### Focus mode
 
 To work on one object, press `P`, then `Cmd+D` to clear the selection. Click

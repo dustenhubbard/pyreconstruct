@@ -90,6 +90,22 @@ def _showImportedGroups(window):
     window.createMenuBar()
 
 
+def _notifyImported(window, names, message=""):
+    """Show the message, and which hidden groups keep the objects in names out of the picture."""
+    hidden = names and [
+        '"' + group.replace('"', '""') + '"'
+        for group, shown in sorted(window.series.groups_visibility.items())
+        if not (shown or window.series.object_groups.getGroupObjects(group).isdisjoint(names))]
+    # the welcome series never saves an import: turning a group on shows nothing there
+    if hidden and not (window.field.show_all_traces or window.series.isWelcomeSeries()):
+        message += ("\n\nImported labels in a hidden group are not shown.\n\n"
+                    f"To show them, go to View ▸ Groups and turn on {', '.join(hidden)}.")
+        if window.field.hide_trace_layer:
+            message += " Then turn off Toggle hide all in the field's View menu."
+    if message:
+        _notifyLiteral(message.strip())
+
+
 def windowGeometrySettings():
     """The settings object the window geometry is saved in.
 
@@ -5257,7 +5273,7 @@ class MainWindow(QMainWindow):
             _showImportedGroups(self)
 
         if imported:  # a failure already showed its error window
-            notify("Labels imported successfully.")
+            _notifyImported(self, written, "Labels imported successfully.")
 
     def shuffleAutosegColors(self):
         """Re-roll the autoseg import color arrangement and refresh the preview.
@@ -7085,7 +7101,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
         
-        remembered = False
+        remembered, names = False, set()
         try:
             for group in groups:
                 if group in os.listdir(zarr_fp):
@@ -7105,10 +7121,12 @@ class MainWindow(QMainWindow):
                     if written:
                         self.field.table_manager.recreateTables()
                         _showImportedGroups(self)
+                        names.update(written)
         except BaseException:
             with suppress(Exception):  # the first error is the one to show
                 self.field.reload()  # or Save writes the field's old copy over the labels
             raise
+        _notifyImported(self, names)  # even if a later group failed: these are in the series
 
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""

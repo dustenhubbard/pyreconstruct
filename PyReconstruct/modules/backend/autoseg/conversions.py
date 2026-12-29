@@ -884,7 +884,7 @@ def labelsToObjects(series : Series, data_fp : str, group : str, ids: list = Non
             ids (list): the labels to import (will import all if None)
             raw_attrs (dict): window, sections, true_mag and alignment to use
                 instead of the ones stored on the zarr's raw array
-            written (list): gets the number of each section about to be saved
+            written (list): gets the name of each trace about to be saved
         Returns:
             (bool) True if every section imported (None if group is missing)
     """
@@ -1449,7 +1449,7 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
     with _SHARED_SERIES_LOCK:
         if section.added_traces:
             if written is not None:
-                written.append(snum)
+                written.extend(added_trace.name for added_trace in section.added_traces)
             section.save()
 
 
