@@ -1232,9 +1232,13 @@ class FieldWidgetBase:
         Series.setPassWriteHook calls this right after each write, before
         the next progress update, so the copies match the file even when the
         pass stops part-way. The action saved the field before its pass and
-        reloads it after, so nothing unsaved is dropped here. A file that
-        cannot be read again leaves the pass's copy in its place (_passCopy),
-        and the read's error stops the pass.
+        reloads it after, so nothing unsaved is dropped here.
+
+        If anything here stops (Ctrl+C, a file that cannot be read again),
+        the field and the open Trace Lists take the pass's own copy, and the
+        pass stops too (Series.passWroteSection). That copy has what the file
+        has, so a save or a section change after the stop writes the pass's
+        change again rather than the copy from before the pass.
 
             Params:
                 written (Section): the pass's own copy, just saved
@@ -1245,40 +1249,23 @@ class FieldWidgetBase:
         # the field's own copy, saved during the pass (the save prompt)
         if written is self.section or written is self.b_section:
             return
-        self.holdPassCopy(written)
-        self.roiDataChanged()
         shown = self.section is not None and self.section.n == written.n
-        error = None
-        # Both held copies are replaced before anything else can raise.
-        if shown:
-            self.section, error = self._passCopy(written)
-            self.section_layer.section = self.section
-        if self.b_section is not None and self.b_section.n == written.n:
-            self.b_section, b_error = self._passCopy(written)
-            self.b_section_layer.section = self.b_section
-            if error is None:
-                error = b_error
-        if shown:
-            self.table_manager.changeSection(self.section)
-        if error is not None:
-            # the pass stops here (Series.passWroteSection)
-            raise error
-
-    def _passCopy(self, written):
-        """A copy of a section a pass just wrote, read from its file, and None;
-        or, if the file cannot be read, the pass's own copy and the error.
-
-        The pass's copy has what the file has, so a save or a section change
-        after the error writes the pass's change again rather than the copy
-        from before the pass.
-
-            Params:
-                written (Section): the pass's own copy, just saved
-        """
         try:
-            return self.series.loadSection(written.n), None
-        except BaseException as e:
-            return written, e
+            self.holdPassCopy(written)
+            self.roiDataChanged()
+            if shown:
+                self.section = self.series.loadSection(written.n)
+                self.section_layer.section = self.section
+            if self.b_section is not None and self.b_section.n == written.n:
+                self.b_section = self.series.loadSection(written.n)
+                self.b_section_layer.section = self.b_section
+            if shown:
+                self.table_manager.changeSection(self.section)
+        except BaseException:
+            self.holdPassCopy(written)
+            if shown:
+                self.table_manager.changeSection(self.section)
+            raise
 
     def reloadImage(self) -> None:
         """Reload the section images (used if transform or image source is modified)."""
