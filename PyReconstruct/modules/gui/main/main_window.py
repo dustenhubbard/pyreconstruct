@@ -82,24 +82,22 @@ def _importLabels(window, written, *args):
                 field.series_states.startOver(filter(None, (field.section, field.b_section)))
 
 
-def _showImportedGroups(window, written):
-    """List new groups in the Groups menu. Goes last: a stop here loses no label.
-
-    Returns the hidden groups that hold an object in written."""
+def _showImportedGroups(window):
+    """List new groups in the Groups menu. Goes last: a stop here loses no label."""
     for group, names in window.series.object_groups.groups.items():
         if names & window.series.data["objects"].keys():  # the series data has one of its objects
             window.series.groups_visibility.setdefault(group, True)
     window.createMenuBar()
-    return {group for group, shown in window.series.groups_visibility.items()
-            if not (shown or window.series.object_groups.getGroupObjects(group).isdisjoint(written))}
 
 
-def _notifyImported(window, hidden, message=""):
-    """Show the message, and which hidden groups keep imported labels out of the picture."""
+def _notifyImported(window, names, message=""):
+    """Show the message, and which hidden groups keep the objects in names out of the picture."""
+    hidden = names and [
+        f'"{group}"' for group, shown in sorted(window.series.groups_visibility.items())
+        if not (shown or window.series.object_groups.getGroupObjects(group).isdisjoint(names))]
     if hidden and not window.field.show_all_traces:
-        names = ", ".join(f'"{group}"' for group in sorted(hidden))
         message += ("\n\nImported labels in a hidden group are not shown.\n\n"
-                    f"To show them, go to View ▸ Groups and turn on {names}.")
+                    f"To show them, go to View ▸ Groups and turn on {', '.join(hidden)}.")
         if window.field.hide_trace_layer:
             message += " Then turn off Toggle hide all in the field's View menu."
     if message:
@@ -5269,10 +5267,11 @@ class MainWindow(QMainWindow):
         self.field.reload()
         self.removeZarrLayer()
         self.field.table_manager.refresh()
-        hidden = _showImportedGroups(self, written) if written else ()
+        if written:
+            _showImportedGroups(self)
 
         if imported:  # a failure already showed its error window
-            _notifyImported(self, hidden, "Labels imported successfully.")
+            _notifyImported(self, written, "Labels imported successfully.")
 
     def shuffleAutosegColors(self):
         """Re-roll the autoseg import color arrangement and refresh the preview.
@@ -7100,7 +7099,7 @@ class MainWindow(QMainWindow):
         # from them, so an edit not yet written there has to be written first
         self.saveAllData()
         
-        remembered, hidden = False, set()
+        remembered, names = False, set()
         try:
             for group in groups:
                 if group in os.listdir(zarr_fp):
@@ -7119,12 +7118,13 @@ class MainWindow(QMainWindow):
                         break
                     if written:
                         self.field.table_manager.recreateTables()
-                        hidden |= _showImportedGroups(self, written)
+                        _showImportedGroups(self)
+                        names.update(written)
         except BaseException:
             with suppress(Exception):  # the first error is the one to show
                 self.field.reload()  # or Save writes the field's old copy over the labels
             raise
-        _notifyImported(self, hidden)  # even if a later group failed: these are in the series
+        _notifyImported(self, names)  # even if a later group failed: these are in the series
 
     def toggleGroupViz(self, group):
         """Toggle visibility of a group."""

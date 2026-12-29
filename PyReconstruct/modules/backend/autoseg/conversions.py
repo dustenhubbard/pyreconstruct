@@ -1449,7 +1449,7 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
     with _SHARED_SERIES_LOCK:
         if section.added_traces:
             if written is not None:
-                written.extend(trace.name for trace in section.added_traces)
+                written.extend(added_trace.name for added_trace in section.added_traces)
             section.save()
 
 

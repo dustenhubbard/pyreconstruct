@@ -182,14 +182,16 @@ def test_group_names_are_told_apart(opened, main_window_dialogs, imports, tmp_pa
                     for n in _expected(route, *g)]
 
 
+@pytest.mark.parametrize("hidden, shown", [(LABEL, SECOND), (SECOND, LABEL)],
+                         ids=["the first", "the last"])
 @pytest.mark.parametrize("route", ["menu", "every label"])
 def test_the_message_holds_when_only_some_labels_are_hidden(
-    opened, main_window_dialogs, imports, tmp_path, route
+    opened, main_window_dialogs, imports, tmp_path, route, hidden, shown
 ):
     window = opened
-    _hide(window, MINE, SECOND)
+    _hide(window, MINE, hidden)
     _import(window, main_window_dialogs, _two_labels(tmp_path), route)
-    assert _drawn(window) and not _drawn(window, SECOND)
+    assert _drawn(window, shown) and not _drawn(window, hidden)
     assert main_window_dialogs.notices == _expected(route, MINE)
 
 
@@ -259,6 +261,42 @@ def test_a_failed_second_group_leaves_the_message_about_the_first(
     _import(window, main_window_dialogs, _two_groups(tmp_path), groups=("labels_x", "labels_y"))
     assert LABEL in _file(window.series) and SECOND not in _file(window.series)
     assert main_window_dialogs.notices == [_note(GROUP)]
+
+
+@pytest.mark.parametrize("label, hidden, named", [
+    (7, (GROUP, "seg_labels_y"), (GROUP, "seg_labels_y")),
+    (7, ("seg_labels_y",), ("seg_labels_y",)),
+    (9, (GROUP, "seg_labels_y"), (GROUP,)),
+], ids=["a shared label", "a shared label, the first group on", "a label of its own"])
+def test_a_second_group_that_fails_part_way_can_hide_the_first_groups_label(
+    opened, main_window_dialogs, tmp_path, monkeypatch, label, hidden, named
+):
+    """It saves one label on SNUM and is refused the next section."""
+    window, write = opened, Section._writeFile
+    fp = _two(tmp_path, blank=1)
+    root = zarr.open_group(fp, mode="a")
+    first = root["labels_x"]
+    second = root.create_dataset("labels_y", shape=first.shape, dtype=first.dtype,
+                                 chunks=first.chunks)
+    second.attrs.update(dict(first.attrs))
+    second[0, 60:80, 60:80] = label
+    second[1, 20:40, 20:40] = 8
+    for group in hidden:
+        _hide(window, group)
+
+    def refuse(section, *args, **kwargs):
+        if section.n == OTHER_SNUM and SECOND in section.contours:
+            raise OSError("disk full")
+        return write(section, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Section, "_writeFile", refuse)
+        _import(window, main_window_dialogs, fp, groups=("labels_x", "labels_y"))
+    assert SECOND not in _file(window.series, OTHER_SNUM)
+    assert not _drawn(window)
+    _turn_on(window, *(g for g in hidden if f'"{g}"' in "".join(main_window_dialogs.notices)))
+    assert len(_drawn(window)) == len(_file(window.series)[LABEL]) == (2 if label == 7 else 1)
+    assert main_window_dialogs.notices == [_note(*named)]
 
 
 @pytest.mark.parametrize("route", ["menu", "every label"])
