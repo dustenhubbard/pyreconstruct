@@ -5716,13 +5716,13 @@ class MainWindow(QMainWindow):
         """Export the surface area and volume of objects as CSV."""
         
         notify(
-            f"A Surface object's surface area is measured on its 3D mesh and depends on the "
-            f"3D quality settings, so inspect the object in the 3D scene first. Its volume is "
-            f"the Volume in the Object list: each closed trace's area × its section's "
-            f"thickness. A Spheres object is measured from its trace radii.\n\n"
-            f"Volumes of Surface objects exported by earlier versions were measured on the "
-            f"mesh and can differ.\n\n"
-            f"Click OK to specify where to save this data."
+            "A Surface object's volume is each closed trace's area × its section's thickness, "
+            "like the Volume in the Object list. Open traces add nothing. Its surface area is "
+            "measured on the 3D mesh, so check the mesh first. Spheres objects use their trace "
+            "radii.\n\n"
+            "Surface volumes exported by earlier versions came from the mesh. Export them again "
+            "before comparing volumes.\n\n"
+            "Click OK to choose where to save the CSV."
         )
         
         self.saveAllData()

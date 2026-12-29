@@ -1152,7 +1152,7 @@ class FieldWidgetObject(FieldWidgetTrace):
 
     @object_function(update_objects=False, reload_field=False, roi_box_ok=True)
     def export3DData(self, obj_names: list):
-        """Export quantitative data from 3D meshes."""
+        """Export the surface area and volume of objects as CSV."""
         self.mainwindow.export3DData(obj_names)
         
     @object_function(update_objects=True, reload_field=False)

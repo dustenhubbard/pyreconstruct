@@ -238,6 +238,7 @@ class Surface(Object3D):
         super().__init__(*args)
         self.default_color = None
         self.traces = {}
+        self.trace_volume = 0.0  # area x thickness, added up by get_3D_meshes
     
     def addTrace(self, trace : Trace, snum : int, tform : Transform = None):
         """Add a trace to the surface data."""

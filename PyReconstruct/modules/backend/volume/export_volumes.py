@@ -10,6 +10,7 @@ import trimesh
 
 from .objects_3D import Surface, Spheres, Contours, meshTform
 
+from PyReconstruct.modules.calc import traceGeometry
 from PyReconstruct.modules.constants import EXPORT_ERRORS
 from PyReconstruct.modules.datatypes import Series
 from PyReconstruct.modules.gui.utils import notify
@@ -177,7 +178,7 @@ def export3DData(series: Series, obj_names: list, output_fp: str, notify_user: b
                 surface_area, volume = obj_data.measure()
                 if type(obj_data) is Surface:
                     # the mesh's volume changes with its voxel size
-                    volume = series.data.getVolume(obj)
+                    volume = obj_data.trace_volume
 
                 csv_str += f"{series_code}{sep}{obj}{sep}{obj_type}{sep}{surface_area}{sep}{volume}\n"
 
@@ -267,7 +268,7 @@ def get_3D_meshes(series: Series, obj_names: list, smoothed: bool = True) -> dic
     # pass, with an estimate, and load only the sections that hold the objects.
     for snum, section in series.enumerateSections(
         message="Building 3D meshes...",
-        section_numbers=sorted(series.getObjectSections(obj_names)),
+        section_numbers=sorted(series.sectionsToRead(obj_names)),
     ):
 
         for obj_name in (wanted & section.contours.keys()):
@@ -277,8 +278,13 @@ def get_3D_meshes(series: Series, obj_names: list, smoothed: bool = True) -> dic
                 section, alignments[obj_name], shifts[snum] if shifts else None
             )
 
+            obj_3D = obj_data[obj_name]
             for trace in section.contours[obj_name]:
-                obj_data[obj_name].addTrace(trace, snum, tform)
+                obj_3D.addTrace(trace, snum, tform)
+                if trace.closed and type(obj_3D) is Surface:
+                    # measured as the Object list does, from the traces read here
+                    area = traceGeometry(tform.mapPointsArray(trace.points))[1]
+                    obj_3D.trace_volume += (-area if trace.negative else area) * section.thickness
 
     return obj_data
 

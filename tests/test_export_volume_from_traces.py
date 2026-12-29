@@ -2,12 +2,14 @@
 
 The CSV's Volume was the mesh's. The mesh covers every voxel a trace reaches
 into, so it read high for round and thin objects, and it changed with the XY
-resolution and with smoothing. Volume is now ``SeriesData.getVolume``: each
-closed trace's area times its section's thickness, negative traces
-subtracting, the number the Object list shows. SurfaceArea is still the
-mesh's.
+resolution and with smoothing. Volume is now each closed trace's area times
+its section's thickness, negative traces subtracting: the number the Object
+list shows. It is added up from the traces the mesh is built from, not read
+from the list's own numbers, which can be older than the section files.
+SurfaceArea is still the mesh's.
 """
 import csv
+import json
 import math
 
 import pytest
@@ -181,6 +183,118 @@ def test_an_object_without_a_mesh_is_still_left_out(draw, notices, tmp_path):
     assert "Could not be measured (see console): hole." in notices[0]
 
 
+def test_volume_equals_the_lists_full_value(draw, notices, tmp_path):
+    drawings = [traces for traces, _ in DRAWINGS.values()]
+    series = draw(
+        [(f"o{i}", n, points, fields) for i, traces in enumerate(drawings)
+         for n in (0, 2, 5) for points, fields in traces]
+        + [(f"o{i}", 6, circle(0.3 + i / 100), {}) for i in range(len(drawings))],
+        {0: .04, 2: .07, 5: .11, 6: .03},
+    )
+    for _, section in series.enumerateSections(show_progress=False):
+        section.tforms["skewed"] = Transform([1.3, .2, 5, -.1, .9, 7])
+        section.save()
+    names = sorted(series.data["objects"])
+    for name in names[::2]:
+        series.setAttr(name, "alignment", "skewed")
+    series.setAttr(names[0], "locked", True)
+    series.data.refresh(show_progress=False)
+    rows = export(series, names, tmp_path)
+    assert set(rows) == set(names)
+    for name in names:
+        assert float(rows[name]["Volume"]) == pytest.approx(
+            series.data.getVolume(name), rel=1e-12, abs=0), name
+
+
+# ------------------------------------------- the list's numbers can be older
+def same_after_refresh(series, folder, name="o"):
+    """The object's row, which a refresh of the series data must not change."""
+    row = export(series, [name], folder)[name]
+    series.data.refresh(show_progress=False)
+    assert export(series, [name], folder)[name] == row
+    return row
+
+
+def test_a_rename_onto_an_object_measures_both_in_the_alignment_it_gets(draw, notices, tmp_path):
+    series = draw([("o", 0, SQUARE, {}), ("wide_one", 1, SQUARE, {})])
+    for _, section in series.enumerateSections(show_progress=False):
+        section.tforms["wide"] = Transform([2, 0, 0, 0, 1, 0])
+        section.save()
+    series.setAttr("o", "alignment", None)
+    series.setAttr("wide_one", "alignment", "wide")
+    series.data.refresh(show_progress=False)
+    series.editObjectAttributes(["wide_one"], name="o")
+    assert series.getAttr("o", "alignment") == "wide"
+    assert float(same_after_refresh(series, tmp_path)["Volume"]) == pytest.approx(.2)
+
+
+def test_an_edit_that_could_not_be_saved_is_not_in_the_volume(draw, notices, tmp_path, monkeypatch):
+    """The surface area is of the drawing in the file, so the volume is too."""
+    series = draw([("o", 0, SQUARE, {})])
+    section = series.loadSection(0)
+
+    def refuse(*args):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(section), "_writeFile", refuse)
+        with pytest.raises(OSError):
+            series.editObjectRadius(["o"], 2)
+    assert float(same_after_refresh(series, tmp_path)["Volume"]) == pytest.approx(.05)
+
+
+def test_a_section_file_replaced_by_a_wider_drawing_is_measured(draw, notices, tmp_path):
+    series = draw([("o", 0, SQUARE, {})])
+    section = series.loadSection(0)
+    section.save()  # with the local store on, the file is a stub until a save
+    data = section.getDict()
+    for trace in data["contours"]["o"]:
+        trace[0] = [3 * x for x in trace[0]]
+    swap = tmp_path / "swap"
+    swap.write_text(json.dumps(data))
+    swap.replace(section.filepath)
+    assert series.data.getVolume("o") == pytest.approx(.05)
+    assert float(same_after_refresh(series, tmp_path)["Volume"]) == pytest.approx(.15)
+
+
+def test_a_section_the_list_does_not_know_about_counts(draw, notices, tmp_path):
+    series = draw([("o", 0, SQUARE, {})])
+    section = series.loadSection(1)
+    trace = Trace("o", (255, 0, 0), True)
+    trace.points = SQUARE
+    section.addTrace(trace, log_event=False)
+    section.save(update_series_data=False)
+    assert series.getObjectSections(["o"]) == {0}
+    assert 1 in series.data.uncertainSections()
+    assert float(same_after_refresh(series, tmp_path)["Volume"]) == pytest.approx(.1)
+
+
+@pytest.mark.parametrize("change", ["add", "delete"])
+def test_a_change_while_the_meshes_are_measured_is_not_half_counted(
+    draw, notices, tmp_path, change,
+):
+    series = draw([("o", 0, SQUARE, {})])
+    before = export(series, ["o"], tmp_path)["o"]
+    changed = []
+
+    class Editing(NullProgressReporter):
+        def set_progress(self, percent):
+            if self.text.startswith("Measuring") and not changed:
+                changed.append(change)
+                section = series.loadSection(0)
+                if change == "delete":
+                    section.deleteTraces(section.tracesAsList())
+                else:
+                    trace = Trace("o", (255, 0, 0), True)
+                    trace.points = rect(2, 0, 1, 1)
+                    section.addTrace(trace, log_event=False)
+                section.save()
+
+    series.setProgressReporter(Editing)
+    assert export(series, ["o"], tmp_path)["o"] == before
+    assert changed and float(before["Volume"]) == pytest.approx(.05)
+
+
 @pytest.mark.gui
 def test_the_object_lists_menu_exports_the_volumes_it_shows(
     main_window, main_window_dialogs, local_series_settings, notices, tmp_path, monkeypatch,
@@ -223,3 +337,4 @@ def test_the_object_lists_menu_exports_the_volumes_it_shows(
     message = main_window_dialogs.notices[-1]
     assert "the Volume in the Object list" in message
     assert "exported by earlier versions" in message
+    assert "Open traces add nothing" in message
