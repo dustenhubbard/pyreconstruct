@@ -171,13 +171,10 @@ class FieldWidgetTrace(FieldWidgetBase):
         range_y = max_y - min_y
         self.series.window = [min_x - range_x/2, min_y - range_y/2, range_x * 2, range_y * 2]
 
-        # Set the trace as the only selected trace. A trace nobody can see is
-        # not selected; a locked object's trace is, the same as anywhere else
-        # (lock guards edits, not selection).
-        if trace.hidden or self.hide_trace_layer:
-            self.section.selected_traces = []
-        else:
-            self.section.selected_traces = [trace]
+        # Set the trace as the only selected trace. A trace the field does not
+        # draw is not selected; a locked object's trace is, the same as
+        # anywhere else (lock guards edits, not selection).
+        self.section.selected_traces = self.drawnTraces([trace])
 
         self.generateView()
     
@@ -262,11 +259,8 @@ class FieldWidgetTrace(FieldWidgetBase):
             
         ]
 
-        # set the selected traces
-        self.section.selected_traces = []
-        for trace in traces:
-            if not trace.hidden and not self.hide_trace_layer:
-                self.section.addSelectedTrace(trace)
+        # select the traces the field draws, and no others
+        self.section.selected_traces = self.drawnTraces(traces)
 
         self.generateView()
     

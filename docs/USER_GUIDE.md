@@ -959,6 +959,10 @@ Also in the field menu:
 section. **Series ▸ Find first object contour…** (`Cmd+F`) jumps to an
 object's first contour anywhere in the series.
 
+Both move the view to the contour and select its traces that are shown. A
+hidden trace, or one in a hidden group, isn't selected unless **Toggle show
+all** (`A`) is on.
+
 ### Undo and redo
 
 For an edit made on one section, **Undo** (`Cmd+Z`) and **Redo** (`Cmd+Y`)
