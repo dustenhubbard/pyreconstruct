@@ -70,12 +70,11 @@ class _TabDragFilter(QObject):
 
 class TableManager():
 
-    def __init__(self, series : Series, section : Section, series_states, mainwindow):
+    def __init__(self, series : Series, section : Section, mainwindow):
         """Create the object table manager.
         
             Params:
                 series (Series): the series object
-                series_states (SeriesStates): the series states object for the series
                 mainwindow (MainWindow): the parent main window object
         """
         self.tables = dict(
@@ -84,13 +83,22 @@ class TableManager():
         self.series = series
         self.section = section
         self.mainwindow = mainwindow
-        self.series_states = series_states
         self._tab_drag_filter = _TabDragFilter(self)
         # the docked lists hidden by the collapse toggle, in hide order;
         # non-empty IS the collapsed state
         self._collapsed = []
         # the Section list's Autoseg labels column, scanned per labels source
         self.autoseg_labels = AutosegLabels(mainwindow, self._showAutosegLabels)
+
+    @property
+    def series_states(self):
+        """The field's undo history (SeriesStates), read each time.
+
+        Inserting, deleting or reordering sections gives the field a new one
+        (FieldWidgetBase.clearStates). A copy kept here or in a list would
+        still be the old one, which Undo and Redo no longer read.
+        """
+        return self.mainwindow.field.series_states
 
     def _showAutosegLabels(self, section_numbers=None):
         """Show Autoseg labels states in every Section list."""

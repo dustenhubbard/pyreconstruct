@@ -62,7 +62,7 @@ def _manager(dock_mainwindow):
     from PyReconstruct.modules.backend.table.manager import TableManager
 
     return TableManager(
-        dock_mainwindow.series, dock_mainwindow.section, {}, dock_mainwindow
+        dock_mainwindow.series, dock_mainwindow.section, dock_mainwindow
     )
 
 

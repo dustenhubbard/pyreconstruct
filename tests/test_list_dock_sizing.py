@@ -85,7 +85,7 @@ def manager(dock_mainwindow):
     from PyReconstruct.modules.backend.table.manager import TableManager
 
     return TableManager(
-        dock_mainwindow.series, dock_mainwindow.section, {}, dock_mainwindow
+        dock_mainwindow.series, dock_mainwindow.section, dock_mainwindow
     )
 
 
@@ -191,7 +191,7 @@ def test_stub_mainwindows_without_tabify_still_work(qapp, real_series):
             self.docked.append(widget)
 
     recorder = Recorder()
-    manager = TableManager(real_series, None, {}, recorder)
+    manager = TableManager(real_series, None, recorder)
     assert manager._dockedAnchor(None) is None
 
 

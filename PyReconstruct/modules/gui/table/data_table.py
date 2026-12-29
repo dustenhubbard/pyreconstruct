@@ -1,5 +1,6 @@
 import csv
 import re
+from contextlib import contextmanager, suppress
 
 from PySide6.QtWidgets import (
     QMainWindow, 
@@ -241,9 +242,6 @@ class DataTable(QDockWidget):
         self.series = series
         self.mainwindow = mainwindow
 
-        # get the series states
-        self.series_states = manager.series_states
-
         # set desired format for widget
         self.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)  # can be docked to right or left side
         self.setWindowTitle(f"{self.name.capitalize()} List")
@@ -277,6 +275,51 @@ class DataTable(QDockWidget):
         # save manager object
         self.manager = manager
     
+    @property
+    def series_states(self):
+        """The undo history the edits go into (TableManager.series_states)."""
+        return self.manager.series_states
+
+    @contextmanager
+    def undoStep(self):
+        """One undo step for an edit of the series data.
+
+        If the edit raises before it changes the objects, groups or columns,
+        Undo and Redo go back to what they were. If it raises after, its step
+        stays and the series is marked modified, so closing asks to save it.
+        """
+        states = self.series_states
+        kept = states.keepRedo()
+        states.addState()
+        try:
+            yield
+        except BaseException:
+            with suppress(BaseException):
+                self.settleStep(states, kept, states.undos[-1].seriesDataChanged(self.series))
+            raise
+
+    def settleStep(self, states, kept : tuple, changed : bool):
+        """Leave the history and the window right for what an edit changed.
+
+            Params:
+                states (SeriesStates): the history the edit's step went into
+                kept (tuple): from states.keepRedo, called before the step
+                changed (bool): True if the edit changed the series
+        """
+        if not changed:
+            states.withdrawState(kept)
+        if not self.showsOpenSeries():
+            return
+        if changed:
+            self.mainwindow.seriesModified(True)
+        else:
+            self.mainwindow.checkActions()
+
+    def showsOpenSeries(self) -> bool:
+        """False once the list's series was closed or replaced in the window,
+        which a progress update can do during an edit."""
+        return self.mainwindow.series is self.series and not self.series.closed
+
     def _onTopLevelChanged(self, floating : bool):
         """Shape a list's floating life; runs on every float and re-dock.
 

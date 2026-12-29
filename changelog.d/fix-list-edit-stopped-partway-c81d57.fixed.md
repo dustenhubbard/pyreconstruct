@@ -1,0 +1,1 @@
+- **Closing after a failed read in the Flag List asks to save the flags already changed.**

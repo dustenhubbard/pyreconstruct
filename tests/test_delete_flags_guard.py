@@ -8,31 +8,44 @@ seriesModified(True), falsely marking the series as having unsaved changes.
 Exercised against a duck-typed stub.
 """
 import types
+from unittest import mock
 
 from PyReconstruct.modules.gui.table import flag as flagmod
 
 
 def _stub(selected):
-    rec = {"enum": 0, "reload": 0, "modified": []}
+    rec = {"enum": 0, "reload": 0, "modified": [], "saved": []}
+
+    # the section holds the flags selected
+    section = types.SimpleNamespace(
+        n=0, flags=list(selected), save=lambda: rec["saved"].append(list(section.flags))
+    )
+    section.removeFlag = section.flags.remove
+
+    def one_section():
+        yield 0, section
 
     def enumerate_sections(*a, **k):
         rec["enum"] += 1
-        return iter([])  # no sections needed for this test
+        return one_section()
 
-    series = types.SimpleNamespace(user="u", enumerateSections=enumerate_sections)
+    series = types.SimpleNamespace(
+        user="u", closed=False, enumerateSections=enumerate_sections
+    )
     mainwindow = types.SimpleNamespace(
+        series=series,
         saveAllData=lambda: None,
         field=types.SimpleNamespace(
             reload=lambda: rec.__setitem__("reload", rec["reload"] + 1)
         ),
         seriesModified=lambda m=True: rec["modified"].append(m),
     )
-    stub = types.SimpleNamespace(
-        getSelected=lambda: list(selected),
-        series=series,
-        series_states=None,
-        mainwindow=mainwindow,
-        manager=types.SimpleNamespace(updateFlags=lambda s: None),
+    stub = flagmod.FlagTableWidget.__new__(flagmod.FlagTableWidget)
+    stub.getSelected = lambda: list(selected)
+    stub.series = series
+    stub.mainwindow = mainwindow
+    stub.manager = types.SimpleNamespace(
+        updateFlags=lambda s: None, series_states=mock.Mock(undos=[])
     )
     return stub, rec
 
@@ -49,10 +62,13 @@ def test_delete_flags_no_selection_is_noop():
 
 def test_delete_flags_with_selection_proceeds():
     # a non-empty selection still runs the delete path (behavior preserved)
-    stub, rec = _stub([types.SimpleNamespace(snum=0)])
+    flag = types.SimpleNamespace(snum=0)
+    flag.equals = lambda other: other is flag
+    stub, rec = _stub([flag])
 
     flagmod.FlagTableWidget.deleteFlags(stub)
 
     assert rec["enum"] == 1
+    assert rec["saved"] == [[]], "the flag must be gone from the section saved"
     assert rec["reload"] == 1
-    assert rec["modified"] == [True]
+    assert set(rec["modified"]) == {True}

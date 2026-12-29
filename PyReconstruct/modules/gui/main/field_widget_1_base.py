@@ -242,7 +242,6 @@ class FieldWidgetBase:
 
         ## Load/clear series states
         self.clearStates()
-        self.series_states[self.section]  # initialize the current section
 
         ## Create section view
         self.section_layer = SectionLayer(self.section, self.series)
@@ -287,7 +286,6 @@ class FieldWidgetBase:
         self.table_manager = TableManager(
             self.series,
             self.section,
-            self.series_states,
             self.mainwindow,
         )
 
@@ -871,6 +869,10 @@ class FieldWidgetBase:
     def clearStates(self) -> None:
         """Create/clear the states for each section."""
         self.series_states = SeriesStates(self.series)
+        # the section shown can be edited before it is opened again, unless
+        # it was just deleted
+        if self.section.n in self.series.sections:
+            self.series_states[self.section]
 
     def saveState(self) -> None:
         """Save the current traces and transform.
@@ -1214,6 +1216,16 @@ class FieldWidgetBase:
         # notify that the series has been modified
         self.mainwindow.seriesModified(True)
     
+    def holdPassCopy(self, written) -> None:
+        """Put the pass's own copy in place of the held ones, reading no file.
+        A close that saves the field then cannot write an older one."""
+        if written.series is not self.series:
+            return
+        if self.section is not None and self.section.n == written.n:
+            self.section = self.section_layer.section = written
+        if self.b_section is not None and self.b_section.n == written.n:
+            self.b_section = self.b_section_layer.section = written
+
     def refreshPassWrite(self, written) -> None:
         """Reload the held copies of a section a pass over the files wrote.
 
@@ -1233,6 +1245,7 @@ class FieldWidgetBase:
         # the field's own copy, saved during the pass (the save prompt)
         if written is self.section or written is self.b_section:
             return
+        self.holdPassCopy(written)
         self.roiDataChanged()
         shown = self.section is not None and self.section.n == written.n
         error = None
