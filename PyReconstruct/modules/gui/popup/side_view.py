@@ -8,14 +8,12 @@ the working files.
 
 import math
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -41,7 +39,6 @@ from PyReconstruct.modules.backend.view.side_view import (
     Cut,
     Row,
     crossings,
-    cutCenter,
     imageBytes,
     objectOutlines,
     outlineCenter,
@@ -70,25 +67,6 @@ def tickStep(span : float, count : int) -> float:
         if raw <= m * power * 1.0001:
             return m * power
     return 10 * power
-
-
-def sameOutlines(a : list, b : list) -> bool:
-    """Whether two lists of (points, closed) outlines are one. Saving rounds
-    points."""
-    return len(a) == len(b) and all(
-        p[1] == q[1] and p[0].shape == q[0].shape and np.allclose(p[0], q[0], rtol=0, atol=1e-6)
-        for p, q in zip(a, b)
-    )
-
-
-class StatusLine(QLabel):
-    """Tells which text has been on screen."""
-
-    painted = Signal(str)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        self.painted.emit(self.text())
 
 
 class CutPicture(QWidget):
@@ -287,14 +265,9 @@ class SideViewWindow(QWidget):
         self.resize(1040, 720)
 
         self.name = None          # the object, or None for the view's middle
-        self.trace = None         # its selected trace
-        self.drawn = []           # the object's outlines there when it was last found
-        self.question = ""        # asks for a selection, once that trace is lost
-        self.asked_at = None      # when the question came on screen
-        self.near = None          # the section the cut's place is taken from
+        self.place = None         # where the cuts go through, before any transform
+        self.near = None          # on this section, or None once it is deleted
         self.near_file = None     # and its file, which it keeps when renumbered
-        self.place = None         # that place, before any transform
-        self.from_section = None  # the section the rows are read outward from
         self.outlines = {}        # section number -> the object's outlines
         self.files = {}           # section number -> its file, as last drawn
         # one pool for every read, so a read under way when the next one starts
@@ -341,8 +314,11 @@ class SideViewWindow(QWidget):
         self.marks.setChecked(True)
         self.marks.toggled.connect(self._applyLook)
         self.redraw_button = QPushButton("Redraw")
-        self.redraw_button.setToolTip("Read the images, traces and alignments again")
-        self.redraw_button.clicked.connect(lambda: self.redraw(clicked=True))
+        self.redraw_button.setToolTip(
+            "Read the images, traces and alignments again, in the same place.\n"
+            "To move the cuts, select a trace and choose Side view again."
+        )
+        self.redraw_button.clicked.connect(self.redraw)
 
         def labeled(text, *widgets):
             row = QHBoxLayout()
@@ -401,8 +377,7 @@ class SideViewWindow(QWidget):
         scroll.setWidget(content)
         self.scroll = scroll
 
-        self.status = StatusLine()
-        self.status.painted.connect(self._questionShown)
+        self.status = QLabel()
         self.status.setWordWrap(True)  # a long message must not widen the window
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(200)
@@ -425,13 +400,12 @@ class SideViewWindow(QWidget):
 
     def showSelection(self):
         """Cut through the field's selected trace, or through the middle of
-        its view when none is selected, and bring the window up."""
+        its view when none is selected, and bring the window up. Only this
+        chooses the place: until the next time, the cuts stay there."""
         section = self.mainwindow.field.section
         self.near = section.n
         self.near_file = self.series.sections[section.n]
-        self.drawn = []
-        self._ask("")
-        self.trace = trace = section.selected_traces[0] if section.selected_traces else None
+        trace = section.selected_traces[0] if section.selected_traces else None
         if trace is not None:
             self.name = trace.name
             color = QColor(*trace.color)
@@ -500,13 +474,9 @@ class SideViewWindow(QWidget):
     def redrawSoon(self, *_):
         self.redraw_timer.start()
 
-    def redraw(self, clicked : bool = False):
-        """Read every row again, with the controls as they are now.
-
-            Params:
-                clicked (bool): the user clicked Redraw, which can answer the
-                    question that _followTrace asks
-        """
+    def redraw(self, *_):
+        """Read every row again in the same place, with the controls as they
+        are now."""
         self.cancel()
         self._fillAlignments(self.left.currentData(), self.right.currentData())
         field = self.mainwindow.field
@@ -524,16 +494,10 @@ class SideViewWindow(QWidget):
         if self.name is not None:
             self.on = self.series.sectionsToRead([self.name]) | {s.n for s in self.live}
         self.problems = []
-        if self.name is not None and self.near is not None:
-            self._followTrace(self._outlinesOn(self.near), clicked)
-        # with its section deleted, the object is looked for from the middle
-        near = self.near if self.near is not None else (low + high) // 2
         self.cuts = {}
         alignments = (self.left.currentData(), self.right.currentData())
         for column, alignment in enumerate(alignments):
-            center = None
-            if alignment is not None:
-                center = cutCenter(self.sources, alignment, near, self._pointOn)
+            center = self._center(alignment)
             for axis in (ALONG_X, ALONG_Y):
                 cut = Cut(alignment, center, axis, self.width_um.value()) if center else None
                 picture, title = self.pictures[column, axis], self.titles[column, axis]
@@ -546,20 +510,14 @@ class SideViewWindow(QWidget):
             self.grid.setColumnStretch(column, int(alignment is not None))
         self._applyLook()
 
-        lost = None
-        if self.name is None:
-            lost = "The section this was cut from" if self.near is None else None
-        elif not self.cuts and not any(self._outlinesOn(n) for n in self.sources):
-            lost = f'"{self.name}"'
-        if lost:
-            self.problems.insert(0, f"{lost} is no longer in the series. Select a trace and choose Side view again")
-        elif self.cuts and self.name is not None and not self._outlinesOn(self.near):
+        if self.near is None:
             self.problems.append(
-                f'No trace of "{self.name}" was found on the section you started from, '
-                "so the cuts go through the nearest section with one"
+                "The section the cuts went through is no longer in the series. "
+                "Select a trace and choose Side view again"
             )
+        elif self.name is not None and not any(self._outlinesOn(n) for n in self.sources) and not self.problems:
+            self.problems.append(f'"{self.name}" is no longer in the series, so it is not marked')
         self.numbers = numbers
-        self.from_section = near
         if numbers and self.cuts:
             self._startReading()
         else:
@@ -570,69 +528,19 @@ class SideViewWindow(QWidget):
             return ""
         own = " (this object's alignment)" if alignment == self.objectAlignment() else ""
         if cut is None:
-            return f"{alignment}{own}: no section to cut through"
+            why = "no section to cut through" if self.near is None else f"no transform on section {self.near}"
+            return f"{alignment}{own}: {why}"
         x, y = cut.center
         where = f"along x, at y = {y:.2f} µm" if cut.axis == ALONG_X else f"along y, at x = {x:.2f} µm"
         return f"{alignment}{own}: cut {where}"
 
-    def _pointOn(self, n : int):
-        """The cut's place on a section, before any transform."""
-        if self.name is not None:
-            outlines = self._outlinesOn(n)
-            return self.place if n == self.near and outlines else outlineCenter(outlines)
-        if n == self.near:
-            return self.place
-        # the same field point the view had, in the alignment the field shows
-        here = self.sources[self.near].tforms.get(self.series.alignment) if self.near in self.sources else None
-        there = self.sources[n].tforms.get(self.series.alignment)
-        if here is None or there is None:
-            return None
-        return there.map(*here.map(*self.place), inverted=True)
-
-    def _followTrace(self, outlines : list, clicked : bool):
-        """Take the cut's place from the trace the window was opened on, where
-        it is now. An undo, or paging away and back, makes a section's traces
-        anew, and nothing then tells which one it was: another can have its
-        outline. So the place stays, no trace is followed, and if the outlines
-        are not as last drawn the window asks for the trace to be selected."""
-        traces, selected = [], []
-        for section in self.live:
-            if section.n == self.near:
-                traces = list(section.contours.get(self.name, ()))
-                selected = section.selected_traces
-        found = [i for i, trace in enumerate(traces) if trace is self.trace]
-        if not found and clicked and self._questionRead():
-            found = [i for i, trace in enumerate(traces) if any(trace is t for t in selected)]
-        if len(found) == 1:
-            self.trace = traces[found[0]]
-            self.drawn = outlines
-            self.place = outlineCenter([outlines[found[0]]])
-        elif outlines and not sameOutlines(outlines, self.drawn):
-            self._ask(
-                f'The traces of "{self.name}" on section {self.near} changed, so the cuts stay where they were. '
-                "To move them, select one there and click Redraw."
-            )
-            return
-        self._ask("")
-
-    def _ask(self, question : str):
-        """Keep a question in the status line until it is answered or no
-        longer needed."""
-        self.question = question
-        if not question:
-            self.asked_at = None
-
-    def _questionShown(self, text : str):
-        if self.question and self.question in text and self.asked_at is None:
-            self.asked_at = time.monotonic()
-
-    def _questionRead(self) -> bool:
-        """Whether a click can answer the question: a selection made before it
-        was on screen may be for something else, and so may the second click
-        of a double click."""
-        return self.asked_at is not None and (
-            time.monotonic() - self.asked_at > QApplication.doubleClickInterval() / 1000
-        )
+    def _center(self, alignment):
+        """Where the cuts go through in an alignment's field, or None. It is
+        the same place in the tissue in each, on the section it was chosen on
+        and no other: the object can be elsewhere on the next one."""
+        source = self.sources.get(self.near)
+        tform = source.tforms.get(alignment) if source is not None else None
+        return tform.map(*self.place) if tform is not None else None
 
     def _outlinesOn(self, n : int) -> list:
         """The object's outlines on a section, read once for each redraw."""
@@ -662,7 +570,7 @@ class SideViewWindow(QWidget):
                 self.rows_read.emit((stopped, index, keys, rows))
 
         # from the cut's own section outward, so what matters comes first
-        for i in sorted(range(len(self.numbers)), key=lambda i: abs(self.numbers[i] - self.from_section)):
+        for i in sorted(range(len(self.numbers)), key=lambda i: abs(self.numbers[i] - self.near)):
             self.readers.submit(read, i, self.sources[self.numbers[i]])
         self.progress.setRange(0, len(self.numbers))
         self.progress.setValue(0)
@@ -725,7 +633,6 @@ class SideViewWindow(QWidget):
             picture.setMarksShown(self.marks.isChecked())
 
     def _say(self, text : str):
-        text = f"{self.question} {text}".strip()
         self.message = text
         self.status.setText(text)
 
@@ -760,6 +667,6 @@ class SideViewWindow(QWidget):
         """Close, and let go of everything read from the series."""
         self.close()
         self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
-        self.files, self.trace, self.drawn = {}, None, []
+        self.files = {}
         for picture in self.pictures.values():
             picture.setCut(None, [], [])

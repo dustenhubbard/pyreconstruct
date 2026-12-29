@@ -320,30 +320,6 @@ def outlineCenter(outlines : list):
     return tuple(float(v) for v in (low + high) / 2)
 
 
-def cutCenter(sources : dict, alignment : str, near : int, pointOn):
-    """Where a cut in an alignment goes through: the same place in the tissue
-    for every alignment, though its field position differs between them.
-
-        Params:
-            sources (dict): number -> SectionSource
-            alignment (str): the cut's alignment
-            near (int): the section to take the place from. The nearest that
-                has the alignment and a point is used if it does not
-            pointOn (callable): section number -> the point there before any
-                transform, or None
-        Returns:
-            (tuple): x, y in the alignment's field; None if no section has one
-    """
-    for n in sorted(sources, key=lambda n: (abs(n - near), n)):
-        tform = sources[n].tforms.get(alignment)
-        if tform is None:
-            continue
-        point = pointOn(n)
-        if point is not None:
-            return tform.map(*point)
-    return None
-
-
 def crossings(outlines : list, tform : Transform, cut : Cut) -> list:
     """Where the outlines cross a cut's line on one section.
 
