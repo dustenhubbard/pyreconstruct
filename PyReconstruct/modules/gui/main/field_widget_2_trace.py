@@ -236,8 +236,9 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         zoom = self.series.getOption("find_zoom")
 
-        new_range_x = range_x + ((100 - zoom)/100 * (max_img_dist - range_x))
-        new_range_y = range_y + ((100 - zoom)/100 * (max_img_dist - range_y))
+        # never smaller than the contour, which can span more than max_img_dist
+        new_range_x = max(range_x, range_x + ((100 - zoom)/100 * (max_img_dist - range_x)))
+        new_range_y = max(range_y, range_y + ((100 - zoom)/100 * (max_img_dist - range_y)))
 
         new_x = min_x - ( (new_range_x - range_x) / 2 )
         new_y = min_y - ( (new_range_y - range_y) / 2 )

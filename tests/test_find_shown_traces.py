@@ -5,6 +5,9 @@ its own, but not one in a hidden group, so the next arrow key moved a trace
 nobody could see and Save kept the move. With Toggle show all on it was the
 other way round: a hidden trace is on screen, and Find did not select it.
 
+A contour wider or taller than the largest coordinate of the image got a view
+smaller than itself, so its outer traces were selected outside the view.
+
 Driven against a real `MainWindow` over a writable copy of a real series, with
 each command that finds a trace, the real keys, Save and reopen, with the
 local store off and on. Three squares are added to the section shown: `prior`
@@ -12,10 +15,11 @@ at x = 2, `target` at x = 5, hidden on its own, and `other` at x = 8.
 """
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 
-from PyReconstruct.modules.datatypes import Ztrace, store_save
+from PyReconstruct.modules.datatypes import Transform, Ztrace, store_save
 from tests.test_focus_entry_hidden_trace import (
     _click,
     _disk_min_xs,
@@ -373,3 +377,123 @@ def test_find_keeps_the_selected_z_trace_points(window, method):
 
     assert _selected(window) == []
     assert section.selected_ztraces == [(ztrace, 0)]
+
+
+# --- the view holds the whole contour -----------------------------------------
+
+IMAGE = 1024  # pixels on each side
+
+
+def _image(window, folder, dx, dy):
+    """Show an image on the section, moved by dx and dy image widths."""
+    section = window.field.section
+    image = QImage(IMAGE, IMAGE, QImage.Format_RGB32)
+    image.fill(Qt.gray)
+    window.series.src_dir, section.src = str(folder), "image.png"
+    assert image.save(str(folder / section.src))
+    window.field.section_layer.loadImage()
+    assert window.field.section_layer.image_found
+    side = IMAGE * section.mag
+    section.tforms[window.series.alignment] = Transform(
+        [1, 0, dx * side, 0, 1, dy * side]
+    )
+
+
+def _contour(window, side, places, hidden=False):
+    """Make `target` squares of this side with their lower left corners here."""
+    section = window.field.section
+    first = section.contours["target"][0]
+    for x, y in places:
+        trace = first.copy()
+        trace.points = [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
+        trace.hidden = hidden
+        section.addTrace(trace, log_event=False)
+    section.removeTrace(first, log_event=False)
+    window.field.saveState()
+    return section.contours["target"].getTraces()
+
+
+def _all_in_view(window, traces):
+    """Each trace is drawn, and its bounds are in the view."""
+    x, y, w, h = window.series.window
+    off = 1e-9 * max(w, h)
+    for trace in traces:
+        x0, y0, x1, y1 = trace.getBounds(window.field.section.tform)
+        assert x - off <= x0 and x1 <= x + w + off
+        assert y - off <= y0 and y1 <= y + h + off
+    drawn = window.field.section_layer.traces_in_view
+    assert {id(t) for t in traces} <= {id(t) for t in drawn}
+
+
+@pytest.mark.parametrize("shown_by", ["show all", "normal"])
+@pytest.mark.parametrize("image", [True, False], ids=["image", "no image"])
+@pytest.mark.parametrize("command", ["find contour", "find first object contour"])
+def test_find_shows_every_trace_it_selects(
+    window, monkeypatch, tmp_path, command, image, shown_by
+):
+    """Three squares far apart; the outer two are at the ends of the view."""
+    field = window.field
+    n = field.section.n
+    unit = 100
+    if image:
+        _image(window, tmp_path, -0.9, -0.9)
+        unit = IMAGE * field.section.mag / 2
+    traces = _contour(
+        window, unit / 50, [(0, unit), (unit, unit), (2 * unit, unit)],
+        hidden=shown_by == "show all",
+    )
+    if shown_by == "show all":
+        _key(window, Qt.Key_A)
+    _away(window)
+
+    COMMANDS[command](window, "target", monkeypatch)
+
+    assert {id(t) for t in field.section.selected_traces} == {id(t) for t in traces}
+    _all_in_view(window, traces)
+    before = _min_xs(field.section, ["target"])["target"]
+    _key(window, Qt.Key_Right)
+    moved = [round(x + 0.1, 4) for x in before]
+    assert _reopened(window, n)["target"] == pytest.approx(moved, abs=2e-4)
+
+
+@pytest.mark.parametrize("size", [(900, 300), (300, 900)], ids=["wide", "tall"])
+@pytest.mark.parametrize("ends", [(200, 0), (0, 200), (200, 200)],
+                         ids=["across", "up", "diagonal"])
+def test_the_view_holds_the_contour_in_a_wide_and_a_tall_window(window, size, ends):
+    window.field.pixmap_dim = size
+    traces = _contour(window, 1, [(0, 0), ends])
+
+    window.field.findContour("target")
+
+    _all_in_view(window, traces)
+
+
+def test_the_view_holds_a_contour_on_an_image_at_negative_coordinates(window, tmp_path):
+    """Its largest coordinate is negative, so the view's size was too."""
+    _image(window, tmp_path, -30, -30)
+    traces = _contour(window, 0.1, [(1, 1)])
+
+    window.field.findContour("target")
+
+    assert min(window.series.window[2:]) > 0
+    _all_in_view(window, traces)
+
+
+@pytest.mark.parametrize("zoom", [0, 75, 95, 100])
+def test_the_view_of_a_contour_that_fits_is_unchanged(window, monkeypatch, zoom):
+    """Between the contour's own size (zoom 100) and 50, without an image."""
+    field = window.field
+    traces = _contour(window, 1, [(0, 0), (30, 10)])
+    window.series.setOption("find_zoom", zoom)
+    monkeypatch.setattr(field, "generateView", lambda *a, **k: None)
+    bounds = [t.getBounds(field.section.tform) for t in traces]
+    x, y = min(b[0] for b in bounds), min(b[1] for b in bounds)
+    w, h = max(b[2] for b in bounds) - x, max(b[3] for b in bounds) - y
+
+    field.findContour("target")
+
+    view_w = w + (100 - zoom) / 100 * (50 - w)
+    view_h = h + (100 - zoom) / 100 * (50 - h)
+    assert window.series.window == [
+        x - (view_w - w) / 2, y - (view_h - h) / 2, view_w, view_h
+    ]
