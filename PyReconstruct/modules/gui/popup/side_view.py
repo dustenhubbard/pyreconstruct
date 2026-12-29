@@ -265,11 +265,13 @@ class SideViewWindow(QWidget):
         self.resize(1040, 720)
 
         self.name = None          # the object, or None for the view's middle
-        self.place = None         # where the cuts go through, before any transform
+        self.place = None         # where the cuts go through, in image pixels
         self.near = None          # on this section, or None once it is deleted
         self.near_file = None     # and its file, which it keeps when renumbered
         self.outlines = {}        # section number -> the object's outlines
         self.files = {}           # section number -> its file, as last drawn
+        self.mags = {}            # and its microns per pixel
+        self.notice = ""          # stays in front of every message
         # one pool for every read, so a read under way when the next one starts
         # still counts toward the limit
         self.readers = ThreadPoolExecutor(MAX_READERS, thread_name_prefix="side-view")
@@ -409,12 +411,14 @@ class SideViewWindow(QWidget):
         if trace is not None:
             self.name = trace.name
             color = QColor(*trace.color)
-            self.place = outlineCenter([(np.array(list(trace.points), float), trace.closed)])
+            x, y = outlineCenter([(np.array(list(trace.points), float), trace.closed)])
         else:
             self.name = None
             color = QColor(255, 255, 0)
             x, y, w, h = self.series.window
-            self.place = section.tform.map(x + w / 2, y + h / 2, inverted=True)
+            x, y = section.tform.map(x + w / 2, y + h / 2, inverted=True)
+        # in microns it would be other tissue once the series is calibrated
+        self.place = x / section.mag, y / section.mag
         for picture in self.pictures.values():
             picture.setMarkColor(color)
         self.marks.setEnabled(self.name is not None)
@@ -484,6 +488,7 @@ class SideViewWindow(QWidget):
         self.outlines = {}
         self.sources = sectionSources(self.series, self.live)
         self.files = dict(self.series.sections)
+        self.mags = {n: self._magNow(n) for n in self.sources}
         self.near = self.series.sectionOfFile(self.near_file, self.near)
         low, high = sorted((self.first.value(), self.last.value()))
         self._setRange(low, high)
@@ -494,6 +499,7 @@ class SideViewWindow(QWidget):
         if self.name is not None:
             self.on = self.series.sectionsToRead([self.name]) | {s.n for s in self.live}
         self.problems = []
+        self.notice = ""
         self.cuts = {}
         alignments = (self.left.currentData(), self.right.currentData())
         for column, alignment in enumerate(alignments):
@@ -516,7 +522,7 @@ class SideViewWindow(QWidget):
                 "Select a trace and choose Side view again"
             )
         elif self.name is not None and not any(self._outlinesOn(n) for n in self.sources) and not self.problems:
-            self.problems.append(f'"{self.name}" is no longer in the series, so it is not marked')
+            self.notice = f'"{self.name}" is no longer in the series, so it is not marked. '
         self.numbers = numbers
         if numbers and self.cuts:
             self._startReading()
@@ -540,7 +546,7 @@ class SideViewWindow(QWidget):
         and no other: the object can be elsewhere on the next one."""
         source = self.sources.get(self.near)
         tform = source.tforms.get(alignment) if source is not None else None
-        return tform.map(*self.place) if tform is not None else None
+        return tform.map(*(v * source.mag for v in self.place)) if tform is not None else None
 
     def _outlinesOn(self, n : int) -> list:
         """The object's outlines on a section, read once for each redraw."""
@@ -590,6 +596,13 @@ class SideViewWindow(QWidget):
             # progress bar lets these signals in
             self._finish("The sections were renumbered. Click Redraw.")
             return
+        if n not in self.series.data["sections"]:
+            # the lists are refreshing, and their progress bar let this in
+            QTimer.singleShot(50, lambda: self._showRows(result))
+            return
+        if self._magNow(n) != self.mags[n]:
+            self._finish("The pixel size changed. Click Redraw.")
+            return
         outlines = self._outlinesOn(n)
         for key, row in zip(keys, rows):
             cut = self.cuts[key]
@@ -633,8 +646,8 @@ class SideViewWindow(QWidget):
             picture.setMarksShown(self.marks.isChecked())
 
     def _say(self, text : str):
-        self.message = text
-        self.status.setText(text)
+        self.message = (self.notice + text).strip()
+        self.status.setText(self.message)
 
     def _showStatus(self, text : str):
         self.status.setText(text or self.message)
@@ -644,6 +657,10 @@ class SideViewWindow(QWidget):
         longer in the series. Its file tells: that stays when sections are
         inserted, deleted or renumbered."""
         return self.series.sectionOfFile(self.files[n], n)
+
+    def _magNow(self, n : int):
+        """The microns per pixel that the series has for section n."""
+        return self.series.data["sections"][n]["mag"]
 
     def goToSection(self, n : int):
         """Show the section drawn as n in the field."""

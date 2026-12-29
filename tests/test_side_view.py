@@ -8,6 +8,7 @@ section, so a transform alone decides where a square's edges land in a cut.
 
 import hashlib
 import os
+import sys
 import threading
 import time
 
@@ -517,20 +518,29 @@ def test_only_choosing_side_view_again_moves_the_cuts(opened, main_window):
     field = main_window.field
     move(field, field.section.contours["d1"][0], 4)
     redrawn(opened)
-    # a press held down, a double click, a control, and a canceled read
-    QTest.mousePress(opened.redraw_button, Qt.LeftButton)
+    button, clicks = opened.redraw_button, []
+    button.clicked.connect(lambda: clicks.append(centers(opened)))
+    QTest.mousePress(button, Qt.LeftButton)
     QTest.qWait(QApplication.doubleClickInterval() + 50)
-    QTest.mouseRelease(opened.redraw_button, Qt.LeftButton)
-    QTest.mouseDClick(opened.redraw_button, Qt.LeftButton)
+    QTest.mouseRelease(button, Qt.LeftButton)
+    assert len(clicks) == 1 and allAt(opened, OBJECT)
+    # a double click: Qt sends the second press as one of its own kind
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert len(clicks) == 2 and allAt(opened, OBJECT)
+    QTest.mouseDClick(button, Qt.LeftButton)
+    QTest.mouseRelease(button, Qt.LeftButton)
+    assert len(clicks) == 3 and allAt(opened, OBJECT)
     opened.width_um.setValue(8)
     end = time.monotonic() + 10
     while opened.redraw_timer.isActive() or opened.waiting:
         assert time.monotonic() < end, "it was not drawn again"
         QTest.qWait(10)
-    assert opened.cuts[1, sv.ALONG_X].width == 8
-    opened.redraw_button.click()
-    opened.cancel_button.click()
+    assert opened.cuts[1, sv.ALONG_X].width == 8 and allAt(opened, OBJECT)
+    opened.redraw()               # one read replaces another
+    opened.redraw()
     assert allAt(opened, OBJECT)
+    opened.cancel_button.click()
+    assert opened.message.startswith("Canceled") and allAt(opened, OBJECT)
     main_window.sideview_act.trigger()
     wait(opened)
     assert opened.cuts[1, sv.ALONG_X].center == pytest.approx((4, 10))
@@ -549,9 +559,67 @@ def test_the_cuts_stay_at_one_place_in_the_tissue(main_window):
     # its transform moves the tissue, and the place with it
     section.tforms["default"] = Transform([1, 0, 1, 0, 1, 2])
     redrawn(window)
-    moved = section.tforms["default"].map(*window.place)
-    assert window.cuts[1, sv.ALONG_X].center == pytest.approx(moved)
-    assert moved != pytest.approx((x + STEP_X, y))
+    assert window.cuts[1, sv.ALONG_X].center == pytest.approx((x + 1, y + 2))
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_a_new_pixel_size_keeps_the_place(main_window, selected):
+    main_window.changeSection(MOVED_X)
+    section = main_window.field.section
+    section.selected_traces = [section.contours["d1"][0]] if selected else []
+    x, y = section.tform.map(*OBJECT)
+    main_window.series.window = [x - 2, y - 2, 4, 4]
+    main_window.openSideView()
+    window = main_window.side_view
+    window.right.setCurrentIndex(window.right.findData("local"))
+    window.left.setCurrentIndex(window.left.findData("default"))
+    redrawn(window)
+    main_window.saveAllData()
+
+    def check(mag):
+        ratio = mag / MAG
+        assert window.sources[MOVED_X].mag == pytest.approx(mag)
+        assert window.cuts[0, sv.ALONG_X].center == pytest.approx((x * ratio, y * ratio))
+        for key, picture in window.pictures.items():
+            # the square the cuts were centered on, where the image has it
+            assert edges(picture.rows[MOVED_X])[:2] == pytest.approx([e * ratio for e in square[key]], abs=3 * COLUMN)
+
+    square = {key: edges(picture.rows[MOVED_X])[:2] for key, picture in window.pictures.items()}
+    assert all(low < -0.9 and high > 0.9 for low, high in square.values())
+    check(MAG)
+    main_window.field.setMag(1.3 * MAG)
+    redrawn(window)
+    check(1.3 * MAG)
+    main_window.field.seriesUndo()
+    redrawn(window)
+    check(MAG)
+    main_window.field.seriesUndo(redo=True)
+    redrawn(window)
+    check(1.3 * MAG)
+
+
+def test_a_read_stops_when_the_pixel_size_changes(opened, main_window):
+    main_window.saveAllData()
+    opened.redraw()
+    main_window.field.setMag(1.5 * MAG)
+    wait(opened)
+    assert opened.message == "The pixel size changed. Click Redraw."
+    redrawn(opened)
+    assert allAt(opened, [1.5 * v for v in OBJECT])
+
+
+def test_a_row_waits_while_the_lists_refresh(opened, main_window, monkeypatch):
+    errors = []                   # not in an error box, which would wait for a click
+    monkeypatch.setattr(sys, "excepthook", lambda *error: errors.append(error))
+    opened.redraw()
+    opened.readers.shutdown(wait=True)  # every row is sent, none is shown yet
+    data = main_window.series.data.data
+    index, data["sections"] = data["sections"], {}
+    QTest.qWait(100)
+    data["sections"] = index
+    assert not errors and opened.waiting == SECTIONS
+    wait(opened)
+    assert all(row is not None for row in opened.pictures[0, sv.ALONG_X].rows)
 
 
 def test_an_alignment_without_the_section_is_not_cut_elsewhere(opened, main_window):
@@ -615,7 +683,22 @@ def test_redraw_says_when_the_object_is_gone(opened, main_window, change):
     wait(opened)
     assert allAt(opened, OBJECT)
     assert not any(any(picture.marks) for picture in opened.pictures.values())
-    assert opened.message.startswith('"d1" is no longer in the series, so it is not marked. ')
+    gone = '"d1" is no longer in the series, so it is not marked. '
+    assert opened.message.startswith(gone)
+    # also after a canceled read, and after the pointer was on a row
+    opened.redraw()
+    opened.cancel_button.click()
+    assert opened.message == f"{gone}Canceled: {SECTIONS} of {SECTIONS} sections were not read."
+    picture = opened.pictures[1, sv.ALONG_X]
+    picture.hovered.emit("Section 3")
+    assert opened.status.text() == "Section 3"
+    picture.hovered.emit("")
+    assert opened.status.text() == opened.message
+    # and it goes once another trace is chosen
+    main_window.field.section.selected_traces = []
+    main_window.openSideView()
+    wait(opened)
+    assert "d1" not in opened.message
 
 
 def insertSection(main_window, at):
