@@ -353,16 +353,29 @@ class _Reader(HybridStore):
         )
 
 
-def _fromStore(stub : dict):
-    """The section's file bytes from the store, or None if they cannot be read."""
+def _fileBytes(reader : _Reader, snum : int) -> bytes:
+    section_data = reader.readSectionEncoded(snum)
+    section_data["align_locked"] = True
+    return fast_dumps(section_data)
+
+
+def _filePart(reader : _Reader, snum : int):
+    """`_fileBytes` as the .jser holds them, or None (`HybridStore.sectionPart`)."""
+    return reader.sectionPart(snum, locked=True)
+
+
+def _fromStore(stub : dict, read=_fileBytes):
+    """The section's file bytes from the store, or None if they cannot be read.
+
+        Params:
+            read (callable): (reader, snum) -> the bytes
+    """
     from .store_open import _raiseIfBug
 
     reader = None
     try:
         reader = _Reader(os.path.join(storeRoot(), stub["store"]))
-        section_data = reader.readSectionEncoded(stub["snum"])
-        section_data["align_locked"] = True
-        return fast_dumps(section_data)
+        return read(reader, stub["snum"])
     except (OSError, sqlite3.Error) as e:
         _raiseIfBug(e)
         return None
@@ -508,9 +521,12 @@ def present(series, snum : int, fp : str):
 
 
 def workingSection(series, snum : int):
-    """(key, loader) for a stubbed section, as Save reads a working file; else None.
+    """(key, loader, encoded) for a stubbed section, as Save reads a working
+    file; else None.
 
     The loader returns the section dict from the stub's source, unwritten.
+    `encoded` returns the store's bytes for the .jser, not yet checked against
+    the key, or None (`KeyedSection.encoded`).
     """
     if snum not in series._lazy:
         return None
@@ -519,7 +535,11 @@ def workingSection(series, snum : int):
     if stub is None:
         return None
     jser_fp, index = series.jser_fp, getattr(series, "_jser_splice_index", None)
-    return bytes.fromhex(stub["key"]), lambda: fast_loads(sectionBytes(stub, jser_fp, index))
+    return (
+        bytes.fromhex(stub["key"]),
+        lambda: fast_loads(sectionBytes(stub, jser_fp, index)),
+        lambda: _fromStore(stub, _filePart),
+    )
 
 
 ## ---------------------------------------------------------------------------

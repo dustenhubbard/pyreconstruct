@@ -68,16 +68,25 @@ class KeyedSection:
     to copy the section or parse and encode it. `load` is called only for a
     section that is encoded.
 
+    `encoded` is for a section the local store holds: it gives the section as
+    ``orjson([[section]])[2:-2]`` without building the dict. The writer takes
+    those bytes only when their sha256 is `key`. They are then the working
+    file, in the form orjson gives back unchanged, so they are what loading
+    and encoding the section would write.
+
         Attributes:
             key (bytes): the sha256 of the working file's bytes
             load (callable): returns the parsed section dict
+            encoded (callable): returns the section's bytes, or None when it
+                has to be loaded; None when there is no such source
     """
 
-    __slots__ = ("key", "load")
+    __slots__ = ("key", "load", "encoded")
 
-    def __init__(self, key : bytes, load):
+    def __init__(self, key : bytes, load, encoded=None):
         self.key = key
         self.load = load
+        self.encoded = encoded
 
 
 def loaded(sections):
@@ -252,11 +261,13 @@ class _SectionWriter:
             self._copy(f, *hit)
             digest = hit[2]
         else:
-            raw = encode([[sd.load()]])
-            part = memoryview(raw)[2:-2]
+            part = sd.encoded() if sd.encoded is not None else None
+            digest = None if part is None else section_digest(part)
+            if digest is None or digest != sd.key:
+                part = memoryview(encode([[sd.load()]]))[2:-2]
+                digest = section_digest(part)
             f.write(part)
-            digest = section_digest(part)
-            del part, raw
+            del part
         self.splice.layout.append((sd.key, start, f.tell() - start, digest))
 
     def _copy(self, f, offset : int, length : int, digest : bytes):

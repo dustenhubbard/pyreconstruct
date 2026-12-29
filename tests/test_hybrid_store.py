@@ -32,6 +32,7 @@ import pytest
 
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.constants import fast_dumps
+from PyReconstruct.modules.constants.fast_json import orjson_dumps
 from PyReconstruct.modules.constants.jser_format import KEYED_TRACE_ROW_KEYS
 from PyReconstruct.modules.datatypes import hybrid_store
 from PyReconstruct.modules.datatypes.flag import Flag
@@ -573,6 +574,32 @@ def test_a_section_read_encoded_writes_the_same_file_without_a_list_per_trace(tm
         # without orjson: readSection
         monkeypatch.setattr(hybrid_store, "have_orjson", lambda: False)
         assert isinstance(store.readSectionEncoded(1)["contours"]["none"], list)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("nested", [100, *range(244, 254)])
+def test_a_row_nested_near_orjson_s_limit_is_given_only_as_the_writer_would_write_it(nested, tmp_path):
+    """orjson does not check the depth inside a fragment, and the writer
+    encodes a section two levels down, so some sections the store holds in
+    orjson's bytes are ones the writer has to give to the stdlib."""
+    deep = 0
+    for _ in range(nested):
+        deep = [deep]
+    row = [[1.5], [2.5], [255, 0, 0], True, False, False, ["none", "none"], [deep]]
+    section_data = {"src": "a.tif", "align_locked": True, "contours": {"obj": [row]}}
+    try:
+        expected = orjson_dumps([[section_data]])[2:-2]
+    except Exception:
+        expected = None
+    store = HybridStore(str(tmp_path / "s.pyrstore"), str(tmp_path / "w"))
+    try:
+        with store._tx():
+            store._replaceSection(1, section_data)
+        part = store.sectionPart(1)
+        if nested == 100:
+            assert part is not None
+        assert part is None or bytes(part) == expected
     finally:
         store.close()
 

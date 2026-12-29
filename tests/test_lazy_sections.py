@@ -256,6 +256,60 @@ def test_one_edit_saved_and_closed_writes_the_eager_bytes_and_fills_nothing(mode
     assert lazy[:3] == eager[:3]
 
 
+@pytest.mark.parametrize("changed", [False, True], ids=["as-saved", "changed-in-the-store"])
+def test_a_save_loads_a_stubbed_section_only_when_the_store_s_bytes_are_not_its_file(
+    changed, tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    monkeypatch.setenv(store_save.ENV_MODE, store_save.MODE_JSER)
+    fp = _saved_by_this_app(tmp_path)
+    expected = fp.read_bytes()
+    series = _open(fp)
+    try:
+        assert _stubbed(series) == set(series.sections)
+        if changed:
+            _tamper_store(fp, 1)
+        # nothing to copy from, as after an open that updated the sections
+        series._jser_splice_index = None
+        loaded = []
+        real = lazy_sections.sectionBytes
+        monkeypatch.setattr(
+            lazy_sections, "sectionBytes",
+            lambda stub, *a: loaded.append(stub["snum"]) or real(stub, *a),
+        )
+        out = tmp_path / "out.jser"
+        series.saveJser(str(out))
+        assert loaded == ([1] if changed else [])
+        assert fast_loads(out.read_bytes())["sections"] == fast_loads(expected)["sections"]
+        assert out.read_bytes().partition(b'],"series":')[0] == expected.partition(b'],"series":')[0]
+    finally:
+        _crash(series)
+
+
+def test_a_save_refuses_a_store_section_unlocked_since_the_open_as_a_load_does(
+    tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    """A stub's file holds the section with its alignment locked, so a stub
+    that names the store's unlocked bytes names no file an open would write."""
+    monkeypatch.setenv(store_save.ENV_MODE, store_save.MODE_JSER)
+    series = _open(_saved_by_this_app(tmp_path), notifier=_Quiet())
+    try:
+        store = series._local_store.store
+        header = fast_loads(store.con.execute("SELECT header FROM section WHERE snum=1").fetchone()[0])
+        header["align_locked"] = False
+        store.con.execute("UPDATE section SET header=? WHERE snum=1", (fast_dumps(header),))
+        stub_fp = str(Path(series.getwdir()) / series.sections[1])
+        stub = lazy_sections.readStub(stub_fp)
+        key = hashlib.sha256(fast_dumps(store.readSection(1))).hexdigest()
+        lazy_sections.writeStub(stub_fp, dict(stub, key=key))
+        series._jser_splice_index = None
+        out = tmp_path / "out.jser"
+        with pytest.raises(SeriesSaveError):
+            series.saveJser(str(out))
+        assert not out.exists()
+    finally:
+        _crash(series)
+
+
 # ---------------------------------------------------------------------------
 # Save As
 # ---------------------------------------------------------------------------

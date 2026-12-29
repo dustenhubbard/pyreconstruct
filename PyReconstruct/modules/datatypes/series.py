@@ -2104,7 +2104,8 @@ class Series():
                         keys[snum] = stubbed[0]
                         yield KeyedSection(
                             stubbed[0],
-                            lambda load=stubbed[1], snum=snum: loadStub(load, snum)
+                            lambda load=stubbed[1], snum=snum: loadStub(load, snum),
+                            stubbed[2],
                         )
                         continue
                     fp = os.path.join(self.hidden_dir, self.sections[snum])

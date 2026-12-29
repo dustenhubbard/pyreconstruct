@@ -224,8 +224,13 @@ def test_declining_a_save_keeps_it_aside_and_opens_the_jser_as_it_is(
     assert asker.asked == [] and len(asker.told) == 1 and aside[0] in asker.told[0]
     out = tmp_path / "out" / "back.jser"
     out.parent.mkdir()
-    assert store_recovery.exportStore(aside[0], str(out)) == str(out)
+    loads = []
+    with monkeypatch.context() as m:
+        real = HybridStore.readSection
+        m.setattr(HybridStore, "readSection", lambda self, n: loads.append(n) or real(self, n))
+        assert store_recovery.exportStore(aside[0], str(out)) == str(out)
     assert out.read_bytes() == expected_bytes
+    assert loads == []  # every section in the store's own bytes
     asker = _Asked()
     _open(fp, notifier=asker).close()
     assert asker.told == []

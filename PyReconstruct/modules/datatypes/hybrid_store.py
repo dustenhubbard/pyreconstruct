@@ -312,6 +312,37 @@ def rowBytes(shape, npts, xy, rest) -> bytes:
     return rest
 
 
+## A row with more brackets than this may be nested past orjson's limit of 254
+## (`readsBack`); a trace row has about ten
+FRAGMENT_BRACKETS = 200
+
+
+def coordinatesFit(shape, npts, xy, rest) -> bool:
+    """False for a row with packed coordinates that `rowBytes` would write but
+    a load would not give back: a point count that is not its coordinates', or
+    a `rest` that is not a list with values in it."""
+    return shape != 0 or (
+        type(npts) is int and npts > 0 and len(xy) == 16 * npts
+        and rest[:1] == b"[" and rest != b"[]"
+    )
+
+
+def readsBack(rest) -> bool:
+    """True when `rest` is JSON that loads and encodes to the same bytes.
+
+    `rowBytes` copies it unread, so a value that a damaged disk or another
+    program changed would be written where a load refuses it. False too for
+    one that may be nested past orjson's limit, which orjson does not check
+    inside a fragment, and for one that is not bytes.
+    """
+    if type(rest) is not bytes or rest.count(b"[") + rest.count(b"{") > FRAGMENT_BRACKETS:
+        return False
+    try:
+        return orjson_dumps(fast_loads(rest)) == rest
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 def packSection(snum : int, section_data : dict) -> tuple:
     """(header bytes, exact, trace rows) for one section dict."""
     exact = wholeIsExact(section_data)
@@ -574,7 +605,7 @@ class HybridStore():
         header["contours"] = contours
         return header
 
-    def readSectionEncoded(self, snum : int) -> dict:
+    def readSectionEncoded(self, snum : int, checked : bool = False) -> dict:
         """`readSection`, for a caller that only writes the section with `fast_dumps`.
 
         The same dict, except that each contour's traces are one JSON
@@ -583,6 +614,10 @@ class HybridStore():
         encoding a list per trace: an open from the store writes every
         section file this way (store_open.py). A section with unsaved work,
         or one stored with the stdlib writer, or no orjson: `readSection`.
+
+            Params:
+                checked (bool): raise ValueError for a row that loading would
+                    not give back as it is stored (`coordinatesFit`, `readsBack`)
         """
         row = self.con.execute(
             "SELECT header, exact FROM section WHERE snum=?", (snum,)
@@ -594,15 +629,43 @@ class HybridStore():
         header = fast_loads(row[0])
         names = header["contours"]
         rows : dict = {name: [] for name in names}
+        # most rows of a section share a few `rest` values: each is read once
+        read_back : dict = {}
         for cpos, shape, npts, xy, rest in self.con.execute(
             "SELECT cpos, shape, npts, xy, rest FROM trace WHERE snum=? ORDER BY cpos, ord",
             (snum,),
         ):
+            if checked:
+                if rest not in read_back:
+                    read_back[rest] = readsBack(rest)
+                if not (read_back[rest] and coordinatesFit(shape, npts, xy, rest)):
+                    raise ValueError(f"a row of section {snum} does not read back as it is stored")
             rows[names[cpos]].append(rowBytes(shape, npts, xy, rest))
         header["contours"] = {
             name: orjson_fragment(b"[" + b",".join(traces) + b"]") for name, traces in rows.items()
         }
         return header
+
+    def sectionPart(self, snum : int, locked : bool = False):
+        """The section as a .jser holds it (``orjson([[section]])[2:-2]``), or
+        None when a row does not read back or orjson refuses it.
+
+        For the .jser writer (`KeyedSection.encoded`), which checks the bytes
+        against the section's key and loads the section when they differ.
+
+            Params:
+                locked (bool): give it with its alignment locked, as an open
+                    writes its file
+        """
+        if not have_orjson():
+            return None
+        try:
+            section_data = self.readSectionEncoded(snum, checked=True)
+            if locked:
+                section_data["align_locked"] = True
+            return memoryview(orjson_dumps([[section_data]]))[2:-2]
+        except (TypeError, ValueError, RecursionError):
+            return None
 
     def seriesData(self) -> dict:
         row = self.con.execute("SELECT data FROM pending_series").fetchone()
