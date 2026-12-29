@@ -145,7 +145,8 @@ def test_import_labels_only_reports_success_on_success(monkeypatch, imported, no
             reload=noop,
             table_manager=types.SimpleNamespace(refresh=noop),
         ),
-        series=types.SimpleNamespace(zarr_overlay_fp="fp", zarr_overlay_group="labels_x"),
+        series=types.SimpleNamespace(
+            zarr_overlay_fp="fp", zarr_overlay_group="labels_x", data={"objects": {}}),
         removeZarrLayer=noop,
         saveAllData=noop,
         seriesTransition=contextlib.nullcontext,
@@ -184,7 +185,8 @@ def test_menu_import_stops_only_on_a_failed_group(monkeypatch, results, attempte
     # a group that imports is remembered for the Section list's Autoseg
     # labels column (tests/test_autoseg_labels_column.py)
     window = types.SimpleNamespace(
-        series=types.SimpleNamespace(setAutosegLabelsSource=lambda fp, group: None),
+        series=types.SimpleNamespace(
+            setAutosegLabelsSource=lambda fp, group: None, data={"objects": {}}),
         field=types.SimpleNamespace(
             reload=lambda: None,
             refuseWhileRoiBox=lambda: False,
