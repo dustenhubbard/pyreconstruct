@@ -257,16 +257,41 @@ def test_a_section_file_replaced_by_a_wider_drawing_is_measured(draw, notices, t
     assert float(same_after_refresh(series, tmp_path)["Volume"]) == pytest.approx(.15)
 
 
-def test_a_section_the_list_does_not_know_about_counts(draw, notices, tmp_path):
-    series = draw([("o", 0, SQUARE, {})])
-    section = series.loadSection(1)
-    trace = Trace("o", (255, 0, 0), True)
-    trace.points = SQUARE
-    section.addTrace(trace, log_event=False)
-    section.save(update_series_data=False)
-    assert series.getObjectSections(["o"]) == {0}
-    assert 1 in series.data.uncertainSections()
-    assert float(same_after_refresh(series, tmp_path)["Volume"]) == pytest.approx(.1)
+def test_an_unlisted_section_without_the_objects_alignment_stops_no_export(
+    draw, notices, tmp_path,
+):
+    """Another window adds a trace the list doesn't have, where the object's own
+    alignment is missing. Both exports leave it out, as they did before."""
+    series = draw([("safe", 0, SQUARE, {}), ("pin", 0, SQUARE, {})])
+    section = series.loadSection(0)
+    section.tforms["wide"] = Transform([2, 0, 0, 0, 1, 0])
+    section.save()
+    series.setAttr("pin", "alignment", "wide")
+    series.data.refresh(show_progress=False)
+    names = ["safe", "pin"]
+
+    def both_exports():
+        folder = tmp_path / "meshes"
+        folder.mkdir(exist_ok=True)
+        for old in folder.iterdir():
+            old.unlink()
+        ev.export3DObjects(series, names, str(folder), "stl")
+        return export(series, names, tmp_path), {f.name: f.read_bytes() for f in folder.iterdir()}
+
+    listed = both_exports()
+    other = Series.openJser(series.jser_fp, progress=NullProgressReporter)
+    other.setSettingsStore(DictSettingsStore())
+    section = other.loadSection(1)
+    section.addTrace(other.loadSection(0).contours["pin"][0].copy(), log_event=False)
+    section.save()
+    other.close()
+    assert "pin" in series.loadSection(1).contours and "wide" not in section.tforms
+    assert 1 in series.data.uncertainSections() - series.getObjectSections(names)
+
+    assert both_exports() == listed
+    rows, files = listed
+    assert set(rows) == set(names) and set(files) == {"safe.stl", "pin.stl"}
+    assert float(rows["pin"]["Volume"]) == pytest.approx(2 * THICKNESS)
 
 
 @pytest.mark.parametrize("change", ["add", "delete"])

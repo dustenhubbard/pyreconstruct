@@ -268,7 +268,7 @@ def get_3D_meshes(series: Series, obj_names: list, smoothed: bool = True) -> dic
     # pass, with an estimate, and load only the sections that hold the objects.
     for snum, section in series.enumerateSections(
         message="Building 3D meshes...",
-        section_numbers=sorted(series.sectionsToRead(obj_names)),
+        section_numbers=sorted(series.getObjectSections(obj_names)),
     ):
 
         for obj_name in (wanted & section.contours.keys()):
