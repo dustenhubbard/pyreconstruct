@@ -481,6 +481,11 @@ class SideViewWindow(QWidget):
     def redraw(self, *_):
         """Read every row again in the same place, with the controls as they
         are now."""
+        if self.series.sectionPassRunning():
+            # its progress bar let this in, with the section index or the
+            # pixel sizes half done
+            self.redraw_timer.start()
+            return
         self.cancel()
         self._fillAlignments(self.left.currentData(), self.right.currentData())
         field = self.mainwindow.field
