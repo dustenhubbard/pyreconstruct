@@ -321,6 +321,7 @@ def return_alignments_menu(self):
         "opts":
         [
             ("changealignment_act", "Edit alignments...", self.series, self.modifyAlignments),
+            ("sideview_act", "Side view...", "", self.openSideView),
             None,
             {
                 "attr_name": "importalignmentsmenu",
