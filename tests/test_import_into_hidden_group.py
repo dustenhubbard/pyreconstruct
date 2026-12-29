@@ -182,6 +182,29 @@ def test_group_names_are_told_apart(opened, main_window_dialogs, imports, tmp_pa
                     for n in _expected(route, *g)]
 
 
+@pytest.mark.parametrize("route", ["menu", "every label"])
+def test_a_quote_in_a_group_name_is_not_the_end_of_the_name(
+    opened, main_window_dialogs, imports, tmp_path, route
+):
+    """One group and two others in the same menu, named to read alike."""
+    window, fp, one = opened, grid._zarr(tmp_path, SNUM), 'alpha", "beta'
+    for group in (one, "alpha", "beta"):
+        window.series.object_groups.add(group, LABEL)
+        window.series.groups_visibility[group] = True
+    _hide(window, one)
+    _import(window, main_window_dialogs, fp, route)
+    assert not _drawn(window)
+    _turn_on(window, one)
+    assert _drawn(window)
+    for group in ("alpha", "beta"):
+        _hide(window, group)
+    _import(window, main_window_dialogs, fp, route)
+    first, second = main_window_dialogs.notices
+    assert first != second
+    assert first.endswith('turn on "alpha"", ""beta".')
+    assert second.endswith('turn on "alpha", "beta".')
+
+
 @pytest.mark.parametrize("hidden, shown", [(LABEL, SECOND), (SECOND, LABEL)],
                          ids=["the first", "the last"])
 @pytest.mark.parametrize("route", ["menu", "every label"])
@@ -317,6 +340,38 @@ def test_an_import_with_real_workers_names_the_group_and_saves_the_labels(
 # --------------------------------------------------------------------------
 # no new message
 # --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("welcome", [True, False], ids=["welcome series", "own series"])
+@pytest.mark.parametrize("route", ["menu", "every label"])
+def test_the_welcome_series_gets_no_advice_about_groups(
+    window, store, main_window_dialogs, local_series_settings, tmp_path, route, welcome
+):
+    """It never saves an import, so turning a group on shows no label."""
+    if welcome:
+        window.openWelcomeSeries()
+    else:
+        window.changeSection(SNUM)
+    local_series_settings(window)
+    assert window.series.isWelcomeSeries() is welcome
+    _hide(window, GROUP)
+    window.checkActions()
+    fp = grid._zarr(tmp_path, window.field.section.n)
+    main_window_dialogs.notices.clear()
+    if route == "menu":
+        action = menu_action(
+            window.menubar,
+            "Series > Import series data > From neuroglancer zarr labels...")
+        assert action.isEnabled() and window.importmenu.isEnabled()
+        main_window_dialogs.file_responses.append(fp)
+        main_window_dialogs.responses.append(([["labels_x"]], True))
+        action.trigger()
+    else:
+        _import(window, main_window_dialogs, fp, route)
+    assert main_window_dialogs.notices == _expected(route, *([] if welcome else [GROUP]))
+    _turn_on(window, GROUP)
+    assert (LABEL in window.field.section.contours) is not welcome
+    assert welcome or _drawn(window)
 
 
 @pytest.mark.parametrize("why", ["nothing hidden", "another import's group", "show all",

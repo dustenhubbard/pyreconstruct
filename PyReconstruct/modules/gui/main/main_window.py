@@ -93,9 +93,11 @@ def _showImportedGroups(window):
 def _notifyImported(window, names, message=""):
     """Show the message, and which hidden groups keep the objects in names out of the picture."""
     hidden = names and [
-        f'"{group}"' for group, shown in sorted(window.series.groups_visibility.items())
+        '"' + group.replace('"', '""') + '"'
+        for group, shown in sorted(window.series.groups_visibility.items())
         if not (shown or window.series.object_groups.getGroupObjects(group).isdisjoint(names))]
-    if hidden and not window.field.show_all_traces:
+    # the welcome series never saves an import: turning a group on shows nothing there
+    if hidden and not (window.field.show_all_traces or window.series.isWelcomeSeries()):
         message += ("\n\nImported labels in a hidden group are not shown.\n\n"
                     f"To show them, go to View ▸ Groups and turn on {', '.join(hidden)}.")
         if window.field.hide_trace_layer:
