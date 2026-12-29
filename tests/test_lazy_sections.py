@@ -285,6 +285,31 @@ def test_a_save_loads_a_stubbed_section_only_when_the_store_s_bytes_are_not_its_
         _crash(series)
 
 
+def test_a_save_refuses_a_store_section_unlocked_since_the_open_as_a_load_does(
+    tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    """A stub's file holds the section with its alignment locked, so a stub
+    that names the store's unlocked bytes names no file an open would write."""
+    monkeypatch.setenv(store_save.ENV_MODE, store_save.MODE_JSER)
+    series = _open(_saved_by_this_app(tmp_path), notifier=_Quiet())
+    try:
+        store = series._local_store.store
+        header = fast_loads(store.con.execute("SELECT header FROM section WHERE snum=1").fetchone()[0])
+        header["align_locked"] = False
+        store.con.execute("UPDATE section SET header=? WHERE snum=1", (fast_dumps(header),))
+        stub_fp = str(Path(series.getwdir()) / series.sections[1])
+        stub = lazy_sections.readStub(stub_fp)
+        key = hashlib.sha256(fast_dumps(store.readSection(1))).hexdigest()
+        lazy_sections.writeStub(stub_fp, dict(stub, key=key))
+        series._jser_splice_index = None
+        out = tmp_path / "out.jser"
+        with pytest.raises(SeriesSaveError):
+            series.saveJser(str(out))
+        assert not out.exists()
+    finally:
+        _crash(series)
+
+
 # ---------------------------------------------------------------------------
 # Save As
 # ---------------------------------------------------------------------------

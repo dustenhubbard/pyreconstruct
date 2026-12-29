@@ -567,6 +567,8 @@ ROW_DAMAGE = {
     "inside": ("rest", lambda rest: rest[:1] + b"!" + rest[2:]),
     "empty": ("rest", lambda rest: b"[]"),
     "spaced": ("rest", lambda rest: rest[:1] + b" " + rest[1:]),
+    "number": ("rest", lambda rest: 42),
+    "nested": ("rest", lambda rest: b"[" * 1500 + b"0" + b"]" * 1500),
 }
 
 
@@ -600,7 +602,7 @@ def test_a_damaged_row_is_never_written_as_it_is_stored(
         ).fetchone()
         column, value = ROW_DAMAGE[damage]
         store.con.execute(f"UPDATE trace SET {column}=? WHERE id=?", (value(rest), row_id))
-        if key_too:
+        if key_too and damage != "number":  # no bytes to take a key of
             key = hashlib.sha256(fast_dumps(store.readSectionEncoded(1))).digest()
             store.con.execute("UPDATE section_key SET key=? WHERE snum=1", (key,))
         out = fp if write == "close" else tmp_path / sub / "out.jser"
@@ -614,12 +616,52 @@ def test_a_damaged_row_is_never_written_as_it_is_stored(
                     store_save.release(series)
                     store_recovery.exportStore(str(fp), str(out))
                 error = None
-            except (ValueError, series_module.SeriesSaveError) as e:
+            except Exception as e:
                 error = type(e)
             finally:
                 store_save.release(series)
         written = out.read_bytes() if out.exists() else None
         return error, None if written == before else written
+
+    assert run("new", load_only=False) == run("loaded", load_only=True)
+
+
+@pytest.mark.parametrize("jser_too", [False, True], ids=["row", "row-and-jser"])
+@pytest.mark.parametrize("damage", sorted(ROW_DAMAGE))
+def test_a_stubbed_section_s_damaged_row_is_never_written_as_it_is_stored(
+    damage, jser_too, tmp_path, switch_on, monkeypatch,  # noqa: F811
+):
+    """As above, for a Save of the .jser that takes a stub's section from the
+    store, with the .jser's own copy whole and changed."""
+    monkeypatch.setenv(store_save.ENV_MODE, store_save.MODE_JSER)
+
+    def run(sub, load_only):
+        fp = _written_by_this_app(tmp_path / sub)
+        series = _open(fp)
+        _notices(series)
+        store = store_save.heldStore(series).store
+        row_id, rest = store.con.execute(
+            "SELECT id, rest FROM trace WHERE snum=1 AND shape=0 AND npts>1 LIMIT 1"
+        ).fetchone()
+        column, value = ROW_DAMAGE[damage]
+        store.con.execute(f"UPDATE trace SET {column}=? WHERE id=?", (value(rest), row_id))
+        if jser_too:
+            _change_in_the_jser(series, 1)
+        assert 1 in series._lazy
+        before = fp.read_bytes()
+        out = tmp_path / sub / "out.jser"
+        with monkeypatch.context() as m:
+            if load_only:
+                m.setattr(hybrid_store.HybridStore, "sectionPart", lambda self, snum: None)
+            try:
+                series.saveJser(str(out))
+                error = None
+            except Exception as e:
+                error = type(e)
+            finally:
+                store_save.release(series)
+        assert fp.read_bytes() == before
+        return error, out.read_bytes().partition(b'],"series":')[0] if out.exists() else None
 
     assert run("new", load_only=False) == run("loaded", load_only=True)
 

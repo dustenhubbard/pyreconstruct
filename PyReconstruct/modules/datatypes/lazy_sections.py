@@ -359,6 +359,11 @@ def _fileBytes(reader : _Reader, snum : int) -> bytes:
     return fast_dumps(section_data)
 
 
+def _filePart(reader : _Reader, snum : int):
+    """`_fileBytes` as the .jser holds them, or None (`HybridStore.sectionPart`)."""
+    return reader.sectionPart(snum, locked=True)
+
+
 def _fromStore(stub : dict, read=_fileBytes):
     """The section's file bytes from the store, or None if they cannot be read.
 
@@ -533,7 +538,7 @@ def workingSection(series, snum : int):
     return (
         bytes.fromhex(stub["key"]),
         lambda: fast_loads(sectionBytes(stub, jser_fp, index)),
-        lambda: _fromStore(stub, _Reader.sectionPart),
+        lambda: _fromStore(stub, _filePart),
     )
 
 
