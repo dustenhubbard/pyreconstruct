@@ -1,4 +1,5 @@
-"""A trace that a new name puts in a hidden group is deselected.
+"""A trace that a new name or `Add to group...` puts in a hidden group is
+deselected.
 
 The field stopped drawing it but kept it selected, so the next arrow key moved
 a trace nobody could see and Save kept the move. Toggle show all still draws
@@ -11,10 +12,12 @@ import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import QApplication, QDialog
 
+from PyReconstruct.modules.gui.main import field_widget_3_object as fw3
 from tests.test_find_shown_traces import (  # noqa: F401  (fixtures)
     _hide_group,
     _list,
     _reopened,
+    _row,
     roi_mode,
     window,
 )
@@ -111,3 +114,86 @@ def test_the_selected_traces_still_drawn_stay_selected_in_order(
     _key(window, Qt.Key_Right)
     assert _min_xs(section, ["gone"]) == {"gone": [8]}
     assert _reopened(window, section.n) == {"prior": [2.1], "target": [5.1]}
+
+
+@pytest.mark.parametrize("show_all", [False, True], ids=["", "show all"])
+def test_a_trace_split_into_a_hidden_group_moves_only_while_drawn(
+    window, show_all  # noqa: F811
+):
+    field = window.field
+    n = field.section.n
+    _hide_group(window, "masked", "prior_split")
+    if show_all:
+        _key(window, Qt.Key_A)
+    _click(window, 2)
+    _key(window, Qt.Key_X)
+    assert field.focus_mode == "prior"
+    field.deselectAllTraces()
+
+    _click(window, 2, Qt.ControlModifier)
+
+    selected = _selected(window)
+    _key(window, Qt.Key_Right)
+    x = 2.1 if show_all else 2
+    assert selected == (["prior_split"] if show_all else [])
+    assert _reopened(window, n) == {"target": [5], "other": [8]}
+    assert _min_xs(window.series.loadSection(n), ["prior_split"]) == {"prior_split": [x]}
+
+
+def _add_to_group(window, monkeypatch, group, where):  # noqa: F811
+    """`Add to group...` on `prior`, which is selected in the field."""
+    monkeypatch.setattr(fw3.ObjectGroupDialog, "exec", lambda dialog: (group, True))
+    if where == "object list":
+        table = _list(window, "object")
+        _row(table, "prior")
+        window.activateWindow()
+        table.table.setFocus()
+        QApplication.processEvents()
+        assert window.field.table_manager.hasFocus() is table
+        table.addobjgroup_act.trigger()
+    else:
+        window.addobjgroup_act.trigger()
+    assert "prior" in window.series.object_groups.getGroupObjects(group)
+
+
+@pytest.mark.parametrize("show_all", [False, True], ids=["", "show all"])
+@pytest.mark.parametrize("where", ["field", "object list"])
+def test_a_trace_added_to_a_hidden_group_moves_only_while_drawn(
+    window, monkeypatch, where, show_all  # noqa: F811
+):
+    field = window.field
+    n = field.section.n
+    _hide_group(window, "masked", "other")
+    if show_all:
+        _key(window, Qt.Key_A)
+    _click(window, 2)
+
+    _add_to_group(window, monkeypatch, "masked", where)
+
+    selected = _selected(window)
+    picture = field.grab().toImage()
+    field.generateView()
+    assert field.grab().toImage() == picture  # it was already redrawn
+    _key(window, Qt.Key_Right)
+    x = 2.1 if show_all else 2
+    assert selected == (["prior"] if show_all else [])
+    if show_all:  # ending it deselects the trace
+        _key(window, Qt.Key_A)
+        assert _selected(window) == []
+    assert _reopened(window, n) == {"prior": [x], "target": [5], "other": [8]}
+
+
+@pytest.mark.parametrize("group", ["open", "fresh"])
+def test_adding_to_a_shown_or_new_group_keeps_the_selection_and_does_not_redraw(
+    window, monkeypatch, group  # noqa: F811
+):
+    window.series.object_groups.add(group="open", obj="other")
+    window.series.groups_visibility["open"] = True
+    _hide_group(window, "masked", "other")
+    _click(window, 2)
+    redraws = []
+    monkeypatch.setattr(window.field, "redrawGroups", lambda: redraws.append(1))
+
+    _add_to_group(window, monkeypatch, group, "field")
+
+    assert (_selected(window), redraws) == (["prior"], [])

@@ -1188,6 +1188,10 @@ class FieldWidgetObject(FieldWidgetTrace):
             self.series.groups_visibility[group_name] = True
             self.mainwindow.createMenuBar()
 
+        ## What joins a hidden group is no longer drawn, nor left selected
+        elif not self.series.groups_visibility.get(group_name, True):
+            self.redrawGroups()
+
         return True
     
     @object_function(update_objects=True, reload_field=False)
