@@ -86,6 +86,7 @@ class _Field:
         self.series_states = series_states
         self.focus_mode = focus_obj
         self.hide_trace_layer = False
+        self.show_all_traces = True  # every trace is drawn
         # what a field interaction keeps for the ROI box's selection rule
         self.interaction_depth = 0
         self.inner_modified = False
@@ -118,6 +119,9 @@ class _Field:
         self.selectTrace = types.MethodType(FieldWidgetTrace.selectTrace, self)
         self.pasteAttributes = types.MethodType(
             FieldWidgetTrace.pasteAttributes, self
+        )
+        self.setTraceAttributes = types.MethodType(
+            FieldWidgetTrace.setTraceAttributes, self
         )
         # the lock checks both focus-mode branches now go through. The real
         # ones, not stubs: these objects are unlocked, so both pass through, and

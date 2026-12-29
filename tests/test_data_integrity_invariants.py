@@ -1217,6 +1217,7 @@ def field(qapp, rich_series, monkeypatch):
 
     class _Widget:
         mergeTraces = FieldWidgetTrace.mergeTraces
+        setTraceAttributes = FieldWidgetTrace.setTraceAttributes
         # The lock check `trace_function` now runs before doing anything. The
         # real one, not a stub: nothing here is locked, so it passes through,
         # and if it ever stops passing through that is worth failing on.
@@ -1229,6 +1230,7 @@ def field(qapp, rich_series, monkeypatch):
             self.table_manager = _StubTableManager()
             self.mainwindow = self
             self.hide_trace_layer = False
+            self.show_all_traces = True  # every trace is drawn
             self.saved = 0
             self.notices = notices
             # what a field interaction keeps for the ROI box's selection rule
