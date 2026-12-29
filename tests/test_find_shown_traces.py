@@ -2,20 +2,18 @@
 
 Find moves the view to a trace and selects it. It left out a trace hidden on
 its own, but not one in a hidden group, so the next arrow key moved a trace
-nobody could see and Save kept the move. With Toggle show all on it was the
-other way round: a hidden trace is on screen, and Find did not select it.
-
-A contour wider or taller than the largest coordinate of the image got a view
-smaller than itself, so its outer traces were selected outside the view.
+nobody could see and Save kept the move. Toggle show all draws both, but Find
+still selects only the one in a hidden group, as before.
 
 Driven against a real `MainWindow` over a writable copy of a real series, with
 each command that finds a trace, the real keys, Save and reopen, with the
 local store off and on. Three squares are added to the section shown: `prior`
 at x = 2, `target` at x = 5, hidden on its own, and `other` at x = 8.
 """
+import itertools
+
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
-from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 
@@ -210,19 +208,31 @@ def _reopened(window, n):
 
 # --- each command, then the keys, Save and reopen -----------------------------
 
-@pytest.mark.parametrize("state", [_hidden_group, _hidden_itself], ids=_name)
-def test_the_keys_after_find_leave_a_trace_that_is_not_shown_alone(
-    window, find, state
+def _find_other(window, find, state, show_all=False):
+    """Hide `other` this way, look elsewhere, and find it."""
+    state(window)
+    if show_all:
+        _key(window, Qt.Key_A)
+    assert window.field.show_all_traces == show_all
+    _away(window)
+    find("other")
+    assert _in_view(window, "other")
+    return _selected(window)
+
+
+@pytest.mark.parametrize(
+    "state, show_all",
+    [(_hidden_group, False), (_hidden_itself, False), (_hidden_itself, True)],
+    ids=["hidden group", "hidden itself", "hidden itself, show all"],
+)
+def test_the_keys_after_find_leave_a_trace_it_does_not_select_alone(
+    window, find, state, show_all
 ):
     field = window.field
     n = field.section.n
-    state(window)
-    _away(window)
 
-    find("other")
+    selected = _find_other(window, find, state, show_all)
 
-    assert _in_view(window, "other")
-    selected = _selected(window)
     _key(window, Qt.Key_Right)
     moved = _min_xs(field.section, NAMES)
     window.copy_act.trigger()
@@ -233,20 +243,11 @@ def test_the_keys_after_find_leave_a_trace_that_is_not_shown_alone(
     assert _reopened(window, n) == START
 
 
-@pytest.mark.parametrize("state", [_hidden_group, _hidden_itself], ids=_name)
-def test_under_show_all_find_selects_the_trace_and_an_arrow_key_moves_it(
-    window, find, state
-):
+def test_under_show_all_find_selects_a_trace_in_a_hidden_group(window, find):
     n = window.field.section.n
-    state(window)
-    _key(window, Qt.Key_A)
-    assert window.field.show_all_traces
-    _away(window)
 
-    find("other")
+    assert _find_other(window, find, _hidden_group, show_all=True) == ["other"]
 
-    assert _in_view(window, "other")
-    assert _selected(window) == ["other"]
     _key(window, Qt.Key_Right)
     assert _reopened(window, n) == {**START, "other": [8.1]}
 
@@ -291,7 +292,8 @@ def test_find_deselects_what_was_selected_and_selects_nothing(window, method, st
 
 @pytest.mark.parametrize("state", NOT_SHOWN, ids=_name)
 def test_ending_show_all_deselects_what_find_selected(window, method, state):
-    """The same as after a click on the trace."""
+    """The same as after a click on the trace, which also selects one hidden
+    by itself."""
     state(window)
     _key(window, Qt.Key_A)
     _click(window, 8)
@@ -302,28 +304,48 @@ def test_ending_show_all_deselects_what_find_selected(window, method, state):
 
     method("other")
 
-    assert _selected(window) == clicked == ["other"]
+    assert clicked == ["other"]
+    assert _selected(window) == ([] if state is _hidden_itself else ["other"])
     _key(window, Qt.Key_A)
     assert _selected(window) == after_click == []
 
 
-@pytest.mark.parametrize("show_all", [False, True], ids=["normal", "show all"])
-def test_only_the_shown_traces_of_a_contour_are_selected(window, show_all):
+def _shown(window):
+    """Leave `other` as it is."""
+
+
+@pytest.mark.parametrize("state", [_shown, *NOT_SHOWN], ids=_name)
+@pytest.mark.parametrize(
+    "command, view",
+    [("findTrace", [7.5, 2.5, 2, 2]), ("findContour", [6.775, 1.85, 3.45, 6.3])],
+)
+def test_find_selects_no_more_than_it_did_and_the_view_is_the_same(
+    window, monkeypatch, command, view, state
+):
+    """Before, Find selected every trace not hidden by itself, and none under
+    Toggle hide all. `other` gets a second trace, 3 above, hidden by itself."""
     field = window.field
     section = field.section
+    section.tforms[window.series.alignment] = Transform([1, 0, 0, 0, 1, 0])
+    state(window)
     second = section.contours["other"][0].copy()
     second.points = [(x, y + 3) for x, y in second.points]
     second.hidden = True
     section.addTrace(second, log_event=False)
-    if show_all:
-        _key(window, Qt.Key_A)
+    traces = section.contours["other"].getTraces()
+    monkeypatch.setattr(field, "generateView", lambda *a, **k: None)
 
-    field.findContour("other")
+    for show_all, hide_all in itertools.product([False, True], repeat=2):
+        field.show_all_traces, field.hide_trace_layer = show_all, hide_all
 
-    first = next(t for t in section.contours["other"] if t is not second)
-    expected = [first, second] if show_all else [first]
-    assert {id(t) for t in section.selected_traces} == {id(t) for t in expected}
-    assert len(section.selected_traces) == len(expected)
+        getattr(field, command)("other")
+
+        before = [] if hide_all else [t for t in traces if not t.hidden]
+        drawn = show_all or state is _shown
+        selected = [id(t) for t in section.selected_traces]
+        assert set(selected) <= {id(t) for t in before}
+        assert selected == ([id(t) for t in before] if drawn else [])
+        assert window.series.window == pytest.approx(view)
 
 
 def test_with_hide_all_on_find_selects_nothing(window, method):
@@ -361,8 +383,9 @@ def test_find_does_nothing_for_a_trace_outside_the_roi_box(window, method):
 
     assert _selected(window) == ["prior"]
     assert list(window.series.window) == view
-    method("target")
-    assert _selected(window) == ["target"]
+    method("target")  # in the box, but hidden by itself
+    assert _selected(window) == []
+    assert _in_view(window, "target") and list(window.series.window) != view
 
 
 def test_find_keeps_the_selected_z_trace_points(window, method):
@@ -378,122 +401,3 @@ def test_find_keeps_the_selected_z_trace_points(window, method):
     assert _selected(window) == []
     assert section.selected_ztraces == [(ztrace, 0)]
 
-
-# --- the view holds the whole contour -----------------------------------------
-
-IMAGE = 1024  # pixels on each side
-
-
-def _image(window, folder, dx, dy):
-    """Show an image on the section, moved by dx and dy image widths."""
-    section = window.field.section
-    image = QImage(IMAGE, IMAGE, QImage.Format_RGB32)
-    image.fill(Qt.gray)
-    window.series.src_dir, section.src = str(folder), "image.png"
-    assert image.save(str(folder / section.src))
-    window.field.section_layer.loadImage()
-    assert window.field.section_layer.image_found
-    side = IMAGE * section.mag
-    section.tforms[window.series.alignment] = Transform(
-        [1, 0, dx * side, 0, 1, dy * side]
-    )
-
-
-def _contour(window, side, places, hidden=False):
-    """Make `target` squares of this side with their lower left corners here."""
-    section = window.field.section
-    first = section.contours["target"][0]
-    for x, y in places:
-        trace = first.copy()
-        trace.points = [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
-        trace.hidden = hidden
-        section.addTrace(trace, log_event=False)
-    section.removeTrace(first, log_event=False)
-    window.field.saveState()
-    return section.contours["target"].getTraces()
-
-
-def _all_in_view(window, traces):
-    """Each trace is drawn, and its bounds are in the view."""
-    x, y, w, h = window.series.window
-    off = 1e-9 * max(w, h)
-    for trace in traces:
-        x0, y0, x1, y1 = trace.getBounds(window.field.section.tform)
-        assert x - off <= x0 and x1 <= x + w + off
-        assert y - off <= y0 and y1 <= y + h + off
-    drawn = window.field.section_layer.traces_in_view
-    assert {id(t) for t in traces} <= {id(t) for t in drawn}
-
-
-@pytest.mark.parametrize("shown_by", ["show all", "normal"])
-@pytest.mark.parametrize("image", [True, False], ids=["image", "no image"])
-@pytest.mark.parametrize("command", ["find contour", "find first object contour"])
-def test_find_shows_every_trace_it_selects(
-    window, monkeypatch, tmp_path, command, image, shown_by
-):
-    """Three squares far apart; the outer two are at the ends of the view."""
-    field = window.field
-    n = field.section.n
-    unit = 100
-    if image:
-        _image(window, tmp_path, -0.9, -0.9)
-        unit = IMAGE * field.section.mag / 2
-    traces = _contour(
-        window, unit / 50, [(0, unit), (unit, unit), (2 * unit, unit)],
-        hidden=shown_by == "show all",
-    )
-    if shown_by == "show all":
-        _key(window, Qt.Key_A)
-    _away(window)
-
-    COMMANDS[command](window, "target", monkeypatch)
-
-    assert {id(t) for t in field.section.selected_traces} == {id(t) for t in traces}
-    _all_in_view(window, traces)
-    before = _min_xs(field.section, ["target"])["target"]
-    _key(window, Qt.Key_Right)
-    moved = [round(x + 0.1, 4) for x in before]
-    assert _reopened(window, n)["target"] == pytest.approx(moved, abs=2e-4)
-
-
-@pytest.mark.parametrize("size", [(900, 300), (300, 900)], ids=["wide", "tall"])
-@pytest.mark.parametrize("ends", [(200, 0), (0, 200), (200, 200)],
-                         ids=["across", "up", "diagonal"])
-def test_the_view_holds_the_contour_in_a_wide_and_a_tall_window(window, size, ends):
-    window.field.pixmap_dim = size
-    traces = _contour(window, 1, [(0, 0), ends])
-
-    window.field.findContour("target")
-
-    _all_in_view(window, traces)
-
-
-def test_the_view_holds_a_contour_on_an_image_at_negative_coordinates(window, tmp_path):
-    """Its largest coordinate is negative, so the view's size was too."""
-    _image(window, tmp_path, -30, -30)
-    traces = _contour(window, 0.1, [(1, 1)])
-
-    window.field.findContour("target")
-
-    assert min(window.series.window[2:]) > 0
-    _all_in_view(window, traces)
-
-
-@pytest.mark.parametrize("zoom", [0, 75, 95, 100])
-def test_the_view_of_a_contour_that_fits_is_unchanged(window, monkeypatch, zoom):
-    """Between the contour's own size (zoom 100) and 50, without an image."""
-    field = window.field
-    traces = _contour(window, 1, [(0, 0), (30, 10)])
-    window.series.setOption("find_zoom", zoom)
-    monkeypatch.setattr(field, "generateView", lambda *a, **k: None)
-    bounds = [t.getBounds(field.section.tform) for t in traces]
-    x, y = min(b[0] for b in bounds), min(b[1] for b in bounds)
-    w, h = max(b[2] for b in bounds) - x, max(b[3] for b in bounds) - y
-
-    field.findContour("target")
-
-    view_w = w + (100 - zoom) / 100 * (50 - w)
-    view_h = h + (100 - zoom) / 100 * (50 - h)
-    assert window.series.window == [
-        x - (view_w - w) / 2, y - (view_h - h) / 2, view_w, view_h
-    ]

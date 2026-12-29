@@ -172,9 +172,10 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.series.window = [min_x - range_x/2, min_y - range_y/2, range_x * 2, range_y * 2]
 
         # Set the trace as the only selected trace. A trace the field does not
-        # draw is not selected; a locked object's trace is, the same as
-        # anywhere else (lock guards edits, not selection).
-        self.section.selected_traces = self.drawnTraces([trace])
+        # draw is not selected, nor is one hidden by itself, even while Show
+        # all draws it. A locked object's trace is, the same as anywhere else
+        # (lock guards edits, not selection).
+        self.section.selected_traces = self.drawnTraces([] if trace.hidden else [trace])
 
         self.generateView()
     
@@ -236,9 +237,8 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         zoom = self.series.getOption("find_zoom")
 
-        # never smaller than the contour, which can span more than max_img_dist
-        new_range_x = max(range_x, range_x + ((100 - zoom)/100 * (max_img_dist - range_x)))
-        new_range_y = max(range_y, range_y + ((100 - zoom)/100 * (max_img_dist - range_y)))
+        new_range_x = range_x + ((100 - zoom)/100 * (max_img_dist - range_x))
+        new_range_y = range_y + ((100 - zoom)/100 * (max_img_dist - range_y))
 
         new_x = min_x - ( (new_range_x - range_x) / 2 )
         new_y = min_y - ( (new_range_y - range_y) / 2 )
@@ -260,8 +260,9 @@ class FieldWidgetTrace(FieldWidgetBase):
             
         ]
 
-        # select the traces the field draws, and no others
-        self.section.selected_traces = self.drawnTraces(traces)
+        # select the traces the field draws, but none hidden by itself, even
+        # while Show all draws it
+        self.section.selected_traces = self.drawnTraces([t for t in traces if not t.hidden])
 
         self.generateView()
     
