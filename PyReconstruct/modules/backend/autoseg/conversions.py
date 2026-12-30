@@ -1102,8 +1102,7 @@ def exportTraces(labels,
 
     else:
         tag = group_or_tag
-        # a copy: another worker's save takes an object out of the group once
-        # its last trace is deleted
+        # read once, so the contours deleted below are the ones searched here
         del_names = list(series.object_groups.getGroupObjects(del_group))
         for cname in del_names: # only search recent seg group to save time
             if cname in section.contours:
@@ -1135,7 +1134,15 @@ def exportTraces(labels,
             # under the shared lock for the same reason importSection's save
             # is: this runs on the export pool's workers too
             with _SHARED_SERIES_LOCK:
-                section.save()
+                # as in Series.importTraces: an object left with no trace keeps
+                # its attributes, groups and host. Nothing would put them back
+                # if another worker failed
+                suppressed = series.data.supress_logging
+                series.data.supress_logging = True
+                try:
+                    section.save()
+                finally:
+                    series.data.supress_logging = suppressed
 
 
 class _FirstChannel:

@@ -4647,7 +4647,8 @@ class Series():
             modified = False
             with section.oneEdit("deleteObjects"):
                 for obj_name in obj_names:
-                    if section.removeContour(obj_name):
+                    if obj_name in section.contours:  # most sections lack most names
+                        section.removeContour(obj_name)
                         modified = True
             return modified  # deleting object will automatically be logged
 
@@ -4890,7 +4891,8 @@ class Series():
             modified = False
             with section.oneEdit("deleteTracesFromSections"):
                 for name in names:
-                    if section.removeContour(name):
+                    if name in section.contours:
+                        section.removeContour(name)
                         modified = True
             if modified:
                 section.save()

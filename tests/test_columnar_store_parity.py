@@ -3164,10 +3164,10 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
     `Contour.remove(trace)` DETACHES: the object survives the call and is often
     re-added a line later. `Section.removeTrace` is its only production caller
     besides `importTraces`, and six of `removeTrace`'s own twelve callers go on
-    using the removed object afterwards -- five of them are remove / mutate /
-    add on the same object (`Section.editTraceAttributes`, `editTraceRadius`,
-    `editTraceShape`, `makeNegative`, `translateTraces`) and the sixth,
-    `Series.splitObject`, is remove / `.copy()` / add-the-copy. The others
+    using the removed object afterwards -- four of them are remove / mutate /
+    add on the same object (`Section.editTraceRadius`, `editTraceShape`,
+    `makeNegative`, `translateTraces`) and two, `Section.editTraceAttributes`
+    and `Series.splitObject`, are remove / `.copy()` / add-the-copy. The others
     mean the removal: `Section.deleteTraces`, `Section.removeContour`, which
     `Series.deleteObjects` and `deleteTracesFromSections` call, and, in
     `series.py`, `deleteAllTraces` and `deleteMalformedTraces`.
