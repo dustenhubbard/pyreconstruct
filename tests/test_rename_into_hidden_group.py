@@ -8,6 +8,8 @@ it, so there it stays selected.
 Driven against a real `MainWindow` over a writable copy of a real series, with
 the real commands and keys, Save and reopen, with the local store off and on.
 """
+import sys
+
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtTest import QTest
@@ -342,3 +344,45 @@ def test_a_shown_group_renamed_or_deleted_does_not_redraw(
 
     assert _visibility(window) == ({} if command == "deletegroup_act" else {"new": True})
     assert (_selected(window), redraws) == (["prior"], [])
+
+
+@pytest.mark.parametrize("keys", ["select all", "invert"])
+@pytest.mark.parametrize("joined", ["before it was hidden", "after"])
+@pytest.mark.parametrize("command", [*OUT, "deletegroup_act", "masked_viz_act"])
+def test_a_trace_is_drawn_when_selected_after_its_redraw_failed(
+    window, monkeypatch, command, joined, keys  # noqa: F811
+):
+    """The image can't be read as the trace leaves the hidden group."""
+    field = window.field
+    _hide_group(window, "masked", "other", *(["prior"] if joined != "after" else []))
+    if joined == "after":
+        _add_to_group(window, monkeypatch, "masked", "object list")
+    monkeypatch.setattr(QuickDialog, "get", lambda *a, **k: (["masked"], True))
+    monkeypatch.setattr(fw3.ObjectGroupDialog, "exec", lambda dialog: ("masked", True))
+    table = _list(window, "object")
+    _row(table, "prior")
+    window.activateWindow()
+    table.table.setFocus()
+    QApplication.processEvents()
+    errors = []
+
+    def unreadable(*args):
+        raise OSError("image")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(sys, "excepthook", lambda kind, error, trace: errors.append(error))
+        failing.setattr(field.section_layer, "generateImageLayer", unreadable)
+        getattr(window if command == "masked_viz_act" else table, command).trigger()
+    assert [str(e) for e in errors] == ["image"]
+    window.activateWindow()
+    field.setFocus()
+    QApplication.processEvents()
+
+    QTest.keyClick(field, *(
+        (Qt.Key_A, Qt.ControlModifier) if keys == "select all"
+        else (Qt.Key_I, Qt.ControlModifier | Qt.ShiftModifier)
+    ))
+
+    (trace,) = field.section.contours["prior"]
+    assert trace in field.section.selected_traces
+    assert trace in field.section_layer.traces_in_view
