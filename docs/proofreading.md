@@ -1,9 +1,9 @@
 # Proofreading with focus mode
 
-An autosegmented series contains errors. To proofread is to examine one object,
-section by section, and correct its errors. Use **focus mode** for this task.
-Focus mode highlights the object that you examine. A `Cmd+click` adds a trace
-to that object or removes a trace from it.
+An autosegmented series more than likely contains errors. To proofread is to
+examine an object, section by section, and correct its errors. Use **focus
+mode** for this task. Focus mode highlights the object that you examine. A
+`Cmd+click` adds a trace to that object or removes a trace from it.
 
 An object is all the traces that have the same name. Thus, when you add a trace
 to an object, you give the trace the name of that object.

@@ -18,6 +18,68 @@ lists, alignment, 3D reconstruction and backups.
 
 ---
 
+## Quick start
+
+This section is for new users. It shows you how to trace one structure, see it
+in 3D and save your work. The links go to the sections that give more
+information.
+
+**Before you start**
+
+- Install PyReconstruct ([Installing PyReconstruct](#1-installing-pyreconstruct)).
+- Get the images of two or more sections in sequence. If the images are not
+  aligned, you can align them in PyReconstruct ([Alignment](#10-alignment)).
+- Find the calibration of the images (µm for each pixel) and the thickness of
+  the sections (µm). PyReconstruct uses these values for all measurements.
+
+If you do not have images, you can try the drawing tools in the
+[welcome series](#the-welcome-series). It opens when you start PyReconstruct. It
+has only one section, and you cannot save your work in it.
+
+**Procedure**
+
+1. **Make a series.** Select **File ▸ New series ▸ From images…** (`Cmd+N`) and
+   select your images. Then enter the values that PyReconstruct tells you to
+   enter, and save the `.jser` file
+   ([Creating a new series from images](#creating-a-new-series-from-images)).
+2. **Look at the sections.** Press `Page Up` for the next section and
+   `Page Down` for the previous section. On a MacBook, press `Fn+↑` and `Fn+↓`.
+   To zoom, hold `Cmd` and turn the mouse wheel
+   ([Moving between sections](#moving-between-sections)).
+3. **Give your structure a name.** Right-click a preset button at the bottom of
+   the window. Type a name, for example `d01`, and click **OK**. Then click the
+   preset to select it ([Presets](#presets)).
+4. **Trace the structure.** Press `C`. Hold the mouse button and drag around the
+   structure, then release the button
+   ([Closed Trace](#closed-trace-c-and-open-trace-o)).
+5. **Trace it on the next section.** Press `Page Up` and trace the same
+   structure again. Do this on each section that shows the structure. All traces
+   with the same name are one object ([Key terms](#key-terms)).
+6. **Correct an error.** Press `Cmd+Z` to undo. A new trace is selected. Thus,
+   to delete it, press `Delete`. To delete a different trace, press `P` and
+   `Cmd+D`, click the trace, then press `Delete`
+   ([Editing selected traces](#editing-selected-traces)).
+7. **See the object in 3D.** Select **Lists ▸ Object list**. Right-click your
+   object and select **3D ▸ Add to scene**
+   ([Generating a 3D object](#generating-a-3d-object)).
+8. **Save your work.** Press `Cmd+S`. PyReconstruct does not save automatically
+   at an interval. Thus, save frequently and set a backup folder
+   ([Saving and backups](#12-saving-and-backups)).
+
+**More information**
+
+| To do this | Go to |
+|---|---|
+| Open a series that you have | [Opening an existing series](#opening-an-existing-series) |
+| Correct an autosegmented series | [Proofreading with focus mode](proofreading.md) |
+| Learn what each tool does | [The tool palette](#6-the-tool-palette) |
+| Measure objects | [Object list](#object-list) |
+| Align the sections | [Alignment](#10-alignment) |
+| Export images, meshes and volumes | [Saving images and exporting meshes](#saving-images-and-exporting-meshes) |
+| Find a command or a shortcut | [Getting help](#14-getting-help) and [Keyboard shortcuts](#13-keyboard-shortcuts) |
+
+---
+
 ## Contents
 
 1. [Installing PyReconstruct](#1-installing-pyreconstruct)
