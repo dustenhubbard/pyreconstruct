@@ -3631,6 +3631,10 @@ class MainWindow(QMainWindow):
                 or getattr(series, "closed", False)):
             return
         field.generateView()
+        # an image that could not be read stops the click that made this draw
+        for layer in (field.section_layer, field.b_section_layer):
+            if layer is not None:
+                layer.raiseLoadError()
 
     def isSectionStepKey(self, event) -> bool:
         """True for a key event that is a Next or Previous section shortcut."""

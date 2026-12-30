@@ -1,7 +1,9 @@
-from PySide6.QtGui import QPainter, QPixmap
-from PySide6.QtCore import Qt
+import sys
 
-from .image_layer import ImageLayer
+from PySide6.QtGui import QImage, QPainter, QPixmap
+from PySide6.QtCore import Qt, QTimer
+
+from .image_layer import ImageLayer, _ReadAhead
 from .trace_layer import TraceLayer
 
 from PyReconstruct.modules.datatypes import (
@@ -12,18 +14,83 @@ from PyReconstruct.modules.datatypes import (
 
 class SectionLayer(ImageLayer, TraceLayer):
 
-    def __init__(self, section : Section, series : Series, load_image_layer=True):
+    load_error = None    # what a deferred image load raised, until reported
+    load_failed = False  # the last deferred load raised
+    _back_worker = None  # the last thread any layer's readBack started
+
+    def __init__(self, section : Section, series : Series, load_image_layer=True, *, defer_image=False):
         """Create the section layer object.
         
             Params:
                 section (Section): the section object for the layer
                 series (Series): the series object
+                defer_image (bool): wait for the first image request on a PNG step
         """
-        if load_image_layer:
+        self._image_pending = load_image_layer and defer_image
+        if self._image_pending:
+            self.is_zarr_file = False  # the menus need the file type on every step
+        elif load_image_layer:
             ImageLayer.__init__(self, section, series)
             
         TraceLayer.__init__(self, section, series)
     
+    def __getattr__(self, name):
+        """A queued PNG step may never draw. Load when image_found is read,
+        as everything that uses the image does first."""
+        if name == "image_found" and self.__dict__.get("_image_pending"):
+            self.loadImage()
+            return self.image_found
+        raise AttributeError(name)
+
+    def loadImage(self):
+        """Load the image. The field shows a deferred image's section already,
+        so a load that raises, or that Ctrl+C stops, leaves it without an image
+        until it is opened again, and the error is reported after."""
+        try:
+            super().loadImage()
+            self._image_pending = self.load_failed = False
+        except BaseException as error:
+            if not (self._image_pending or self.load_failed):
+                raise
+            self.image, self.image_found = QImage(), False
+            for name in ("bw", "bh", "base_corners", "_draw_image", "_pixels"):
+                self.__dict__.pop(name, None)
+            self._image_pending, self.load_failed, self.load_error = False, True, error
+            QTimer.singleShot(0, self.reportLoadError)
+
+    def raiseLoadError(self):
+        """Raise what the deferred load raised, once."""
+        error, self.load_error = self.load_error, None
+        if isinstance(error, KeyboardInterrupt):  # only an Exception stops the click
+            raise InterruptedError("An image read was interrupted") from error
+        if error is not None:
+            raise error
+
+    def reportLoadError(self):
+        """Report it from the timer, where a raise could end a command that reads events."""
+        if self.load_error is not None:
+            error, self.load_error = self.load_error, None
+            sys.excepthook(type(error), error, error.__traceback__)
+
+    def readAhead(self, section_num):
+        # Take this section's prefetched image before replacing the one slot.
+        if self._image_pending:
+            self.loadImage()
+        super().readAhead(section_num)
+
+    def readBack(self):
+        """Start reading the pixels this layer has not loaded yet on another thread, for
+        a later draw (ImageLayer.loadImage), which never waits for it. The layer holds the
+        read, so its image goes when the layer does. One such read runs at a time."""
+        worker = SectionLayer._back_worker
+        if self._image_pending and not (worker and worker.is_alive()):
+            self.read_back = self.read_back or _ReadAhead()
+            try:
+                self.read_back.start(self.section.src_fp)
+                SectionLayer._back_worker = self.read_back._worker
+            except (RuntimeError, MemoryError):
+                self.read_back = None
+
     def setGeometry(self, pixmap_dim : tuple, window : list):
         """Set the view size and window, and the scaling they give.
 
