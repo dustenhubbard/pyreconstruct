@@ -2078,10 +2078,10 @@ structure. The initial alignment does not change.
 3. Select **Alignments ▸ Align around object…**.
 4. Enter a name for the new alignment. The initial name is the name of the
    object.
-5. Examine **Steps to remove**. If the object really bends at a step, clear that
-   step.
-6. Make sure that **Stay in place** shows the run that must not move.
-7. Click **OK**.
+5. Examine **Steps to remove**.
+6. If the object really bends at a step, clear that step.
+7. Make sure that **Stay in place** shows the run that must not move.
+8. Click **OK**.
 
 ![The Align around object dialog: a name, the alignment to copy, the smallest step, a list of three steps with check marks, and the run of sections that stays in place.](assets/images/user-guide/10-align-object.png)
 
@@ -2093,11 +2093,15 @@ the new alignment, use **Undo** (`Cmd+Z`).
 - **Smallest step** sets how large a step must be before PyReconstruct lists
   it. The initial value is 0.2 µm. It is larger if the object is not smooth from
   section to section.
-- The bends of the object in a run do not change. PyReconstruct compares each
-  step with the path of the object in the sections near it.
+- Each run moves as one piece, so the bends of the object in a run do not
+  change. PyReconstruct compares each step with the path of the object in the
+  sections near it.
 - **Also even out single sections** is for an object that is out of position in
-  many sections. It also moves each single section a small distance. Bends of
-  approximately ten sections or more stay.
+  many sections. Each section can then move a small distance, also in the run
+  that stays in place. Steps that you clear keep their size.
+- When you even out single sections, short bends of the object become smaller. A
+  bend that repeats every 20 sections loses approximately one tenth. A bend that
+  repeats every 11 sections loses half.
 - A section without the object moves with the run before it, or with the first
   run.
 - The new alignment is correct near the object. Farther away it can be incorrect.

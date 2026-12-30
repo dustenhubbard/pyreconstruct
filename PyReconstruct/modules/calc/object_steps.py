@@ -20,11 +20,23 @@ import numpy as np
 # how stiff the smooth path is when steps are looked for: it follows bends of
 # about 15 sections and longer
 STIFF = 30.0
-# and when single sections are evened out: bends of 11 sections keep half their
-# size, longer ones nearly all of it
+# and when single sections are evened out: a bend that comes back every 11
+# sections keeps half its size, every 20 sections nine tenths
 STIFF_EVEN = 10.0
+# and when the sizes of the steps found are measured: a tight bend next to a
+# step counts less toward it
+STIFF_SIZE = 3.0
 # a step is at least this many times what a single section is off by
 OVER_NOISE = 4.0
+# and at least this part of the least step has to show between the two sections
+# alone, against the course of the few on both sides: a bend shows far less
+SUDDEN = 0.5
+# a place is worth a look if the object overlaps this part as much there as at best
+AS_GOOD = 0.6
+# how far from it, in pixels, its match is compared, and how much of the match
+# has to be gone there
+EDGE = 3
+FLAT = 0.002
 # across this many pixels an object is compared with itself on the next section
 PIXELS = 192
 
@@ -72,7 +84,21 @@ def outlineShift(a : list, b : list) -> np.ndarray:
                 cv2.polylines(picture, [at], closed, 1.0, shift=4)
         seen.append(np.fft.rfft2(cv2.GaussianBlur(picture, (0, 0), 2.0)))
     match = np.fft.irfft2(np.conj(seen[0]) * seen[1], (PIXELS, PIXELS))
-    row, column = np.unravel_index(match.argmax(), match.shape)
+    # where a branch starts or ends, the object can overlap as well with the
+    # branch lying on its shaft. The shaft on itself fits edge to edge, so there
+    # the match falls off at once on all sides.
+    peaks = np.argwhere(
+        (match == cv2.dilate(match, np.ones((3, 3), np.uint8))) & (match >= AS_GOOD * match.max())
+    )
+    around = sum(np.roll(match, by, axis) for by in (-EDGE, EDGE) for axis in (0, 1)) / 4
+    falls = (match - around)[tuple(peaks.T)]
+    row, column = peaks[falls.argmax()]
+    if falls.max() < FLAT * match.max():
+        # it lies anywhere inside the other, which grew or shrank: in the middle
+        rows, columns = np.nonzero(match > (1 - FLAT) * match.max())
+        return middles[1] - middles[0] + pixel * np.array([
+            np.mean((at + PIXELS // 2) % PIXELS - PIXELS // 2) for at in (columns, rows)
+        ])
     found = []
     for line, i in ((match[row], column), (match[:, column], row)):
         before, top, after = line[i - 1], line[i], line[(i + 1) % PIXELS]
@@ -95,9 +121,15 @@ class ObjectPath:
         self.places = np.asarray(places, int) - places[0]
         self.points = np.vstack([np.zeros((1, 2)), np.cumsum(np.reshape(moves, (-1, 2)), axis=0)])
         self.count = len(self.places)
+        self._smoothers : dict = {}
 
     def _smoother(self, stiff : float) -> np.ndarray:
         """The matrix that takes points to the smooth path at those points."""
+        if stiff not in self._smoothers:
+            self._smoothers[stiff] = self._makeSmoother(stiff)
+        return self._smoothers[stiff]
+
+    def _makeSmoother(self, stiff : float) -> np.ndarray:
         span = self.places[-1] + 1
         bends = np.zeros((max(span - 2, 0), span))
         i = np.arange(len(bends))
@@ -107,6 +139,17 @@ class ObjectPath:
         traced = np.zeros((span, self.count))
         traced[self.places, np.arange(self.count)] = 1
         return np.linalg.solve(system, traced)[self.places]
+
+    def _suddenness(self) -> np.ndarray:
+        """How far each move is from what the moves around it make likely:
+        the middle one of the three before it and the three after it."""
+        gaps = np.diff(self.places)[:, None]
+        course = np.diff(self.points, axis=0) / gaps
+        likely = [
+            np.median(np.delete(course[max(0, i - 3):i + 4], min(i, 3), axis=0), axis=0)
+            for i in range(len(course))
+        ]
+        return (course - likely) * gaps
 
     def findSteps(self, least : float) -> list:
         """The steps of at least this many microns, in stack order."""
@@ -122,14 +165,10 @@ class ObjectPath:
         weight = shared.diagonal().copy()
         possible = weight > 1e-6
         weight[~possible] = 1
+        possible &= np.hypot(*self._suddenness().T) >= SUDDEN * least
 
-        def fit(on):
-            block = shared[np.ix_(on, on)]
-            # a hair of give, for steps so close that they can stand in for
-            # each other
-            return np.linalg.solve(block + 1e-9 * np.eye(len(on)), wanted[on])
-
-        on, shifts = [], np.zeros((0, 2))
+        on: list[int] = []
+        shifts = np.zeros((0, 2))
         while True:
             pull = wanted - shared[:, on] @ shifts
             gain = (pull ** 2).sum(axis=1) / weight
@@ -138,13 +177,35 @@ class ObjectPath:
             if not gain[best]:
                 break
             possible[best] = False  # tried once, whether it holds or not
-            on.append(best)
-            shifts = fit(on)
             # beside the new one, an earlier step can turn out to be none
-            while len(on) and (sizes := np.hypot(*shifts.T)).min() < least * 0.8:
-                on.pop(int(sizes.argmin()))
-                shifts = fit(on) if on else np.zeros((0, 2))
+            on, shifts = self._fit(steps, seen, on + [best], least)
+        seen = steps - self._smoother(STIFF_SIZE) @ steps
+        on, shifts = self._fit(steps, seen, on, least)
         return [Step(i, (float(x), float(y))) for i, (x, y) in sorted(zip(on, shifts))]
+
+    def _fit(self, steps : np.ndarray, seen : np.ndarray, on : list, least : float) -> tuple:
+        """Measure steps together, and drop those that are less than the least
+        beside the others, the smallest first.
+
+            Params:
+                steps (np.ndarray): a column for each place a step can be
+                seen (np.ndarray): what is left of each beside a smooth path
+                on (list): the columns to measure
+                least (float): the least step, in microns
+            Returns:
+                (tuple): the columns that stay, and their x and y
+        """
+        while on:
+            # a hair of give, for steps so close that they can stand in for
+            # each other
+            shifts = np.linalg.solve(
+                steps[:, on].T @ seen[:, on] + 1e-9 * np.eye(len(on)), seen[:, on].T @ self.points,
+            )
+            sizes = np.hypot(*shifts.T)
+            if sizes.min() >= least:
+                return on, shifts
+            on = [column for i, column in enumerate(on) if i != sizes.argmin()]
+        return [], np.zeros((0, 2))
 
     def without(self, steps : list) -> np.ndarray:
         """The points with these steps taken out, the first point kept."""
@@ -163,7 +224,7 @@ class ObjectPath:
         sections are off by so much that they would pass for steps."""
         return max(least, OVER_NOISE * self.unevenness([]))
 
-    def shifts(self, steps : list, stay : tuple, even=False) -> np.ndarray:
+    def shifts(self, steps : list, stay : tuple, even=False, kept=()) -> np.ndarray:
         """How far to move each traced section to take the steps out.
 
             Params:
@@ -171,12 +232,15 @@ class ObjectPath:
                 stay (tuple): first and last index of the run that stays
                 even (bool): also bring each section onto the smooth path. The
                     run that stays then keeps its place on the whole.
+                kept (iterable): the steps that are the object's own. Evening
+                    out leaves them the size they are.
             Returns:
                 (np.ndarray): x and y for each traced section
         """
         points = self.without(steps)
         if even:
-            points = self._smoother(STIFF_EVEN) @ points
+            bare = self.without([*steps, *kept])
+            points += self._smoother(STIFF_EVEN) @ bare - bare
         moved = points - self.points
         run = slice(stay[0], stay[1] + 1)
         moved -= moved[run].mean(axis=0)

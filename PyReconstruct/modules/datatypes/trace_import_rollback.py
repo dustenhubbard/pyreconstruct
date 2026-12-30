@@ -111,6 +111,12 @@ def _atomicCopy(src, fp : str) -> tuple:
 
 class TraceImportRollback():
 
+    # what its messages call the change (RealignRollback has its own)
+    job = "import"
+    changing = "importing into it"
+    changed_these = "imported into"
+    may_hold = "changes the import made, including traces it removed"
+
     def __init__(self, series, series_states=None):
         """Keep what a trace import into the series can change.
 
@@ -171,7 +177,7 @@ class TraceImportRollback():
                 try:
                     self.restore(exc)
                 except BaseException as stopped:
-                    exc.add_note(f"Undoing the import stopped: {stopped!r}")
+                    exc.add_note(f"Undoing the {self.job} stopped: {stopped!r}")
                     self._keepCopies(exc)
                 if exc is self.stopped:
                     self._sayHowItEnded(exc)
@@ -201,7 +207,7 @@ class TraceImportRollback():
         error does not say which, so the text claims none of them."""
         left = sorted(self.sections.keys() - self.back)
         if not left:
-            ended = "The sections it had imported into are back as they were."
+            ended = f"The sections it had {self.changed_these} are back as they were."
             exc.args = (f"{exc.args[0]} {ended}",)
             return
         ended = self._notConfirmed(left)
@@ -246,20 +252,20 @@ class TraceImportRollback():
             )
         ended = (
             f"PyReconstruct could not confirm that {what}. "
-            f"{'It' if one else 'They'} may still hold changes the import "
-            f"made, including traces it removed, and saving now may keep them."
+            f"{'It' if one else 'They'} may still hold {self.may_hold}, "
+            f"and saving now may keep them."
         )
         if self.kept is not None:
             # the folder by its own name, which is short whatever its path
             ended += (
                 f" {'Its file' if one else 'Their files'} from before the "
-                f"import {'is' if one else 'are'} in the folder "
+                f"{self.job} {'is' if one else 'are'} in the folder "
                 f"{os.path.basename(self.kept)}{self._besideTheSeriesFile()}. "
                 f"The report below gives that folder's full path and why the "
-                f"import stopped."
+                f"{self.job} stopped."
             )
         else:
-            ended += " The report below says why the import stopped."
+            ended += f" The report below says why the {self.job} stopped."
         return ended
 
     def _besideTheSeriesFile(self) -> str:
@@ -353,13 +359,13 @@ class TraceImportRollback():
         """
         # how putting back ends is not known yet: __exit__ adds it
         if self.sections:
-            done = f"The import stopped before section {snum}"
+            done = f"The {self.job} stopped before section {snum}"
         else:
-            done = "The import changed nothing"
+            done = f"The {self.job} changed nothing"
         reason = error.strerror or str(error)
         stopped = OSError(
             f"{done}: PyReconstruct {what} ({reason}). It copies each section "
-            f"there before importing into it, so that a failed import can be "
+            f"there before {self.changing}, so that a failed {self.job} can be "
             f"undone."
         )
         stopped.errno = error.errno
@@ -403,14 +409,13 @@ class TraceImportRollback():
         finally:
             self._restoreAttributes(exc)
 
-    @staticmethod
-    def _step(exc : BaseException, what : str, step, *args) -> bool:
+    def _step(self, exc : BaseException, what : str, step, *args) -> bool:
         """Run one step of putting the series back. If it fails, the
         import's error gets a note, and False is returned."""
         try:
             step(*args)
         except BaseException as failed:
-            exc.add_note(f"Undoing the import could not put back {what}: {failed!r}")
+            exc.add_note(f"Undoing the {self.job} could not put back {what}: {failed!r}")
             return False
         return True
 
@@ -562,13 +567,13 @@ class TraceImportRollback():
         # after it
         try:
             for snum, section in series.enumerateSections(
-                message="Undoing the import...",
+                message=f"Undoing the {self.job}...",
                 section_numbers=sorted(self.back),
                 load=load,
             ):
                 if section is None:
                     exc.add_note(
-                        f"Undoing the import could not read section {snum} "
+                        f"Undoing the {self.job} could not read section {snum} "
                         f"again: {unread[snum]!r}"
                     )
                     continue
@@ -603,14 +608,14 @@ class TraceImportRollback():
         # file it was measured from holds again
         for snum in sorted(self.back - measured):
             if snum in self.measured and self._step(
-                exc, f"the series data of section {snum} from before the import",
+                exc, f"the series data of section {snum} from before the {self.job}",
                 self._putBackData, snum,
             ) and snum in self.named:
                 series.data.read_from[snum] = series.data.sameFile(snum, self.states[snum])
         not_shown = sorted(self.back - shown)
         if not_shown:
             exc.add_note(
-                "These sections are back as they were before the import, but "
+                f"These sections are back as they were before the {self.job}, but "
                 "the copies of them held during it were not read again: "
                 + ", ".join(str(snum) for snum in not_shown)
             )
@@ -670,8 +675,8 @@ class TraceImportRollback():
         self.kept = folder
         left = sorted(self.sections.keys() - self.back)
         exc.add_note(
-            "The import could not put back these sections; their files "
-            f"from before the import are in {folder}: "
+            f"The {self.job} could not put back these sections; their files "
+            f"from before the {self.job} are in {folder}: "
             + ", ".join(str(snum) for snum in left)
         )
 

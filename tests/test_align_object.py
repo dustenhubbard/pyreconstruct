@@ -1,11 +1,16 @@
 """Alignments ▸ Align around object: a new alignment in which whole runs of
 sections move until the object runs on (gui/dialog/align_object.py)."""
 
+import errno
+import json
+from pathlib import Path
+
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 
-from PyReconstruct.modules.datatypes import Series, Trace, Transform
+from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
 
 pytestmark = pytest.mark.gui
 
@@ -135,6 +140,131 @@ def test_the_arrow_keys_then_move_the_section(window, answer, main_window_dialog
     assert field.section.tform.getList()[2] < x
 
 
+def test_the_arrow_keys_never_move_a_trace_that_is_hidden(window, answer, main_window_dialogs, qapp):
+    window.hideall_act.trigger()
+    answer(ok)
+    window.alignobject_act.trigger()
+    section = window.field.section
+    assert window.field.hide_trace_layer and not section.selected_traces
+    assert window.side_view.name == "d1"
+    section.align_locked = False
+    x, points = section.tform.getList()[2], list(section.contours["d1"][0].points)
+    qapp.processEvents()  # the window is active again
+    QTest.keyClick(window.field, Qt.Key_Right)
+    assert section.tform.getList()[2] > x
+    assert list(section.contours["d1"][0].points) == points
+
+
+# what goes wrong on section 10, and whether another program did it
+WRONG = {"disk": False, "named": True, "moved": True, "lost": True, "redrawn": True, "named late": True}
+
+
+@pytest.mark.parametrize("wrong", WRONG)
+def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs, monkeypatch, wrong):
+    series, states = window.series, window.field.series_states
+    series.addAlignment("base", "default")
+    pick(window)
+    files = {n: Path(series.getwdir()) / name for n, name in series.sections.items()}
+
+    def edit():
+        data = json.loads(files[10].read_bytes())
+        if wrong.startswith("named"):
+            data["tforms"]["d1"] = [1, 0, 7, 0, 1, 0]
+        elif wrong == "moved":
+            data["tforms"]["base"][2] += 4
+        elif wrong == "lost":
+            del data["tforms"]["base"]
+        else:
+            data["contours"]["d1"][0][0][0] += 0.1
+        files[10].write_text(json.dumps(data))
+
+    write = Section._writeFile
+
+    def writing(section, data):
+        wrote.append(section.n)
+        if "d1" in section.tforms and section.n == 4 and wrong == "named late":
+            edit()
+        if "d1" in section.tforms and section.n == 10:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(section, data)
+
+    def choose(dialog):
+        before.update({n: fp.read_bytes() for n, fp in files.items()})
+        dialog.source_box.setCurrentText("base")
+        if WRONG[wrong] and wrong != "named late":
+            edit()
+        wrote.clear()
+        return ok(dialog)
+
+    before, wrote = {}, []
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(choose)
+    own, undos, log = series.getAttr("d1", "alignment"), len(states.undos), len(series.log_set.all_logs)
+    if wrong == "disk":
+        with pytest.raises(OSError) as error:
+            window.alignAroundObject()
+        assert error.value.errno == errno.ENOSPC
+    else:
+        window.alignAroundObject()
+        assert "section 10" in str(main_window_dialogs.notices)
+    if wrong not in ("disk", "named late"):
+        assert not wrote  # it is noticed before the first section is written
+    assert [n for n, fp in files.items() if fp.read_bytes() != before[n]] == ([10] if WRONG[wrong] else [])
+    named = [n for n, data in series.data["sections"].items() if "d1" in data["tforms"]]
+    assert named == ([10] if wrong.startswith("named") else [])
+    assert (series.alignment, series.getAttr("d1", "alignment")) == ("default", own)
+    assert len(states.undos) == undos and len(series.log_set.all_logs) == log
+    assert not list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+
+    # and then it works
+    monkeypatch.setattr(Section, "_writeFile", write)
+    if wrong != "lost":
+        pick(window)
+        answer(ok)
+        window.alignAroundObject()
+        assert series.alignment.startswith("d1")
+        assert not series.sectionsWithoutAlignment(series.alignment)
+
+
+def test_a_file_that_was_only_touched_is_not_a_change(window, answer, main_window_dialogs):
+    def touch(dialog):
+        file = Path(window.series.getwdir()) / window.series.sections[10]
+        file.write_bytes(file.read_bytes())
+        return ok(dialog)
+
+    answer(touch)
+    window.alignAroundObject()
+    assert window.series.alignment == "d1"
+
+
+def test_a_name_that_only_a_file_has_is_taken(window, answer, main_window_dialogs):
+    file = Path(window.series.getwdir()) / window.series.sections[10]
+    data = json.loads(file.read_bytes())
+    data["tforms"]["d1"] = [1, 0, 7, 0, 1, 0]
+    file.write_text(json.dumps(data))
+    answer(ok)
+    window.alignAroundObject()
+    assert window.series.alignment == "d1 (2)"
+    assert tforms(window.series)[10]["d1"] == [1, 0, 7, 0, 1, 0]
+
+
+def test_a_file_without_the_object_is_told(window, main_window_dialogs):
+    file = Path(window.series.getwdir()) / window.series.sections[15]
+    data = json.loads(file.read_bytes())
+    del data["contours"]["d1"]
+    file.write_text(json.dumps(data))
+    window.alignAroundObject()
+    assert "section 15 has no trace of d1" in str(main_window_dialogs.notices)
+
+
+def test_the_welcome_series_is_refused(window, main_window_dialogs):
+    window.openWelcomeSeries()
+    window.field.newTrace([(40, 30), (70, 60), (50, 70)], Trace("d1", (255, 0, 0)))
+    pick(window)
+    window.alignobject_act.trigger()
+    assert "series first" in str(main_window_dialogs.notices)
+
+
 def test_the_side_view_compares_with_the_one_it_was_copied_from(window, answer, main_window_dialogs):
     window.series.addAlignment("older", "default")
     pick(window)  # the pass read the section in the field again
@@ -231,6 +361,26 @@ def test_evening_out_single_sections(window, answer, main_window_dialogs):
     def rough(alignment):
         return np.median(np.hypot(*np.diff(middles(series, alignment) - real, axis=0).T))
     assert rough("d1") < rough("default") / 2
+
+
+def test_evening_out_keeps_a_step_that_is_cleared(window, answer, main_window_dialogs):
+    notes = []
+
+    def choose(dialog):
+        dialog.step_list.item(0).setCheckState(Qt.Unchecked)
+        dialog.even_box.setChecked(True)
+        notes.append(dialog.note.text())
+        return ok(dialog)
+
+    answer(choose)
+    window.alignobject_act.trigger()
+    assert notes == [
+        "1 run of sections will move. "
+        "Every section can move a little, also in the run that stays in place."
+    ]
+    after = middles(window.series, "d1", (11, 12))
+    before = middles(window.series, "default", (11, 12))
+    assert after[1] - after[0] == pytest.approx(before[1] - before[0], abs=0.03)
 
 
 def test_the_name_starts_free_and_a_taken_one_is_refused(window, answer, main_window_dialogs, monkeypatch):

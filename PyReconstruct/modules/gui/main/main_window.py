@@ -4314,8 +4314,12 @@ class MainWindow(QMainWindow):
         """Make an alignment in which the selected object runs on without
         jumps: whole runs of sections move, images and traces together. The
         alignment it starts from stays as it is."""
+        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
         from PyReconstruct.modules.gui.dialog.align_object import AlignObjectDialog
         field, series = self.field, self.series
+        if series.isWelcomeSeries():
+            notify("Open or create a series first.")
+            return
         if refuseWhileHeld(field):
             return
         selected = field.section.selected_traces
@@ -4328,45 +4332,50 @@ class MainWindow(QMainWindow):
         )
         self.saveAllData()
 
-        dialog = AlignObjectDialog(self, series, obj_name, field.section.n)
+        read = ReadSections(series, obj_name)
+        if field.section.n not in read.outlines:
+            notify(f"The file of section {field.section.n} has no trace of {obj_name}.")
+            return
+        dialog = AlignObjectDialog(self, read, field.section.n)
         # a modal can process a request to open another series
         if not dialog.exec() or self.series is not series:
             return
         name, source = dialog.name(), dialog.source()
-        taken = series.addAlignment(name, source, field.series_states, shifts=dialog.shifts())
-        if taken:
-            # a section file changed outside this series since it opened
-            notify(f'Section {taken[0]} already has an alignment named "{name}", so none was made.')
+        changed = addMovedAlignment(
+            series, read, name, source, dialog.shifts(), field.series_states,
+        )
+        if changed is not None:
+            notify(
+                f"Another program changed section {changed}, so no alignment was made. "
+                "Try again to use the changed section."
+            )
+            field.reload()
             field.table_manager.updateSections(series.sections.keys())
             return
-        # after the pass, which saved the series state that undo goes back to
-        series.setAttr(obj_name, "alignment", name)
-        series.addLog(obj_name, None, "Edit default alignment")
         # new here, so its first adjustment by hand has nothing to preserve
         field.profile_adjustments["alignment", name] = source
         self.createContextMenus()
         self.changeAlignment(name, overwrite=True)
 
-        # cut through the trace, then let go of it: with a trace selected, the
-        # arrow keys would move the trace and not the section
-        field.section.selected_traces = [field.section.contours[obj_name][which]]
-        self.openSideView(compare=source)
-        field.deselectAllTraces()
+        # the trace is named and not selected: with a trace selected, shown or
+        # hidden, the arrow keys would move the trace and not the section
+        self.openSideView(compare=source, trace=field.section.contours[obj_name][which])
         # the progress dialogs leave no window active, and the keys go nowhere
         self.activateWindow()
         field.setFocus()
 
-    def openSideView(self, *_, compare=None):
+    def openSideView(self, *_, compare=None, trace=None):
         """Show a cut down through the stack at the selected trace, or at the
         middle of the view. Reads only (gui/popup/side_view.py).
 
             Params:
                 compare (str): the alignment to show beside the object's own
+                trace (Trace): the trace in the field to cut through instead
         """
         from PyReconstruct.modules.gui.popup.side_view import SideViewWindow
         if self.side_view is None:
             self.side_view = SideViewWindow(self)
-        self.side_view.showSelection(compare)
+        self.side_view.showSelection(compare, trace)
 
     def changeAlignment(self, new_alignment : str, overwrite=False):
         """Change the current series alignment.

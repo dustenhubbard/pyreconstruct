@@ -515,7 +515,7 @@ class SideViewWindow(QDockWidget):
 
     # ------------------------------------------------------------------ what
 
-    def showSelection(self, compare=None):
+    def showSelection(self, compare=None, trace=None):
         """Cut through the field's selected trace, or through the middle of
         its view when none is selected, and bring the window up. Only this
         chooses the place: until the next time, the cuts stay there.
@@ -523,11 +523,14 @@ class SideViewWindow(QDockWidget):
             Params:
                 compare (str): the alignment for the right side, if not the
                     one chosen here
+                trace (Trace): a trace in the field to cut through, if not
+                    the selected one
         """
         section = self.mainwindow.field.section
         self.near = section.n
         self.near_file = self.series.sections[section.n]
-        trace = section.selected_traces[0] if section.selected_traces else None
+        if trace is None and section.selected_traces:
+            trace = section.selected_traces[0]
         if trace is not None:
             self.name = trace.name
             color = QColor(*trace.color)

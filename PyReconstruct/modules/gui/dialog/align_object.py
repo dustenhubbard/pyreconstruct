@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from PyReconstruct.modules.backend.view.side_view import objectOutlines
 from PyReconstruct.modules.calc.object_steps import ObjectPath, outlineShift
 from PyReconstruct.modules.gui.utils import notify
 
@@ -30,39 +29,29 @@ class AlignObjectDialog(QDialog):
     """Finds where an object jumps between sections, and asks which run of
     sections stays and which jumps to take out. Changes nothing itself."""
 
-    def __init__(self, parent, series, obj_name : str, shown : int):
+    def __init__(self, parent, read, shown : int):
         """
             Params:
-                series (Series): the series, with the field's edits saved
-                obj_name (str): the object
-                shown (int): a section it is traced on, with more than a
-                    point. The run with it stays.
+                read (ReadSections): the object and the transforms, as the
+                    section files have them
+                shown (int): a section it is traced on. The run with it stays.
         """
         super().__init__(parent)
-        self.series = series
+        self.read = read
         self.staying = shown  # a section of the run that stays
+        obj_name = read.obj_name
         self.setWindowTitle(f"Align around {obj_name}")
+        self.place = {n: i for i, n in enumerate(sorted(read.transforms))}
+        self.traced = sorted(read.outlines)
 
-        numbers = sorted(series.sections)
-        self.place = {n: i for i, n in enumerate(numbers)}
-        wanted = sorted(series.sectionsToRead([obj_name]) & set(numbers))
-        self.outlines = {
-            n: found for n, found in series.enumerateSections(
-                message=f"Reading {obj_name}...",
-                section_numbers=wanted,
-                load=lambda series, n: objectOutlines(series, n, obj_name),
-            ) if found
-        }
-        self.traced = sorted(self.outlines)
-
-        names = series.alignmentNames()
+        names = self._takenNames()
         self.name_box = QLineEdit(self._freeName(obj_name, names))
         self.source_box = QComboBox()
-        for name in sorted(names, key=lambda a: (a == "no-alignment", a.lower())):
-            # a new one is shown at once, so every section has to get it
-            if not series.sectionsWithoutAlignment(name):
-                self.source_box.addItem(name)
-        self.source_box.setCurrentText(series.alignment)
+        # the new one is shown at once, so every section has to get it
+        self.source_box.addItems(
+            sorted(read.everywhere(), key=lambda a: (a == "no-alignment", a.lower()))
+        )
+        self.source_box.setCurrentText(read.series.alignment)
         self.least_box = QDoubleSpinBox()
         self.least_box.setRange(0.02, 100)
         self.least_box.setSingleStep(0.05)
@@ -74,7 +63,8 @@ class AlignObjectDialog(QDialog):
         self.stay_box = QComboBox()
         self.even_box = QCheckBox()
         self.even_box.setToolTip(
-            "For an object that is off on many sections. Bends over about ten sections or more stay."
+            "For an object that is off on many sections. Every section can move a little,\n"
+            "and bends within about 20 sections become smaller."
         )
         self.note = QLabel()
         self.note.setWordWrap(True)
@@ -98,7 +88,12 @@ class AlignObjectDialog(QDialog):
         self.least_box.valueChanged.connect(self._findSteps)
         self.step_list.itemChanged.connect(self._fillRuns)
         self.stay_box.activated.connect(self._chooseRun)
+        self.even_box.toggled.connect(self._sayWhatMoves)
         self._followObject()
+
+    def _takenNames(self) -> set:
+        """The alignments that some section has, in its file or here."""
+        return set(self.read.series.alignmentNames()).union(*self.read.transforms.values())
 
     @staticmethod
     def _freeName(name : str, taken : set) -> str:
@@ -115,10 +110,10 @@ class AlignObjectDialog(QDialog):
         source = self.source()
         placed = []
         for n in self.traced:
-            tform = self.series.data["sections"][n]["tforms"][source]
+            tform = self.read.transforms[n][source]
             placed.append([
                 (tform.mapPointsArray(points), closed)
-                for points, closed in self.outlines[n]
+                for points, closed in self.read.outlines[n]
             ])
         self.path = ObjectPath(
             [self.place[n] for n in self.traced],
@@ -141,12 +136,14 @@ class AlignObjectDialog(QDialog):
         self.even_box.setText(f"Also even out single sections (typically off by {off:.0f} nm)")
         self._fillRuns()
 
+    def _stepsThatAre(self, state) -> list:
+        return [
+            step for i, step in enumerate(self.steps) if self.step_list.item(i).checkState() == state
+        ]
+
     def takenOut(self) -> list:
         """The steps that are checked."""
-        return [
-            step for i, step in enumerate(self.steps)
-            if self.step_list.item(i).checkState() == Qt.Checked
-        ]
+        return self._stepsThatAre(Qt.Checked)
 
     def _fillRuns(self, *_):
         """List the runs of sections between the checked steps."""
@@ -162,12 +159,19 @@ class AlignObjectDialog(QDialog):
         self.stay_box.setCurrentIndex(
             bisect_right(starts, self.traced.index(self.staying)) - 1
         )
+        self._sayWhatMoves()
+
+    def _sayWhatMoves(self, *_):
         moving = len(self.runs) - 1
-        if not self.steps:
-            text = "No steps found, so the new alignment starts as a copy."
-        else:
-            runs = "1 run of sections" if moving == 1 else f"{moving} runs of sections"
+        runs = "1 run of sections" if moving == 1 else f"{moving} runs of sections"
+        if self.even_box.isChecked():
+            text = "Every section can move a little, also in the run that stays in place."
+            if moving:
+                text = f"{runs} will move. {text}"
+        elif moving:
             text = f"{runs} will move, images and traces together."
+        else:
+            text = "No sections will move, so the new alignment starts as a copy."
         self.note.setText(text)
 
     def _chooseRun(self, i : int):
@@ -186,13 +190,14 @@ class AlignObjectDialog(QDialog):
         section the object is not traced on goes with the one before it."""
         moved = self.path.shifts(
             self.takenOut(), self.runs[self.stay_box.currentIndex()], self.even_box.isChecked(),
+            kept=self._stepsThatAre(Qt.Unchecked),
         )
         return {
             n: tuple(moved[max(0, bisect_right(self.traced, n) - 1)].tolist()) for n in self.place
         }
 
     def accept(self):
-        if not self.name() or self.name() in self.series.alignmentNames():
+        if not self.name() or self.name() in self._takenNames():
             notify("Enter a new, nonempty alignment name.")
             return
         super().accept()

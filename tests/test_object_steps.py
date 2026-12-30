@@ -54,6 +54,49 @@ def test_bends_are_not_steps():
     assert not path.shifts([], (0, 99)).any()
 
 
+@pytest.mark.parametrize("size, back_after", [(0.3, 10), (0.5, 15), (0.3, 20), (0.8, 30), (1.5, 30), (2, 40)])
+def test_a_wave_is_no_step_and_a_jump_on_it_is_one(size, back_after):
+    """However fast the object winds, down to 0.3 um on one section."""
+    i = np.arange(120)
+    wave = np.column_stack([size * np.sin(i * 2 * np.pi / back_after), 0 * i])
+    path = pathOf(wave)
+    assert path.findSteps(path.leastStep(0.2)) == []
+    if back_after < 20:
+        return  # so rough from section to section that a jump has to be larger
+    path = pathOf(broken(wave, {63: (0.5, 0)}))
+    step, = path.findSteps(path.leastStep(0.2))
+    assert step.after + 1 == 63 and step.shift == pytest.approx((0.5, 0), abs=0.1)
+
+
+@pytest.mark.parametrize("away, r", [(2, 0.6), (3, 1.2), (1.3, 0.6), (0.6, 0.15)])
+@pytest.mark.parametrize("jump", [0, 0.5])
+def test_a_branch_beside_the_shaft_does_not_move_it(away, r, jump):
+    """The shaft fits into the branch as well as onto itself."""
+    def outlines(n):
+        x = jump * (n >= 60)
+        return [blob(x)] + [blob(x + away, r=r)] * (45 <= n < 70)
+
+    path = ObjectPath(list(range(120)), [
+        outlineShift(outlines(n), outlines(n + 1)) for n in range(119)
+    ])
+    steps = path.findSteps(0.2)
+    assert [step.after + 1 for step in steps] == ([60] if jump else [])
+    assert np.ptp(path.without(steps), axis=0) == pytest.approx((0, 0), abs=0.03)
+
+
+@pytest.mark.parametrize("r", [1.0, 1.5])
+def test_an_object_that_swells_or_shrinks_does_not_move(r):
+    assert outlineShift([blob()], [blob(r=r)]) == pytest.approx((0, 0), abs=0.02)
+    assert outlineShift([blob(r=r)], [blob(0.2)]) == pytest.approx((0.2, 0), abs=0.03)
+
+
+def test_no_step_is_smaller_than_the_least():
+    flat = np.zeros((80, 2))
+    steps = pathOf(broken(flat, {40: (0.17, 0), 41: (0.5, 0), 42: (-0.5, 0)})).findSteps(0.2)
+    assert [step.after + 1 for step in steps] == [41, 42]
+    assert all(step.size >= 0.2 for step in steps)
+
+
 def test_each_jump_is_found_where_it_is_and_by_how_much():
     jumps = {20: (0.45, 0.0), 21: (-0.45, 0.1), 60: (0.0, -0.3)}
     steps = pathOf(broken(bends(), jumps)).findSteps(0.2)
@@ -109,6 +152,17 @@ def test_evening_out_takes_the_jitter_and_leaves_the_bends():
     assert after < before / 3
     # 3 um from side to side, as before
     assert np.ptp((path.points + moved)[:, 0]) == pytest.approx(np.ptp(real[:, 0]), abs=0.1)
+
+
+def test_evening_out_leaves_a_step_that_is_kept():
+    rng = np.random.default_rng(5)
+    path = pathOf(broken(bends(), {30: (0.5, 0.0), 70: (0.0, 0.6)}) + rng.normal(0, 0.02, (100, 2)))
+    kept, taken = path.findSteps(0.2)
+    after = path.points + path.shifts([taken], (0, 69), even=True, kept=[kept])
+    course = after - bends()
+    assert course[30:70].mean(axis=0) - course[:30].mean(axis=0) == pytest.approx((0.5, 0), abs=0.04)
+    assert after[30] - after[29] == pytest.approx((0.5, 0), abs=0.15)
+    assert np.hypot(*(course[70:].mean(axis=0) - course[30:70].mean(axis=0))) < 0.04
 
 
 def test_sections_without_the_object_are_not_a_step():
