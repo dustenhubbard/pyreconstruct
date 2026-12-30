@@ -1102,9 +1102,7 @@ def exportTraces(labels,
 
     else:
         tag = group_or_tag
-        # read once, so the contours deleted below are the ones searched here
-        del_names = list(series.object_groups.getGroupObjects(del_group))
-        for cname in del_names: # only search recent seg group to save time
+        for cname in series.object_groups.getGroupObjects(del_group): # only search recent seg group to save time
             if cname in section.contours:
                 for trace in section.contours[cname]:
                     if tag in trace.tags:
@@ -1125,8 +1123,18 @@ def exportTraces(labels,
     # delete group if requested
     if not is_group:
         if del_group:
-            for cname in del_names:
-                section.removeContour(cname, log_event=False)
+            deleted = False
+            for cname in series.object_groups.getGroupObjects(del_group):
+                if cname in section.contours:
+                    del(section.contours[cname])
+                    deleted = True
+            if deleted:
+                # Contours dropped from outside `Section`, so the columnar store
+                # still holds their rows and its row map still keys on their
+                # traces. Rebuild before the addTrace loop below, whose own
+                # consistency check would otherwise raise on drift this deletion
+                # caused rather than on anything the loop did.
+                section.resyncColumnarStore()
             # add the traces of interest back in
             for trace in traces:
                 trace.setHidden(True)
@@ -1134,15 +1142,7 @@ def exportTraces(labels,
             # under the shared lock for the same reason importSection's save
             # is: this runs on the export pool's workers too
             with _SHARED_SERIES_LOCK:
-                # as in Series.importTraces: an object left with no trace keeps
-                # its attributes, groups and host. Nothing would put them back
-                # if another worker failed
-                suppressed = series.data.supress_logging
-                series.data.supress_logging = True
-                try:
-                    section.save()
-                finally:
-                    series.data.supress_logging = suppressed
+                section.save()
 
 
 class _FirstChannel:

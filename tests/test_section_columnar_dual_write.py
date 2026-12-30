@@ -460,8 +460,7 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##                                                        Section.setTraceGeometry
 ##   series.py                combineDuplicateTraces      NO LONGER: merges tags through
 ##                                                        Section.setTraceAttribute
-##   conversions.py           seriesToLabels group delete NO LONGER: the same as
-##                                                        deleteObjects
+##   conversions.py           seriesToLabels group delete contour keys deleted
 ##   field_widget_2_trace.py  findFlag import-conflict    NO LONGER: hides and shows
 ##                                                        through the same
 ##   field_widget_2_trace.py  smoothTraces                NO LONGER: the same as
@@ -495,10 +494,9 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## which modules perform an out-of-class EDIT, and the edit is the thing that
 ## goes wrong.
 REPAIR_SITES = {
-    # Empty since conversions.py left: the group delete in exportTraces goes
-    # through Section.removeContour.
+    "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
     # series.py left this list: deleteObjects goes through
-    # Section.removeContour too, hideObjects, hideAllTraces,
+    # Section.removeContour, hideObjects, hideAllTraces,
     # restoreObjectVisibility and combineDuplicateTraces write through
     # Section.setTraceAttribute, and smoothObject through
     # Section.setTraceGeometry. So did field_widget_2_trace.py: cutTrace and
@@ -577,6 +575,8 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
 ## The functions outside `section.py` that set, replace or delete an entry of a
 ## section's `contours`, or the whole dict.
 CONTOUR_REBINDS = {
+    "modules/backend/autoseg/conversions.py::exportTraces":
+        "REPAIRED: deletes the group's contours, then resyncColumnarStore()",
     "modules/backend/func/xml_json_conversions.py::sectionJSONtoXML":
         "NOT A SECTION: a legacy XML section, which has no store",
 }

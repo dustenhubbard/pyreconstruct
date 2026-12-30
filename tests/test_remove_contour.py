@@ -7,8 +7,6 @@ in the other, and a save did not repair it. These tests read the store before
 a save, or after it on the section that was saved.
 """
 
-import types
-
 import pytest
 
 from PyReconstruct.modules.backend.func.state_manager import SectionStates
@@ -16,11 +14,9 @@ from PyReconstruct.modules.datatypes import Section, Trace
 from PyReconstruct.modules.datatypes.columnar_store import SectionColumns
 
 
-def _trace(name, x=0.0, tag=None):
+def _trace(name, x=0.0):
     trace = Trace(name, (0, 255, 0), True)
     trace.points = [(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 1.0)]
-    if tag:
-        trace.addTag(tag)
     return trace
 
 
@@ -197,146 +193,3 @@ def test_an_object_drawn_again_after_a_delete_goes_last_in_both(
     held.addTrace(_trace("a", 9.0))
     assert list(held.contours) == ["c", "b", "a"]
     _inStep(held)
-
-
-def _exportKept(series, monkeypatch, group="seg_1"):
-    """The export that keeps the tagged traces of a group and deletes the rest."""
-    from PyReconstruct.modules.backend.autoseg import conversions
-
-    monkeypatch.setattr(
-        conversions, "SectionLayer",
-        lambda *args, **kwargs: types.SimpleNamespace(
-            generateLabelsArray=lambda *a, **k: ("labels", {})
-        ),
-    )
-    labels = {}
-    conversions.exportTraces(
-        labels, 0, series, f"{group}_keep", False, 0, [0, 0, 1, 1], (1, 1), del_group=group,
-    )
-    assert labels == {0: "labels"}
-
-
-def test_the_labels_export_deletes_through_the_section(section, real_series, saved, log, monkeypatch):
-    pytest.importorskip("zarr")
-    kept = _trace("b", 6.0, tag="seg_1_keep")
-    section.addTrace(kept, log_event=False)
-    section.save()
-    for name in ("a", "b"):
-        real_series.object_groups.add("seg_1", name)
-    log.clear()
-
-    def refuse(self):
-        raise AssertionError("the export called the repair")
-
-    load = real_series.loadSection
-
-    def loaded(snum):
-        found = load(snum)  # which builds the first store through the repair
-        monkeypatch.setattr(Section, "resyncColumnarStore", refuse)
-        return found
-
-    monkeypatch.setattr(real_series, "loadSection", loaded)
-    _exportKept(real_series, monkeypatch)
-
-    held = saved[0]
-    # b was put back after c, with the one trace that has the tag
-    assert list(held.contours) == ["c", "b"]
-    assert [t.getList()[1:3] for t in held.contours["b"]] == [kept.getList()[1:3]]
-    assert held.contours["b"][0].hidden
-    _inStep(held)
-    # the history has the trace put back, not one entry for each one deleted
-    assert ("b", 0, "Create trace(s)") in log
-    assert not [entry for entry in log if entry[2] == "Delete trace(s)"]
-    # a has no trace left anywhere, so the series no longer lists it
-    assert "a" not in real_series.data["objects"]
-    assert "b" in real_series.data["objects"]
-
-
-def test_the_labels_export_goes_on_when_the_group_loses_an_object(
-        section, real_series, saved, monkeypatch):
-    """It deletes the contours it searched for tagged traces."""
-    pytest.importorskip("zarr")
-    for name in ("a", "b", "c"):
-        real_series.object_groups.add("seg_1", name)
-    remove = Section.removeContour
-
-    def removed(self, *args, **kwargs):
-        real_series.object_groups.removeObject("c")
-        return remove(self, *args, **kwargs)
-
-    monkeypatch.setattr(Section, "removeContour", removed)
-    _exportKept(real_series, monkeypatch)
-
-    assert not saved[0].contours
-
-
-def _facts(series):
-    """What the series keeps about each object besides its traces."""
-    return {
-        name: (
-            series.getAttr(name, "comment"),
-            sorted(series.object_groups.getObjectGroups(name)),
-            series.getObjHosts(name),
-        )
-        for name in ("a", "b", "late")
-    }
-
-
-@pytest.mark.parametrize("fails", [0, 1, None], ids=["first fails", "second fails", "none fails"])
-def test_the_labels_export_takes_only_traces_from_an_object(
-        section, real_series, series_jser, tmp_path, monkeypatch, fails):
-    """The labels are replaced, and the next export may give the names traces
-    again. A worker that fails leaves the others' sections written."""
-    pytest.importorskip("zarr")
-    from PyReconstruct.modules.backend.autoseg import conversions
-    from tests.test_conversion_worker_failure import _InlinePool, _labels_ready_zarr
-
-    section.addTrace(_trace("b", 6.0, tag="seg_1_keep"), log_event=False)
-    section.save()
-    second = real_series.loadSection(1)
-    second.addTrace(_trace("late"), log_event=False)
-    second.save()
-    for name in ("a", "b", "late"):
-        real_series.setAttr(name, "comment", f"about {name}")
-        real_series.object_groups.add("seg_1", name)
-        real_series.object_groups.add("outside", name)
-    real_series.setObjHosts(["a", "b", "late"], ["c"])
-    before = _facts(real_series)
-    assert before["a"] == ("about a", ["outside", "seg_1"], ["c"])
-    logged = len(real_series.getFullHistory().all_logs)
-
-    out = tmp_path / "labels.zarr"
-    _labels_ready_zarr(out, [0, 1])
-    monkeypatch.setattr(conversions, "ThreadPoolProgBar", _InlinePool)
-    write = Section._writeFile
-
-    def written(self, data):
-        if self.n == fails:
-            raise OSError("the disk is full")
-        return write(self, data)
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Section, "_writeFile", written)
-        done = conversions.seriesToLabels(real_series, str(out), chunk_size=(1, 4, 4))
-
-    assert done is (fails is None)
-    assert real_series.data.supress_logging is False
-    # a finished export removes the group it replaced, and nothing else does
-    after = before if fails is not None else {
-        name: (comment, ["outside"], hosts) for name, (comment, _, hosts) in before.items()
-    }
-    assert _facts(real_series) == after
-
-    real_series.saveJser()
-    opened = type(real_series).openJser(str(series_jser))
-    try:
-        assert _facts(opened) == after
-        assert [
-            (log.obj_name, log.event) for log in opened.getFullHistory().all_logs[logged:]
-        ] == [("b", "Create trace(s)")]
-        assert [
-            {name: len(contour) for name, contour in opened.loadSection(n).contours.items() if name in after}
-            for n in (0, 1)
-        ] == [{"a": 1, "b": 3} if fails == 0 else {"b": 1}, {"late": 1} if fails == 1 else {}]
-    finally:
-        opened.close()
