@@ -33,8 +33,8 @@ information.
   the sections (µm). PyReconstruct uses these values for all measurements.
 
 If you do not have images, you can try the drawing tools in the
-[welcome series](#the-welcome-series). It opens when you start PyReconstruct. It
-has only one section, and you cannot save your work in it.
+[welcome series](#the-welcome-series). It opens when you start PyReconstruct
+without a file. It has only one section, and you cannot save your work in it.
 
 **Procedure**
 
@@ -44,8 +44,8 @@ has only one section, and you cannot save your work in it.
    ([Creating a new series from images](#creating-a-new-series-from-images)).
 2. **Look at the sections.** Press `Page Up` for the next section and
    `Page Down` for the previous section. On a MacBook, press `Fn+↑` and `Fn+↓`.
-   To zoom, hold `Cmd` and turn the mouse wheel
-   ([Moving between sections](#moving-between-sections)).
+   To [zoom](#panning-and-zooming-in-any-tool), hold `Cmd` and turn the mouse
+   wheel ([Moving between sections](#moving-between-sections)).
 3. **Give your structure a name.** Right-click a preset button at the bottom of
    the window. Type a name, for example `d01`, and click **OK**. Then click the
    preset to select it ([Presets](#presets)).
@@ -55,16 +55,19 @@ has only one section, and you cannot save your work in it.
 5. **Trace it on the next section.** Press `Page Up` and trace the same
    structure again. Do this on each section that shows the structure. All traces
    with the same name are one object ([Key terms](#key-terms)).
-6. **Correct an error.** Press `Cmd+Z` to undo. A new trace is selected. Thus,
-   to delete it, press `Delete`. To delete a different trace, press `P` and
-   `Cmd+D`, click the trace, then press `Delete`
+6. **Correct an error, if necessary.** To
+   [undo the last change](#undo-and-redo), press `Cmd+Z`. To delete one trace,
+   first press `P`, then press `Cmd+D` to clear the selection. **CAUTION:
+   `Delete` removes all selected traces.** Click the trace and press `Delete`
    ([Editing selected traces](#editing-selected-traces)).
 7. **See the object in 3D.** Select **Lists ▸ Object list**. Right-click your
    object and select **3D ▸ Add to scene**
    ([Generating a 3D object](#generating-a-3d-object)).
-8. **Save your work.** Press `Cmd+S`. PyReconstruct does not save automatically
-   at an interval. Thus, save frequently and set a backup folder
-   ([Saving and backups](#12-saving-and-backups)).
+8. **Save your work.** Go back to the main window. In the 3D window, `Cmd+S`
+   saves the 3D scene and not the series. In the main window, select
+   **File ▸ Save** (`Cmd+S`) to save the `.jser` file. PyReconstruct does not
+   save automatically at an interval. Thus, save frequently and set a backup
+   folder ([Saving and backups](#12-saving-and-backups)).
 
 **More information**
 
@@ -330,6 +333,7 @@ alternative. The end of this section gives more information.
       an administrator must do this step.
 
     The update dialog tells you when an administrator is necessary.
+
 6. Start PyReconstruct again.
 
 ![The update dialog offering 9.9.9, an example version that does not exist: You have 1.25.0, channel Stable, download 178.7 MB, a Release notes for 9.9.9 link, and Later and Download & Install buttons.](assets/images/user-guide/02-update-dialog.png)
@@ -965,13 +969,14 @@ touches.
 
 The Knife cuts selected traces along a freehand line.
 
+**CAUTION: By default, the Knife discards a piece that is smaller than 1% of
+the initial trace.** To keep small pieces, right-click the Knife button and
+decrease **% original trace** (the default is **1.0**). To keep all pieces, set
+it to 0. The same dialog has **Smooth cuts**.
+
 1. Select the traces to cut. They must have the same object name, and they must
    be all open or all closed.
 2. Drag the Knife across the traces.
-
-The Knife discards a piece that is smaller than 1% of the initial trace. To
-keep small pieces, right-click the Knife button and decrease **% original
-trace** (the default is **1.0**). The same dialog has **Smooth cuts**.
 
 The Knife cannot cut a closed trace that has an outline that crosses itself.
 PyReconstruct tells you and does not cut the traces. Draw the crossing again
@@ -1376,6 +1381,17 @@ or a trace in a hidden group unless **Toggle show all** (`A`) is on. If you set
 If no traces of the object are shown, `X` does not start focus mode. For
 example, this occurs when **Toggle hide all** (`H`) is on.
 
+**CAUTION: Do not copy traces (`Cmd+C`) while focus mode is on. If you copy, a
+`Cmd+click` on a green trace can give the selected traces the wrong name.** The
+`Cmd+click` uses the attributes that you copied last.
+
+If you copied while focus mode was on, start focus mode again:
+
+1. Press `X` to stop focus mode.
+2. Press `Cmd+D` to clear the selection.
+3. Click one trace of the object.
+4. Press `X`.
+
 **Clicks in focus mode**
 
 A click without a modifier key does not select or deselect a trace. A
@@ -1390,16 +1406,6 @@ A click without a modifier key does not select or deselect a trace. A
   of the focused object. A trace that was selected keeps its name.
 
 You can undo the two changes.
-
-**CAUTION: Do not copy (`Cmd+C`) while focus mode is on. The `Cmd+click` uses
-the attributes that you copied last.**
-
-If you copied while focus mode was on, start focus mode again:
-
-1. Press `X` to stop focus mode.
-2. Press `Cmd+D` to clear the selection.
-3. Click one trace of the object.
-4. Press `X`.
 
 Before version 1.21.0, the click was a `Shift+click`. To change the key, use
 **Help ▸ Shortcuts list**. If you clear the key, the click has no effect.
@@ -1803,9 +1809,11 @@ a different computer, this folder is usually missing, and the cells show
 
 PyReconstruct keeps this location for the series and for your user account on
 this computer. The series file does not change. To read the saved folder again,
-select **List ▸ Use saved autoseg labels location**. A new import or **Set
-autoseg labels…** replaces the saved folder. The location of your copy then has
-no effect.
+select **List ▸ Use saved autoseg labels location**.
+
+A new import or **Set autoseg labels…** can change the saved folder or the label
+group. If one of them changes, the location of your copy has no effect. If the
+two stay the same, PyReconstruct continues to use your copy.
 
 **Context menu and Modify menu**
 
@@ -2148,15 +2156,17 @@ the first section, then propagate the correction.
    propagation recording**. A red dot shows on the field during the recording.
    The recording includes the change that you made on this section, unless you
    undid it.
-6. In **Alignments ▸ Propagate transform**, select one of these commands. If
-   some sections are locked, PyReconstruct tells you, and you can continue
-   without them.
-    - **Propagate to end** changes the unlocked sections after this section.
-    - **Propagate to start** changes the unlocked sections before this section.
+6. Propagate the change. Use one of these methods:
+    - For a short range, keep the recording on and go to each section of the
+      range. Each unlocked section gets the change one time.
+    - For all unlocked sections after this section, select **Alignments ▸
+      Propagate transform ▸ Propagate to end**.
+    - For all unlocked sections before this section, select **Alignments ▸
+      Propagate transform ▸ Propagate to start**.
 
-    For a shorter range, do not use these commands. Keep the recording on and
-    go to each section of the range. Each unlocked section gets the change one
-    time.
+    If you use a command and some sections are locked, PyReconstruct tells you.
+    You can continue without them.
+
 7. Select **Alignments ▸ Propagate transform ▸ End propagation recording**.
 
 You can also start the recording first. PyReconstruct then adds all transform

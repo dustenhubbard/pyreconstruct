@@ -121,8 +121,8 @@ stop focus mode.
 
 ## Fix a split error
 
-A split error occurs when one structure is divided into two or more objects. In
-the clip below, the autosegmentation cut the dendrite along a straight line. It
+A split error occurs when the autosegmentation divides one structure into two or
+more objects. In the clip below, it cut the dendrite along a straight line. It
 gave one side a different name.
 
 1. [Zoom in](USER_GUIDE.md#panning-and-zooming-in-any-tool) on the green trace.
@@ -162,6 +162,10 @@ A merge error occurs when one object contains two or more structures. In the
 clip below, the `d02` trace also contains a thin process. This process only
 touches the dendrite.
 
+**CAUTION: By default, the Knife discards a piece that is smaller than 1% of
+the initial trace.** To keep small pieces, right-click the Knife button in the
+tool palette. Set **% original trace** to 0 and click **OK**.
+
 1. Zoom in on the area where the two structures touch.
 2. Press `K` to select the [Knife](USER_GUIDE.md#knife-k) tool.
 
@@ -182,9 +186,11 @@ touches the dendrite.
    one trace is selected. `d02 * 2` shows that two traces are selected.
 7. Make sure that the number increased by one. This shows that the cut made two
    pieces from one trace.
-8. If the number did not increase, do not `Cmd+click`. Do steps 2 to 7 again.
-   If this occurs again, refer to
-   [A small piece disappears after a cut](#a-small-piece-disappears-after-a-cut).
+8. If the number did not increase, do not `Cmd+click`. Examine the outline of
+   the trace:
+    - If a piece disappeared, do not cut again. Go to
+      [A small piece disappears after a cut](#a-small-piece-disappears-after-a-cut).
+    - If the outline did not change, do steps 2 to 7 again.
 9. `Cmd+click` the piece that is not part of the object. The piece becomes
    green and moves to a new object. The new object has the name of the focused
    object, with `_split` at the end.
@@ -332,7 +338,8 @@ cause the message when the view is wide.
 The Knife discards small pieces. The default is to discard a piece that is
 smaller than 1% of the area of the initial trace.
 
-1. Undo the cut.
+1. Undo the cut. If you made more cuts after the piece disappeared, undo them
+   also.
 2. Right-click the Knife button in the tool palette.
 3. Set **% original trace** to 0 and click **OK**.
 4. Select the traces of the object again. To do this, press `X`, press `P`,
