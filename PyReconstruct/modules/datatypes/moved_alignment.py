@@ -84,6 +84,7 @@ class RealignRollback(TraceImportRollback):
     changing = "realigning it"
     changed_these = "changed"
     may_hold = "changes the realignment made"
+    knows_its_files = True
 
     def __init__(self, series, read, series_states=None):
         super().__init__(series, series_states)
@@ -92,11 +93,20 @@ class RealignRollback(TraceImportRollback):
         self.wrote = {}
 
     def write(self, section):
-        """Save a section, and keep what tells its file from another's."""
+        """Save a section, and keep what tells its file from another's. A file
+        changed by another program up to the last moment is not replaced."""
+        def check():
+            if self.read.changed(section.n):
+                raise _Changed(section.n)
+
         # before the save, which can fail once the file is in place
         digest = sectionFileDigest(fast_dumps(section.getDict()))
         self.wrote[section.n] = None, digest
-        section.save()
+        section.before_replace = check
+        try:
+            section.save()
+        finally:
+            del section.before_replace
         self.wrote[section.n] = self.series.data.sameFile(section.n, section._written_state), digest
 
     def replaced(self):

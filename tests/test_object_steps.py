@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from PyReconstruct.modules.calc.object_steps import BRANCH, GAP, ObjectPath, Step, outlineShift
+from PyReconstruct.modules.calc.object_steps import CHANGE, GAP, ObjectPath, Step, outlineShift
 
 
 def blob(x=0.0, y=0.0, r=0.5):
@@ -129,7 +129,32 @@ def test_a_shaft_that_widens_or_narrows_at_a_branch_does_not_move(wider, r):
 
 def test_a_thin_branch_where_the_shaft_was_is_not_the_shaft():
     found, sure = outlineShift([blob()], [blob(1.3), blob(-0.1, r=0.27)])
-    assert found == pytest.approx((1.3, 0), abs=0.02) and sure
+    assert found == pytest.approx((1.3, 0), abs=0.02) and not sure
+
+
+@pytest.mark.parametrize("narrow, away, points, joined", [
+    (0.35, 0.9, 100, False), (0.35, -0.9, 100, False), (0.4, 1.0, 80, False), (0.29, 1.0, 80, False),
+    (0.2, 0.8, 80, False), (0.35, 0.9, 100, True), (0.35, -0.9, 100, True), (0.4, 1.0, 80, True),
+])
+def test_a_shaft_that_narrows_close_to_a_branch_is_in_doubt(narrow, away, points, joined):
+    """Its outline lies better on the branch than on the narrow shaft. The two
+    can be traced as one outline as well."""
+    angle = np.linspace(0, 2 * np.pi, points, endpoint=False)
+
+    def circle(x, r):
+        return np.column_stack([x + r * np.cos(angle), r * np.sin(angle)]), True
+
+    both = [circle(0, narrow), circle(away, 0.5)]
+    if joined:
+        both = [(np.vstack([both[0][0], both[1][0]]), True)]
+    path = followed([[circle(0, 0.5)]] * 15 + [both] * 15 + [[circle(0, 0.5)]] * 15)
+    steps = path.findSteps(0.2)
+    assert [step.doubt for step in steps] == [CHANGE] * len(steps)
+
+
+def test_an_outline_that_changes_a_little_is_no_reason_for_doubt():
+    found, sure = outlineShift([blob()], [blob(0.5, r=0.54)])
+    assert found == pytest.approx((0.5, 0), abs=0.03) and sure
 
 
 def test_a_step_where_the_object_can_go_on_two_ways_is_in_doubt():
@@ -137,7 +162,7 @@ def test_a_step_where_the_object_can_go_on_two_ways_is_in_doubt():
     steps = followed(
         [[blob()]] * 20 + [[blob(0.5), blob(2.5, r=0.51)]] * 20
     ).findSteps(0.2)
-    assert [(step.after + 1, step.doubt) for step in steps] == [(20, BRANCH)]
+    assert [(step.after + 1, step.doubt) for step in steps] == [(20, CHANGE)]
     assert steps[0].shift == pytest.approx((0.5, 0), abs=0.02)
 
 

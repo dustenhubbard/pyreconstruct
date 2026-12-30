@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
 
@@ -27,7 +28,7 @@ def course(n):
 @pytest.fixture
 def series_jser(qapp, tmp_path):
     """The object bends, and the images of "default" jump at two sections."""
-    series = Series.new([f"s{i}.png" for i in range(SECTIONS)], "ALIGN", 0.01, 0.05)
+    series = Series.new([str(tmp_path / f"s{i}.png") for i in range(SECTIONS)], "ALIGN", 0.01, 0.05)
     x = y = 0
     for n in range(SECTIONS):
         x, y = x + JUMPS.get(n, (0, 0))[0], y + JUMPS.get(n, (0, 0))[1]
@@ -228,6 +229,101 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
         assert not series.sectionsWithoutAlignment(series.alignment)
 
 
+@pytest.mark.parametrize("when", ["copied", "written"])
+def test_a_file_changed_while_its_section_is_written_is_not_replaced(
+    window, answer, main_window_dialogs, monkeypatch, when,
+):
+    """Between the check of the file, its copy and the new file."""
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    series = window.series
+    files = {n: Path(series.getwdir()) / name for n, name in series.sections.items()}
+    before = {n: fp.read_bytes() for n, fp in files.items()}
+    data = json.loads(before[8])
+    data["contours"]["d1"][0][0][0] += 0.1
+    outside = json.dumps(data).encode()
+    copy, write = trace_import_rollback.shutil.copyfile, Section._writeFile
+
+    def copying(source, target):
+        copy(source, target)
+        if when == "copied" and str(source) == str(files[8]):
+            files[8].write_bytes(outside)
+
+    def writing(section, data):
+        if when == "written" and section.n == 8 and "d1" in section.tforms:
+            files[8].write_bytes(outside)
+        write(section, data)
+
+    monkeypatch.setattr(trace_import_rollback.shutil, "copyfile", copying)
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(ok)
+    window.alignAroundObject()
+    assert "section 8" in str(main_window_dialogs.notices)
+    assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 8: outside}
+    assert window.series.alignment == "default"
+    assert not list(Path(series.getwdir()).glob("*.tmp"))
+    # the next save of a section is an ordinary one
+    monkeypatch.undo()
+    section = series.loadSection(8)
+    section.align_locked = not section.align_locked
+    section.save()
+    assert files[8].read_bytes() != outside
+
+
+def test_a_file_changed_while_it_is_put_back_is_not_replaced(
+    window, answer, main_window_dialogs, monkeypatch,
+):
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[5]
+    before = file.read_bytes()
+    outside = json.dumps(json.loads(before)).encode()
+    write, copy = Section._writeFile, trace_import_rollback._atomicCopy
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 23:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(section, data)
+
+    def putting(source, target, replaces=None):
+        if str(target) == str(file):
+            file.write_bytes(outside)
+        return copy(source, target, replaces)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(trace_import_rollback, "_atomicCopy", putting)
+    answer(ok)
+    with pytest.raises(OSError) as error:
+        window.alignAroundObject()
+    assert file.read_bytes() == outside
+    assert "another program changed the file" in str(error.value.__notes__)
+    # what the section was is kept, and the message says where
+    kept, = Path(series.getwdir()).parent.glob(".import-copies-*")
+    assert [fp.read_bytes() for fp in kept.iterdir()] == [before]
+    assert kept.name in error.value.report_summary
+
+
+def test_it_tells_of_an_alignment_left_in_the_file_of_another_program(
+    window, answer, main_window_dialogs, monkeypatch,
+):
+    """That program changed the section after it got the new alignment."""
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[5]
+    write = Section._writeFile
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 23:
+            row = json.loads(file.read_bytes())
+            row["contours"]["d1"][0][0][0] += 0.1
+            file.write_text(json.dumps(row))
+        write(section, data)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(ok)
+    window.alignAroundObject()
+    assert 'has an alignment named "d1"' in str(main_window_dialogs.notices)
+    assert [n for n, found in tforms(series).items() if "d1" in found] == [5]
+
+
 @pytest.mark.parametrize("how", ["edited", "older", "same edit time", "then a full disk"])
 def test_a_file_replaced_after_it_was_written_is_left_alone(
     window, answer, main_window_dialogs, monkeypatch, how,
@@ -351,6 +447,59 @@ def test_a_step_that_can_be_a_bend_starts_clear(window, answer, main_window_dial
     after = tforms(series)
     assert all(after[n]["d1"] == after[n]["default"] for n in range(22))
     assert after[22]["d1"] != after[22]["default"]
+
+
+def test_the_reason_a_step_starts_clear_is_all_visible(window, answer, main_window_dialogs):
+    """The object has a second outline from its second jump on."""
+    series = window.series
+    for n in range(22, 30):
+        section = series.loadSection(n)
+        if "d1" in section.contours:
+            other = section.contours["d1"][0].copy()
+            other.points = [(x + 3, y) for x, y in other.points]
+            section.addTrace(other, log_event=False)
+            section.save()
+    seen = []
+
+    def look(dialog):
+        dialog.show()
+        QApplication.processEvents()
+        seen.append(dialog.step_list.item(1).text().split(" at ")[1])
+        seen.append(dialog.step_list.horizontalScrollBar().maximum())
+        return 0
+
+    answer(look)
+    window.alignobject_act.trigger()
+    assert seen == ["section 22 (outline changes)", 0]
+
+
+def test_a_choice_stays_when_the_smallest_step_changes(window, answer, main_window_dialogs):
+    window.series.addAlignment("older", "default")
+    pick(window)
+    seen = []
+
+    def checked(dialog):
+        return [dialog.step_list.item(i).checkState() == Qt.Checked for i in range(dialog.step_list.count())]
+
+    def look(dialog):
+        dialog.step_list.item(0).setCheckState(Qt.Unchecked)
+        dialog.least_box.stepUp()
+        seen.append(checked(dialog))
+        dialog.least_box.setValue(2)
+        dialog.least_box.setValue(0.2)
+        seen.append(checked(dialog))
+        # the choice is for this alignment and this step
+        dialog.source_box.setCurrentText("older")
+        seen.append(checked(dialog))
+        dialog.source_box.setCurrentText("default")
+        dialog.step_list.item(0).setCheckState(Qt.Checked)
+        dialog.least_box.stepUp()
+        seen.append(checked(dialog))
+        return 0
+
+    answer(look)
+    window.alignobject_act.trigger()
+    assert seen == [[False, True], [False, True], [True, True], [True, True]]
 
 
 def test_a_file_that_was_only_touched_is_not_a_change(window, answer, main_window_dialogs):

@@ -31,7 +31,7 @@ OVER_NOISE = 4.0
 # and at least this part of the least step has to show between the two sections
 # alone, against the course of the few on both sides: a bend shows far less
 SUDDEN = 0.5
-# where this part of all outlines overlaps, no other place is as good
+# the outlines are the same but for the shift if this part of them overlaps
 SNUG = 0.8
 # or else the object can lie where it overlaps this part as much as at best
 AS_GOOD = 0.4
@@ -47,8 +47,8 @@ PIXELS = 192
 
 # the object is not traced on the sections between, where it can have bent
 GAP = "after a gap"
-# more than one outline can be the one the object goes on with
-BRANCH = "at a branch"
+# its outlines are others, as at a branch, so where it lies on them is a guess
+CHANGE = "outline changes"
 
 
 @dataclass
@@ -56,7 +56,7 @@ class Step:
     """A jump of the object."""
     after: int       # index of the last traced section before it
     shift: tuple     # (x, y): how far everything after it is out of place
-    doubt: str = ""  # why it may be none: GAP, BRANCH or nothing
+    doubt: str = ""  # why it may be none: GAP, CHANGE or nothing
 
     @property
     def size(self) -> float:
@@ -72,8 +72,8 @@ def outlineShift(a : list, b : list) -> tuple:
             a (list): (points, closed) outlines on the first section, in microns
             b (list): the same object on the second
         Returns:
-            (tuple): x and y from a to b, and False if they can also lie on
-                one another in another way
+            (tuple): x and y from a to b, and False if the outlines are too
+                different to be sure of it
     """
     boxes = [
         (points.min(axis=0), points.max(axis=0))
@@ -114,16 +114,14 @@ def outlineShift(a : list, b : list) -> tuple:
     ways = np.round(peaks[first] + ways).astype(int) % PIXELS
     lowest = match[ways[..., 0], ways[..., 1]].min(axis=0)
     here = lowest >= (1 - DIP) * np.minimum(heights, heights[first])
-    sure = bool(snug or here.all())
-    peaks, height = peaks[here], heights[here].max()
-    # the object on itself fits edge to edge, and the match falls off at once
-    # on all sides
-    around = sum(np.roll(match, by, axis) for by in (-EDGE, EDGE) for axis in (0, 1)) / 4
-    falls = (match - around)[tuple(peaks.T)]
-    if falls.max() < FLAT * height:
+    sure = bool(snug and len(a) == len(b))
+    peaks, heights = peaks[here], heights[here]
+    row, column = peaks[heights.argmax()]
+    around = [match[(row + by) % PIXELS, column] for by in (-EDGE, EDGE)]
+    around += [match[row, (column + by) % PIXELS] for by in (-EDGE, EDGE)]
+    if heights.max() - np.mean(around) < FLAT * heights.max():
         # it lies anywhere inside the other, which grew or shrank: in the middle
         return between + pixel * _offCenter(peaks[:, ::-1]).mean(axis=0), sure
-    row, column = peaks[falls.argmax()]
     found = []
     for line, i in ((match[row], column), (match[:, column], row)):
         before, top, after = line[i - 1], line[i], line[(i + 1) % PIXELS]
@@ -147,13 +145,12 @@ class ObjectPath:
                 places (list): the traced sections' places in the stack, rising.
                     Untraced sections between them leave gaps in it.
                 moves (list): the object's shift from each to the next
-                unsure (iterable): the indices of the moves that can also
-                    have been others
+                unsure (iterable): the indices of the moves that are a guess
         """
         self.places = np.asarray(places, int) - places[0]
         self.points = np.vstack([np.zeros((1, 2)), np.cumsum(np.reshape(moves, (-1, 2)), axis=0)])
         self.count = len(self.places)
-        self.doubts = {i: BRANCH for i in unsure}
+        self.doubts = {i: CHANGE for i in unsure}
         self.doubts.update((int(i), GAP) for i in np.nonzero(np.diff(self.places) > 1)[0])
         self._smoothers : dict = {}
 

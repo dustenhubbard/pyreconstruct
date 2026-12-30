@@ -1997,6 +1997,10 @@ class Section():
         except OSError:
             return False
 
+    ## Called with the new file ready, just before it takes the place of the
+    ## old one. If it raises, the old one stays (RealignRollback.write).
+    before_replace = None
+
     def _writeFile(self, data : bytes):
         """Write the section file.
 
@@ -2024,8 +2028,10 @@ class Section():
             from .section_read_ahead import READ_AHEAD
             # Windows cannot replace a file still held by our speculative reader.
             READ_AHEAD.stop()
+            if self.before_replace is not None:
+                self.before_replace()
             replace_with_retry(tmp_fp, self.filepath)
-        except OSError:
+        except BaseException:
             # leave the original file untouched; clean up the partial temp
             try:
                 os.remove(tmp_fp)

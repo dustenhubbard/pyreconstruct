@@ -93,9 +93,10 @@ KEPT_ATTRIBUTES = {
 }
 
 
-def _atomicCopy(src, fp : str) -> tuple:
+def _atomicCopy(src, fp : str, replaces=None) -> tuple:
     """Write what an open file has to fp in one step (series._atomicWrite),
-    and give the state of the file written (store_open.fileIdentity)."""
+    and give the state of the file written (store_open.fileIdentity). If
+    given the state of the file it replaces, it replaces no other."""
     from .series import _atomicWrite
     from .store_open import fileIdentity
     states = []
@@ -104,6 +105,8 @@ def _atomicCopy(src, fp : str) -> tuple:
         shutil.copyfileobj(src, dst)
         dst.flush()
         states.append(fileIdentity(os.fstat(dst.fileno())))
+        if replaces is not None and fileIdentity(os.stat(fp)) != replaces:
+            raise OSError("another program changed the file meanwhile")
 
     _atomicWrite(fp, write)
     return states[0]
@@ -116,6 +119,8 @@ class TraceImportRollback():
     changing = "importing into it"
     changed_these = "imported into"
     may_hold = "changes the import made, including traces it removed"
+    # True if it can tell its own files from those of another program (notOurs)
+    knows_its_files = False
 
     def __init__(self, series, series_states=None):
         """Keep what a trace import into the series can change.
@@ -531,7 +536,9 @@ class TraceImportRollback():
                         or src.read() != held
                     ):
                         src.seek(0)
-                        state = _atomicCopy(src, self.paths[snum])
+                        state = _atomicCopy(
+                            src, self.paths[snum], state if self.knows_its_files else None,
+                        )
             except BaseException as error:
                 failed = failed or (snum, error)
                 continue

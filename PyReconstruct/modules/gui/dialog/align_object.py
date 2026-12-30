@@ -39,6 +39,7 @@ class AlignObjectDialog(QDialog):
         super().__init__(parent)
         self.read = read
         self.staying = shown  # a section of the run that stays
+        self.chosen = {}  # (alignment, section before a step) : checked by the user or not
         obj_name = read.obj_name
         self.setWindowTitle(f"Align around {obj_name}")
         self.place = {n: i for i, n in enumerate(sorted(read.transforms))}
@@ -60,7 +61,8 @@ class AlignObjectDialog(QDialog):
         self.step_list = QListWidget()
         self.step_list.setToolTip(
             "Clear a step to keep it, where the object really bends.\n"
-            "A step after a gap or at a branch can be a real bend, so it starts clear."
+            "A step can be a real bend after a gap in the traces or where the outline\n"
+            "changes, as at a branch, so it starts clear."
         )
         self.step_list.setMaximumHeight(8 * self.step_list.fontMetrics().height() + 40)
         self.stay_box = QComboBox()
@@ -89,7 +91,7 @@ class AlignObjectDialog(QDialog):
 
         self.source_box.currentIndexChanged.connect(self._followObject)
         self.least_box.valueChanged.connect(self._findSteps)
-        self.step_list.itemChanged.connect(self._fillRuns)
+        self.step_list.itemChanged.connect(self._chooseStep)
         self.stay_box.activated.connect(self._chooseRun)
         self.even_box.toggled.connect(self._sayWhatMoves)
         self._followObject()
@@ -136,10 +138,26 @@ class AlignObjectDialog(QDialog):
                 text = f"{step.size:.2f} µm at section {self.traced[step.after + 1]}"
                 item = QListWidgetItem(f"{text} ({step.doubt})" if step.doubt else text)
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Unchecked if step.doubt else Qt.Checked)
+                checked = self.chosen.get(self._key(step), not step.doubt)
+                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
                 self.step_list.addItem(item)
+        # wide enough to read why a step starts clear
+        self.step_list.setMinimumWidth(
+            self.step_list.sizeHintForColumn(0) + 2 * self.step_list.frameWidth()
+            + self.step_list.verticalScrollBar().sizeHint().width()
+        )
         off = self.path.unevenness(self.steps) * 1000
         self.even_box.setText(f"Also even out single sections (typically off by {off:.0f} nm)")
+        self._fillRuns()
+
+    def _key(self, step) -> tuple:
+        return self.source(), self.traced[step.after]
+
+    def _chooseStep(self, item):
+        """Keep what the user chose for a step, also when the list is made
+        again for another smallest step."""
+        step = self.steps[self.step_list.row(item)]
+        self.chosen[self._key(step)] = item.checkState() == Qt.Checked
         self._fillRuns()
 
     def _stepsThatAre(self, state) -> list:
