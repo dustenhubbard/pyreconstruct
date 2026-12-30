@@ -4,8 +4,8 @@ Deleting an object's last trace deletes the object: its attributes, groups,
 host links and history go. The save did that before it wrote the section file,
 so a write that failed left the trace in the file and lost the rest. Now the
 object goes once the file is written: by that save, or by the next one of the
-section that works. A save that writes the trace back, or an import that takes
-it, ends the wait, and the object keeps its data.
+section that works. A save that writes the trace back ends the wait, and
+the object keeps its data. An import that takes the trace keeps the data too.
 """
 import errno
 import os
@@ -608,3 +608,26 @@ def test_a_waiting_file_that_cannot_be_read_keeps_the_objects_data(series, then)
         for each in (series, opened):
             assert _onFile(each) == ([0] if then == "delete elsewhere" else [0, 1, LAST])
             assert _data(each) == before
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_an_edit_elsewhere_reads_a_waiting_file_once(series, monkeypatch, readable):
+    """However many objects wait for it."""
+    names = [f"many{i}" for i in range(5)]
+    for name in names:
+        _draw(series, name, 0, 1)
+    with _failingWrite():
+        series.deleteObjects(names)
+    assert {(0, name) for name in names} <= set(series.data.unwritten)
+    section, load, loaded = series.loadSection(1), series.loadSection, []
+
+    def counted(snum):
+        loaded.append(snum)
+        if not readable:
+            raise OSError("not readable")
+        return load(snum)
+
+    monkeypatch.setattr(series, "loadSection", counted)
+    section.save()
+    assert loaded == [0]
+    assert {(0, name) for name in names} <= set(series.data.unwritten)

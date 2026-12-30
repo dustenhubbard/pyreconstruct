@@ -449,7 +449,8 @@ class SeriesData():
         self.read_from = {}
         ## (section number, object) whose traces a logged edit took off, until
         ## the section's file has the edit too (finishDeletes) -> True, or
-        ## False if an import took traces of the object since: its data stays
+        ## False if an edit that isn't logged (an import, an Undo) took traces
+        ## of the object since: its data stays
         self.unwritten = {}
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
@@ -792,18 +793,24 @@ class SeriesData():
             ## attributes. One whose delete is not written yet is still
             ## there, so new traces do not create it.
             added_objects -= {name for _, name in self.unwritten}
+            elsewhere : dict = {}  # name -> the other sections whose file it waits for
+            for snum, name in self.unwritten:
+                if snum != section.n:
+                    elsewhere.setdefault(name, []).append(snum)
+            contours = {}  # of those files, each read once
             for name in trace_names:
                 obj_data = self.data["objects"].get(name)
                 if obj_data is not None and section.n in obj_data.traces:
                     ids.ensure(section.n, name)
                     self.unwritten.pop((section.n, name), None)
                     ## it goes on, so no delete waits for a file without it
-                    for snum in [n for n, other in self.unwritten if other == name]:
-                        try:
-                            waits = self.series.loadSection(snum).contours.get(name)
-                        except Exception:
-                            waits = True  # not readable now: it may still have them
-                        if not waits:
+                    for snum in elsewhere.get(name, ()):
+                        if snum not in contours:
+                            try:
+                                contours[snum] = self.series.loadSection(snum).contours
+                            except Exception:
+                                contours[snum] = None  # not readable now: it may still have them
+                        if contours[snum] is not None and not contours[snum].get(name):
                             ids.drop(snum, name, keep=True)
                             del self.unwritten[snum, name]
                 else:
