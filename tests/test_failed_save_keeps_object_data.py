@@ -8,6 +8,7 @@ section that works. A save that writes the trace back, or an import that takes
 it, ends the wait, and the object keeps its data.
 """
 import errno
+import os
 from contextlib import contextmanager
 
 import pytest
@@ -548,3 +549,62 @@ def test_a_delete_stopped_after_its_write_ends_when_the_object_goes_on(
     assert _later(series)["comment"] == LATER["comment"]
     series.loadSection(LAST).save()
     assert _data(series) == before
+
+
+COLOR = [11, 12, 13]
+
+
+@contextmanager
+def _unreadable(series, snum):
+    path = os.path.join(series.getwdir(), series.sections[snum])
+    os.rename(path, path + ".away")
+    try:
+        with pytest.raises(OSError):
+            series.loadSection(snum)
+        yield
+    finally:
+        os.rename(path + ".away", path)
+
+
+def _editElsewhere(series):
+    """Change the object on the last section, then draw it and a new object
+    there in one save."""
+    series.editObjectAttributes([OBJECT], color=tuple(COLOR), sections=[LAST])
+    section = series.loadSection(LAST)
+    assert [list(t.color) for t in section.contours[OBJECT]] == [COLOR]
+    _add(section, "new")
+    _add(section, OBJECT)
+    section.save()
+    section = series.loadSection(LAST)
+    assert len(section.contours[OBJECT]) == 2 and len(section.contours["new"]) == 1
+    assert _data(series, "new")["history"] == ["Create object"]
+
+
+def _refusedOnTheFirst(series):
+    with _failingWrite():
+        series.deleteTracesFromSections([OBJECT], [0])
+
+
+def test_a_waiting_file_that_cannot_be_read_stops_no_edit_elsewhere(series):
+    _refusedOnTheFirst(series)
+    with _unreadable(series, 0):
+        _editElsewhere(series)
+
+
+@pytest.mark.parametrize("then", ["read again", "delete elsewhere"])
+def test_a_waiting_file_that_cannot_be_read_keeps_the_objects_data(series, then):
+    """The file may still have the trace, so the delete goes on waiting."""
+    _refusedOnTheFirst(series)
+    before = _data(series)
+    before["history"].append("Modify object")  # the color
+    with _unreadable(series, 0):
+        _editElsewhere(series)
+        if then == "delete elsewhere":
+            series.deleteTracesFromSections([OBJECT], [1, LAST])
+    if then == "read again":
+        series.loadSection(0).save()
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _onFile(each) == ([0] if then == "delete elsewhere" else [0, 1, LAST])
+            assert _data(each) == before

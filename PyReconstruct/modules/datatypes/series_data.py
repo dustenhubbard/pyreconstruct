@@ -799,7 +799,11 @@ class SeriesData():
                     self.unwritten.pop((section.n, name), None)
                     ## it goes on, so no delete waits for a file without it
                     for snum in [n for n, other in self.unwritten if other == name]:
-                        if not self.series.loadSection(snum).contours.get(name):
+                        try:
+                            waits = self.series.loadSection(snum).contours.get(name)
+                        except Exception:
+                            waits = True  # not readable now: it may still have them
+                        if not waits:
                             ids.drop(snum, name, keep=True)
                             del self.unwritten[snum, name]
                 else:
