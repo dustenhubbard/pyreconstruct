@@ -1214,6 +1214,7 @@ class FieldWidgetObject(FieldWidgetTrace):
             return False
         
         self.series_states.addState()
+        undrawn = self.section.groupHiddenNames().intersection(obj_names)
 
         for name in obj_names:
             
@@ -1233,6 +1234,10 @@ class FieldWidgetObject(FieldWidgetTrace):
             self.series.groups_visibility.pop(group_name, None)
             self.mainwindow.createMenuBar()
 
+        ## Out of a hidden group, the traces can be selected again: draw them
+        if undrawn:
+            self.redrawGroups()
+
         return True
 
     @object_function(update_objects=True, reload_field=False)    
@@ -1242,6 +1247,7 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         obj_groups = self.series.object_groups
         starting_groups = obj_groups.getGroupList()
+        undrawn = self.section.groupHiddenNames().intersection(obj_names)
         
         for name in obj_names:
             
@@ -1264,6 +1270,10 @@ class FieldWidgetObject(FieldWidgetTrace):
             
             ## Update menubar
             self.mainwindow.createMenuBar()
+
+        ## As in removeFromGroup
+        if undrawn:
+            self.redrawGroups()
 
         return True
 
