@@ -2846,8 +2846,8 @@ def test_membership_is_object_identity_on_a_contour_and_row_identity_on_a_view()
 #   1. `remove` -- not because it cannot be built (it can, in three lines on top
 #      of `_rowOf`) but because `Contour.remove` DETACHES an object that is
 #      often re-added a line later, while `removeRow` TOMBSTONES the row for
-#      good. Six of `Section.removeTrace`'s eleven callers go on using the
-#      removed object; five mean the removal.
+#      good. Six of `Section.removeTrace`'s twelve callers go on using the
+#      removed object; six mean the removal.
 #      Measured in `test_remove_would_not_be_the_operation_contour_remove_is`.
 #
 #   2. `importTraces` calls two `Trace` methods `TraceView` deliberately lacks:
@@ -3080,8 +3080,8 @@ def _removeTraceCallers():
     """`_removeTraceCallersIn` over the whole `PyReconstruct` package.
 
     Over the package, not over `inspect.getsource(Section)`: a walk of one
-    class sees six of the eleven callers and is structurally blind to the five
-    in `series.py`. Four of them are unconditional deletions, which is how "only
+    class sees seven of the twelve callers and is structurally blind to the five
+    in `series.py`. Two of them are unconditional deletions, which is how "only
     `deleteTraces` means it" once got into a docstring.
     """
     from PyReconstruct.modules.datatypes import section
@@ -3163,23 +3163,24 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
 
     `Contour.remove(trace)` DETACHES: the object survives the call and is often
     re-added a line later. `Section.removeTrace` is its only production caller
-    besides `importTraces`, and six of `removeTrace`'s own eleven callers go on
-    using the removed object afterwards -- five of them are remove / mutate /
-    add on the same object (`Section.editTraceAttributes`, `editTraceRadius`,
-    `editTraceShape`, `makeNegative`, `translateTraces`) and the sixth,
-    `Series.splitObject`, is remove / `.copy()` / add-the-copy. The other five
-    mean the removal: `Section.deleteTraces` and, in `series.py`,
-    `deleteObjects`, `deleteTracesFromSections`, `deleteAllTraces` and
-    `deleteMalformedTraces`. `combineDuplicateTraces` deletes the traces it
-    removes too, but its merged outline adds a new trace in the same function,
-    so the walk counts it with the re-adders. `SectionColumns.removeRow` TOMBSTONES: the row
+    besides `importTraces`, and six of `removeTrace`'s own twelve callers go on
+    using the removed object afterwards -- four of them are remove / mutate /
+    add on the same object (`Section.editTraceRadius`, `editTraceShape`,
+    `makeNegative`, `translateTraces`) and two, `Section.editTraceAttributes`
+    and `Series.splitObject`, are remove / `.copy()` / add-the-copy. The others
+    mean the removal: `Section.deleteTraces`, `Section.removeContour`, which
+    `Series.deleteObjects` and `deleteTracesFromSections` call, and, in
+    `series.py`, `deleteAllTraces` and `deleteMalformedTraces`.
+    `combineDuplicateTraces` and `repairSelfCrossingTraces` delete the traces
+    they remove too, but each adds a new trace in the same function, so the
+    walk counts them with the re-adders. `SectionColumns.removeRow` TOMBSTONES: the row
     number retires and every view over it raises from then on, so the *mutate*
     step has nothing left to write through, as this test measures.
 
     An earlier draft of this test said "five of six, and only `deleteTraces`
     means it". That count came from an AST walk over `inspect.getsource(Section)`
     -- one class -- which cannot see the five callers that live in `series.py`,
-    four of which are unconditional deletions too. The walk below is over the
+    two of which are unconditional deletions too. The walk below is over the
     whole `PyReconstruct` package for that reason.
 
     A `ContourView.remove` would therefore be a differently-shaped operation
@@ -3191,7 +3192,7 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
     assert not hasattr(ContourView, "append")
 
     ## The remove/mutate/add shape, read out of the package with an AST walk
-    ## rather than asserted from memory, so "six of eleven" has a source and
+    ## rather than asserted from memory, so "six of twelve" has a source and
     ## changes shape loudly if the call graph does.
     readds = _removeTraceCallers()
 
@@ -3202,15 +3203,14 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
         "modules/datatypes/section.py:makeNegative",
         "modules/datatypes/section.py:translateTraces",
         "modules/datatypes/section.py:deleteTraces",
-        "modules/datatypes/series.py:deleteObjects",
-        "modules/datatypes/series.py:deleteTracesFromSections",
+        "modules/datatypes/section.py:removeContour",
         "modules/datatypes/series.py:deleteAllTraces",
         "modules/datatypes/series.py:deleteMalformedTraces",
         "modules/datatypes/series.py:combineDuplicateTraces",
         "modules/datatypes/series.py:repairSelfCrossingTraces",
         "modules/datatypes/series.py:splitObject",
     }, readds
-    assert len(readds) == 13, readds
+    assert len(readds) == 12, readds
     # repairSelfCrossingTraces (2026-08-25) removes the crossed trace and
     # re-adds the repaired copy, so it lands on the readd side.
     # combineDuplicateTraces (2026-12-07) joined it: its merged outline removes
@@ -3220,16 +3220,14 @@ def test_remove_would_not_be_the_operation_contour_remove_is():
         f"the remove/mutate/add shape has changed: {readds}. The argument for "
         f"keeping `remove` off the view rests on it."
     )
-    ## The five that mean the removal -- named, so a caller that starts reusing
+    ## The four that mean the removal -- named, so a caller that starts reusing
     ## the object it just removed flips one of these and fails here.
-    ## deleteTracesFromSections is deleteObjects over a chosen set
-    ## of sections, and deletes the same way.
+    ## deleteObjects and deleteTracesFromSections delete through removeContour.
     assert [key for key, readd in sorted(readds.items()) if not readd] == [
         "modules/datatypes/section.py:deleteTraces",
+        "modules/datatypes/section.py:removeContour",
         "modules/datatypes/series.py:deleteAllTraces",
         "modules/datatypes/series.py:deleteMalformedTraces",
-        "modules/datatypes/series.py:deleteObjects",
-        "modules/datatypes/series.py:deleteTracesFromSections",
     ], readds
 
     ## And the reason that shape cannot route through `removeRow`: the object

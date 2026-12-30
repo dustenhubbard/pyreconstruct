@@ -106,6 +106,9 @@ this small:
     exactly as `Section.removeTrace`'s `Contour.remove` leaves an empty
     `Contour` under its key -- so re-creating an object keeps its original
     position on both sides rather than moving it to the tail;
+  * `forgetContour` deletes the key of an emptied name, as
+    `Section.removeContour` deletes the contour, so re-creating that object
+    puts it at the tail on both sides;
   * `setAttribute(row, "name", ...)` removes from the old key and
     `setdefault`s the new one, so a rename into a name the section has never
     held appends on both sides.
@@ -1216,6 +1219,17 @@ class SectionColumns():
         self._removed_rows.append(row)
         self._bump()
 
+    def forgetContour(self, name: str):
+        """Drop the place an emptied contour keeps in the insertion order.
+
+        No row changes and no reader sees a difference until a row is appended
+        under the name, which then goes last. So there is nothing to track and
+        no generation to move. A name that still has rows keeps its place.
+        """
+        name = normalizeObjectName(name)
+        if not self._index.get(name):
+            self._index.pop(name, None)
+
     def setCoordinates(self, row: int, points):
         """Replace a row's geometry, at any length."""
         self._requireLive(row)
@@ -1912,14 +1926,16 @@ class ContourView():
     Second, and independent of that: it would not be the same operation.
     `Contour.remove(trace)` *detaches* an object that stays alive and is often
     re-added a line later. Its only production callers are `Section.removeTrace`
-    and `Section.importTraces`, and six of `removeTrace`'s own eleven callers --
+    and `Section.importTraces`, and six of `removeTrace`'s own twelve callers --
     `Section.editTraceAttributes`, `Section.editTraceRadius`,
     `Section.editTraceShape`, `Section.makeNegative`, `Section.translateTraces`
     and `Series.splitObject` -- go on using the removed object afterwards
     (remove / mutate / add it back, or remove / `.copy()` / add the copy, as
-    `splitObject` does). The other five mean the removal: `Section.deleteTraces`
-    and, in `series.py`, `deleteObjects`, `deleteAllTraces`,
-    `deleteMalformedTraces` and `combineDuplicateTraces`. The count is
+    `splitObject` does). The other six mean the removal: `Section.deleteTraces`,
+    `Section.removeContour` and, in `series.py`, `deleteAllTraces`,
+    `deleteMalformedTraces`, `combineDuplicateTraces` and
+    `repairSelfCrossingTraces`, the last two of which add a new trace in its
+    place. The count is
     package-wide -- `section.py` and `series.py` both -- and an AST walk in the
     tests holds it there. `removeRow` tombstones: the row number retires for
     good and every `TraceView` over it raises from then on, so the *mutate* step

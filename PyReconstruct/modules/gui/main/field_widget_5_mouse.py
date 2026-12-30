@@ -607,7 +607,7 @@ class FieldWidgetMouse(FieldWidgetData):
                             # `current_trace`.
                             if not self.refuseLockedDestination(split_name):
 
-                                self.section.editTraceAttributes(
+                                self.setTraceAttributes(
                                     traces=[self.selected_trace],
                                     name=split_name,
                                     color=self.selected_trace.color,
