@@ -1439,8 +1439,15 @@ can have the same name or different names.
 7. If you selected **One merged outline** and you want to keep the initial
    traces, select **Keep the original traces under their old names**. For this,
    the name must be new to the row.
-8. Click **Combine selected** or **Combine all**. PyReconstruct shows a
-   message. Confirm that you want to combine the traces.
+
+    **CAUTION: Combine all can include rows that you did not edit.
+    PyReconstruct can delete traces in those rows.**
+
+8. Use one of these methods:
+    - For one row, click its **Traced as** cell. Then click **Combine selected**.
+    - For all rows that have a name, click **Combine all**.
+9. Check the number of rows and the changes in the message. Confirm only if they
+   are correct.
 
 **Combine into** has these alternatives:
 
