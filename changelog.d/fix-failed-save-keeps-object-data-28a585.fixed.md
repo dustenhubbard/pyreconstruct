@@ -1,3 +1,1 @@
-- **An object keeps its data when a delete, rename or split can't be saved.**
-  If the disk is full, for example, the object's traces stay, and so do its
-  groups, host, comment, 3D settings and history.
+- **Failed Object List edits keep the object's data.** If a delete, rename or split can't write a section, the remaining trace keeps its groups, host, comment, 3D settings and history.

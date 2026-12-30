@@ -716,8 +716,12 @@ class SeriesData():
 
                 if section.tformsModified() or (all_traces and not trace_names):
                     trace_names = section.contours.keys()
-            else:
-                trace_names = tuple(trace_names)
+
+            ## With them, each name whose delete waits for this file: this
+            ## section may have its traces again
+            trace_names = dict.fromkeys([
+                *trace_names, *(name for snum, name in self.unwritten if snum == section.n)
+            ])
 
             ## Keep track of objects that are newly created/destroyed
             added_objects = set()
@@ -774,16 +778,18 @@ class SeriesData():
             ## its id, so it keeps its links, as the object keeps its
             ## attributes. One whose delete is not written yet is still
             ## there, so new traces do not create it.
-            added_objects -= {name for _, name in self.unwritten}
             ids = self.object_ids
+            added_objects -= {name for snum, name in self.unwritten if ids.peek(snum, name) is not None}
             keep = not (log_events and not self.supress_logging)
             for name in trace_names:
                 obj_data = self.data["objects"].get(name)
                 if obj_data is not None and section.n in obj_data.traces:
                     ids.ensure(section.n, name)
+                    self.unwritten.discard((section.n, name))
                 else:
                     if keep:
                         ids.drop(section.n, name, keep=True)
+                        self.unwritten.discard((section.n, name))
                     elif name in cleared or ids.peek(section.n, name) is not None:
                         self.unwritten.add((section.n, name))
                     if name in cleared:
@@ -814,14 +820,18 @@ class SeriesData():
         file still has the traces, and a write that fails takes nothing from
         their objects.
         """
-        elsewhere = {name for snum, name in self.unwritten if snum != section.n}
+        ids = self.object_ids
+        elsewhere = {
+            name for snum, name in self.unwritten
+            if snum != section.n and ids.peek(snum, name) is not None
+        }
         for snum, name in list(self.unwritten):
             if snum != section.n or section.contours.get(name):
                 continue
             deleted = name not in self.data["objects"] and name not in elsewhere
             if deleted:
                 self.series.addLog(name, None, "Delete object")
-            self.object_ids.drop(snum, name)
+            ids.drop(snum, name)
             if deleted:
                 self.series.removeObjAttrs(name)
             self.unwritten.discard((snum, name))

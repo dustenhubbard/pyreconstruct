@@ -4,7 +4,8 @@ Deleting an object's last trace deletes the object: its attributes, groups,
 host links and history go. The save did that before it wrote the section file,
 so a write that failed left the trace in the file and lost the rest. Now the
 object goes once the file is written: by that save, or by the next one of the
-section that works.
+section that works. A save that writes the trace back, or an import that takes
+it, ends the wait, and the object keeps its data.
 """
 import errno
 from contextlib import contextmanager
@@ -14,8 +15,9 @@ import pytest
 from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
-from PyReconstruct.modules.datatypes import Series, hybrid_store, log, store_open
+from PyReconstruct.modules.datatypes import Section, Series, hybrid_store, log, store_open
 from PyReconstruct.modules.datatypes.trace import Trace
+from tests.test_host_links_by_identity import _import_from_a_copy_without
 
 pytestmark = pytest.mark.gui
 
@@ -37,11 +39,15 @@ def _draw(series, name, *snums):
 
 
 @pytest.fixture(params=["store off", "store on"])
-def series(request, tmp_path, monkeypatch, series_jser):
-    """OBJECT on every section and SECOND on the last, with everything an
-    object can carry."""
+def store(request, tmp_path, monkeypatch):
     monkeypatch.setenv(hybrid_store.ENV_DIR, str(tmp_path / "stores"))
     monkeypatch.setenv(store_open.ENV_SWITCH, str(int(request.param == "store on")))
+
+
+@pytest.fixture
+def series(store, series_jser):
+    """OBJECT on every section and SECOND on the last, with everything an
+    object can carry."""
     with Series.openJser(str(series_jser), progress=NullProgressReporter) as series:
         _draw(series, OBJECT, 0, 1, LAST)
         _draw(series, SECOND, LAST)
@@ -214,6 +220,10 @@ def test_a_copy_that_has_the_trace_keeps_the_objects_data(series):
     copy.save()
     assert _onFile(series) == [LAST]
     assert _data(series) == before
+    # the copy wrote the trace back, so the next delete is a new one
+    assert not series.data.unwritten
+    series.deleteObjects([OBJECT])
+    _checkGone(series)
 
 
 @pytest.mark.parametrize("at", [1, 2])
@@ -248,3 +258,102 @@ def test_an_error_making_the_history_loses_no_object(series, monkeypatch, at):
     section.save()
     for name in names:
         _checkGone(series, name)
+
+
+LATER = {"comment": "later", "groups": ["later group"]}
+
+
+def _editLater(series):
+    series.setAttr(OBJECT, "comment", LATER["comment"])
+    series.object_groups.add(LATER["groups"][0], OBJECT)
+
+
+def _later(series):
+    return {
+        "comment": series.getAttr(OBJECT, "comment"),
+        "groups": sorted(series.object_groups.getObjectGroups(OBJECT)),
+    }
+
+
+@pytest.mark.parametrize("first", ["nothing", "a save", "a save from the field"])
+def test_an_import_that_takes_the_trace_keeps_later_edits(
+        store, main_window, monkeypatch, tmp_path, first):
+    """An import keeps the data of an object it empties, whatever happened
+    between the failed delete and the import."""
+    series = main_window.series
+    main_window.changeSection(LAST)
+    _draw(series, OBJECT, LAST)
+    main_window.field.reload()
+    with _failingWrite():
+        series.deleteObjects([OBJECT])
+    if first == "a save":
+        series.loadSection(LAST).save()
+    elif first == "a save from the field":
+        series.modified = True
+        main_window.saveAllData()
+    _editLater(series)
+    _import_from_a_copy_without(main_window, monkeypatch, tmp_path, OBJECT)
+    assert not _onFile(series)
+    assert _later(series) == LATER
+    series.loadSection(LAST).save()
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        assert not _onFile(opened)
+        assert _later(opened) == LATER
+
+
+def test_an_import_that_is_rolled_back_keeps_the_objects_data(series, monkeypatch, tmp_path):
+    """The import takes the trace off the section, then fails."""
+    path = tmp_path / "copy.jser"
+    _failedDelete(series, OBJECT)
+    _editLater(series)
+    series.saveJser(str(path))
+    with Series.openJser(str(path), progress=NullProgressReporter) as other:
+        other.deleteObjects([OBJECT])
+        before, save, saved = _data(series), Section.save, []
+
+        def fail(section, *args, **kwargs):
+            save(section, *args, **kwargs)
+            if section.n == LAST:
+                saved.append(bool(section.contours.get(OBJECT)))
+                raise OSError("import stopped")
+
+        with monkeypatch.context() as patch, pytest.raises(OSError, match="import stopped"):
+            patch.setattr(Section, "save", fail)
+            series.importTraces(other)
+    assert saved == [False]
+    assert _onFile(series) == [LAST]
+    assert _data(series) == before
+    series.deleteObjects([OBJECT])
+    _checkGone(series)
+
+
+@pytest.mark.parametrize("then", ["save", "delete"])
+def test_an_object_drawn_after_a_stopped_delete_is_new(series, monkeypatch, then):
+    """Ctrl+C lands after the object is gone and before the save returns.
+    The next object of that name is not the one deleted."""
+    remove = series.removeObjAttrs
+
+    def stop(name):
+        remove(name)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(series, "removeObjAttrs", stop)
+        series.deleteObjects([OBJECT])
+    assert not _onFile(series)
+    _draw(series, OBJECT, 0)
+    if then == "delete":
+        _editLater(series)
+        series.deleteObjects([OBJECT])
+        data = _data(series)
+        assert data.pop("history")[-2:] == ["Create object", "Delete object"]
+        assert not any(data.values())
+        return
+    series.loadSection(LAST).save()
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _onFile(each) == [0]
+            assert _data(each)["history"] == ["Create object", "Delete object", "Create object"]
+            assert each.getAttr(OBJECT, "alignment") == each.alignment
