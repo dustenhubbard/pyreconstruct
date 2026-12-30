@@ -2043,9 +2043,9 @@ because a cut along x does not show an error along y.
 
 **Move the panel**
 
-To make the panel wider, drag its left edge. Drag the title bar to make the
-panel a separate window, or to move it to the left of the field. To put a
-separate window back in its position, double-click its title bar.
+To make the panel wider, drag its left edge. To make the panel a separate
+window, drag its title bar. You can also drag it to the left of the field. To
+put a separate window back in its position, double-click its title bar.
 
 **Update the picture**
 

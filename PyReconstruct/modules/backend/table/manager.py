@@ -287,6 +287,17 @@ class TableManager():
                 # hands the rest of the drag to the window system.
                 tb.installEventFilter(self._tab_drag_filter)
 
+    def _unwireTabBars(self):
+        """Let go of the dock tab bars. Qt keeps them, empty, and what is
+        connected to one held this manager and its series in memory."""
+        for tb in self._dockTabBars():
+            if tb.property("pyrecon_close_wired"):
+                tb.setProperty("pyrecon_close_wired", False)
+                tb.tabCloseRequested.disconnect()
+                tb.tabBarDoubleClicked.disconnect()
+                tb.customContextMenuRequested.disconnect()
+                tb.removeEventFilter(self._tab_drag_filter)
+
     def _floatTabbedList(self, tab_bar, index):
         """Float the list behind a double-clicked tab."""
         table = self._tableForTab(tab_bar, index)
@@ -746,3 +757,4 @@ class TableManager():
         for n, l in self.tables.items():
             for t in list(l):
                 t.close()
+        self._unwireTabBars()

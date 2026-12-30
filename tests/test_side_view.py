@@ -6,11 +6,14 @@ and a 1 um square 3.5 um to its right, drawn at the same pixels on every
 section, so a transform alone decides where a square's edges land in a cut.
 """
 
+import gc
 import hashlib
 import os
+import shutil
 import sys
 import threading
 import time
+import weakref
 
 import numpy as np
 import pytest
@@ -19,6 +22,7 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTabBar
+from shiboken6 import getCppPointer
 
 from PyReconstruct.modules.backend.view import side_view as sv
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
@@ -467,6 +471,7 @@ def test_closed_from_its_tab_beside_a_list_and_opened_again(opened, main_window)
     )
     index = next(i for i in range(2) if bar.tabText(i) == opened.windowTitle())
     close = bar.tabButton(index, QTabBar.RightSide) or bar.tabButton(index, QTabBar.LeftSide)
+    assert close is not None  # a click on None ends the process
     QTest.mouseClick(close, Qt.LeftButton)
     QTest.qWait(50)
     assert opened.isHidden()
@@ -1141,3 +1146,51 @@ def test_it_closes_with_its_series(opened, main_window):
     main_window._releaseClosedSeries()
     assert opened.isHidden() and opened.stopped.is_set()
     assert opened.sources == {} and opened.pictures[0, sv.ALONG_X].numbers == []
+
+
+@pytest.mark.parametrize("beside", ["side view", "list"])
+def test_tabs_let_go_of_a_closed_series_and_work_in_the_next(main_window, tmp_path, beside):
+    """Qt keeps the empty tab bar, and what its signals were connected to held
+    the closed series in memory."""
+    window = main_window
+    other = str(tmp_path / "other.jser")
+    shutil.copyfile(window.series.jser_fp, other)
+
+    def settle():
+        QTest.qWait(50)
+        QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        gc.collect()
+
+    def tabs():
+        window.field.openList(list_type="object")
+        objects = window.field.table_manager.tables["object"][0]
+        if beside == "list":
+            window.field.openList(list_type="trace")
+            second = window.field.table_manager.tables["trace"][0]
+        else:
+            window.openSideView()
+            second = window.side_view
+            window.tabifyDockWidget(objects, second)
+            second.raise_()
+        settle()
+        return objects, second
+
+    def close(dock):
+        bar = next(
+            b for b in window.findChildren(QTabBar) if b.count() == 2 and b.parent() is window
+        )
+        index = next(i for i in range(2) if bar.tabData(i) == getCppPointer(dock)[0])
+        button = bar.tabButton(index, QTabBar.RightSide) or bar.tabButton(index, QTabBar.LeftSide)
+        assert button is not None
+        QTest.mouseClick(button, Qt.LeftButton)
+
+    tabs()
+    closed = weakref.ref(window.series)
+    window.series.modified = False
+    window.openSeries(jser_fp=other)
+    settle()
+    assert closed() is None
+
+    objects, second = tabs()
+    close(second)
+    assert not second.isVisible() and objects.isVisible()
