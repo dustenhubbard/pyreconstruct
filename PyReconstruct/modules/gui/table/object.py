@@ -1187,6 +1187,10 @@ class ObjectTableWidget(DataTable):
         with self.undoStep():
             objs_to_update = self.series.object_groups.getGroupObjects(group).copy()
             self.series.object_groups.renameGroup(group, new_group)
+            # a hidden group stays hidden under its new name
+            viz = self.series.groups_visibility
+            viz[new_group] = viz.pop(group, True)
+            self.mainwindow.createMenuBar()
             self.manager.updateObjects(objs_to_update)
 
             self.mainwindow.seriesModified(True)
@@ -1205,6 +1209,10 @@ class ObjectTableWidget(DataTable):
             if group in self.series.object_groups.getGroupList():
                 objs_to_update = self.series.object_groups.getGroupObjects(group).copy()
                 self.series.object_groups.removeGroup(group)
+                shown = self.series.groups_visibility.pop(group, True)
+                self.mainwindow.createMenuBar()
+                if not shown:
+                    self.mainwindow.field.redrawGroups()
                 self.manager.updateObjects(objs_to_update)
 
             self.mainwindow.seriesModified(True)

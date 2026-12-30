@@ -1188,6 +1188,14 @@ class FieldWidgetObject(FieldWidgetTrace):
             self.series.groups_visibility[group_name] = True
             self.mainwindow.createMenuBar()
 
+        ## What joins a hidden group is no longer drawn, nor left selected.
+        ## Not redrawGroups: it notes each hidden trace on the section, and
+        ## the trace would stay hidden after its object leaves the group.
+        elif not self.series.groups_visibility.get(group_name, True):
+            if not self.show_all_traces:
+                self.deselectUnshownTraces()
+            self.generateView()
+
         return True
     
     @object_function(update_objects=True, reload_field=False)
@@ -1206,6 +1214,7 @@ class FieldWidgetObject(FieldWidgetTrace):
             return False
         
         self.series_states.addState()
+        undrawn = self.section.groupHiddenNames().intersection(obj_names)
 
         for name in obj_names:
             
@@ -1225,6 +1234,10 @@ class FieldWidgetObject(FieldWidgetTrace):
             self.series.groups_visibility.pop(group_name, None)
             self.mainwindow.createMenuBar()
 
+        ## Out of a hidden group, the traces can be selected again: draw them
+        if undrawn:
+            self.redrawGroups()
+
         return True
 
     @object_function(update_objects=True, reload_field=False)    
@@ -1234,6 +1247,7 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         obj_groups = self.series.object_groups
         starting_groups = obj_groups.getGroupList()
+        undrawn = self.section.groupHiddenNames().intersection(obj_names)
         
         for name in obj_names:
             
@@ -1256,6 +1270,10 @@ class FieldWidgetObject(FieldWidgetTrace):
             
             ## Update menubar
             self.mainwindow.createMenuBar()
+
+        ## As in removeFromGroup
+        if undrawn:
+            self.redrawGroups()
 
         return True
 

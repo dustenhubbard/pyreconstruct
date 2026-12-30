@@ -938,6 +938,7 @@ class TraceLayer():
         self._temp_hide_set = set(self.section.temp_hide)
         self._group_hide_set = set(self.section.traces_group_hide)
         # by name too, for traces drawn or restored since the section loaded
+        hidden_before = self._group_hidden_names
         self._group_hidden_names = self.section.groupHiddenNames()
 
         # hoist settings-backed options out of the render loops: each getOption
@@ -949,7 +950,8 @@ class TraceLayer():
         flag_size = self.series.getOption("flag_size")
         self._selected_pens = self._selectedPens()
 
-        if window_moved:
+        # traces_in_view lacks what a group hid at the last draw that worked
+        if window_moved or self._group_hidden_names != hidden_before:
             trace_list = self.section.tracesAsList()
             
         else:
