@@ -15,13 +15,13 @@ import time
 import numpy as np
 import pytest
 import zarr
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.backend.view import side_view as sv
-from PyReconstruct.modules.datatypes import Series, Trace, Transform
+from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
 
 pytestmark = pytest.mark.gui
 
@@ -328,6 +328,21 @@ def wait(window, seconds=20):
         QTest.qWait(5)
 
 
+def holdReads(monkeypatch):
+    """Hold the reading threads until the event this gives is set. No time
+    limit, so set it in a `finally`."""
+    from PyReconstruct.modules.gui.popup import side_view as gui
+    gate = threading.Event()
+    real = gui.readRows
+
+    def held(source, cuts):
+        gate.wait()
+        return real(source, cuts)
+
+    monkeypatch.setattr(gui, "readRows", held)
+    return gate
+
+
 @pytest.fixture
 def opened(main_window):
     main_window.changeSection(3)
@@ -598,12 +613,17 @@ def test_a_new_pixel_size_keeps_the_place(main_window, selected):
     check(1.3 * MAG)
 
 
-def test_a_read_stops_when_the_pixel_size_changes(opened, main_window):
+def test_a_read_stops_when_the_pixel_size_changes(opened, main_window, monkeypatch):
     main_window.saveAllData()
-    opened.redraw()
-    main_window.field.setMag(1.5 * MAG)
+    gate = holdReads(monkeypatch)
+    try:
+        opened.redraw()
+        main_window.field.setMag(1.5 * MAG)
+    finally:
+        gate.set()
     wait(opened)
     assert opened.message == "The pixel size changed. Click Redraw."
+    assert all(row is None for picture in opened.pictures.values() for row in picture.rows)
     redrawn(opened)
     assert allAt(opened, [1.5 * v for v in OBJECT])
 
@@ -620,6 +640,92 @@ def test_a_row_waits_while_the_lists_refresh(opened, main_window, monkeypatch):
     assert not errors and opened.waiting == SECTIONS
     wait(opened)
     assert all(row is not None for row in opened.pictures[0, sv.ALONG_X].rows)
+
+
+@pytest.fixture
+def watched(opened, monkeypatch):
+    """The window, with every redraw that starts to read, and every error."""
+    opened.errors, opened.reads = [], []
+    monkeypatch.setattr(sys, "excepthook", lambda *error: opened.errors.append(error))
+    start = opened._startReading
+    monkeypatch.setattr(opened, "_startReading", lambda: (opened.reads.append(1), start()))
+    return opened
+
+
+def drawnOnce(window):
+    """Let the redraw that waits come, and check that it is the only one."""
+    end = time.monotonic() + 20
+    while window.redraw_timer.isActive():
+        assert time.monotonic() < end, "the redraw still waits"
+        QTest.qWait(5)
+    wait(window)
+    QTest.qWait(50)
+    assert not window.errors and window.reads == [1]
+
+
+@pytest.mark.parametrize("asked", ["a control", "Redraw"])
+def test_a_redraw_waits_while_the_lists_refresh(watched, main_window, asked):
+    watched.width_um.setValue(8)
+    if asked == "Redraw":
+        watched.redraw_timer.stop()
+        QTimer.singleShot(0, watched.redraw_button.click)
+    else:
+        watched.redraw_timer.start(0)  # due once the progress window lets it in
+    main_window.field.table_manager.refresh()
+    assert not watched.errors and not watched.reads
+    drawnOnce(watched)
+    assert (watched.left.currentData(), watched.right.currentData()) == ("local", "default")
+    assert allAt(watched, OBJECT) and all(c.width == 8 for c in watched.cuts.values())
+    assert all(row is not None for picture in watched.pictures.values() for row in picture.rows)
+
+
+def test_a_redraw_waits_while_the_pixel_size_changes(watched, main_window):
+    before = {key: [edges(row)[:2] for row in p.rows] for key, p in watched.pictures.items()}
+    main_window.saveAllData()
+    watched.last.setValue(5)
+    watched.redraw_timer.start(0)
+    main_window.field.setMag(1.5 * MAG)
+    drawnOnce(watched)
+    assert [source.mag for source in watched.sources.values()] == pytest.approx([1.5 * MAG] * SECTIONS)
+    for key, picture in watched.pictures.items():
+        assert picture.numbers == [0, 1, 2, 3, 4, 5]
+        for row, old in zip(picture.rows, before[key]):
+            assert edges(row)[:2] == pytest.approx(1.5 * old, abs=3 * COLUMN)
+
+
+def test_a_redraw_comes_after_a_pass_that_fails(watched, main_window, monkeypatch):
+    real = Section.setMag
+
+    def fails(section, mag):
+        if section.n == 4:
+            raise OSError("no space left")
+        real(section, mag)
+
+    monkeypatch.setattr(Section, "setMag", fails)
+    main_window.saveAllData()
+    watched.redraw_timer.start(0)
+    with pytest.raises(OSError, match="no space left"):
+        main_window.field.setMag(1.5 * MAG)
+    drawnOnce(watched)
+    now = main_window.series.data["sections"]
+    assert watched.mags == {n: now[n]["mag"] for n in now} and len(set(watched.mags.values())) == 2
+
+
+@pytest.mark.parametrize("end", ["Cancel", "close", "close the series"])
+def test_a_redraw_that_waits_for_a_pass_can_be_dropped(watched, main_window, end):
+    watched.redraw_timer.start(0)
+    main_window.field.table_manager.refresh()
+    assert watched.redraw_timer.isActive()
+    if end == "Cancel":
+        watched.cancel_button.click()
+    elif end == "close":
+        watched.close()
+    else:
+        main_window.series.modified = False
+        main_window._releaseClosedSeries()
+    QTest.qWait(100)
+    assert not watched.redraw_timer.isActive()
+    assert not watched.errors and not watched.reads
 
 
 def test_an_alignment_without_the_section_is_not_cut_elsewhere(opened, main_window):
@@ -807,17 +913,9 @@ def test_an_alignment_the_series_lost_is_named_and_not_used(main_window):
 
 
 def test_cancel_stops_and_late_rows_are_dropped(opened, monkeypatch):
-    from PyReconstruct.modules.gui.popup import side_view as gui
-    gate = threading.Event()
-    real = gui.readRows
-
-    def held(source, cuts):
-        gate.wait(10)
-        return real(source, cuts)
-
-    monkeypatch.setattr(gui, "readRows", held)
-    opened.redraw()
+    gate = holdReads(monkeypatch)
     try:
+        opened.redraw()
         assert not opened.cancel_button.isHidden()
         opened.cancel_button.click()
         assert opened.message == f"Canceled: {SECTIONS} of {SECTIONS} sections were not read."
