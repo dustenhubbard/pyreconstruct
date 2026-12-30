@@ -362,6 +362,11 @@ class TableManager():
                     table.close()
                     self._syncTitleBars()
                     return
+        # the side view, which can be dropped onto the lists
+        side_view = getattr(self.mainwindow, "side_view", None)
+        if side_view is not None and shiboken6.getCppPointer(side_view)[0] == ptr:
+            side_view.close()
+            self._syncTitleBars()
 
     def _syncTitleBars(self):
         """Re-decide every list's docked title bar; see syncDockedTitleBar.

@@ -360,8 +360,9 @@ def test_it_opens_on_the_object_beside_the_shown_alignment(opened):
     assert opened.windowTitle() == "Side view: d1"
     assert (opened.first.value(), opened.last.value()) == (0, SECTIONS - 1)
     titles = {key: title.text() for key, title in opened.titles.items()}
-    assert titles[0, sv.ALONG_X] == "local (this object's alignment): cut along x, at y = 6.00 µm"
-    assert titles[1, sv.ALONG_Y] == "default: cut along y, at x = 4.00 µm"
+    assert opened.left.currentText() == "local (this object's)"
+    assert titles[0, sv.ALONG_X] == "local: along x, at y = 6.00 µm"
+    assert titles[1, sv.ALONG_Y] == "default: along y, at x = 4.00 µm"
     for picture in opened.pictures.values():
         assert all(row.inside.any() for row in picture.rows)
 
@@ -370,6 +371,106 @@ def test_the_marks_sit_on_the_edges_in_the_image(opened):
     for picture in opened.pictures.values():
         for row, marks in zip(picture.rows, picture.marks):
             assert edges(row)[:2] == pytest.approx(marks, abs=2 * COLUMN)
+
+
+def test_it_is_docked_at_the_right_with_most_of_the_width_left_to_the_field(main_window):
+    main_window.resize(1440, 860)
+    main_window.openSideView()
+    opened = main_window.side_view
+    wait(opened)
+    assert not opened.isFloating() and opened.isVisible()
+    assert main_window.dockWidgetArea(opened) == Qt.RightDockWidgetArea
+    assert opened.width() < main_window.field.width()
+    left = main_window.field.mapTo(main_window, QPoint(0, 0)).x()
+    assert opened.x() >= left + main_window.field.width()
+
+
+def test_the_rows_fill_the_panel_and_follow_its_height(opened, main_window):
+    """No empty space under the cuts, and nothing to scroll."""
+    assert opened.stretch.currentText() == "Fill"
+    heights = []
+    for height in (900, 700):
+        main_window.resize(main_window.width(), height)
+        QTest.qWait(50)
+        lowest = opened.pictures[0, sv.ALONG_Y]
+        end = lowest.mapTo(opened.scroll.viewport(), QPoint(0, lowest.height())).y()
+        assert 0 <= opened.scroll.viewport().height() - end < 20
+        assert opened.scroll.verticalScrollBar().maximum() == 0
+        heights.append(lowest.height())
+    assert heights[0] > heights[1]
+
+
+def test_both_alignments_fit_however_narrow_the_panel(opened, main_window):
+    main_window.resizeDocks([opened], [50], Qt.Horizontal)
+    QTest.qWait(50)
+    view = opened.scroll.viewport()
+    right = opened.pictures[1, sv.ALONG_X]
+    assert right.mapTo(view, QPoint(right.width(), 0)).x() <= view.width()
+
+
+def test_many_rows_keep_a_height_that_can_be_clicked(qapp):
+    from PyReconstruct.modules.gui.popup.side_view import LEAST_ROW, CutPicture
+    picture = CutPicture()
+    picture.resize(300, 100)
+    picture.setStretch(None)
+    picture.setRoom(200)
+    picture.setCut(cut(), list(range(100)), [0.05] * 100)
+    assert picture.height() - picture.AXIS == LEAST_ROW * 100
+    # and thick sections are never drawn flatter than to scale
+    picture.setCut(cut(), list(range(100)), [0.5] * 100)
+    assert picture.stretched() == ""
+    assert picture.height() - picture.AXIS == pytest.approx(50 / WIDTH * picture.pictureWidth(), abs=1)
+
+
+def test_an_arrow_points_at_the_section_the_field_shows(opened, main_window):
+    from PyReconstruct.modules.gui.popup.side_view import CutPicture
+    def pointed():
+        return {picture.current for picture in opened.pictures.values()}
+
+    def arrowRow(picture):
+        """The row the arrow's tip is at, read from the drawn picture."""
+        color = picture.palette().windowText().color()
+        image = picture.grab().toImage()
+        ratio = image.devicePixelRatio()
+        x = int((CutPicture.GUTTER - 7) * ratio)
+        ys = [y for y in range(image.height()) if image.pixelColor(x, y) == color]
+        # the numbers and their ticks leave this column alone but for the arrow
+        assert max(ys) - min(ys) < 14 * ratio
+        return picture.rowAt(np.mean(ys) / ratio)
+
+    assert pointed() == {3}
+    main_window.changeSection(5)
+    assert pointed() == {5}
+    assert arrowRow(opened.pictures[0, sv.ALONG_X]) == 5
+    opened.last.setValue(4)
+    opened.redraw()
+    wait(opened)
+    assert pointed() == {None}
+
+
+def test_a_click_on_a_row_gives_the_keys_back_to_the_field(opened, main_window, monkeypatch):
+    """Without it the arrow keys would go on changing a number in the panel."""
+    given = []
+    monkeypatch.setattr(main_window.field, "setFocus", lambda: given.append(True))
+    opened.goToSection(5)
+    assert given == [True]
+
+
+def test_closed_from_its_tab_among_the_lists_and_opened_again(opened, main_window):
+    from PySide6.QtWidgets import QTabBar
+    main_window.field.openList(list_type="object")
+    manager = main_window.field.table_manager
+    main_window.tabifyDockWidget(manager.tables["object"][0], opened)
+    QTest.qWait(50)
+    bar = next(b for b in main_window.findChildren(QTabBar) if b.count() == 2 and b.parent() is main_window)
+    index = next(i for i in range(2) if bar.tabText(i) == opened.windowTitle())
+    manager._closeTabbedList(bar, index)
+    assert opened.isHidden()
+    assert manager.tables["object"][0].isVisible()
+    section = main_window.field.section
+    section.selected_traces = [section.contours["d1"][0]]
+    main_window.openSideView()
+    assert opened.isVisible() and main_window.side_view is opened
 
 
 def test_a_click_on_a_row_goes_to_its_section(opened, main_window):
@@ -389,8 +490,9 @@ def test_a_click_goes_to_the_row_that_is_drawn_there(opened, monkeypatch, ratio)
     from PyReconstruct.modules.gui.popup.side_view import CutPicture
     monkeypatch.setattr(CutPicture, "devicePixelRatioF", lambda self: ratio)
     opened.marks.setChecked(False)
-    opened.stretch.setCurrentIndex(opened.stretch.findData(10))
-    opened.resize(opened.width(), 380)
+    opened.stretch.setCurrentIndex(opened.stretch.findData(20))
+    opened.setFloating(True)
+    opened.resize(640, 380)
     bar, view = opened.scroll.verticalScrollBar(), opened.scroll.viewport()
     end = time.monotonic() + 10
     while bar.maximum() < 20:
@@ -732,7 +834,7 @@ def test_an_alignment_without_the_section_is_not_cut_elsewhere(opened, main_wind
     del main_window.field.section.tforms["local"]
     redrawn(opened)
     assert set(opened.cuts) == {(1, sv.ALONG_X), (1, sv.ALONG_Y)}
-    assert opened.titles[0, sv.ALONG_X].text() == "local (this object's alignment): no transform on section 3"
+    assert opened.titles[0, sv.ALONG_X].text() == "local: no transform on section 3"
     assert opened.pictures[0, sv.ALONG_X].numbers == []
     assert opened.cuts[1, sv.ALONG_X].center == pytest.approx(OBJECT)
 
@@ -851,7 +953,11 @@ def test_the_window_changes_nothing(main_window):
     section.selected_traces = [section.contours["d1"][0]]
     main_window.saveAllData()
     series, folder = main_window.series, os.path.dirname(main_window.series.jser_fp)
-    state = (list(series.window), series.alignment, series.modified, section.isModified())
+    def middle():
+        x, y, w, h = series.window
+        return x + w / 2, y + h / 2
+    shown = middle()
+    state = (series.alignment, series.modified, section.isModified())
     before = contents(folder)
     main_window.openSideView()
     window = main_window.side_view
@@ -862,10 +968,13 @@ def test_the_window_changes_nothing(main_window):
     window.redraw()
     wait(window)
     assert contents(folder) == before
-    assert (list(series.window), series.alignment, series.modified, section.isModified()) == state
+    assert (series.alignment, series.modified, section.isModified()) == state
+    # the field is narrower beside the panel, as beside a list
+    assert middle() == pytest.approx(shown)
 
 
-def test_the_height_is_to_scale_and_says_when_it_is_not(opened):
+def test_the_height_can_be_to_scale_and_says_when_it_is_not(opened):
+    opened.stretch.setCurrentIndex(opened.stretch.findText("To scale"))
     picture = opened.pictures[0, sv.ALONG_X]
     to_scale = SECTIONS * 0.05 / WIDTH * picture.pictureWidth()
     assert picture.height() - picture.AXIS == pytest.approx(to_scale, abs=1)
@@ -877,7 +986,7 @@ def test_the_height_is_to_scale_and_says_when_it_is_not(opened):
     opened.stretch.setCurrentIndex(opened.stretch.findData(5))
     assert picture.height() - picture.AXIS == pytest.approx(5 * to_scale, abs=1)
     opened.grab()
-    assert set(notes) == {"Height stretched 5×"}
+    assert set(notes) == {"Height 5×"}
 
 
 def test_one_alignment_alone(opened):
