@@ -141,7 +141,7 @@ class ObjGroupDict():
             members = self.groups[g]
             # only plain strings are kept: equal ones are written the same, and
             # other equal values may not be (1 == True == 1.0)
-            if type(members) is set and set(map(type, members)) <= {str}:
+            if type(members) is set and all(type(m) is str for m in members):
                 ordered = self._sorted.get(g)
                 if (
                     ordered is None

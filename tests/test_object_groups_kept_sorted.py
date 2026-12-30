@@ -1,6 +1,6 @@
 """``ObjGroupDict.getGroupDict`` keeps each group's sorted members between saves.
 
-Sorting is most of the cost of writing a large group, and every edit writes the
+Sorting is most of the cost of writing a large group, and many edits write the
 series file. The kept list may only be used while the group holds exactly the
 same plain strings, however the group was changed.
 """
@@ -114,6 +114,30 @@ def test_a_string_subclass_is_not_taken_for_the_plain_string():
     g.groups["dend"] = {Name("a"), "m"}
     out = g.getGroupDict()["dend"]
     assert [type(o) for o in out] == [str, Name]
+
+
+class _Unhashable(type):
+    __hash__ = None
+
+
+class _EqualToStr(type):
+    def __eq__(cls, other):
+        return other is str or cls is other
+
+    def __hash__(cls):
+        return hash(str)
+
+
+@pytest.mark.parametrize("meta", [_Unhashable, _EqualToStr])
+def test_a_string_class_is_told_from_str_by_identity(meta):
+    class Name(str, metaclass=meta):
+        def __str__(self):
+            return "zz"
+
+    g = ObjGroupDict(None, "objects", {"dend": ["a", "m"]})
+    assert g.getGroupDict() == {"dend": ["a", "m"]}
+    g.groups["dend"] = {Name("a"), "m"}
+    assert fast_dumps(g.getGroupDict()) == _written(g.groups) == b'{"dend":["m","a"]}'
 
 
 def test_a_list_put_in_place_of_the_set_does_not_stay():
