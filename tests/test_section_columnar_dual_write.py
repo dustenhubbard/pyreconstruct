@@ -447,9 +447,9 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##   state_manager.py         undoState, redoState        NO LONGER: contours go back
 ##                                                        through
 ##                                                        Section.replaceContours
-##   series.py                deleteObjects               NO LONGER: every trace now
-##                                                        goes through removeTrace and
-##                                                        only an EMPTY key is deleted
+##   series.py                deleteObjects               NO LONGER: deletes whole
+##                                                        contours through
+##                                                        Section.removeContour
 ##                                                        (the mass-delete regression,
 ##                                                        2026-08-28)
 ##   series.py                hideObjects                 NO LONGER: these three
@@ -495,8 +495,8 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## goes wrong.
 REPAIR_SITES = {
     "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
-    # series.py left this list: deleteObjects routes every trace through
-    # removeTrace and deletes only the emptied key, hideObjects, hideAllTraces,
+    # series.py left this list: deleteObjects goes through
+    # Section.removeContour, hideObjects, hideAllTraces,
     # restoreObjectVisibility and combineDuplicateTraces write through
     # Section.setTraceAttribute, and smoothObject through
     # Section.setTraceGeometry. So did field_widget_2_trace.py: cutTrace and
@@ -579,10 +579,6 @@ CONTOUR_REBINDS = {
         "REPAIRED: deletes the group's contours, then resyncColumnarStore()",
     "modules/backend/func/xml_json_conversions.py::sectionJSONtoXML":
         "NOT A SECTION: a legacy XML section, which has no store",
-    "modules/datatypes/series.py::deleteObjects":
-        "EMPTY KEY: every trace went through removeTrace first",
-    "modules/datatypes/series.py::deleteTracesFromSections":
-        "EMPTY KEY: every trace went through removeTrace first",
 }
 
 _DICT_WRITERS = ("clear", "pop", "popitem", "setdefault", "update")
@@ -626,10 +622,12 @@ def _contourRebinds(tree):
 
 
 def test_no_module_outside_section_py_replaces_a_contour():
-    """`Section.replaceContours` is how other code replaces contours.
+    """`Section.replaceContours` is how other code replaces contours, and
+    `Section.removeContour` how it deletes one.
 
     Replacing them directly leaves the store on the traces that were there, and
-    the user's next edit raises.
+    the user's next edit raises. Deleting an emptied one directly leaves its
+    place in the store.
     """
     found = set()
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):

@@ -4647,20 +4647,8 @@ class Series():
             modified = False
             with section.oneEdit("deleteObjects"):
                 for obj_name in obj_names:
-                    if obj_name in section.contours:
-                        # Iterate a COPY: removeTrace removes from the very list
-                        # being walked, and walking it live skips every other
-                        # trace. The skipped ones died anyway (the del below), but
-                        # the columnar store never heard, and the end-of-section
-                        # resync that repaired it came too late for a multi-object
-                        # delete: the guard fired on the NEXT object's first
-                        # removal, mid-edit, on the same section (a user's
-                        # report, 2026-08-28, deleting every object on beta-3).
-                        # With every trace routed through removeTrace the store
-                        # keeps step by itself and no resync is needed at all.
-                        for trace in list(section.contours[obj_name]):
-                            section.removeTrace(trace)
-                        del(section.contours[obj_name])
+                    if obj_name in section.contours:  # most sections lack most names
+                        section.removeContour(obj_name)
                         modified = True
             return modified  # deleting object will automatically be logged
 
@@ -4904,11 +4892,7 @@ class Series():
             with section.oneEdit("deleteTracesFromSections"):
                 for name in names:
                     if name in section.contours:
-                        # a copy of the list: removeTrace edits the list being walked
-                        # (see deleteObjects)
-                        for trace in list(section.contours[name]):
-                            section.removeTrace(trace)
-                        del(section.contours[name])
+                        section.removeContour(name)
                         modified = True
             if modified:
                 section.save()

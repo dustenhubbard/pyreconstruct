@@ -238,8 +238,9 @@ def seriesMag(mags) -> float:
 ##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
 ##
 ## Undo and redo (`SectionStates`) were on this list and no longer need the
-## repair: they put their contours back through `replaceContours`. Nor does
-## `Series.deleteObjects`: it routes every trace through `removeTrace`. Nor do
+## repair: they put their contours back through `replaceContours`. Nor do
+## `Series.deleteObjects` and `Series.deleteTracesFromSections`, which delete
+## whole contours through `removeContour`. Nor do
 ## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
 ## `findFlag`, which hide and show traces through `setTraceAttribute`, nor
 ## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it,
@@ -3012,7 +3013,32 @@ class Section():
             self._dualWriteRemove(trace)  # test-only; see the harness block above
         if log_event:
             self._addLog(trace.name, "Delete trace(s)")
-    
+
+    @_oneEdit
+    def removeContour(self, name : str, log_event=True) -> bool:
+        """Remove a contour: its traces, their rows in the store and its name.
+
+        `removeTrace` leaves the name behind, so an object drawn again gets its
+        old place among the contours. After this it goes last, as a new one
+        does. The name is among the modified ones if the contour had a trace.
+        The selection stays with the caller.
+
+            Params:
+                name (str): the contour to remove
+                log_event (bool): true if each trace removed should be logged
+            Returns:
+                (bool): True if the section held the contour
+        """
+        if name not in self.contours:
+            return False
+        # a copy of the list: removeTrace takes each trace out of it
+        for trace in self.contours[name].getTraces():
+            self.removeTrace(trace, log_event)
+        del self.contours[name]
+        if self._columns is not None:
+            self._columns.forgetContour(name)
+        return True
+
     def addFlag(self, flag : Flag, log_event=True):
         """Add a flag to the section.
         
