@@ -2004,8 +2004,11 @@ The series does not change until you click **OK**.
 
 ### Checking an alignment from the side
 
-**Alignments ▸ Side view…** opens a window that shows vertical cuts through the
-stack. Each section is one row of the image. The first section is at the top.
+**Alignments ▸ Side view…** opens a panel at the right of the field. It shows
+vertical cuts through the stack. Each section is one row of the image. The first
+section is at the top. An arrow at the left of a picture shows the row of the
+current section.
+
 If the sections are aligned, shapes continue smoothly from row to row. If a
 section is not in the correct position, its row moves to the side.
 
@@ -2026,8 +2029,10 @@ because a cut along x does not show an error along y.
 - **Sections** and **Width** set how much you see. The initial values are a
   maximum of 50 sections on each side of the current section, and a width of 10
   µm.
-- **Height** starts to scale. It uses the section thickness. If the picture is
-  stretched, a label in its corner tells you.
+- **Height** starts at **Fill**. The rows then fill the height of the panel, and
+  it is easy to click one section. If there are many sections, the panel
+  scrolls. A label in the corner shows the height multiplier. **To scale** uses
+  the section thickness and does not stretch the picture.
 - **Mark the object** puts a mark at each position where the trace of the
   object crosses the cut.
 - To see the section number of a row, put the pointer on it. To go to that
@@ -2035,6 +2040,12 @@ because a cut along x does not show an error along y.
 - Blue shows that there is no image. The cause can be the edge of the image, a
   missing image file or a section without that alignment. To see the cause, put
   the pointer on the blue area.
+
+**Move the panel**
+
+To make the panel wider, drag its left edge. To make the panel a separate
+window, drag its title bar. You can also drag it to the left of the field. To
+put a separate window back in its position, double-click its title bar.
 
 **Update the picture**
 

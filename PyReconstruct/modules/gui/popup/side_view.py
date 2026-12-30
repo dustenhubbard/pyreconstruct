@@ -1,4 +1,4 @@
-"""The side view: a window that shows cuts down through the stack.
+"""The side view: a panel that shows cuts down through the stack.
 
 It reads and draws. Nothing in it changes the series, the field's view or a
 file. A click on a row moves the field to that section through changeSection,
@@ -11,11 +11,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDockWidget,
     QDoubleSpinBox,
     QFrame,
     QGridLayout,
@@ -45,6 +46,7 @@ from PyReconstruct.modules.backend.view.side_view import (
     readRows,
     sectionSources,
 )
+from PyReconstruct.modules.datatypes import section_map
 
 NO_ALIGNMENT = "None"
 # a new cut shows this many sections on each side of the current one at most
@@ -52,7 +54,14 @@ SECTIONS_EACH_SIDE = 50
 # and this many past each end of the object
 SECTIONS_PAST_OBJECT = 5
 DEFAULT_WIDTH = 10.0
-STRETCHES = (1, 2, 3, 5, 10, 20)
+# None fills the panel's height
+STRETCHES = (None, 1, 2, 3, 5, 10, 20)
+# the least height of a row when they fill the panel, so each can be clicked
+LEAST_ROW = 4
+# and the most pixels a picture grows to so that a thin section can be clicked
+MOST_HEIGHT = 8000
+# the panel's first width: a share of the main window's, within these
+SHARE, NARROWEST, WIDEST = 0.4, 380, 640
 
 GAP = QColor(58, 84, 122)
 UNREAD = QColor(38, 38, 38)
@@ -83,10 +92,12 @@ class CutPicture(QWidget):
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.setMinimumWidth(self.GUTTER + 160)
+        self.setMinimumWidth(self.GUTTER + 116)
         self.color = QColor(255, 255, 0)
         self.show_marks = True
-        self.stretch = 1
+        self.stretch = 1     # None fills `room`
+        self.room = 0        # the height there is for the rows
+        self.current = None  # the section the field shows
         self.setCut(None, [], [])
 
     def setCut(self, cut, numbers : list, thicknesses : list):
@@ -110,10 +121,22 @@ class CutPicture(QWidget):
         )
         self.update()
 
-    def setStretch(self, stretch : int):
+    def setStretch(self, stretch):
         self.stretch = stretch
         self.fitHeight()
         self.update()
+
+    def setRoom(self, room : int):
+        """Say how high the rows may be together when they fill the panel."""
+        self.room = room
+        self.fitHeight()
+        self.update()
+
+    def setCurrent(self, n):
+        """Point at the row of the section the field shows, if there is one."""
+        if n != self.current:
+            self.current = n
+            self.update()
 
     def setMarkColor(self, color : QColor):
         self.color = color
@@ -130,7 +153,23 @@ class CutPicture(QWidget):
         """Screen pixels per micron of section thickness."""
         if self.cut is None:
             return 1.0
-        return self.pictureWidth() / self.cut.width * self.stretch
+        to_scale = self.pictureWidth() / self.cut.width
+        if self.stretch is not None:
+            return to_scale * self.stretch
+        if self.edges[-1] <= 0:
+            return to_scale
+        high = max(self.room, LEAST_ROW * len(self.numbers))
+        # a section much thinner than the others still gets a pixel to click
+        thinnest = min(t for t in np.diff(self.edges) if t > 0)
+        high = max(high, min(self.edges[-1] / thinnest, MOST_HEIGHT))
+        # never flatter than to scale: that would hide a step
+        return max(to_scale, high / self.edges[-1])
+
+    def stretched(self) -> str:
+        """How many times higher than to scale the rows are, or ""."""
+        times = self.rowScale() * self.cut.width / self.pictureWidth()
+        text = f"{times:.1f}".removesuffix(".0")
+        return "" if text == "1" else text
 
     def fitHeight(self):
         self.setFixedHeight(self.AXIS + max(1, round(self.edges[-1] * self.rowScale())))
@@ -192,8 +231,9 @@ class CutPicture(QWidget):
                 self.paintMarks(painter, event.rect())
             self.paintSectionNumbers(painter)
             self.paintDistances(painter)
-            if self.stretch != 1:
-                self.paintNote(painter, f"Height stretched {self.stretch}×")
+            self.paintCurrent(painter)
+            if self.stretched():
+                self.paintNote(painter, f"Height {self.stretched()}×")
         painter.end()
 
     def paintRows(self, painter, rect):
@@ -231,6 +271,22 @@ class CutPicture(QWidget):
                 painter.drawLine(QPointF(self.GUTTER - 5, y), QPointF(self.GUTTER - 1, y))
                 last = y
 
+    def paintCurrent(self, painter):
+        """An arrow at the row of the section the field shows."""
+        if self.current not in self.numbers:
+            return
+        i = self.numbers.index(self.current)
+        y = self.AXIS + (self.edges[i] + self.edges[i + 1]) / 2 * self.rowScale()
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.palette().windowText())
+        tip = self.GUTTER - 1
+        painter.drawPolygon(QPolygonF([
+            QPointF(tip, y), QPointF(tip - 9, y - 6), QPointF(tip - 9, y + 6),
+        ]))
+        painter.restore()
+
     def paintDistances(self, painter):
         painter.setPen(self.palette().windowText().color())
         half = self.cut.width / 2
@@ -251,18 +307,20 @@ class CutPicture(QWidget):
         painter.drawText(box, Qt.AlignCenter, text)
 
 
-class SideViewWindow(QWidget):
-    """Cuts along x and along y through one place, in one or two alignments."""
+class SideViewWindow(QDockWidget):
+    """Cuts along x and along y through one place, in one or two alignments.
+    A panel at the right of the field, that can also float or go left."""
 
     # (run, row index, picture keys, rows), sent by a reading thread
     rows_read = Signal(object)
 
     def __init__(self, mainwindow):
-        super().__init__(mainwindow, Qt.Window)
+        super().__init__(mainwindow)
+        self.setObjectName("side-view")
+        self.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         self.rows_read.connect(self._showRows, Qt.QueuedConnection)
         self.mainwindow = mainwindow
         self.setWindowTitle("Side view")
-        self.resize(1040, 720)
 
         self.name = None          # the object, or None for the view's middle
         self.place = None         # where the cuts go through, in image pixels
@@ -278,6 +336,8 @@ class SideViewWindow(QWidget):
         self.stopped = threading.Event()  # set once that read is over
         self.stopped.set()
         self.waiting = 0          # sections it has still to read
+        self.numbers = []         # the sections drawn, a row each
+        self.rows = {}            # and each one by its file (_fileKey)
 
         self._buildControls()
         self._buildPictures()
@@ -286,6 +346,24 @@ class SideViewWindow(QWidget):
         self.redraw_timer.setSingleShot(True)
         self.redraw_timer.setInterval(250)
         self.redraw_timer.timeout.connect(self.redraw)
+
+        # behind another panel's tab it is not told of section changes
+        self.visibilityChanged.connect(lambda shown: shown and self.fieldChanged())
+        # the window's own menu of panels would bring it back as it was, with
+        # another series' place in it. The Alignments menu opens it.
+        self.toggleViewAction().setVisible(False)
+        # dropped onto a list it shares the list's tabs, and Qt makes that tab
+        # bar anew, without the close buttons
+        self.tabs_timer = QTimer(self)
+        self.tabs_timer.setSingleShot(True)
+        self.tabs_timer.timeout.connect(
+            lambda: self.mainwindow.field.table_manager._syncTitleBars()
+        )
+        for moved in (self.visibilityChanged, self.topLevelChanged, self.dockLocationChanged):
+            moved.connect(lambda *_: self.tabs_timer.start())
+        mainwindow.addDockWidget(Qt.RightDockWidgetArea, self)
+        width = min(max(round(mainwindow.width() * SHARE), NARROWEST), WIDEST)
+        mainwindow.resizeDocks([self], [width], Qt.Horizontal)
 
     @property
     def series(self):
@@ -296,7 +374,10 @@ class SideViewWindow(QWidget):
         self.left = QComboBox()
         self.right = QComboBox()
         for box in (self.left, self.right):
-            box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+            # a long name is cut short, not the panel made wide
+            box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(6)
+            box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             box.activated.connect(self.redrawSoon)
         self.first = QSpinBox()
         self.last = QSpinBox()
@@ -310,7 +391,7 @@ class SideViewWindow(QWidget):
             box.valueChanged.connect(self.redrawSoon)
         self.stretch = QComboBox()
         for s in STRETCHES:
-            self.stretch.addItem("To scale" if s == 1 else f"{s}×", s)
+            self.stretch.addItem({None: "Fill", 1: "To scale"}.get(s, f"{s}×"), s)
         self.stretch.currentIndexChanged.connect(self._applyLook)
         self.marks = QCheckBox("Mark the object")
         self.marks.setChecked(True)
@@ -330,34 +411,42 @@ class SideViewWindow(QWidget):
                 row.addWidget(w)
             return row
 
-        above = QHBoxLayout()
-        above.setSpacing(18)
-        above.addLayout(labeled("Alignment", self.left))
-        above.addLayout(labeled("Compare with", self.right))
-        above.addStretch()
-        above.addWidget(self.redraw_button)
+        # one column of names, so the two alignments' boxes line up
+        names = QGridLayout()
+        names.setHorizontalSpacing(6)
+        names.setVerticalSpacing(4)
+        names.setColumnStretch(1, 1)
+        for row, (text, box) in enumerate((("Alignment", self.left), ("Compare with", self.right))):
+            names.addWidget(QLabel(text), row, 0)
+            names.addWidget(box, row, 1)
+        middle = QHBoxLayout()
+        middle.addLayout(labeled("Sections", self.first, QLabel("to"), self.last))
+        middle.addStretch()
+        middle.addLayout(labeled("Width", self.width_um))
         below = QHBoxLayout()
-        below.setSpacing(18)
-        below.addLayout(labeled("Sections", self.first, QLabel("to"), self.last))
-        below.addLayout(labeled("Width", self.width_um))
         below.addLayout(labeled("Height", self.stretch))
+        below.addStretch()
         below.addWidget(self.marks)
         below.addStretch()
+        below.addWidget(self.redraw_button)
 
         self.controls = QVBoxLayout()
-        self.controls.addLayout(above)
-        self.controls.addLayout(below)
+        self.controls.setSpacing(4)
+        for row in (names, middle, below):
+            self.controls.addLayout(row)
 
     def _buildPictures(self):
         self.pictures = {}
         self.titles = {}
         grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(2)  # a style's own is not a number here: -1
+        grid.setContentsMargins(0, 0, 0, 0)
         for column in (0, 1):
             grid.setColumnStretch(column, 1)
             for axis in (ALONG_X, ALONG_Y):
                 title = QLabel()
-                title.setContentsMargins(CutPicture.GUTTER, 8, 0, 0)
+                title.setContentsMargins(0, 6, 0, 0)
                 title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
                 picture = CutPicture()
                 picture.hovered.connect(self._showStatus)
@@ -376,7 +465,13 @@ class SideViewWindow(QWidget):
         # always there: a picture's height follows its width, so a bar that
         # comes and goes with the height could switch on and off without end
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        # and none along the bottom: the panel is never narrower than two cuts
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(content)
+        scroll.setMinimumSize(
+            content.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width(), 120,
+        )
+        scroll.viewport().installEventFilter(self)
         self.scroll = scroll
 
         self.status = QLabel()
@@ -393,10 +488,30 @@ class SideViewWindow(QWidget):
         self.cancel_button.hide()
         self.message = ""
 
-        layout = QVBoxLayout(self)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(8, 6, 4, 6)
+        layout.setSpacing(4)
         layout.addLayout(self.controls)
         layout.addWidget(scroll, 1)
         layout.addLayout(bottom)
+        self.setWidget(body)
+
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.viewport() and event.type() == QEvent.Resize:
+            self._shareHeight()
+        return super().eventFilter(watched, event)
+
+    def _shareHeight(self):
+        """Give the two cuts of a column the height the panel has for rows."""
+        grid = self.grid
+        titles = sum(
+            max(self.titles[column, axis].sizeHint().height() for column in (0, 1))
+            for axis in (ALONG_X, ALONG_Y)
+        )
+        free = self.scroll.viewport().height() - titles - 4 * grid.verticalSpacing()
+        for picture in self.pictures.values():
+            picture.setRoom(max(0, free // 2 - CutPicture.AXIS))
 
     # ------------------------------------------------------------------ what
 
@@ -427,7 +542,7 @@ class SideViewWindow(QWidget):
         self._firstRange()
         self.show()
         self.raise_()
-        self.activateWindow()
+        self.fieldChanged()
         self.redraw()
 
     def objectAlignment(self):
@@ -481,6 +596,9 @@ class SideViewWindow(QWidget):
     def redraw(self, *_):
         """Read every row again in the same place, with the controls as they
         are now."""
+        if self.isHidden():
+            # closing took the focus from a box, and its new number asked
+            return
         if self.series.sectionPassRunning():
             # its progress bar let this in, with the section index or the
             # pixel sizes half done
@@ -514,6 +632,7 @@ class SideViewWindow(QWidget):
                 picture, title = self.pictures[column, axis], self.titles[column, axis]
                 picture.setCut(cut, numbers if cut else [], thicknesses if cut else [])
                 title.setText(self._title(alignment, cut))
+                title.setToolTip(title.text())
                 picture.setVisible(alignment is not None)
                 title.setVisible(alignment is not None)
                 if cut is not None:
@@ -529,21 +648,24 @@ class SideViewWindow(QWidget):
         elif self.name is not None and not any(self._outlinesOn(n) for n in self.sources) and not self.problems:
             self.notice = f'"{self.name}" is no longer in the series, so it is not marked. '
         self.numbers = numbers
+        self.rows = {self._fileKey(self.files[n]): n for n in numbers}
+        self.fieldChanged()
         if numbers and self.cuts:
             self._startReading()
         else:
             self._finish()
 
     def _title(self, alignment, cut) -> str:
+        """Short, as the boxes above name the alignments. The left picture is
+        the first alignment, the right one what it is compared with."""
         if alignment is None:
             return ""
-        own = " (this object's alignment)" if alignment == self.objectAlignment() else ""
         if cut is None:
             why = "no section to cut through" if self.near is None else f"no transform on section {self.near}"
-            return f"{alignment}{own}: {why}"
+            return f"{alignment}: {why}"
         x, y = cut.center
         where = f"along x, at y = {y:.2f} µm" if cut.axis == ALONG_X else f"along y, at x = {x:.2f} µm"
-        return f"{alignment}{own}: cut {where}"
+        return f"{alignment}: {where}"
 
     def _center(self, alignment):
         """Where the cuts go through in an alignment's field, or None. It is
@@ -663,12 +785,28 @@ class SideViewWindow(QWidget):
         inserted, deleted or renumbered."""
         return self.series.sectionOfFile(self.files[n], n)
 
+    @staticmethod
+    def _fileKey(name : str):
+        """What stays of a section's file name when the series is saved under
+        another name (Series.sectionOfFile)."""
+        number = section_map.fileNumber(name)
+        return name if number is None else number
+
     def _magNow(self, n : int):
         """The microns per pixel that the series has for section n."""
         return self.series.data["sections"][n]["mag"]
 
+    def fieldChanged(self):
+        """Point at the row of the section the field shows now."""
+        file = self.series.sections.get(self.mainwindow.field.section.n)
+        n = self.rows.get(self._fileKey(file)) if file is not None else None
+        for picture in self.pictures.values():
+            picture.setCurrent(n)
+
     def goToSection(self, n : int):
         """Show the section drawn as n in the field."""
+        # so the next key acts on the field, not on a number left in a box
+        self.mainwindow.field.setFocus()
         now = self._numberNow(n)
         if now is None:
             self._say(f"Section {n} is no longer in the series. Click Redraw.")
@@ -689,6 +827,6 @@ class SideViewWindow(QWidget):
         """Close, and let go of everything read from the series."""
         self.close()
         self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
-        self.files = {}
+        self.files, self.numbers, self.rows = {}, [], {}
         for picture in self.pictures.values():
             picture.setCut(None, [], [])

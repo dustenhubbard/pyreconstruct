@@ -463,6 +463,10 @@ class FieldWidgetBase:
 
         self.syncViewState()
 
+        side_view = getattr(self.mainwindow, "side_view", None)
+        if side_view is not None and side_view.isVisible():
+            side_view.fieldChanged()
+
         if update:
             self.update()
 
