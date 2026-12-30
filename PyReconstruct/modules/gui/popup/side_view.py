@@ -400,10 +400,15 @@ class SideViewWindow(QWidget):
 
     # ------------------------------------------------------------------ what
 
-    def showSelection(self):
+    def showSelection(self, compare=None):
         """Cut through the field's selected trace, or through the middle of
         its view when none is selected, and bring the window up. Only this
-        chooses the place: until the next time, the cuts stay there."""
+        chooses the place: until the next time, the cuts stay there.
+
+            Params:
+                compare (str): the alignment for the right side, if not the
+                    one chosen here
+        """
         section = self.mainwindow.field.section
         self.near = section.n
         self.near_file = self.series.sections[section.n]
@@ -423,7 +428,8 @@ class SideViewWindow(QWidget):
             picture.setMarkColor(color)
         self.marks.setEnabled(self.name is not None)
         self.setWindowTitle(f"Side view: {self.name}" if self.name else "Side view")
-        self._fillAlignments(*self._firstAlignments())
+        left, right = self._firstAlignments()
+        self._fillAlignments(left, compare or right)
         self._firstRange()
         self.show()
         self.raise_()

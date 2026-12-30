@@ -3669,7 +3669,7 @@ class Series():
                 elif old_a in old_tforms and new_a not in old_tforms:
                     self.addLog(None, None, f"Rename alignment {old_a} to {new_a}")
 
-    def addAlignment(self, name : str, source : str, series_states=None, log_event=True):
+    def addAlignment(self, name : str, source : str, series_states=None, log_event=True, shifts=None):
         """Add an alignment to every section, copied from another.
 
         Each section keeps its own alignments, their transforms, change times
@@ -3692,6 +3692,8 @@ class Series():
                 source (str): the alignment whose transform each section copies
                 series_states (SeriesStates): the series undo states from the GUI
                 log_event (bool): True if event should be logged
+                shifts (dict): section number : (x, y), microns to move that
+                    section by in the new alignment. None moves none.
             Returns:
                 (list): the sections that already had the name, in order;
                     empty when the alignment was added
@@ -3736,15 +3738,21 @@ class Series():
                     continue
                 if source not in tforms:
                     continue
+                tform = tforms[source].copy()
+                dx, dy = (shifts or {}).get(snum, (0, 0))
+                if dx or dy:
+                    a, b, c, d, e, f = tform.getList()
+                    tform = Transform([a, b, c + dx, d, e, f + dy])
                 # after the section's own alignments
-                section.setAlignmentTransform(name, tforms[source].copy())
-                # the change time goes with the matrix, as a copy in
-                # modifyAlignments does, not the time of this copy
-                stamps = dict(section.tform_changed or {})
-                stamps.pop(name, None)
-                if source in stamps:
-                    stamps[name] = stamps[source]
-                section.tform_changed = stamps
+                section.setAlignmentTransform(name, tform)
+                if tform.equals(tforms[source]):
+                    # the change time goes with the matrix, as a copy in
+                    # modifyAlignments does, not the time of this copy
+                    stamps = dict(section.tform_changed or {})
+                    stamps.pop(name, None)
+                    if source in stamps:
+                        stamps[name] = stamps[source]
+                    section.tform_changed = stamps
                 section.save()
 
         if log_event:

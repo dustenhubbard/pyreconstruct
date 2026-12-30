@@ -4310,13 +4310,63 @@ class MainWindow(QMainWindow):
         else:
             self.changeAlignment(self.series.alignment, overwrite=True)
 
-    def openSideView(self):
+    def alignAroundObject(self):
+        """Make an alignment in which the selected object runs on without
+        jumps: whole runs of sections move, images and traces together. The
+        alignment it starts from stays as it is."""
+        from PyReconstruct.modules.gui.dialog.align_object import AlignObjectDialog
+        field, series = self.field, self.series
+        if refuseWhileHeld(field):
+            return
+        selected = field.section.selected_traces
+        if len({trace.name for trace in selected}) != 1 or len(selected[0].points) < 2:
+            notify("Select a trace of the object to align around.")
+            return
+        obj_name = selected[0].name
+        which = next(
+            i for i, trace in enumerate(field.section.contours[obj_name]) if trace is selected[0]
+        )
+        self.saveAllData()
+
+        dialog = AlignObjectDialog(self, series, obj_name, field.section.n)
+        # a modal can process a request to open another series
+        if not dialog.exec() or self.series is not series:
+            return
+        name, source = dialog.name(), dialog.source()
+        taken = series.addAlignment(name, source, field.series_states, shifts=dialog.shifts())
+        if taken:
+            # a section file changed outside this series since it opened
+            notify(f'Section {taken[0]} already has an alignment named "{name}", so none was made.')
+            field.table_manager.updateSections(series.sections.keys())
+            return
+        # after the pass, which saved the series state that undo goes back to
+        series.setAttr(obj_name, "alignment", name)
+        series.addLog(obj_name, None, "Edit default alignment")
+        # new here, so its first adjustment by hand has nothing to preserve
+        field.profile_adjustments["alignment", name] = source
+        self.createContextMenus()
+        self.changeAlignment(name, overwrite=True)
+
+        # cut through the trace, then let go of it: with a trace selected, the
+        # arrow keys would move the trace and not the section
+        field.section.selected_traces = [field.section.contours[obj_name][which]]
+        self.openSideView(compare=source)
+        field.deselectAllTraces()
+        # the progress dialogs leave no window active, and the keys go nowhere
+        self.activateWindow()
+        field.setFocus()
+
+    def openSideView(self, *_, compare=None):
         """Show a cut down through the stack at the selected trace, or at the
-        middle of the view. Reads only (gui/popup/side_view.py)."""
+        middle of the view. Reads only (gui/popup/side_view.py).
+
+            Params:
+                compare (str): the alignment to show beside the object's own
+        """
         from PyReconstruct.modules.gui.popup.side_view import SideViewWindow
         if self.side_view is None:
             self.side_view = SideViewWindow(self)
-        self.side_view.showSelection()
+        self.side_view.showSelection(compare)
 
     def changeAlignment(self, new_alignment : str, overwrite=False):
         """Change the current series alignment.

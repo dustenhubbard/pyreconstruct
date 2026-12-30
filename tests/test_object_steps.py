@@ -1,0 +1,135 @@
+"""Where an object jumps between sections (calc/object_steps.py)."""
+
+import numpy as np
+import pytest
+
+from PyReconstruct.modules.calc.object_steps import ObjectPath, Step, outlineShift
+
+
+def blob(x=0.0, y=0.0, r=0.5):
+    angle = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+    return np.column_stack([x + r * np.cos(angle), y + 0.7 * r * np.sin(angle)]), True
+
+
+def bends(count=100):
+    """The course of an object that winds: 1.5 um to each side in x, and a
+    slow drift in y."""
+    i = np.arange(count)
+    return np.column_stack([1.5 * np.sin(i / 12), 0.02 * i])
+
+
+def pathOf(points, places=None):
+    return ObjectPath(list(range(len(points))) if places is None else places, np.diff(points, axis=0))
+
+
+def broken(points, jumps):
+    """The points, with everything from each section on moved by its jump."""
+    points = points.copy()
+    for section, jump in jumps.items():
+        points[section:] += jump
+    return points
+
+
+@pytest.mark.parametrize("by", [(0.4, -0.25), (0.013, 0.0), (6.0, 3.0)])
+def test_the_shift_between_two_outlines(by):
+    assert outlineShift([blob()], [blob(*by)]) == pytest.approx(by, abs=0.005)
+
+
+def test_a_spine_that_starts_hardly_moves_the_object():
+    """Its middle is off by 0.3 um, the shaft by nothing."""
+    spine = np.array([(0.4, -0.05), (1.1, -0.05), (1.1, 0.05), (0.4, 0.05)]), True
+    assert np.hypot(*outlineShift([blob()], [blob(), spine])) < 0.02
+
+
+def test_a_line_and_a_single_shape_of_no_size():
+    line = np.array([(0, 0), (1, 0.5), (2, 0)], float)
+    assert outlineShift([(line, False)], [(line + (0.3, 0.1), False)]) == pytest.approx((0.3, 0.1), abs=0.02)
+    dot = np.zeros((3, 2))
+    assert outlineShift([(dot, True)], [(dot + 1, True)]) == pytest.approx((1, 1))
+
+
+def test_bends_are_not_steps():
+    path = pathOf(bends())
+    assert path.findSteps(0.2) == []
+    assert not path.shifts([], (0, 99)).any()
+
+
+def test_each_jump_is_found_where_it_is_and_by_how_much():
+    jumps = {20: (0.45, 0.0), 21: (-0.45, 0.1), 60: (0.0, -0.3)}
+    steps = pathOf(broken(bends(), jumps)).findSteps(0.2)
+    assert [step.after + 1 for step in steps] == [20, 21, 60]
+    for step, jump in zip(steps, jumps.values()):
+        assert step.shift == pytest.approx(jump, abs=0.03)
+        assert step.size == pytest.approx(np.hypot(*jump), abs=0.03)
+
+
+def test_the_runs_move_and_the_bends_in_them_stay():
+    real = bends()
+    path = pathOf(broken(real, {30: (0.5, 0.2), 70: (-0.3, 0.4)}))
+    steps = path.findSteps(0.2)
+    moved = path.shifts(steps, (30, 69))
+    # one shift for a whole run, none for the run that stays
+    for start, end in ((0, 30), (30, 70), (70, 100)):
+        assert np.ptp(moved[start:end], axis=0) == pytest.approx((0, 0), abs=1e-9)
+    assert not moved[30:70].any()
+    after = path.points + moved
+    assert after - after[40] == pytest.approx(real - real[40], abs=0.05)
+
+
+def test_a_step_that_is_not_taken_out_stays():
+    path = pathOf(broken(bends(), {30: (0.5, 0.0), 70: (0.0, 0.6)}))
+    first, second = path.findSteps(0.2)
+    moved = path.shifts([first], (0, 29))
+    assert moved[30:] == pytest.approx(np.full((70, 2), (-0.5, 0.0)), abs=0.03)
+
+
+def test_an_object_off_on_every_section_does_not_wander_away():
+    """Taking each step out alone adds up their errors, to over 1 um here."""
+    rng = np.random.default_rng(4)
+    real = bends(200)
+    for _ in range(5):
+        path = pathOf(broken(real, {60: (0.7, 0.0), 140: (0.0, -0.8)}) + rng.normal(0, 0.06, real.shape))
+        steps = path.findSteps(path.leastStep(0.2))
+        after = path.points + path.shifts(steps, (60, 139))
+        off = after - after.mean(axis=0) - (real - real.mean(axis=0))
+        assert np.quantile(np.hypot(*off.T), 0.95) < 0.35
+
+
+def test_evening_out_takes_the_jitter_and_leaves_the_bends():
+    rng = np.random.default_rng(2)
+    real = bends()
+    path = pathOf(real + rng.normal(0, 0.03, real.shape))
+    assert path.findSteps(path.leastStep(0.2)) == []
+    moved = path.shifts([], (0, 99), even=True)
+    assert moved.mean(axis=0) == pytest.approx((0, 0), abs=1e-9)
+    before, after = (
+        np.median(np.hypot(*np.diff(points - (real - real[0]), axis=0).T))
+        for points in (path.points, path.points + moved)
+    )
+    assert after < before / 3
+    # 3 um from side to side, as before
+    assert np.ptp((path.points + moved)[:, 0]) == pytest.approx(np.ptp(real[:, 0]), abs=0.1)
+
+
+def test_sections_without_the_object_are_not_a_step():
+    """It moves 0.12 um a section, so 0.6 um over the five it is not on."""
+    points = np.column_stack([0.12 * np.arange(40), np.zeros(40)])
+    places = [i for i in range(40) if not 15 <= i < 19]
+    assert pathOf(points[places], places).findSteps(0.2) == []
+    points[25:, 1] += 0.5
+    steps = pathOf(points[places], places).findSteps(0.2)
+    assert [places[step.after + 1] for step in steps] == [25]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_too_few_sections_have_no_steps(count):
+    path = pathOf(np.arange(count * 2.0).reshape(-1, 2))
+    assert path.findSteps(0.2) == [] and path.leastStep(0.2) >= 0.2
+    assert np.isfinite(path.shifts([], (0, count - 1), even=True)).all()
+
+
+def test_the_least_step_follows_what_single_sections_are_off_by():
+    rng = np.random.default_rng(3)
+    assert pathOf(bends()).leastStep(0.2) == 0.2
+    assert 0.3 < pathOf(bends() + rng.normal(0, 0.1, (100, 2))).leastStep(0.2) < 1
+    assert Step(3, (0.3, 0.4)).size == pytest.approx(0.5)
