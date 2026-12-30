@@ -4625,7 +4625,7 @@ class Series():
         """Delete object(s) from the series.
 
         An object with traces is deleted by the save of its last section
-        (SeriesData.updateSection). One with no traces that the series still
+        (SeriesData.finishDeletes). One with no traces that the series still
         keeps (its sections were deleted, an import emptied it) has no
         section to save, so it is deleted here: its attributes, groups and
         host links go, and the name's next traces are a new object.
@@ -5001,7 +5001,7 @@ class Series():
 
         ## An object renamed off its last trace loses its old name's
         ## attributes and groups when that section is saved
-        ## (SeriesData.updateSection). One with no traces has no section to
+        ## (SeriesData.finishDeletes). One with no traces has no section to
         ## save, so the full rename clears the old name after the move.
         traceless = []
         if name:
@@ -7633,7 +7633,7 @@ class Series():
             for name, points in ztrace_points.items():
                 self.ztraces[name].points = points
             ids(object_ids)
-            self.data.unwritten = set()  # by the old numbers
+            self.data.unwritten = {}  # by the old numbers
             self._stub_left = self._stub_left or len(lazy) < len(self._lazy)
             self.sections, self._lazy = sections, lazy
             self.current_section = current

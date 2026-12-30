@@ -16,6 +16,7 @@ from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
 from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Section, Series, hybrid_store, log, store_open
+from PyReconstruct.modules.datatypes.series_data import ObjectData
 from PyReconstruct.modules.datatypes.trace import Trace
 from tests.test_host_links_by_identity import _import_from_a_copy_without
 
@@ -283,6 +284,8 @@ def test_an_import_that_takes_the_trace_keeps_later_edits(
     series = main_window.series
     main_window.changeSection(LAST)
     _draw(series, OBJECT, LAST)
+    _draw(series, HOST, 0)
+    series.setObjHosts([OBJECT], [HOST])
     main_window.field.reload()
     with _failingWrite():
         series.deleteObjects([OBJECT])
@@ -296,10 +299,12 @@ def test_an_import_that_takes_the_trace_keeps_later_edits(
     assert not _onFile(series)
     assert _later(series) == LATER
     series.loadSection(LAST).save()
+    assert series.getObjHosts(OBJECT) == [HOST]
     series.saveJser()
     with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
         assert not _onFile(opened)
         assert _later(opened) == LATER
+        assert opened.getObjHosts(OBJECT) == [HOST]
 
 
 def test_an_import_that_is_rolled_back_keeps_the_objects_data(series, monkeypatch, tmp_path):
@@ -357,3 +362,189 @@ def test_an_object_drawn_after_a_stopped_delete_is_new(series, monkeypatch, then
             assert _onFile(each) == [0]
             assert _data(each)["history"] == ["Create object", "Delete object", "Create object"]
             assert each.getAttr(OBJECT, "alignment") == each.alignment
+
+
+def _importWithout(series, tmp_path, snum):
+    """Import one section from a copy that has no trace of the object."""
+    path = tmp_path / "copy.jser"
+    series.saveJser(str(path))
+    with Series.openJser(str(path), progress=NullProgressReporter) as other:
+        other.deleteObjects([OBJECT])
+        series.importTraces(other, srange=(snum, snum + 1), import_obj_attrs=False)
+
+
+@pytest.mark.parametrize("update", [True, False], ids=["whole save", "file only"])
+@pytest.mark.parametrize("at", ["removeObjAttrs", "addLog"])
+def test_a_stopped_delete_takes_nothing_from_a_later_object(
+        series, monkeypatch, tmp_path, at, update):
+    """Ctrl+C lands after the object is gone, or at its history entry. An
+    object of that name drawn on another section, and emptied there by an
+    import of that section alone, keeps its data when the first is saved."""
+    real = getattr(series, at)
+
+    def stop(*args):
+        if args[-1] not in (OBJECT, "Delete object"):
+            return real(*args)
+        if at == "removeObjAttrs":
+            real(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(series, at, stop)
+        series.deleteObjects([OBJECT])
+    assert not _onFile(series)
+    _draw(series, OBJECT, 0)
+    _editLater(series)
+    _importWithout(series, tmp_path, 0)
+    assert not _onFile(series)
+    before = _data(series)
+    assert _later(series)["comment"] == LATER["comment"]
+
+    section = series.loadSection(LAST)
+    section.comment = "another edit"
+    section.save(update_series_data=update)
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _data(each) == before
+
+
+def _refusedStep(series, step, *snums):
+    """An Undo or a Redo that takes an object off these sections, refused at
+    the first. Returns the object's name."""
+    series.deleteTracesFromSections([OBJECT], [n for n in (0, 1, LAST) if n not in snums])
+    states, name = SeriesStates(series), OBJECT
+    if step == "undo":
+        name, = series.copyObjects([OBJECT], states)
+        series.setAttr(name, "comment", "of the copy")
+    else:
+        series.deleteObjects([OBJECT], states)
+        states.undoState()
+    with _failingWrite():
+        states.undoState(redo=step == "redo")
+    assert _onFile(series, name) == list(snums)
+    return name
+
+
+@pytest.mark.parametrize("step", ["undo", "redo"])
+def test_a_refused_step_keeps_the_data_of_a_trace_still_on_file(series, step):
+    """The object's other trace is deleted next."""
+    name = _refusedStep(series, step, 0, LAST)
+    before = _data(series, name)
+    assert before["attributes"]["comment"] and before["groups"] and before["hosts"]
+    series.deleteTracesFromSections([name], [LAST])
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _onFile(each, name) == [0]
+            assert _data(each, name) == before
+
+
+@pytest.mark.parametrize("step", ["undo", "redo"])
+def test_a_delete_after_a_refused_step_leaves_no_trace_without_its_data(series, step):
+    """The object is off the list, so the delete finds no section to save."""
+    name = _refusedStep(series, step, LAST)
+    before = _data(series, name)
+    series.deleteObjects([name])
+    assert _onFile(series, name) == [LAST]
+    assert _data(series, name) == before
+
+
+@pytest.mark.parametrize("fault", ["refused", "stopped"])
+def test_a_trace_a_delete_left_on_file_keeps_its_data(series, monkeypatch, tmp_path, fault):
+    """The object is drawn on another section, emptied there by an import,
+    drawn again and deleted there."""
+    if fault == "refused":
+        section = _failedDelete(series, OBJECT)
+    else:
+        clear = ObjectData.clearSection
+
+        def stop(*args):
+            clear(*args)
+            raise KeyboardInterrupt
+
+        series.deleteTracesFromSections([OBJECT], [0, 1])
+        section = _without(series, LAST, OBJECT)
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(ObjectData, "clearSection", stop)
+            section.save()
+    before = _data(series)
+    _draw(series, OBJECT, 0)
+    _importWithout(series, tmp_path, 0)
+    _draw(series, OBJECT, 0)
+    series.deleteTracesFromSections([OBJECT], [0])
+    assert _onFile(series) == [LAST]
+    after = _data(series)
+    for data in (before, after):
+        del data["history"]  # the copy's own delete is in it now
+    assert after == before
+    # the last edit deleted the object, so this save finishes that
+    section.save()
+    assert not _onFile(series)
+    data = _data(series)
+    del data["history"]
+    assert not any(data.values())
+
+
+@pytest.mark.parametrize("step", ["undo", "redo"])
+def test_a_save_after_a_refused_step_creates_no_object(series, step):
+    name = _refusedStep(series, step, LAST)
+    history = _data(series, name)["history"]
+    assert history[-1] == "Create object"
+    series.loadSection(LAST).save()
+    assert _data(series, name)["history"] == history
+
+
+def _stoppedAfterItsWrite(series, monkeypatch, states=None):
+    """The object's delete, stopped once its last section file is written."""
+    real = Section._afterWrite
+
+    def stop(section, *args):
+        if section.n == LAST:
+            raise KeyboardInterrupt
+        real(section, *args)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(Section, "_afterWrite", stop)
+        series.deleteObjects([OBJECT], states)
+    assert not _onFile(series)
+
+
+def test_an_import_of_another_object_leaves_the_delete_waiting(series, monkeypatch, tmp_path):
+    _stoppedAfterItsWrite(series, monkeypatch)
+    path = tmp_path / "copy.jser"
+    series.saveJser(str(path))
+    with Series.openJser(str(path), progress=NullProgressReporter) as other:
+        _draw(other, "another", LAST)
+        series.importTraces(other, srange=(LAST, LAST + 1), import_obj_attrs=False)
+    assert _onFile(series, "another") == [LAST]
+    series.loadSection(LAST).save()
+    _checkGone(series)
+
+
+@pytest.mark.parametrize("then", ["delete", "import and undo"])
+def test_a_delete_stopped_after_its_write_ends_when_the_object_goes_on(
+        series, monkeypatch, tmp_path, then):
+    """Ctrl+C lands once the last file is written, and the object is drawn
+    again on another section. That file has nothing left to wait for."""
+    states = SeriesStates(series)
+    _stoppedAfterItsWrite(series, monkeypatch, states)
+    _draw(series, OBJECT, 0)
+    if then == "delete":
+        series.deleteObjects([OBJECT])
+        _checkGone(series)
+        return
+
+    _editLater(series)
+    path = tmp_path / "copy.jser"
+    series.saveJser(str(path))
+    with Series.openJser(str(path), progress=NullProgressReporter) as other:
+        _draw(other, OBJECT, 0)
+        series.importTraces(
+            other, srange=(0, 1), import_obj_attrs=False, flag_conflicts=False, series_states=states)
+    states.undoState()
+    assert not _onFile(series)
+    before = _data(series)
+    assert _later(series)["comment"] == LATER["comment"]
+    series.loadSection(LAST).save()
+    assert _data(series) == before
