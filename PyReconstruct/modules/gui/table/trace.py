@@ -332,6 +332,11 @@ class TraceTableWidget(DataTable):
                 headers_to_display.append(col_group)
         return headers_to_display
     
+    def clearRows(self):
+        """Empty the list (DataTable.clearRows) and what its rows stand for."""
+        super().clearRows()
+        self.rows = []
+
     def createTable(self, section : Section):
         """Create the table.
 

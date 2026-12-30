@@ -1,2 +1,2 @@
-- **Trace List edits are saved after an edit from another list is interrupted.**
-  `Ctrl+C` in the terminal could leave an open Trace List out of date.
+- **Trace List edits are saved after an interrupted list update.**
+  If the list stays empty, choose List ▸ Refresh before editing.

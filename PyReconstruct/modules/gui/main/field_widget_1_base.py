@@ -1234,23 +1234,25 @@ class FieldWidgetBase:
         pass stops part-way. The action saved the field before its pass and
         reloads it after, so nothing unsaved is dropped here.
 
-        If anything here stops (Ctrl+C, a file that cannot be read again),
-        the field and the open Trace Lists take the pass's own copy, and the
-        pass stops too (Series.passWroteSection). That copy has what the file
-        has, so a save or a section change after the stop writes the pass's
-        change again rather than the copy from before the pass.
+        If the reload stops (Ctrl+C, a file that cannot be read again), the
+        field and the open Trace Lists take the pass's own copy, and the pass
+        stops too (Series.passWroteSection). That copy has what the file has,
+        so a save or a section change after the stop writes the pass's change
+        again rather than the copy from before the pass. The checks are in
+        the try because a list refreshed over the old copy names the wrong
+        trace. A stop on entry, before the try, still leaves the old copy.
 
             Params:
                 written (Section): the pass's own copy, just saved
         """
-        # a series opened during the pass is the field's now
-        if written.series is not self.series:
-            return
-        # the field's own copy, saved during the pass (the save prompt)
-        if written is self.section or written is self.b_section:
-            return
-        shown = self.section is not None and self.section.n == written.n
         try:
+            # a series opened during the pass is the field's now
+            if written.series is not self.series:
+                return
+            # the field's own copy, saved during the pass (the save prompt)
+            if written is self.section or written is self.b_section:
+                return
+            shown = self.section is not None and self.section.n == written.n
             self.holdPassCopy(written)
             self.roiDataChanged()
             if shown:
@@ -1263,8 +1265,8 @@ class FieldWidgetBase:
                 self.table_manager.changeSection(self.section)
         except BaseException:
             self.holdPassCopy(written)
-            if shown:
-                self.table_manager.changeSection(self.section)
+            if self.section is written:
+                self.table_manager.changeSection(written)
             raise
 
     def reloadImage(self) -> None:
