@@ -276,20 +276,29 @@ bouton and remove the vesicles outside it. The vesicles must be in one or more
 object groups.
 
 1. If focus mode is on, press `X` to stop it.
-2. Zoom until the bouton and the vesicles to remove show in the field. Traces
-   that do not show are not selected.
-3. Select the Pointer tool. Hold `Shift` and drag a loop around the bouton. The
-   loop is green.
-4. The first time, PyReconstruct asks for the object groups. Select the groups
-   that contain the vesicles, then click **OK**.
-5. To keep the vesicles of a second bouton, hold `Shift` and drag a loop around
-   that bouton.
-6. **CAUTION: `Delete` removes all selected traces.** Make sure that only the
-   incorrect vesicles are selected. To deselect a vesicle, click it.
-7. Press `Delete`. To get the vesicles back, press `Cmd+Z`.
+2. Zoom until the bouton and the vesicles to remove show in the field.
+3. Press `P` to select the Pointer tool.
+4. Hold `Shift` and drag a loop around the bouton.
+5. If the **Select Outside** window opens, select the groups that contain the
+   vesicles.
+6. Click **OK** in that window.
+7. If there is a second bouton, hold `Shift` and drag a loop around it.
+8. Make sure that only the incorrect vesicles are selected.
+9. If a correct vesicle is selected, click it to deselect it.
 
-A vesicle on the loop stays if its center is in the loop. If the loop is not
-correct, press `Cmd+D` and draw it again.
+    **CAUTION: `Delete` removes all selected traces, also those that you moved
+    out of the field.**
+
+10. Press `Delete`.
+
+To get the vesicles back, press `Cmd+Z`.
+
+The loop is green. PyReconstruct selects a vesicle if its center is outside all
+your loops and a part of it shows in the field. You can pan or zoom between two
+loops. Each new loop selects again from the vesicles that show at that time.
+
+If a loop is not correct, press `Cmd+D` and draw it again. If you change the
+selection, or if a loop leaves nothing selected, the next loop starts again.
 
 ## If something goes wrong
 

@@ -8,10 +8,15 @@ membranes and the other objects outside the area are never selected.
 Driven through the field's own mouse handlers against a real `MainWindow`.
 """
 
+import random
+
 import pytest
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPointingDevice
+
+from tests.test_find_shown_traces import _list
+from tests.test_focus_entry_hidden_trace import _key
 
 pytestmark = pytest.mark.gui
 
@@ -62,12 +67,16 @@ class MouseEvent:
 
 
 def _add_square(field, name, corners):
+    x0, y0, x1, y1 = corners
+    return _add_trace(field, name, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+
+
+def _add_trace(field, name, points, closed=True):
     from PyReconstruct.modules.calc import pixmapPointToField
     from PyReconstruct.modules.datatypes.trace import Trace
 
-    x0, y0, x1, y1 = corners
-    square = Trace(name, (255, 0, 0), closed=True)
-    for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+    square = Trace(name, (255, 0, 0), closed=closed)
+    for x, y in points:
         point = pixmapPointToField(
             x, y, field.pixmap_dim, field.series.window, field.section.mag
         )
@@ -154,7 +163,10 @@ def test_a_second_area_keeps_its_traces_too(field):
 def test_a_second_area_can_start_on_a_selected_trace(field):
     """Without Shift that press drags the selection."""
     _drag(field, AREA)
-    before = field.section.contours["ves_far"][0].points.copy()
+    ves_far = field.section.contours["ves_far"][0]
+    before = ves_far.points.copy()
+    assert ves_far in field.section.selected_traces
+    assert field.section_layer.getTrace(245, 245)[0] is ves_far
 
     _drag(field, (245, 245, 236, 236))
     _drag(field, (242, 242, 280, 280))
@@ -304,3 +316,384 @@ def test_pointer_settings_change_the_groups(field, main_window, monkeypatch):
 
     _drag(field, AREA)
     assert _selected(field) == ["membrane"]
+
+
+def _start_drag(field, corners, moves=4):
+    """Press and drag, with the button still held at the end."""
+    x0, y0, x1, y1 = corners
+    field.mousePressEvent(MouseEvent(x0, y0, HELD, True))
+    field.click_time = 0
+    for x, y in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)][:moves]:
+        field.mouseMoveEvent(MouseEvent(x, y, HELD, True))
+
+
+def _let_go(field, corners):
+    field.mouseReleaseEvent(MouseEvent(corners[0], corners[3], UP, True))
+
+
+def _pan(field, dx, dy, zoom=1):
+    """Move the view by screen pixels, then zoom out from its top left corner."""
+    window, (w, h) = field.series.window, field.pixmap_dim
+    x, y, width, height = window
+    field.series.window = [
+        x + dx * width / w, y - dy * height / h + height * (1 - zoom), width * zoom, height * zoom
+    ]
+    field.generateView()
+
+
+@pytest.fixture
+def left_in_file(field, main_window, local_series_settings):
+    """Delete, Undo, Delete, Save and reopen: the names of SQUARES in the file."""
+    local_series_settings(main_window)
+    field.saveState()
+
+    def run():
+        n = field.section.n
+        before = {name: len(c) for name, c in field.section.contours.items() if len(c)}
+        selected = field.section.selected_traces.copy()
+        _key(main_window, Qt.Key_Delete)
+        if selected:
+            main_window.undo()
+        after = {name: len(c) for name, c in field.section.contours.items() if len(c)}
+        assert after == before
+        field.deselectAllTraces()
+        for trace in selected:
+            field.section.addSelectedTrace(field.section.contours[trace.name][0])
+        _key(main_window, Qt.Key_Delete)
+        assert main_window.saveToJser() != "cancel"
+        main_window.openSeries(jser_fp=main_window.series.jser_fp, query_prev=False)
+        contours = main_window.series.loadSection(n).contours
+        return {name for name in before if name in SQUARES and len(contours.get(name, []))}
+
+    return run
+
+
+@pytest.mark.parametrize("change", ["choice", "members"])
+def test_a_second_area_uses_the_groups_chosen_now(field, left_in_file, change):
+    groups = field.series.object_groups
+    _drag(field, AREA)
+    if change == "choice":
+        groups.add("new", "membrane")
+        field.series.outside_groups = ["new"]
+    else:
+        groups.add(GROUP, "membrane")
+        for name in OUTSIDE:
+            groups.remove(GROUP, name)
+
+    _drag(field, (230, 230, 260, 260))
+
+    assert _selected(field) == ["membrane"]
+    assert left_in_file() == set(SQUARES) - {"membrane"}
+
+
+@pytest.mark.parametrize("kind", ["trace", "flag"])
+def test_an_area_with_nothing_to_select_empties_the_selection(field, left_in_file, kind):
+    from PyReconstruct.modules.datatypes import Flag
+
+    section = field.section
+    for name in SQUARES:
+        if name.startswith("ves"):
+            section.contours[name][0].hidden = True
+    flag = Flag("note", 0, 0, section.n, (255, 0, 0))
+    section.flags.append(flag)
+    field.generateView()
+    if kind == "trace":
+        section.addSelectedTrace(section.contours["membrane"][0])
+    else:
+        section.selected_flags.append(flag)
+
+    _drag(field, AREA)
+
+    assert (section.selected_traces, section.selected_flags) == ([], [])
+    assert left_in_file() == set(SQUARES)
+
+
+@pytest.mark.parametrize("zoom", [1, 0.8, 1.25])
+def test_a_pan_or_zoom_keeps_the_areas_and_drops_what_no_longer_shows(
+    field, left_in_file, zoom
+):
+    """`ves_out` leaves the view. `ves_edge_in` stays in it, and in the first area."""
+    _drag(field, AREA)
+    assert _selected(field) == OUTSIDE
+    _pan(field, 0, 135)
+
+    if zoom != 1:
+        _pan(field, 0, 0, zoom)
+    _drag(field, (300, 5, 310, 15))
+
+    view = {t.name for t in field.section_layer.traces_in_view}
+    assert "ves_edge_in" in view and "ves_out" not in view
+    assert _selected(field) == ["ves_edge_out", "ves_far"]
+    assert left_in_file() == set(SQUARES) - {"ves_edge_out", "ves_far"}
+
+
+@pytest.mark.parametrize("shape, fill, drawn", [
+    ("corner", ("none", "none"), False),
+    ("corner", ("solid", "always"), False),
+    ("around", ("none", "none"), False),
+    ("around", ("solid", "always"), True),
+    ("around", ("solid", "selected"), False),
+    ("across", ("none", "none"), True),
+    ("open", ("none", "none"), False),
+])
+def test_only_a_trace_that_is_drawn_is_selected(field, shape, fill, drawn):
+    """The bounds of every one of these reach the field."""
+    w, h = field.pixmap_dim
+    points = {
+        "corner": [(-60, 20), (20, -60), (-60, -60)],
+        "around": [(-50, -50), (w + 50, -50), (w + 50, h + 50), (-50, h + 50)],
+        "across": [(-50, 90), (w + 50, 90), (w + 50, 95), (-50, 95)],
+        "open": [(-50, h + 50), (-50, -50), (w + 50, -50)],  # not closed over the field
+    }[shape]
+    trace = _add_trace(field, "ves_edge_out", points, closed=shape != "open")
+    trace.fill_mode = fill
+    shown = field.section_layer.generateTraceLayer(field.pixmap_dim, field.series.window)
+    trace.hidden = True
+    without = field.section_layer.generateTraceLayer(field.pixmap_dim, field.series.window)
+    trace.hidden = False
+    field.generateView()
+    assert trace in field.section_layer.traces_in_view
+    assert (shown.toImage() != without.toImage()) == drawn
+
+    _drag(field, (100, 200, 110, 210))
+
+    assert (trace in field.section.selected_traces) == drawn
+
+
+def test_a_trace_around_the_corner_of_the_field_stays_in_the_file(field, left_in_file):
+    corner = field.section.contours["ves_far"][0]
+    field.section.removeTrace(corner)
+    _add_trace(field, "ves_far", [(-60, 20), (20, -60), (-60, -60)])
+    field.saveState()
+    field.generateView()
+
+    _drag(field, AREA)
+
+    assert left_in_file() == set(SQUARES) - {"ves_edge_out", "ves_out"}
+
+
+@pytest.mark.parametrize("change", ["window", "field"])
+@pytest.mark.parametrize("when", ["before a move", "during the drag"])
+def test_a_section_change_ends_the_drag(field, main_window, when, change):
+    first = field.section.n
+    n = sorted(field.series.sections)[1]
+    assert n != first
+    main_window.changeSection(n)
+    _add_square(field, "ves_out", SQUARES["ves_out"])
+    main_window.changeSection(first)
+
+    _start_drag(field, AREA, moves=0 if when == "before a move" else 4)
+    (main_window if change == "window" else field).changeSection(n)
+    if when == "before a move":
+        for x, y in ((100, 100), (200, 100), (200, 200)):
+            field.mouseMoveEvent(MouseEvent(x, y, HELD, True))
+    _let_go(field, AREA)
+
+    assert field.section.n == n and _selected(field) == []
+    assert (field.current_trace, field.is_selecting_traces) == ([], False)
+    assert field.mouse_boundary_timer is None
+    _drag(field, AREA)  # the next one is a new drag
+    assert _selected(field) == ["ves_out"]
+
+
+@pytest.mark.parametrize("moves", [0, 4], ids=["before a move", "during the drag"])
+def test_a_reload_ends_the_drag(field, moves):
+    """A reload shows the same section, read again from its file."""
+    field.section.save()
+    _start_drag(field, AREA, moves=moves)
+    field.reload()
+    if not moves:
+        for x, y in ((100, 100), (200, 100), (200, 200)):
+            field.mouseMoveEvent(MouseEvent(x, y, HELD, True))
+        assert (field.current_trace, field.is_selecting_traces) == ([], False)
+    _let_go(field, AREA)
+
+    assert _selected(field) == []
+    _drag(field, AREA)
+    assert _selected(field) == OUTSIDE
+
+
+def test_an_undo_ends_the_drag(field, main_window):
+    field.saveState()
+    (trace,) = field.section.contours["ves_out"]
+    field.section.editTraceAttributes([trace], None, (1, 2, 3), None, None)
+    field.saveState()
+    _start_drag(field, AREA)
+    main_window.undo()
+    assert (field.current_trace, field.is_selecting_traces) == ([], False)
+    _let_go(field, AREA)
+
+    assert field.section.contours["ves_out"][0].color != (1, 2, 3)
+    assert _selected(field) == []
+
+
+def test_a_section_change_while_the_groups_are_asked_selects_nothing(
+    field, main_window, group_dialog, monkeypatch
+):
+    field.series.outside_groups = []
+    first, n = field.section, sorted(field.series.sections)[1]
+    main_window.changeSection(n)
+    _add_square(field, "ves_out", SQUARES["ves_out"])
+    main_window.changeSection(first.n)
+
+    def get(parent, structure, title):
+        main_window.changeSection(n)
+        return group_dialog.answer
+
+    monkeypatch.setattr(group_dialog, "get", get)
+    _drag(field, AREA)
+
+    assert field.section.n == n and _selected(field) == []
+    assert first.selected_traces == []
+
+
+def test_a_trace_that_crosses_itself_goes_with_the_middle_of_its_bounds(field, left_in_file):
+    field.section.removeTrace(field.section.contours["ves_in"][0])
+    _add_trace(field, "ves_in", [(130, 130), (160, 160), (130, 160), (159, 130)])
+    field.saveState()
+    field.generateView()
+
+    _drag(field, AREA)
+
+    assert _selected(field) == OUTSIDE
+    assert left_in_file() == set(SQUARES) - set(OUTSIDE)
+
+
+@pytest.mark.parametrize("undone", [False, True], ids=["", "undone"])
+@pytest.mark.parametrize("command", ["renamegroup_act", "deletegroup_act"])
+def test_a_new_group_does_not_take_the_place_of_a_chosen_one(
+    field, main_window, group_dialog, left_in_file, monkeypatch, command, undone
+):
+    from PyReconstruct.modules.gui.table import object as object_list
+
+    group_dialog.answer = (None, False)
+    monkeypatch.setattr(object_list.QuickDialog, "get", lambda *a, **k: ([GROUP, "kept"], True))
+    getattr(_list(main_window, "object"), command).trigger()
+    renamed = command == "renamegroup_act"
+    reused = GROUP
+    if undone:
+        main_window.undo()
+        assert GROUP in field.series.object_groups.getGroupList()
+        reused = "kept"
+
+    field.series.object_groups.add(reused, "membrane")
+    _drag(field, AREA)
+
+    # the group itself stays chosen under its new name, and after Undo of a delete
+    still_chosen = renamed != undone
+    assert _selected(field) == (OUTSIDE if still_chosen else [])
+    assert group_dialog.asked == (0 if still_chosen else 1)
+    assert left_in_file() == set(SQUARES) - (set(OUTSIDE) if still_chosen else set())
+
+
+def test_redo_of_a_rename_chooses_the_group_again(field, main_window, monkeypatch):
+    from PyReconstruct.modules.gui.table import object as object_list
+
+    monkeypatch.setattr(object_list.QuickDialog, "get", lambda *a, **k: ([GROUP, "kept"], True))
+    _list(main_window, "object").renamegroup_act.trigger()
+    main_window.undo()
+    main_window.undo(redo=True)
+
+    _drag(field, AREA)
+
+    assert _selected(field) == OUTSIDE
+
+
+def test_the_outline_is_green_only_with_shift(field):
+    green = (88, 249, 162)
+
+    def colors():
+        image = field.grab().toImage()
+        ratio = image.width() / field.width()
+        return {
+            image.pixelColor(round(x * ratio), round(100 * ratio)).getRgb()[:3]
+            for x in range(101, 199)
+        }
+
+    _start_drag(field, AREA)
+    with_shift = colors()
+    _let_go(field, AREA)
+    field.deselectAllTraces()
+    field.mousePressEvent(MouseEvent(100, 100, HELD, False))
+    field.click_time = 0
+    for x, y in ((100, 100), (200, 100), (200, 200), (100, 200)):
+        field.mouseMoveEvent(MouseEvent(x, y, HELD, False))
+
+    assert green in with_shift and green not in colors()
+
+
+def test_a_newly_opened_series_has_no_groups_chosen(main_window):
+    assert main_window.series.outside_groups == []
+
+
+def _expected(field, areas):
+    """The rule, worked out trace by trace from the squares' own corners."""
+    series, (w, h) = field.series, field.pixmap_dim
+    members = {
+        name for group in series.outside_groups
+        for name in series.object_groups.getGroupObjects(group)
+    }
+    x0, y0, width, height = series.window
+    expected = []
+    for trace in field.section.tracesAsList():
+        if trace.name not in members or trace.hidden:
+            continue
+        corners = [field.section.tform.map(*p) for p in trace.points]
+        pix = [((x - x0) / width * w, h - (y - y0) / height * h) for x, y in corners]
+        drawn = any(
+            0 <= round(a[0] + (b[0] - a[0]) * k / 400) < w
+            and 0 <= round(a[1] + (b[1] - a[1]) * k / 400) < h
+            for a, b in zip(pix, pix[1:] + pix[:1]) for k in range(401)
+        )
+        cx, cy = (sum(c[i] for c in corners) / 4 for i in (0, 1))
+        if drawn and not any(l <= cx <= r and b <= cy <= t for l, b, r, t in areas):
+            expected.append(id(trace))
+    return sorted(expected)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_any_order_of_steps_selects_by_the_rule(field, main_window, seed):
+    rng = random.Random(seed)
+    series, (w, h) = field.series, field.pixmap_dim
+    first, second = field.section.n, sorted(series.sections)[1]
+    for n in (second, first):
+        main_window.changeSection(n)
+        for i in range(25):
+            x, y, size = rng.randrange(-30, w), rng.randrange(-30, h), rng.randrange(6, 60)
+            _add_square(field, f"r{i % 5}", (x, y, x + size, y + size))
+    for i in range(5):
+        series.object_groups.add("even" if i % 2 == 0 else "odd", f"r{i}")
+    series.outside_groups = ["even"]
+    field.generateView()
+
+    last, areas, drags = None, [], 0
+    for _ in range(60):
+        step = rng.choice(["drag", "drag", "drag", "pan", "zoom", "groups", "hide", "section"])
+        if step == "pan":
+            _pan(field, rng.randrange(-60, 60), rng.randrange(-60, 60))
+        elif step == "zoom":
+            _pan(field, 0, 0, rng.choice([0.8, 1.25]))
+        elif step == "groups":
+            series.outside_groups = rng.choice([["even"], ["odd"], ["even", "odd"]])
+        elif step == "hide":
+            trace = rng.choice(field.section.contours[f"r{rng.randrange(5)}"].getTraces())
+            trace.hidden = not trace.hidden
+            field.generateView()
+        elif step == "section":
+            main_window.changeSection(second if field.section.n == first else first)
+        else:
+            x, y = rng.randrange(20, w - 160), rng.randrange(20, h - 160)
+            corners = (x, y, x + rng.randrange(40, 130), y + rng.randrange(40, 130))
+            now = [id(t) for t in field.section.selected_traces]
+            if not now or last != (field.section.n, now):
+                areas = []
+            x0, y0, width, height = series.window
+            areas.append((
+                x0 + corners[0] / w * width, y0 + (h - corners[3]) / h * height,
+                x0 + corners[2] / w * width, y0 + (h - corners[1]) / h * height,
+            ))
+            _drag(field, corners)
+            now = [id(t) for t in field.section.selected_traces]
+            assert sorted(now) == _expected(field, areas), (drags, areas)
+            last, drags = (field.section.n, now), drags + 1
+    assert drags > 8

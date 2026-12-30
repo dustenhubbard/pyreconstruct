@@ -502,36 +502,38 @@ class FieldWidgetTrace(FieldWidgetBase):
         return {name for g in chosen for name in object_groups.getGroupObjects(g)}
 
     def selectTracesOutside(self, pix_poly : list):
-        """Select the traces in the view outside an area drawn on the field.
+        """Select the traces that show in the field outside an area.
 
         Only the traces of the chosen object groups are considered. The result
         replaces the selection. While that selection is unchanged, a further
-        area takes the traces inside it out, so several areas can be kept.
+        area is added to the ones before it, and the result is worked out
+        again: the traces that show now, outside every area. After an area
+        that leaves nothing selected, the next one starts over.
 
             Params:
                 pix_poly (list): the area, as screen points
         """
-        if self.hide_trace_layer:
+        section = self.section
+        area = [] if self.hide_trace_layer else self.section_layer.areaOnSection(pix_poly)
+        if not area:
             return
         names = self.outsideGroupObjects()
-        if not names:
+        # the section can change while the question is open
+        if not names or self.section is not section:
             return
 
-        inside, outside = self.section_layer.splitTracesByArea(pix_poly, names)
-        if not inside and not outside:
-            return
-
-        section = self.section
-        selected = section.selected_traces
-        if selected and self.outside_selection == (section, selected):
-            keep = set(inside)
-            outside = [t for t in selected if t not in keep]
+        areas = [area]
+        selection = (section.selected_traces, section.selected_ztraces, section.selected_flags)
+        if section.selected_traces and self.outside_areas:
+            before, left, earlier = self.outside_areas
+            if before is section and left == selection:
+                areas = earlier + areas
+        outside = self.section_layer.tracesOutsideAreas(areas, names)
 
         section.deselectAllTraces()
-        # the view can list a just-added trace twice; select it once
-        for trace in dict.fromkeys(outside):
+        for trace in outside:
             section.addSelectedTrace(trace)
-        self.outside_selection = (section, section.selected_traces.copy())
+        self.outside_areas = (section, (section.selected_traces.copy(), [], []), areas)
         self.generateView(generate_image=False)
 
     def selectZtrace(self, ztrace_i : tuple):

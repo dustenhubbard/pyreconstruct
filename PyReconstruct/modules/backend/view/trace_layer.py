@@ -2,6 +2,7 @@ import math
 from collections import defaultdict
 from itertools import chain, starmap
 
+import cv2
 import numpy as np
 
 from PySide6.QtWidgets import QLabel
@@ -290,30 +291,96 @@ class TraceLayer():
 
         return traces_in_poly
 
-    def splitTracesByArea(self, pix_poly : list, names : set) -> tuple:
-        """Split the traces in the view by whether their center is in an area.
+    def areaOnSection(self, pix_poly : list) -> list:
+        """Convert an area drawn on the screen to the section's own points.
 
-        A trace on the edge goes with its centroid, so each trace is on
-        exactly one side.
+        Traces are stored in the same coordinates, so the area stays where it
+        was drawn after a pan, a zoom or a change of the alignment.
 
             Params:
                 pix_poly (list): a list of screen points
-                names (set): the names of the objects to look at
             Returns:
-                (list[Trace], list[Trace]): the traces inside, the traces
-                outside. Both are empty when the points enclose no area.
+                (list): the outline of the area, or an empty list when the
+                    points enclose no area
         """
-        inside, outside = [], []
         exterior = getExterior(pix_poly) if len(pix_poly) > 2 else []
         if len(exterior) < 3:
-            return inside, outside
+            return []
+        window, mag, tform = self.series.window, self.section.mag, self.section.tform
+        return [
+            tform.map(*pixmapPointToField(x, y, self.pixmap_dim, window, mag), inverted=True)
+            for x, y in exterior
+        ]
 
-        for trace in self.traces_in_view:
-            if trace.name in names:
-                center = centroid(self.traceToPix(trace))
-                (inside if pointInPoly(*center, exterior) else outside).append(trace)
+    def tracesOutsideAreas(self, areas : list, names : set) -> list[Trace]:
+        """Find the traces that show in the field and are outside every area.
 
-        return inside, outside
+        A trace on an outline goes with its center.
+
+            Params:
+                areas (list): the areas, from areaOnSection
+                names (set): the names of the objects to look at
+            Returns:
+                (list[Trace]): the traces, each one once
+        """
+        # in image pixels from a point nearby, small enough for float32
+        origin, mag = areas[0][0], self.section.mag
+        outlines = [
+            ((np.array(area) - origin) / mag).astype(np.float32) for area in areas
+        ]
+
+        traces = []
+        # the view can list a just-added trace twice
+        for trace in dict.fromkeys(self.traces_in_view):
+            if trace.name not in names:
+                continue
+            points = (np.array(trace.points) - origin) / mag
+            center = centroid(points.tolist())
+            # the lobes of a trace that crosses itself can cancel out and put
+            # the centroid far away from the trace
+            low, high = points.min(axis=0), points.max(axis=0)
+            if (center < low).any() or (center > high).any():
+                center = tuple(((low + high) / 2).tolist())
+            if (
+                all(cv2.pointPolygonTest(o, center, False) < 0 for o in outlines)
+                and self.drawnInField(trace)
+            ):
+                traces.append(trace)
+
+        return traces
+
+    def drawnInField(self, trace : Trace) -> bool:
+        """Whether the line or the fill of a trace in the view is in the field.
+
+        traces_in_view goes by the bounds of a trace, and those can reach the
+        field where the trace itself goes around it.
+        """
+        points = self.traceToPixArray(trace).astype(float)
+        # half a pixel around the field: no point is on that edge, so 0 / 0
+        # does not occur below
+        low, high = -0.5, np.array(tuple(self.pixmap_dim)) - 0.5
+        if (points > low).all() and (points < high).all():
+            return True
+
+        # clip each line of the trace to the field
+        start, end = points, np.roll(points, -1, axis=0)
+        if not trace.closed:
+            start, end = start[:-1], end[:-1]
+        with np.errstate(divide="ignore"):
+            a, b = (low - start) / (end - start), (high - start) / (end - start)
+        enters = np.minimum(a, b).max(axis=1)
+        leaves = np.maximum(a, b).min(axis=1)
+        if ((enters <= leaves) & (enters <= 1) & (leaves >= 0)).any():
+            return True
+
+        # no line is in the field: the fill covers all of it or none of it
+        fill, when = trace.fill_mode
+        selected = trace in self.section.selected_traces
+        return (
+            trace.closed and fill != "none"
+            and (when == "always" or (when == "selected") == selected)
+            and cv2.pointPolygonTest(points.astype(np.float32), (0, 0), False) >= 0
+        )
 
     def getZsegment(self, pix_x : float, pix_y : float, radius = 10):
         """Find the closest ztrace segment (does not have a point on the section).

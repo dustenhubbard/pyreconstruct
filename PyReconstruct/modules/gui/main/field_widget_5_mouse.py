@@ -274,6 +274,7 @@ class FieldWidgetMouse(FieldWidgetData):
             )
             if self.selecting_outside:
                 self.press_hit_selection = False
+                self.outside_section = self.section
             self.pointer_press_recorded = True
 
     def pointerMove(self, event):
@@ -286,6 +287,12 @@ class FieldWidgetMouse(FieldWidgetData):
         if not self.pointer_press_recorded:
             return
         
+        # a Shift+drag belongs to the section it started on (its release gets
+        # here first)
+        if self.selecting_outside and self.section is not self.outside_section:
+            self.cancelLasso() or self.dropPointerPress()
+            return
+
         # keep track of possible lasso if insufficient time has passed
         if self.isSingleClicking():
             self.current_trace.append((event.x(), event.y()))

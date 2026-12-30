@@ -383,6 +383,10 @@ class FieldWidgetView(FieldWidgetPaint):
         # whatever the field has become (issue #108).
         self.cancelTraceMove()
 
+        # a Shift+drag selects what a Delete then removes, so it ends too
+        if self.selecting_outside:
+            self.cancelLasso() or self.dropPointerPress()
+
         # an ROI box drag ends the same way, with the box as it was
         self.cancelRoiBoxDrag()
 
