@@ -1774,7 +1774,7 @@ class Section():
         try:
             # update the series data
             if update_series_data:
-                self.series.data.updateSection(self, update_traces=True)
+                self.series.data.updateSection(self, update_traces=True, hold_deletes=True)
 
             d = self.getDict()
             # internal hidden working file -- write compact bytes to cut
@@ -1884,9 +1884,12 @@ class Section():
         # before the hook below: a field copy it reloads gets these same ids
         self._recordSavedTraceIDs(data)
 
-        # inside a pass over the section files, the field refreshes its own
-        # copies of this section from the file now (Series.passWroteSection)
-        self.series.passWroteSection(self)
+        try:
+            self.series.data.finishDeletes(self)
+        finally:
+            # inside a pass over the section files, the field refreshes its own
+            # copies of this section from the file now (Series.passWroteSection)
+            self.series.passWroteSection(self)
 
     def _replacedAnyway(self, data : bytes) -> bool:
         """True if a write of these bytes that raised replaced the file anyway.

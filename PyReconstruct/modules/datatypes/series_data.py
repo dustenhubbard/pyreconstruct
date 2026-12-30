@@ -447,6 +447,9 @@ class SeriesData():
         ## its row was known to name every object and flag in the file; see
         ## uncertainSections
         self.read_from = {}
+        ## (section number, object) whose traces a logged edit took off the
+        ## section, until its file has the edit too (finishDeletes)
+        self.unwritten = set()
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
         self.object_ids = ObjectIds(series)
@@ -594,6 +597,7 @@ class SeriesData():
 
         # before the rows go, so no stop leaves a file noted without its row
         self.read_from = {}
+        self.unwritten = set()
         self.data = {
             "sections": {},
             "objects": {},
@@ -647,7 +651,7 @@ class SeriesData():
                 read_store=True, trace_names=section_names[snum],
             )
 
-    def updateSection(self, section : Section, update_traces=False, all_traces=True, log_events=True, read_store=False, trace_names=None):
+    def updateSection(self, section : Section, update_traces=False, all_traces=True, log_events=True, read_store=False, trace_names=None, hold_deletes=False):
         """Update the existing section data.
         
             Params:
@@ -664,6 +668,9 @@ class SeriesData():
                     rebuilds it, and the save updates the series data first.
                 trace_names (iterable): explicit names to update, overriding
                     section tracking and all_traces when provided
+                hold_deletes (bool): True to leave an emptied object its
+                    attributes, groups, links and history until the caller
+                    has written the section file and calls finishDeletes
         """
         # create/update the data for a section
         if section.n not in self.data["sections"]:
@@ -714,7 +721,6 @@ class SeriesData():
 
             ## Keep track of objects that are newly created/destroyed
             added_objects = set()
-            removed_objects = set()
 
             ## Only a Section built through `Section.__new__` has no store
             store = section._columns if read_store else None
@@ -761,13 +767,14 @@ class SeriesData():
                     obj_data = self.data["objects"][name]
                     if obj_data.isEmpty():
                         del(self.data["objects"][name])
-                        removed_objects.add(name)
 
             ## Keep the object ids in step (object_ids.py). An object emptied
-            ## here is deleted (removeObjAttrs below) only when events are
+            ## here is deleted (finishDeletes) only when events are
             ## logged; otherwise (an import, a refresh) the host tree keeps
             ## its id, so it keeps its links, as the object keeps its
-            ## attributes.
+            ## attributes. One whose delete is not written yet is still
+            ## there, so new traces do not create it.
+            added_objects -= {name for _, name in self.unwritten}
             ids = self.object_ids
             keep = not (log_events and not self.supress_logging)
             for name in trace_names:
@@ -775,7 +782,10 @@ class SeriesData():
                 if obj_data is not None and section.n in obj_data.traces:
                     ids.ensure(section.n, name)
                 else:
-                    ids.drop(section.n, name, keep=keep)
+                    if keep:
+                        ids.drop(section.n, name, keep=True)
+                    elif name in cleared or ids.peek(section.n, name) is not None:
+                        self.unwritten.add((section.n, name))
                     if name in cleared:
                         ## its file may still hold it, until it is saved
                         named = None
@@ -793,11 +803,28 @@ class SeriesData():
                     if self.series.getAttr(obj_name, "alignment") is None:
                         self.series.setAttr(obj_name, "alignment", self.series.alignment)
 
-                for obj_name in removed_objects:
+                if not hold_deletes:
+                    self.finishDeletes(section)
 
-                    self.series.addLog(obj_name, None, "Delete object")
-                    ## Remove object from object attributes dicts
-                    self.series.removeObjAttrs(obj_name)
+    def finishDeletes(self, section : Section):
+        """Let go of the objects whose traces a logged edit took off the
+        section, and delete each one that has none left.
+
+        A save calls this once the section file is written: until then the
+        file still has the traces, and a write that fails takes nothing from
+        their objects.
+        """
+        elsewhere = {name for snum, name in self.unwritten if snum != section.n}
+        for snum, name in list(self.unwritten):
+            if snum != section.n or section.contours.get(name):
+                continue
+            deleted = name not in self.data["objects"] and name not in elsewhere
+            if deleted:
+                self.series.addLog(name, None, "Delete object")
+            self.object_ids.drop(snum, name)
+            if deleted:
+                self.series.removeObjAttrs(name)
+            self.unwritten.discard((snum, name))
     
     def addOpenedSection(self, section):
         """Add a section an open loaded (`loadForOpen`): a `Section`, or the

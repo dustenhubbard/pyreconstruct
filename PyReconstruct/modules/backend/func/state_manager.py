@@ -1542,7 +1542,10 @@ class SeriesState():
         recordEmptiedGroups(series, dropped)
 
         # specific case: no sections modified but the series data needs to be refreshed bc preferred alignments changed
-        if not self.undo_lens and alignmentPreferencesChanged(pre_series_attrs, self.series_attrs):
+        # or a save that failed left an object of its file out of the series data
+        if not self.undo_lens and (
+            series.data.unwritten or alignmentPreferencesChanged(pre_series_attrs, self.series_attrs)
+        ):
             series.data.refresh()
         
         # Only undo the columns added or removed by this step. Keep any
