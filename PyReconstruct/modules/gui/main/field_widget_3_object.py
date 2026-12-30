@@ -1188,9 +1188,13 @@ class FieldWidgetObject(FieldWidgetTrace):
             self.series.groups_visibility[group_name] = True
             self.mainwindow.createMenuBar()
 
-        ## What joins a hidden group is no longer drawn, nor left selected
+        ## What joins a hidden group is no longer drawn, nor left selected.
+        ## Not redrawGroups: it notes each hidden trace on the section, and
+        ## the trace would stay hidden after its object leaves the group.
         elif not self.series.groups_visibility.get(group_name, True):
-            self.redrawGroups()
+            if not self.show_all_traces:
+                self.deselectUnshownTraces()
+            self.generateView()
 
         return True
     

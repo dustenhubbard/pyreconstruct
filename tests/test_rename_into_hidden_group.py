@@ -183,6 +183,29 @@ def test_a_trace_added_to_a_hidden_group_moves_only_while_drawn(
     assert _reopened(window, n) == {"prior": [x], "target": [5], "other": [8]}
 
 
+@pytest.mark.parametrize("show_all", [False, True], ids=["", "show all"])
+@pytest.mark.parametrize("command", ["removeobjgroup_act", "removeobjallgroups_act"])
+def test_a_trace_taken_out_of_the_hidden_group_again_can_be_seen_and_clicked(
+    window, monkeypatch, command, show_all  # noqa: F811
+):
+    field = window.field
+    _hide_group(window, "masked", "other")
+    if show_all:
+        _key(window, Qt.Key_A)
+    _click(window, 2)
+    _add_to_group(window, monkeypatch, "masked", "object list")
+
+    getattr(field.table_manager.tables["object"][-1], command).trigger()
+
+    assert "prior" not in window.series.object_groups.getGroupObjects("masked")
+    if show_all:
+        _key(window, Qt.Key_A)
+    field.deselectAllTraces()
+    field.generateView()
+    _click(window, 2)
+    assert _selected(window) == ["prior"]
+
+
 @pytest.mark.parametrize("group", ["open", "fresh"])
 def test_adding_to_a_shown_or_new_group_keeps_the_selection_and_does_not_redraw(
     window, monkeypatch, group  # noqa: F811
@@ -192,7 +215,7 @@ def test_adding_to_a_shown_or_new_group_keeps_the_selection_and_does_not_redraw(
     _hide_group(window, "masked", "other")
     _click(window, 2)
     redraws = []
-    monkeypatch.setattr(window.field, "redrawGroups", lambda: redraws.append(1))
+    monkeypatch.setattr(window.field, "generateView", lambda *a, **k: redraws.append(1))
 
     _add_to_group(window, monkeypatch, group, "field")
 
