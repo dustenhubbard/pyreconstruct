@@ -58,7 +58,10 @@ class AlignObjectDialog(QDialog):
         self.least_box.setSuffix(" µm")
         self.least_box.setKeyboardTracking(False)
         self.step_list = QListWidget()
-        self.step_list.setToolTip("Clear a step to keep it, where the object really bends.")
+        self.step_list.setToolTip(
+            "Clear a step to keep it, where the object really bends.\n"
+            "A step after a gap or at a branch can be a real bend, so it starts clear."
+        )
         self.step_list.setMaximumHeight(8 * self.step_list.fontMetrics().height() + 40)
         self.stay_box = QComboBox()
         self.even_box = QCheckBox()
@@ -115,9 +118,11 @@ class AlignObjectDialog(QDialog):
                 (tform.mapPointsArray(points), closed)
                 for points, closed in self.read.outlines[n]
             ])
+        moves = [outlineShift(a, b) for a, b in zip(placed, placed[1:])]
         self.path = ObjectPath(
             [self.place[n] for n in self.traced],
-            [outlineShift(a, b) for a, b in zip(placed, placed[1:])],
+            [move for move, _ in moves],
+            unsure=[i for i, (_, sure) in enumerate(moves) if not sure],
         )
         with QSignalBlocker(self.least_box):
             self.least_box.setValue(math.ceil(self.path.leastStep(LEAST_STEP) * 20 - 1e-6) / 20)
@@ -128,9 +133,10 @@ class AlignObjectDialog(QDialog):
         with QSignalBlocker(self.step_list):
             self.step_list.clear()
             for step in self.steps:
-                item = QListWidgetItem(f"{step.size:.2f} µm at section {self.traced[step.after + 1]}")
+                text = f"{step.size:.2f} µm at section {self.traced[step.after + 1]}"
+                item = QListWidgetItem(f"{text} ({step.doubt})" if step.doubt else text)
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
-                item.setCheckState(Qt.Checked)
+                item.setCheckState(Qt.Unchecked if step.doubt else Qt.Checked)
                 self.step_list.addItem(item)
         off = self.path.unevenness(self.steps) * 1000
         self.even_box.setText(f"Also even out single sections (typically off by {off:.0f} nm)")

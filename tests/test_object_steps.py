@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from PyReconstruct.modules.calc.object_steps import ObjectPath, Step, outlineShift
+from PyReconstruct.modules.calc.object_steps import BRANCH, GAP, ObjectPath, Step, outlineShift
 
 
 def blob(x=0.0, y=0.0, r=0.5):
@@ -22,6 +22,20 @@ def pathOf(points, places=None):
     return ObjectPath(list(range(len(points))) if places is None else places, np.diff(points, axis=0))
 
 
+def shift(a, b):
+    """The shift alone, not whether it can be another."""
+    return outlineShift(a, b)[0]
+
+
+def followed(outlines):
+    """The path of an object with these outlines on each section."""
+    moves = [outlineShift(a, b) for a, b in zip(outlines, outlines[1:])]
+    return ObjectPath(
+        list(range(len(outlines))), [move for move, _ in moves],
+        unsure=[i for i, (_, sure) in enumerate(moves) if not sure],
+    )
+
+
 def broken(points, jumps):
     """The points, with everything from each section on moved by its jump."""
     points = points.copy()
@@ -32,20 +46,21 @@ def broken(points, jumps):
 
 @pytest.mark.parametrize("by", [(0.4, -0.25), (0.013, 0.0), (6.0, 3.0)])
 def test_the_shift_between_two_outlines(by):
-    assert outlineShift([blob()], [blob(*by)]) == pytest.approx(by, abs=0.005)
+    found, sure = outlineShift([blob()], [blob(*by)])
+    assert found == pytest.approx(by, abs=0.005) and sure
 
 
 def test_a_spine_that_starts_hardly_moves_the_object():
     """Its middle is off by 0.3 um, the shaft by nothing."""
     spine = np.array([(0.4, -0.05), (1.1, -0.05), (1.1, 0.05), (0.4, 0.05)]), True
-    assert np.hypot(*outlineShift([blob()], [blob(), spine])) < 0.02
+    assert np.hypot(*shift([blob()], [blob(), spine])) < 0.02
 
 
 def test_a_line_and_a_single_shape_of_no_size():
     line = np.array([(0, 0), (1, 0.5), (2, 0)], float)
-    assert outlineShift([(line, False)], [(line + (0.3, 0.1), False)]) == pytest.approx((0.3, 0.1), abs=0.02)
+    assert shift([(line, False)], [(line + (0.3, 0.1), False)]) == pytest.approx((0.3, 0.1), abs=0.02)
     dot = np.zeros((3, 2))
-    assert outlineShift([(dot, True)], [(dot + 1, True)]) == pytest.approx((1, 1))
+    assert shift([(dot, True)], [(dot + 1, True)]) == pytest.approx((1, 1))
 
 
 def test_bends_are_not_steps():
@@ -68,7 +83,9 @@ def test_a_wave_is_no_step_and_a_jump_on_it_is_one(size, back_after):
     assert step.after + 1 == 63 and step.shift == pytest.approx((0.5, 0), abs=0.1)
 
 
-@pytest.mark.parametrize("away, r", [(2, 0.6), (3, 1.2), (1.3, 0.6), (0.6, 0.15)])
+@pytest.mark.parametrize("away, r", [
+    (2, 0.6), (3, 1.2), (1.3, 0.6), (0.6, 0.15), (2, 0.51), (2, 0.5), (2, 0.49), (-2, 0.51),
+])
 @pytest.mark.parametrize("jump", [0, 0.5])
 def test_a_branch_beside_the_shaft_does_not_move_it(away, r, jump):
     """The shaft fits into the branch as well as onto itself."""
@@ -76,18 +93,58 @@ def test_a_branch_beside_the_shaft_does_not_move_it(away, r, jump):
         x = jump * (n >= 60)
         return [blob(x)] + [blob(x + away, r=r)] * (45 <= n < 70)
 
-    path = ObjectPath(list(range(120)), [
-        outlineShift(outlines(n), outlines(n + 1)) for n in range(119)
-    ])
+    path = followed([outlines(n) for n in range(120)])
     steps = path.findSteps(0.2)
-    assert [step.after + 1 for step in steps] == ([60] if jump else [])
+    assert [(step.after + 1, step.doubt) for step in steps] == ([(60, "")] if jump else [])
     assert np.ptp(path.without(steps), axis=0) == pytest.approx((0, 0), abs=0.03)
+
+
+def test_a_shaft_that_varies_is_followed_beside_a_branch():
+    """Its width changes by up to a fifth where the branch begins or ends."""
+    rng = np.random.default_rng(1)
+    angle = np.linspace(0, 2 * np.pi, 60, endpoint=False)
+
+    def shape(x, y, r):
+        waves = sum(rng.normal() * np.cos(k * angle + rng.uniform(0, 6)) for k in (2, 3, 4))
+        r = r * (1 + 0.06 * waves)
+        return np.column_stack([x + r * np.cos(angle), y + r * np.sin(angle)]), True
+
+    for _ in range(200):
+        r, to = 0.5 * rng.uniform(0.4, 1.6), rng.uniform(0, 2 * np.pi)
+        away = rng.uniform(1.05, 3) * (0.5 + r)
+        alone = [shape(0, 0, 0.5)]
+        both = [shape(0, 0, 0.5 * rng.uniform(0.8, 1.2)), shape(away * np.cos(to), away * np.sin(to), r)]
+        for a, b in ((alone, both), (both, alone)):
+            assert np.hypot(*shift(a, b)) < 0.15
+
+
+@pytest.mark.parametrize("wider, r", [(0.8, 0.5), (0.7, 0.7), (1.0, 1.0), (0.42, 0.5), (0.35, 0.5)])
+def test_a_shaft_that_widens_or_narrows_at_a_branch_does_not_move(wider, r):
+    """The branch fits the old shaft better than the new shaft does."""
+    for a, b in ((0, 1), (1, 0)):
+        outlines = [[blob()]], [[blob(r=wider), blob(2.5, r=r)]]
+        found, sure = outlineShift(outlines[a][0], outlines[b][0])
+        assert found == pytest.approx((0, 0), abs=0.05) and not sure
+
+
+def test_a_thin_branch_where_the_shaft_was_is_not_the_shaft():
+    found, sure = outlineShift([blob()], [blob(1.3), blob(-0.1, r=0.27)])
+    assert found == pytest.approx((1.3, 0), abs=0.02) and sure
+
+
+def test_a_step_where_the_object_can_go_on_two_ways_is_in_doubt():
+    """It jumps where a branch about as wide begins."""
+    steps = followed(
+        [[blob()]] * 20 + [[blob(0.5), blob(2.5, r=0.51)]] * 20
+    ).findSteps(0.2)
+    assert [(step.after + 1, step.doubt) for step in steps] == [(20, BRANCH)]
+    assert steps[0].shift == pytest.approx((0.5, 0), abs=0.02)
 
 
 @pytest.mark.parametrize("r", [1.0, 1.5])
 def test_an_object_that_swells_or_shrinks_does_not_move(r):
-    assert outlineShift([blob()], [blob(r=r)]) == pytest.approx((0, 0), abs=0.02)
-    assert outlineShift([blob(r=r)], [blob(0.2)]) == pytest.approx((0.2, 0), abs=0.03)
+    assert shift([blob()], [blob(r=r)]) == pytest.approx((0, 0), abs=0.02)
+    assert shift([blob(r=r)], [blob(0.2)]) == pytest.approx((0.2, 0), abs=0.03)
 
 
 def test_no_step_is_smaller_than_the_least():
@@ -172,7 +229,17 @@ def test_sections_without_the_object_are_not_a_step():
     assert pathOf(points[places], places).findSteps(0.2) == []
     points[25:, 1] += 0.5
     steps = pathOf(points[places], places).findSteps(0.2)
-    assert [places[step.after + 1] for step in steps] == [25]
+    assert [(places[step.after + 1], step.doubt) for step in steps] == [(25, "")]
+
+
+@pytest.mark.parametrize("jump", [0, -0.8])
+def test_a_step_across_sections_without_the_object_is_in_doubt(jump):
+    """It can have bent there, as this wave does."""
+    i = np.arange(120)
+    points = np.column_stack([0.3 * np.sin((i - 10) * np.pi / 10) + jump * (i >= 64), 0 * i])
+    places = [n for n in i if not 60 <= n < 64]
+    steps = pathOf(points[places], places).findSteps(0.2)
+    assert [(places[step.after + 1], step.doubt) for step in steps] == [(64, GAP)]
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])

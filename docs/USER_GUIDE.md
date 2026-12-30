@@ -2077,7 +2077,7 @@ structure. The initial alignment does not change.
 2. Select the trace of the object.
 3. Select **Alignments ▸ Align around object…**.
 4. Enter a name for the new alignment. The initial name is the name of the
-   object.
+   object. If an alignment has that name, PyReconstruct adds a number.
 5. Examine **Steps to remove**.
 6. If the object really bends at a step, clear that step.
 7. Make sure that **Stay in place** shows the run that must not move.
@@ -2093,6 +2093,10 @@ the new alignment, use **Undo** (`Cmd+Z`).
 - **Smallest step** sets how large a step must be before PyReconstruct lists
   it. The initial value is 0.2 µm. It is larger if the object is not smooth from
   section to section.
+- Some steps can be bends, so PyReconstruct does not select them. **After a gap**
+  shows that the object has no trace on the sections before the step. **At a
+  branch** shows that the object can continue in more than one outline. Select
+  such a step only if the images show that sections are out of position.
 - Each run moves as one piece, so the bends of the object in a run do not
   change. PyReconstruct compares each step with the path of the object in the
   sections near it.

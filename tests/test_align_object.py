@@ -156,7 +156,7 @@ def test_the_arrow_keys_never_move_a_trace_that_is_hidden(window, answer, main_w
 
 
 # what goes wrong on section 10, and whether another program did it
-WRONG = {"disk": False, "named": True, "moved": True, "lost": True, "redrawn": True, "named late": True}
+WRONG = {"disk": False, "disk, once written": False, "named": True, "moved": True, "lost": True, "redrawn": True, "named late": True}
 
 
 @pytest.mark.parametrize("wrong", WRONG)
@@ -185,6 +185,8 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
         if "d1" in section.tforms and section.n == 4 and wrong == "named late":
             edit()
         if "d1" in section.tforms and section.n == 10:
+            if wrong == "disk, once written":
+                write(section, data)
             raise OSError(errno.ENOSPC, "No space left on device")
         return write(section, data)
 
@@ -200,14 +202,14 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
     monkeypatch.setattr(Section, "_writeFile", writing)
     answer(choose)
     own, undos, log = series.getAttr("d1", "alignment"), len(states.undos), len(series.log_set.all_logs)
-    if wrong == "disk":
+    if wrong.startswith("disk"):
         with pytest.raises(OSError) as error:
             window.alignAroundObject()
         assert error.value.errno == errno.ENOSPC
     else:
         window.alignAroundObject()
         assert "section 10" in str(main_window_dialogs.notices)
-    if wrong not in ("disk", "named late"):
+    if wrong != "named late" and not wrong.startswith("disk"):
         assert not wrote  # it is noticed before the first section is written
     assert [n for n, fp in files.items() if fp.read_bytes() != before[n]] == ([10] if WRONG[wrong] else [])
     named = [n for n, data in series.data["sections"].items() if "d1" in data["tforms"]]
@@ -224,6 +226,131 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
         window.alignAroundObject()
         assert series.alignment.startswith("d1")
         assert not series.sectionsWithoutAlignment(series.alignment)
+
+
+@pytest.mark.parametrize("how", ["edited", "older", "same edit time", "then a full disk"])
+def test_a_file_replaced_after_it_was_written_is_left_alone(
+    window, answer, main_window_dialogs, monkeypatch, how,
+):
+    """A sync program can put a file back behind the pass."""
+    series = window.series
+    files = {n: Path(series.getwdir()) / name for n, name in series.sections.items()}
+    before = {n: fp.read_bytes() for n, fp in files.items()}
+    outside = before[5]
+    if how != "older":
+        data = json.loads(before[5])
+        data["contours"]["d1"][0][0][0] += 0.1
+        outside = json.dumps(data).encode()
+    write = Section._writeFile
+
+    def writing(section, data):
+        full = how == "then a full disk"
+        if "d1" in section.tforms and section.n == (5 if how == "same edit time" else 23):
+            if section.n == 5:
+                write(section, data)
+            files[5].write_bytes(outside)
+            if full:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            if section.n == 5:
+                return
+        write(section, data)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(ok)
+    own, log = series.getAttr("d1", "alignment"), len(series.log_set.all_logs)
+    if how == "then a full disk":
+        with pytest.raises(OSError) as error:
+            window.alignAroundObject()
+        assert "section 5" in str(error.value.__notes__)
+    else:
+        window.alignAroundObject()
+        assert "section 5" in str(main_window_dialogs.notices)
+    assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 5: outside}
+    assert not [n for n, data in series.data["sections"].items() if "d1" in data["tforms"]]
+    assert (series.alignment, series.getAttr("d1", "alignment")) == ("default", own)
+    assert len(series.log_set.all_logs) == log and not window.field.series_states.undos
+    assert not list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+    # what the series has of the section is what the file has
+    left = series.loadSection(5)
+    middle = left.tforms["default"].map(*left.contours["d1"][0].getCentroid())
+    assert series.data["objects"]["d1"].traces[5][0].centroid == pytest.approx(middle, abs=1e-3)
+
+
+def test_a_copy_read_before_its_file_was_replaced_is_not_saved_over_it(
+    window, answer, main_window_dialogs, monkeypatch,
+):
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[5]
+    outside = json.dumps(json.loads(file.read_bytes())).encode()
+    write, update = Section._writeFile, series.data.updateSection
+    held = []
+
+    def writing(section, data):
+        if section.n == 23 and not held:
+            held.append(series.loadSection(5))
+            file.write_bytes(outside)
+        write(section, data)
+
+    def measuring(section, *args, **kwargs):
+        if held and section.n == 5:
+            raise ValueError("not measured")
+        return update(section, *args, **kwargs)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(series.data, "updateSection", measuring)
+    answer(ok)
+    window.alignAroundObject()
+    assert "d1" in held[0].tforms
+    held[0].save()
+    assert file.read_bytes() == outside
+    # and the series does not take what it had of the section for the file's
+    assert 5 in series.data.uncertainSections()
+
+
+def test_a_section_that_does_not_move_keeps_the_time_of_its_transform(window, answer, main_window_dialogs):
+    series = window.series
+    section = series.loadSection(14)
+    section.stampTransformChange("default", "2020-01-01T00:00Z")
+    section.save()
+
+    def stamps():
+        return {
+            n: found["d1"] for n in series.sections
+            if "d1" in (found := series.loadSection(n).tform_changed or {})
+        }
+
+    answer(ok)
+    window.alignobject_act.trigger()
+    made = stamps()
+    # 12 to 21 stay, and only 14 had a time
+    assert made.keys() == {*range(12), 14, *range(22, SECTIONS)}
+    assert made[14] == "2020-01-01T00:00Z" and made[3] > "2026"
+    window.undo()
+    assert not stamps()
+    window.undo(redo=True)
+    assert stamps() == made
+
+
+def test_a_step_that_can_be_a_bend_starts_clear(window, answer, main_window_dialogs):
+    """The object is not traced on the four sections before its first jump."""
+    series = window.series
+    for n in range(8, 12):
+        section = series.loadSection(n)
+        section.removeTrace(section.contours["d1"][0], log_event=False)
+        section.save()
+    seen = []
+
+    def look(dialog):
+        items = [dialog.step_list.item(i) for i in range(dialog.step_list.count())]
+        seen.extend((item.text().split(" at ")[1], item.checkState() == Qt.Checked) for item in items)
+        return ok(dialog)
+
+    answer(look)
+    window.alignobject_act.trigger()
+    assert seen == [("section 12 (after a gap)", False), ("section 22", True)]
+    after = tforms(series)
+    assert all(after[n]["d1"] == after[n]["default"] for n in range(22))
+    assert after[22]["d1"] != after[22]["default"]
 
 
 def test_a_file_that_was_only_touched_is_not_a_change(window, answer, main_window_dialogs):

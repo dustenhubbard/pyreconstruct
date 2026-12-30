@@ -31,8 +31,12 @@ OVER_NOISE = 4.0
 # and at least this part of the least step has to show between the two sections
 # alone, against the course of the few on both sides: a bend shows far less
 SUDDEN = 0.5
-# a place is worth a look if the object overlaps this part as much there as at best
-AS_GOOD = 0.6
+# where this part of all outlines overlaps, no other place is as good
+SNUG = 0.8
+# or else the object can lie where it overlaps this part as much as at best
+AS_GOOD = 0.4
+# between two places for it the overlap falls by this part
+DIP = 0.03
 # how far from it, in pixels, its match is compared, and how much of the match
 # has to be gone there
 EDGE = 3
@@ -41,18 +45,25 @@ FLAT = 0.002
 PIXELS = 192
 
 
+# the object is not traced on the sections between, where it can have bent
+GAP = "after a gap"
+# more than one outline can be the one the object goes on with
+BRANCH = "at a branch"
+
+
 @dataclass
 class Step:
     """A jump of the object."""
     after: int       # index of the last traced section before it
     shift: tuple     # (x, y): how far everything after it is out of place
+    doubt: str = ""  # why it may be none: GAP, BRANCH or nothing
 
     @property
     def size(self) -> float:
         return float(np.hypot(*self.shift))
 
 
-def outlineShift(a : list, b : list) -> np.ndarray:
+def outlineShift(a : list, b : list) -> tuple:
     """How far an object moves between two sections: the shift that lays its
     outlines on one over those on the other best. Unlike the distance between
     their centers, a spine that starts or ends moves it little.
@@ -61,7 +72,8 @@ def outlineShift(a : list, b : list) -> np.ndarray:
             a (list): (points, closed) outlines on the first section, in microns
             b (list): the same object on the second
         Returns:
-            (np.ndarray): x and y, from a to b
+            (tuple): x and y from a to b, and False if they can also lie on
+                one another in another way
     """
     boxes = [
         (points.min(axis=0), points.max(axis=0))
@@ -71,8 +83,8 @@ def outlineShift(a : list, b : list) -> np.ndarray:
     # twice the object's own span, as the comparison wraps around at the edge
     pixel = max(float(np.max(high - low)) for low, high in boxes) * 2 / PIXELS
     if not np.isfinite(pixel) or pixel <= 0:
-        return middles[1] - middles[0]
-    seen = []
+        return middles[1] - middles[0], True
+    seen, area = [], 0.0
     for outlines, middle in zip((a, b), middles):
         picture = np.zeros((PIXELS, PIXELS), np.float32)
         for points, closed in outlines:
@@ -82,45 +94,67 @@ def outlineShift(a : list, b : list) -> np.ndarray:
                 cv2.fillPoly(picture, [at], 1.0, shift=4)
             else:
                 cv2.polylines(picture, [at], closed, 1.0, shift=4)
-        seen.append(np.fft.rfft2(cv2.GaussianBlur(picture, (0, 0), 2.0)))
+        picture = cv2.GaussianBlur(picture, (0, 0), 2.0)
+        area = max(area, float((picture ** 2).sum()))
+        seen.append(np.fft.rfft2(picture))
     match = np.fft.irfft2(np.conj(seen[0]) * seen[1], (PIXELS, PIXELS))
-    # where a branch starts or ends, the object can overlap as well with the
-    # branch lying on its shaft. The shaft on itself fits edge to edge, so there
-    # the match falls off at once on all sides.
+    between = middles[1] - middles[0]
     peaks = np.argwhere(
         (match == cv2.dilate(match, np.ones((3, 3), np.uint8))) & (match >= AS_GOOD * match.max())
     )
+    heights = match[tuple(peaks.T)]
+    # where a branch starts or ends, the object can overlap as well with the
+    # branch lying on its shaft. Most sections are close to their place, so of
+    # the places for it, the one that moves it least is taken.
+    moves = np.hypot(*(between + pixel * _offCenter(peaks[:, ::-1])).T)
+    snug = heights.max() >= SNUG * area
+    first = heights.argmax() if snug else moves.argmin()
+    # one place can have many peaks: no dip lies between them
+    ways = np.linspace(0, 1, 25)[:, None, None] * _offCenter(peaks - peaks[first])
+    ways = np.round(peaks[first] + ways).astype(int) % PIXELS
+    lowest = match[ways[..., 0], ways[..., 1]].min(axis=0)
+    here = lowest >= (1 - DIP) * np.minimum(heights, heights[first])
+    sure = bool(snug or here.all())
+    peaks, height = peaks[here], heights[here].max()
+    # the object on itself fits edge to edge, and the match falls off at once
+    # on all sides
     around = sum(np.roll(match, by, axis) for by in (-EDGE, EDGE) for axis in (0, 1)) / 4
     falls = (match - around)[tuple(peaks.T)]
-    row, column = peaks[falls.argmax()]
-    if falls.max() < FLAT * match.max():
+    if falls.max() < FLAT * height:
         # it lies anywhere inside the other, which grew or shrank: in the middle
-        rows, columns = np.nonzero(match > (1 - FLAT) * match.max())
-        return middles[1] - middles[0] + pixel * np.array([
-            np.mean((at + PIXELS // 2) % PIXELS - PIXELS // 2) for at in (columns, rows)
-        ])
+        return between + pixel * _offCenter(peaks[:, ::-1]).mean(axis=0), sure
+    row, column = peaks[falls.argmax()]
     found = []
     for line, i in ((match[row], column), (match[:, column], row)):
         before, top, after = line[i - 1], line[i], line[(i + 1) % PIXELS]
         bend = before - 2 * top + after
         part = (before - after) / (2 * bend) if bend else 0.0
-        found.append((i + PIXELS // 2) % PIXELS - PIXELS // 2 + part)
-    return middles[1] - middles[0] + np.array(found) * pixel
+        found.append(_offCenter(i) + part)
+    return between + np.array(found) * pixel, sure
+
+
+def _offCenter(at):
+    """Pixels of the match as a shift: past the half they count backward."""
+    return (at + PIXELS // 2) % PIXELS - PIXELS // 2
 
 
 class ObjectPath:
     """An object's path through the sections it is traced on."""
 
-    def __init__(self, places : list, moves : list):
+    def __init__(self, places : list, moves : list, unsure=()):
         """
             Params:
                 places (list): the traced sections' places in the stack, rising.
                     Untraced sections between them leave gaps in it.
                 moves (list): the object's shift from each to the next
+                unsure (iterable): the indices of the moves that can also
+                    have been others
         """
         self.places = np.asarray(places, int) - places[0]
         self.points = np.vstack([np.zeros((1, 2)), np.cumsum(np.reshape(moves, (-1, 2)), axis=0)])
         self.count = len(self.places)
+        self.doubts = {i: BRANCH for i in unsure}
+        self.doubts.update((int(i), GAP) for i in np.nonzero(np.diff(self.places) > 1)[0])
         self._smoothers : dict = {}
 
     def _smoother(self, stiff : float) -> np.ndarray:
@@ -181,7 +215,9 @@ class ObjectPath:
             on, shifts = self._fit(steps, seen, on + [best], least)
         seen = steps - self._smoother(STIFF_SIZE) @ steps
         on, shifts = self._fit(steps, seen, on, least)
-        return [Step(i, (float(x), float(y))) for i, (x, y) in sorted(zip(on, shifts))]
+        return [
+            Step(i, (float(x), float(y)), self.doubts.get(i, "")) for i, (x, y) in sorted(zip(on, shifts))
+        ]
 
     def _fit(self, steps : np.ndarray, seen : np.ndarray, on : list, least : float) -> tuple:
         """Measure steps together, and drop those that are less than the least

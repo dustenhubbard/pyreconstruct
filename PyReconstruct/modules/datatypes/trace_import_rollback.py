@@ -378,6 +378,15 @@ class TraceImportRollback():
         if section.n in self.sections:
             self.sections[section.n] |= section.getAllModifiedNames()
 
+    def notOurs(self, snum : int, digest : bytes) -> bool:
+        """True if another program wrote what a section's file has now, so
+        that the file is left as it is. An import does not tell."""
+        return False
+
+    def ours(self, snum : int):
+        """The digest of what was written to a file that notOurs() left."""
+        return None
+
     def _copy(self, snum : int) -> str:
         return os.path.join(self.folder, str(snum))
 
@@ -501,12 +510,22 @@ class TraceImportRollback():
                 written = sectionFileDigest(held)
             except BaseException:
                 held = written = None
+            left = written is not None and self.notOurs(snum, written)
+            if left:
+                exc.add_note(
+                    f"Another program changed section {snum} during the {self.job}. "
+                    "Its file stays as that program left it."
+                )
+                # a copy of the section read before now holds what was written here
+                written = self.ours(snum)
+                # the row kept is that of the file before it
+                self.named.discard(snum)
             try:
                 with open(self._copy(snum), "rb") as src:
                     # a file the import left as it was is back already, and
                     # needs no write, which a full volume would refuse (the
                     # import copies every section it reads, changed or not)
-                    if (
+                    if not left and (
                         held is None
                         or os.fstat(src.fileno()).st_size != len(held)
                         or src.read() != held

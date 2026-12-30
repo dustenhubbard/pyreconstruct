@@ -3,14 +3,15 @@
 How far each section moves is worked out from the section files. They are
 read once (`ReadSections`), and the new alignment is written only while they
 still are what was read (`addMovedAlignment`): shifts made for one transform
-would be wrong on another. It goes on every section, or on none.
+would be wrong on another. It goes on every section, or on none. A file that
+another program puts there meanwhile is left as it is.
 """
 
 import os
 from dataclasses import dataclass
 
 from PyReconstruct.modules.backend.view.side_view import outlinesIn
-from PyReconstruct.modules.constants import fast_loads
+from PyReconstruct.modules.constants import fast_dumps, fast_loads
 
 from .section import Section
 from .store_open import fileIdentity
@@ -60,13 +61,21 @@ class ReadSections:
 
     def changed(self, n : int) -> bool:
         """True if a section's file is no longer what was read."""
-        identity, digest = self._files[n]
-        fp = self.series.presentSection(n)
-        if fileIdentity(os.stat(fp)) == identity:
-            return False
-        # a sync program can touch a file and leave what is in it
-        with open(fp, "rb") as f:
-            return sectionFileDigest(f.read()) != digest
+        return _differs(self.series, n, *self._files[n])
+
+    def digest(self, n : int) -> bytes:
+        """The digest of what was read."""
+        return self._files[n][1]
+
+
+def _differs(series, n : int, identity, digest) -> bool:
+    """True if a section's file does not hold what has this digest."""
+    fp = series.presentSection(n)
+    if fileIdentity(os.stat(fp)) == identity:
+        return False
+    # a sync program can touch a file and leave what is in it
+    with open(fp, "rb") as f:
+        return sectionFileDigest(f.read()) != digest
 
 
 class RealignRollback(TraceImportRollback):
@@ -75,6 +84,31 @@ class RealignRollback(TraceImportRollback):
     changing = "realigning it"
     changed_these = "changed"
     may_hold = "changes the realignment made"
+
+    def __init__(self, series, read, series_states=None):
+        super().__init__(series, series_states)
+        self.read = read
+        # section number -> the state and the digest of the file written here
+        self.wrote = {}
+
+    def write(self, section):
+        """Save a section, and keep what tells its file from another's."""
+        # before the save, which can fail once the file is in place
+        digest = sectionFileDigest(fast_dumps(section.getDict()))
+        self.wrote[section.n] = None, digest
+        section.save()
+        self.wrote[section.n] = self.series.data.sameFile(section.n, section._written_state), digest
+
+    def replaced(self):
+        """A section whose file another program replaced since it was written
+        here, or None."""
+        return next((n for n in sorted(self.wrote) if _differs(self.series, n, *self.wrote[n])), None)
+
+    def notOurs(self, snum : int, digest : bytes) -> bool:
+        return digest not in (self.read.digest(snum), self.ours(snum))
+
+    def ours(self, snum : int):
+        return self.wrote.get(snum, (None, None))[1]
 
 
 @dataclass
@@ -101,7 +135,7 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
     with series.seriesStep("in the middle of adding an alignment"):
         changed = next((n for n in sorted(series.sections) if read.changed(n)), None)
         if changed is None:
-            rollback = RealignRollback(series, series_states)
+            rollback = RealignRollback(series, read, series_states)
             try:
                 with rollback:
                     _write(series, read, rollback, name, source, shifts, series_states)
@@ -128,11 +162,17 @@ def _write(series, read, rollback, name, source, shifts, series_states):
         a, b, c, d, e, f = section.tforms[source].getList()
         dx, dy = shifts[n]
         section.setAlignmentTransform(name, Transform([a, b, c + dx, d, e, f + dy]))
-        stamps = section.tform_changed or {}
-        if not (dx or dy) and source in stamps:
+        if not (dx or dy):
             # not moved: the time goes with the matrix, as in Series.addAlignment
-            section.tform_changed = {**stamps, name: stamps[source]}
-        section.save()
+            stamps = dict(section.tform_changed or {})
+            stamps.pop(name, None)
+            if source in stamps:
+                stamps[name] = stamps[source]
+            section.tform_changed = stamps
+        rollback.write(section)
+    changed = rollback.replaced()
+    if changed is not None:
+        raise _Changed(changed)
     # after the pass, which saved the series state that undo goes back to
     series.setAttr(read.obj_name, "alignment", name)
     series.addLog(None, None, f"Create alignment {name} from {source}")
