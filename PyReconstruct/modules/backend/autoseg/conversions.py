@@ -1102,7 +1102,10 @@ def exportTraces(labels,
 
     else:
         tag = group_or_tag
-        for cname in series.object_groups.getGroupObjects(del_group): # only search recent seg group to save time
+        # a copy: another worker's save takes an object out of the group once
+        # its last trace is deleted
+        del_names = list(series.object_groups.getGroupObjects(del_group))
+        for cname in del_names: # only search recent seg group to save time
             if cname in section.contours:
                 for trace in section.contours[cname]:
                     if tag in trace.tags:
@@ -1123,18 +1126,8 @@ def exportTraces(labels,
     # delete group if requested
     if not is_group:
         if del_group:
-            deleted = False
-            for cname in series.object_groups.getGroupObjects(del_group):
-                if cname in section.contours:
-                    del(section.contours[cname])
-                    deleted = True
-            if deleted:
-                # Contours dropped from outside `Section`, so the columnar store
-                # still holds their rows and its row map still keys on their
-                # traces. Rebuild before the addTrace loop below, whose own
-                # consistency check would otherwise raise on drift this deletion
-                # caused rather than on anything the loop did.
-                section.resyncColumnarStore()
+            for cname in del_names:
+                section.removeContour(cname, log_event=False)
             # add the traces of interest back in
             for trace in traces:
                 trace.setHidden(True)

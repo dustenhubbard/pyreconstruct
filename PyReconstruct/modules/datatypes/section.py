@@ -233,13 +233,12 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The one call outside this module, at this writing:
+## constantly. Nothing outside this module calls it at this writing.
 ##
-##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
-##
-## Undo and redo (`SectionStates`) were on this list and no longer need the
-## repair: they put their contours back through `replaceContours`. Nor does
-## `Series.deleteObjects`: it routes every trace through `removeTrace`. Nor do
+## Undo and redo (`SectionStates`) did, and no longer need the repair: they put
+## their contours back through `replaceContours`. Nor do `Series.deleteObjects`,
+## `Series.deleteTracesFromSections` and the group delete in `exportTraces`,
+## which delete whole contours through `removeContour`. Nor do
 ## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
 ## `findFlag`, which hide and show traces through `setTraceAttribute`, nor
 ## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it,
@@ -329,8 +328,9 @@ def seriesMag(mags) -> float:
 ## window BETWEEN the out-of-class edit and the next save, and that window is
 ## where most of the sites actually bit, and where drawing and hover read:
 ##
-##   * a REBIND (autoseg's group delete in `exportTraces`, and undo and redo
-##     before they went through `replaceContours`) leaves
+##   * a REBIND (autoseg's group delete in `exportTraces` before it went
+##     through `removeContour`, and undo and redo before they went through
+##     `replaceContours`) leaves
 ##     `_column_rows` keyed on discarded `Trace` objects, so the next hooked
 ##     mutation touching a surviving trace goes through `_rowFor` and raises
 ##     "holds no row for" -- before any save runs.
@@ -2209,9 +2209,9 @@ class Section():
         """Build (or rebuild) the parallel store from the object model.
 
         The public repair for a section whose traces or contours were edited
-        from outside this class. `__init__` calls it once per section, and the
-        out-of-class edit sites (listed in the module header) call it after they
-        are done.
+        from outside this class. `__init__` calls it once per section, and an
+        out-of-class edit site calls it after it is done. The module header
+        says which did and what they call now.
 
         The work itself is `_rebuildColumnarStore`, which this delegates to and
         which `save()` reaches independently through its own rebuild. The split
@@ -2301,8 +2301,7 @@ class Section():
         ## to move the counter past the value a cache may already hold. A resync
         ## that produces ZERO rows does not advance at all -- and a section
         ## whose every contour key was deleted outside this class reaches
-        ## exactly that shape when the repair runs (autoseg's group delete in
-        ## `exportTraces` can). A cache holding
+        ## exactly that shape when the repair runs. A cache holding
         ## the old generation would conclude it was current against a store that
         ## had just been emptied, which is the stale-render bug the counter
         ## exists to prevent. Seeding one above the outgoing count makes the
@@ -3012,7 +3011,32 @@ class Section():
             self._dualWriteRemove(trace)  # test-only; see the harness block above
         if log_event:
             self._addLog(trace.name, "Delete trace(s)")
-    
+
+    @_oneEdit
+    def removeContour(self, name : str, log_event=True) -> bool:
+        """Remove a contour: its traces, their rows in the store and its name.
+
+        `removeTrace` leaves the name behind, so an object drawn again gets its
+        old place among the contours. After this it goes last, as a new one
+        does. The name is among the modified ones if the contour had a trace.
+        The selection stays with the caller.
+
+            Params:
+                name (str): the contour to remove
+                log_event (bool): true if each trace removed should be logged
+            Returns:
+                (bool): True if the section held the contour
+        """
+        if name not in self.contours:
+            return False
+        # a copy of the list: removeTrace takes each trace out of it
+        for trace in self.contours[name].getTraces():
+            self.removeTrace(trace, log_event)
+        del self.contours[name]
+        if self._columns is not None:
+            self._columns.forgetContour(name)
+        return True
+
     def addFlag(self, flag : Flag, log_event=True):
         """Add a flag to the section.
         
