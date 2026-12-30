@@ -140,6 +140,28 @@ def test_a_string_class_is_told_from_str_by_identity(meta):
     assert fast_dumps(g.getGroupDict()) == _written(g.groups) == b'{"dend":["m","a"]}'
 
 
+class _Scoped(str):
+    """A script's own name, which can only be compared with its own kind."""
+
+    scope = "objects"
+    __hash__ = str.__hash__
+
+    def __eq__(self, other):
+        return self.scope == other.scope and str.__eq__(self, other)
+
+
+@pytest.mark.parametrize(
+    "first, then", [(_Scoped("dend"), "dend"), ("dend", _Scoped("dend"))], ids=["to_str", "from_str"]
+)
+def test_a_group_name_is_not_compared_with_the_one_it_replaced(first, then):
+    g = ObjGroupDict(None, "objects", {first: ["a", "m"]})
+    assert fast_dumps(g.getGroupDict()) == b'{"dend":["a","m"]}'
+    g.removeGroup(first)
+    for name in ("m", "b"):
+        g.add(then, name)
+    assert fast_dumps(g.getGroupDict()) == _written(g.groups) == b'{"dend":["b","m"]}'
+
+
 def test_a_list_put_in_place_of_the_set_does_not_stay():
     g = _groups()
     g.groups["dend"] = ["d02", "d01", "d02"]
@@ -207,3 +229,22 @@ def test_a_saved_series_holds_its_groups_after_each_change(tmp_path):
     groups.renameGroup("dend", "spine")
     after = on_file()
     assert "dend" not in after and after["spine"] == ["d00", "d01", "d02"]
+
+
+def test_a_saved_series_holds_a_group_whose_name_was_a_scripts_own(tmp_path):
+    from test_jser_canonical_format import _open_fixture
+
+    series = _open_fixture(tmp_path)
+
+    def on_file():
+        series.save()
+        with open(series.filepath, "rb") as f:
+            return fast_loads(f.read())["object_groups"]["dend"]
+
+    groups = series.object_groups
+    name = _Scoped("dend")
+    groups.add(name, "d01")
+    assert on_file() == ["d01"]
+    groups.removeGroup(name)
+    groups.add("dend", "d02")
+    assert on_file() == ["d02"]

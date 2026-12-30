@@ -139,9 +139,13 @@ class ObjGroupDict():
         kept = {}
         for g in sorted(self.groups, key=str):
             members = self.groups[g]
-            # only plain strings are kept: equal ones are written the same, and
-            # other equal values may not be (1 == True == 1.0)
-            if type(members) is set and all(type(m) is str for m in members):
+            # only plain strings are kept, the group's name too: equal ones are
+            # written the same, and other equal values may not be (1 == True == 1.0)
+            if (
+                type(g) is str
+                and type(members) is set
+                and all(type(m) is str for m in members)
+            ):
                 ordered = self._sorted.get(g)
                 if (
                     ordered is None
