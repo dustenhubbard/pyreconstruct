@@ -10,9 +10,11 @@ the real commands and keys, Save and reopen, with the local store off and on.
 """
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
 from PyReconstruct.modules.gui.main import field_widget_3_object as fw3
+from PyReconstruct.modules.gui.table.object import QuickDialog
 from tests.test_find_shown_traces import (  # noqa: F401  (fixtures)
     _hide_group,
     _list,
@@ -141,7 +143,7 @@ def test_a_trace_split_into_a_hidden_group_moves_only_while_drawn(
 
 
 def _add_to_group(window, monkeypatch, group, where):  # noqa: F811
-    """`Add to group...` on `prior`, which is selected in the field."""
+    """Add `prior` to the group from the field or the Object List."""
     monkeypatch.setattr(fw3.ObjectGroupDialog, "exec", lambda dialog: (group, True))
     if where == "object list":
         table = _list(window, "object")
@@ -238,9 +240,27 @@ def test_a_trace_taken_out_on_another_section_is_drawn_on_the_way_back(
     assert field.section.contours["prior"][0] in field.section_layer.traces_in_view
 
 
+@pytest.mark.parametrize("command", OUT)
+def test_a_trace_taken_out_from_the_field_can_be_picked_after_show_all(
+    window, monkeypatch, command  # noqa: F811
+):
+    _hide_group(window, "masked", "prior", "other")
+    _key(window, Qt.Key_A)
+    _click(window, 2)
+    monkeypatch.setattr(fw3.ObjectGroupDialog, "exec", lambda dialog: ("masked", True))
+
+    getattr(window, command).trigger()
+
+    _key(window, Qt.Key_A)
+    window.field.deselectAllTraces()
+    _click(window, 2)
+    assert _selected(window) == ["prior"]
+
+
+@pytest.mark.parametrize("command", OUT)
 @pytest.mark.parametrize("group", ["open", "fresh"])
 def test_a_shown_or_new_group_keeps_the_selection_and_does_not_redraw(
-    window, monkeypatch, group  # noqa: F811
+    window, monkeypatch, group, command  # noqa: F811
 ):
     window.series.object_groups.add(group="open", obj="other")
     window.series.groups_visibility["open"] = True
@@ -250,7 +270,75 @@ def test_a_shown_or_new_group_keeps_the_selection_and_does_not_redraw(
     monkeypatch.setattr(window.field, "generateView", lambda *a, **k: redraws.append(1))
 
     _add_to_group(window, monkeypatch, group, "field")
-    window.removeobjgroup_act.trigger()
+    getattr(window, command).trigger()
 
     assert "prior" not in window.series.object_groups.getGroupObjects(group)
+    assert (_selected(window), redraws) == (["prior"], [])
+
+
+def _visibility(window):  # noqa: F811
+    viz = window.series.groups_visibility
+    return {g: viz[g] for g in ("masked", "new") if g in viz}
+
+
+def _select_all_and_move(window):  # noqa: F811
+    window.activateWindow()
+    window.field.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(window.field, Qt.Key_A, Qt.ControlModifier)
+    selected = _selected(window)
+    assert set(window.field.section.selected_traces) <= set(
+        window.field.section_layer.traces_in_view)
+    _key(window, Qt.Key_Right)
+    return selected
+
+
+@pytest.mark.parametrize("joined", ["before it was hidden", "after"])
+@pytest.mark.parametrize("command", ["renamegroup_act", "deletegroup_act"])
+def test_a_renamed_group_stays_hidden_and_a_deleted_one_is_drawn_at_once(
+    window, monkeypatch, command, joined  # noqa: F811
+):
+    field = window.field
+    n = field.section.n
+    _hide_group(window, "masked", "other", *(["prior"] if joined != "after" else []))
+    if joined == "after":
+        _add_to_group(window, monkeypatch, "masked", "object list")
+    monkeypatch.setattr(QuickDialog, "get", lambda *a, **k: (["masked", "new"], True))
+
+    getattr(_list(window, "object"), command).trigger()
+
+    deleted = command == "deletegroup_act"
+    (trace,) = field.section.contours["prior"]
+    assert (trace in field.section_layer.traces_in_view) == deleted
+    groups = {} if deleted else {"new": False}
+    assert _visibility(window) == groups
+    rows = [hasattr(window, f"{g}_viz_act") for g in ("masked", "new")]  # View > Groups
+    assert rows == [False, not deleted]
+    window.undo()
+    assert _visibility(window) == {"masked": False}
+    window.undo(redo=True)
+    assert _visibility(window) == groups
+    assert ("prior" in _select_all_and_move(window)) == deleted
+    if not deleted:  # its row in View > Groups shows it again
+        window.new_viz_act.trigger()
+        assert field.section.contours["prior"][0] in field.section_layer.traces_in_view
+    x = 2.1 if deleted else 2
+    assert _reopened(window, n)["prior"] == [x]
+
+
+@pytest.mark.parametrize("command", ["renamegroup_act", "deletegroup_act"])
+def test_a_shown_group_renamed_or_deleted_does_not_redraw(
+    window, monkeypatch, command  # noqa: F811
+):
+    window.series.object_groups.add(group="masked", obj="prior")
+    window.series.groups_visibility["masked"] = True
+    table = _list(window, "object")
+    _click(window, 2)
+    monkeypatch.setattr(QuickDialog, "get", lambda *a, **k: (["masked", "new"], True))
+    redraws = []
+    monkeypatch.setattr(window.field, "generateView", lambda *a, **k: redraws.append(1))
+
+    getattr(table, command).trigger()
+
+    assert _visibility(window) == ({} if command == "deletegroup_act" else {"new": True})
     assert (_selected(window), redraws) == (["prior"], [])
