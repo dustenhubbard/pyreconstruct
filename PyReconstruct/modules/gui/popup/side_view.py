@@ -46,6 +46,7 @@ from PyReconstruct.modules.backend.view.side_view import (
     readRows,
     sectionSources,
 )
+from PyReconstruct.modules.datatypes import section_map
 
 NO_ALIGNMENT = "None"
 # a new cut shows this many sections on each side of the current one at most
@@ -57,6 +58,8 @@ DEFAULT_WIDTH = 10.0
 STRETCHES = (None, 1, 2, 3, 5, 10, 20)
 # the least height of a row when they fill the panel, so each can be clicked
 LEAST_ROW = 4
+# and the most pixels a picture grows to so that a thin section can be clicked
+MOST_HEIGHT = 8000
 # the panel's first width: a share of the main window's, within these
 SHARE, NARROWEST, WIDEST = 0.4, 380, 640
 
@@ -155,8 +158,11 @@ class CutPicture(QWidget):
             return to_scale * self.stretch
         if self.edges[-1] <= 0:
             return to_scale
-        # never flatter than to scale: that would hide a step
         high = max(self.room, LEAST_ROW * len(self.numbers))
+        # a section much thinner than the others still gets a pixel to click
+        thinnest = min(t for t in np.diff(self.edges) if t > 0)
+        high = max(high, min(self.edges[-1] / thinnest, MOST_HEIGHT))
+        # never flatter than to scale: that would hide a step
         return max(to_scale, high / self.edges[-1])
 
     def stretched(self) -> str:
@@ -331,6 +337,7 @@ class SideViewWindow(QDockWidget):
         self.stopped.set()
         self.waiting = 0          # sections it has still to read
         self.numbers = []         # the sections drawn, a row each
+        self.rows = {}            # and each one by its file (_fileKey)
 
         self._buildControls()
         self._buildPictures()
@@ -342,6 +349,18 @@ class SideViewWindow(QDockWidget):
 
         # behind another panel's tab it is not told of section changes
         self.visibilityChanged.connect(lambda shown: shown and self.fieldChanged())
+        # the window's own menu of panels would bring it back as it was, with
+        # another series' place in it. The Alignments menu opens it.
+        self.toggleViewAction().setVisible(False)
+        # dropped onto a list it shares the list's tabs, and Qt makes that tab
+        # bar anew, without the close buttons
+        self.tabs_timer = QTimer(self)
+        self.tabs_timer.setSingleShot(True)
+        self.tabs_timer.timeout.connect(
+            lambda: self.mainwindow.field.table_manager._syncTitleBars()
+        )
+        for moved in (self.visibilityChanged, self.topLevelChanged, self.dockLocationChanged):
+            moved.connect(lambda *_: self.tabs_timer.start())
         mainwindow.addDockWidget(Qt.RightDockWidgetArea, self)
         width = min(max(round(mainwindow.width() * SHARE), NARROWEST), WIDEST)
         mainwindow.resizeDocks([self], [width], Qt.Horizontal)
@@ -577,6 +596,9 @@ class SideViewWindow(QDockWidget):
     def redraw(self, *_):
         """Read every row again in the same place, with the controls as they
         are now."""
+        if self.isHidden():
+            # closing took the focus from a box, and its new number asked
+            return
         if self.series.sectionPassRunning():
             # its progress bar let this in, with the section index or the
             # pixel sizes half done
@@ -626,6 +648,7 @@ class SideViewWindow(QDockWidget):
         elif self.name is not None and not any(self._outlinesOn(n) for n in self.sources) and not self.problems:
             self.notice = f'"{self.name}" is no longer in the series, so it is not marked. '
         self.numbers = numbers
+        self.rows = {self._fileKey(self.files[n]): n for n in numbers}
         self.fieldChanged()
         if numbers and self.cuts:
             self._startReading()
@@ -762,15 +785,21 @@ class SideViewWindow(QDockWidget):
         inserted, deleted or renumbered."""
         return self.series.sectionOfFile(self.files[n], n)
 
+    @staticmethod
+    def _fileKey(name : str):
+        """What stays of a section's file name when the series is saved under
+        another name (Series.sectionOfFile)."""
+        number = section_map.fileNumber(name)
+        return name if number is None else number
+
     def _magNow(self, n : int):
         """The microns per pixel that the series has for section n."""
         return self.series.data["sections"][n]["mag"]
 
     def fieldChanged(self):
         """Point at the row of the section the field shows now."""
-        shown = self.mainwindow.field.section
-        file = self.series.sections.get(shown.n)
-        n = next((n for n in self.numbers if self.files[n] == file), None)
+        file = self.series.sections.get(self.mainwindow.field.section.n)
+        n = self.rows.get(self._fileKey(file)) if file is not None else None
         for picture in self.pictures.values():
             picture.setCurrent(n)
 
@@ -798,6 +827,6 @@ class SideViewWindow(QDockWidget):
         """Close, and let go of everything read from the series."""
         self.close()
         self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
-        self.files, self.numbers = {}, []
+        self.files, self.numbers, self.rows = {}, [], {}
         for picture in self.pictures.values():
             picture.setCut(None, [], [])

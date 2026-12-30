@@ -2030,9 +2030,9 @@ because a cut along x does not show an error along y.
   maximum of 50 sections on each side of the current section, and a width of 10
   µm.
 - **Height** starts at **Fill**. The rows then fill the height of the panel, and
-  it is easy to click one section. A label in the corner of the picture tells
-  you how much it is stretched. **To scale** uses the section thickness and does
-  not stretch the picture.
+  it is easy to click one section. If there are many sections, the panel
+  scrolls. A label in the corner shows the height multiplier. **To scale** uses
+  the section thickness and does not stretch the picture.
 - **Mark the object** puts a mark at each position where the trace of the
   object crosses the cut.
 - To see the section number of a row, put the pointer on it. To go to that
@@ -2043,9 +2043,9 @@ because a cut along x does not show an error along y.
 
 **Move the panel**
 
-To make the panel wider, drag its left edge. To use it as a separate window, or
-to put it at the left of the field, drag its title bar. To put a separate window
-back in its position, double-click its title bar.
+To make the panel wider, drag its left edge. Drag the title bar to make the
+panel a separate window, or to move it to the left of the field. To put a
+separate window back in its position, double-click its title bar.
 
 **Update the picture**
 

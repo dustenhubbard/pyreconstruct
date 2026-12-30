@@ -18,7 +18,7 @@ import zarr
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QTabBar
 
 from PyReconstruct.modules.backend.view import side_view as sv
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
@@ -456,21 +456,67 @@ def test_a_click_on_a_row_gives_the_keys_back_to_the_field(opened, main_window, 
     assert given == [True]
 
 
-def test_closed_from_its_tab_among_the_lists_and_opened_again(opened, main_window):
-    from PySide6.QtWidgets import QTabBar
+def test_closed_from_its_tab_beside_a_list_and_opened_again(opened, main_window):
     main_window.field.openList(list_type="object")
-    manager = main_window.field.table_manager
-    main_window.tabifyDockWidget(manager.tables["object"][0], opened)
+    objects = main_window.field.table_manager.tables["object"][0]
+    main_window.tabifyDockWidget(objects, opened)
+    opened.raise_()
     QTest.qWait(50)
-    bar = next(b for b in main_window.findChildren(QTabBar) if b.count() == 2 and b.parent() is main_window)
+    bar = next(
+        b for b in main_window.findChildren(QTabBar) if b.count() == 2 and b.parent() is main_window
+    )
     index = next(i for i in range(2) if bar.tabText(i) == opened.windowTitle())
-    manager._closeTabbedList(bar, index)
+    close = bar.tabButton(index, QTabBar.RightSide) or bar.tabButton(index, QTabBar.LeftSide)
+    QTest.mouseClick(close, Qt.LeftButton)
+    QTest.qWait(50)
     assert opened.isHidden()
-    assert manager.tables["object"][0].isVisible()
+    assert objects.isVisible() and objects.titleBarWidget() is None
     section = main_window.field.section
     section.selected_traces = [section.contours["d1"][0]]
     main_window.openSideView()
     assert opened.isVisible() and main_window.side_view is opened
+
+
+def test_the_menu_of_panels_does_not_list_it(opened, main_window):
+    """It would come back with the place it had in the series before."""
+    main_window.field.openList(list_type="object")
+    menu = main_window.createPopupMenu()
+    shown = [action.text() for action in menu.actions() if action.isVisible()]
+    assert shown and opened.windowTitle() not in shown
+
+
+def test_the_arrow_after_the_series_is_saved_under_another_name(opened, main_window, tmp_path, monkeypatch):
+    from PyReconstruct.modules.gui.main.main_window import FileDialog
+    monkeypatch.setattr(FileDialog, "get", lambda *a, **k: str(tmp_path / "RENAMED.jser"))
+    main_window.saveAsToJser()
+    assert main_window.series.sections[4] == "RENAMED.4"
+    opened.goToSection(4)
+    assert {picture.current for picture in opened.pictures.values()} == {4}
+
+
+def test_a_thin_section_has_a_row_to_click(qapp):
+    from PyReconstruct.modules.gui.popup.side_view import CutPicture
+    picture = CutPicture()
+    picture.resize(200, 100)
+    picture.setRoom(200)
+    picture.setStretch(None)
+    for last in (0.05, 0.005):
+        picture.setCut(cut(), list(range(100)), [0.05] * 99 + [last])
+        rows = {picture.rowAt(y) for y in range(picture.AXIS, picture.height())}
+        assert rows >= set(range(100)), last
+
+
+def test_a_number_left_in_a_box_does_not_read_after_closing(opened, main_window):
+    main_window.activateWindow()
+    opened.first.setFocus()
+    opened.first.selectAll()
+    QTest.keyClicks(opened.first, "2")
+    main_window.series.modified = False
+    main_window._releaseClosedSeries()
+    opened.redrawSoon()  # as the box does when closing takes the focus from it
+    QTest.qWait(400)
+    assert not opened.redraw_timer.isActive()
+    assert opened.isHidden() and not opened.sources
 
 
 def test_a_click_on_a_row_goes_to_its_section(opened, main_window):
