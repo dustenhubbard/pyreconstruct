@@ -169,6 +169,8 @@ class FieldWidgetBase:
         self.selected_type                  = None
         self.pointer_press_recorded : bool  = False
         self.press_hit_selection : bool     = False  # see pointerPress
+        self.selecting_outside : bool       = False  # see pointerPress
+        self.outside_selection              = None  # see selectTracesOutside
 
         self.lclick : bool                  = False
         self.rclick : bool                  = False
@@ -309,6 +311,8 @@ class FieldWidgetBase:
         self.selected_type        = None
         self.pointer_press_recorded = False
         self.press_hit_selection  = False
+        self.selecting_outside    = False
+        self.outside_selection    = None
         self.lclick               = False
         self.rclick               = False
         self.mclick               = False

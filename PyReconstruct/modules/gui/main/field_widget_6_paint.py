@@ -214,7 +214,9 @@ class FieldWidgetPaint(FieldWidgetMouse):
                 (self.mouse_mode == STAMP and self.is_drawing_rad)
             ):
                 closed = True
-                pen = QPen(QColor(255, 255, 255), 1)
+                # green while the drag selects what is outside its area
+                outside = self.mouse_mode == POINTER and self.selecting_outside
+                pen = QPen(QColor(88, 249, 162) if outside else QColor(255, 255, 255), 1)
                 pen.setDashPattern([4, 4])
             # if drawing host line
             if self.mouse_mode == HOST:

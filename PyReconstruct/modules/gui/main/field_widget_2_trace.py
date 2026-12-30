@@ -472,6 +472,68 @@ class FieldWidgetTrace(FieldWidgetBase):
             
         self.generateView(generate_image=False)
     
+    def outsideGroupObjects(self) -> set:
+        """The objects a Shift+drag selects from, asking for their groups the
+        first time.
+
+            Returns:
+                (set): the object names, empty if no group was chosen
+        """
+        object_groups = self.series.object_groups
+        existing = object_groups.getGroupList()
+        if not existing:
+            notify("Shift+drag selects from object groups. This series has none.")
+            return set()
+
+        # a group can be renamed or removed after it was chosen
+        chosen = [g for g in self.series.outside_groups if g in existing]
+        if not chosen:
+            response, confirmed = QuickDialog.get(
+                self,
+                [["Select traces outside the area from these object groups:"],
+                 [(True, "multicombo", existing)]],
+                "Select Outside",
+            )
+            if not confirmed:
+                return set()
+            chosen = response[0]
+            self.series.outside_groups = chosen
+
+        return {name for g in chosen for name in object_groups.getGroupObjects(g)}
+
+    def selectTracesOutside(self, pix_poly : list):
+        """Select the traces in the view outside an area drawn on the field.
+
+        Only the traces of the chosen object groups are considered. The result
+        replaces the selection. While that selection is unchanged, a further
+        area takes the traces inside it out, so several areas can be kept.
+
+            Params:
+                pix_poly (list): the area, as screen points
+        """
+        if self.hide_trace_layer:
+            return
+        names = self.outsideGroupObjects()
+        if not names:
+            return
+
+        inside, outside = self.section_layer.splitTracesByArea(pix_poly, names)
+        if not inside and not outside:
+            return
+
+        section = self.section
+        selected = section.selected_traces
+        if selected and self.outside_selection == (section, selected):
+            keep = set(inside)
+            outside = [t for t in selected if t not in keep]
+
+        section.deselectAllTraces()
+        # the view can list a just-added trace twice; select it once
+        for trace in dict.fromkeys(outside):
+            section.addSelectedTrace(trace)
+        self.outside_selection = (section, section.selected_traces.copy())
+        self.generateView(generate_image=False)
+
     def selectZtrace(self, ztrace_i : tuple):
         """Select/deselect a single ztrace point.
         

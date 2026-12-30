@@ -23,6 +23,7 @@ from PyReconstruct.modules.datatypes import (
     Flag
 )
 from PyReconstruct.modules.calc import (
+    centroid,
     pointInPoly,
     pixmapPointToField,
     fieldPointToPixmap,
@@ -288,6 +289,31 @@ class TraceLayer():
         #                     ztraces_in_poly.append((ztrace, i))
 
         return traces_in_poly
+
+    def splitTracesByArea(self, pix_poly : list, names : set) -> tuple:
+        """Split the traces in the view by whether their center is in an area.
+
+        A trace on the edge goes with its centroid, so each trace is on
+        exactly one side.
+
+            Params:
+                pix_poly (list): a list of screen points
+                names (set): the names of the objects to look at
+            Returns:
+                (list[Trace], list[Trace]): the traces inside, the traces
+                outside. Both are empty when the points enclose no area.
+        """
+        inside, outside = [], []
+        exterior = getExterior(pix_poly) if len(pix_poly) > 2 else []
+        if len(exterior) < 3:
+            return inside, outside
+
+        for trace in self.traces_in_view:
+            if trace.name in names:
+                center = centroid(self.traceToPix(trace))
+                (inside if pointInPoly(*center, exterior) else outside).append(trace)
+
+        return inside, outside
 
     def getZsegment(self, pix_x : float, pix_y : float, radius = 10):
         """Find the closest ztrace segment (does not have a point on the section).
