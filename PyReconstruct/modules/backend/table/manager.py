@@ -599,10 +599,24 @@ class TableManager():
         self.updateFlags()
     
     def changeSection(self, section : Section):
-        """Change the current section."""
+        """Change the current section.
+
+        A Trace List that is not built again, because of Ctrl+C or an error,
+        is left empty: a row names its trace by its place in the section, and
+        an old row could name another trace of the new one. The next section
+        change or Refresh fills it.
+        """
         self.section = section
-        for table in self.tables["trace"]:
-            self.recreateTable(table)
+        waiting = list(self.tables["trace"])
+        try:
+            while waiting:
+                self.recreateTable(waiting[0])
+                del waiting[0]
+        except BaseException:
+            for table in waiting:
+                table.clearRows()
+                table.section = section
+            raise
     
     def toggleCuration(self):
         """Quick shortcut to toggle curation on/off for the object lists.
