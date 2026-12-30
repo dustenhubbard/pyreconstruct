@@ -1,18 +1,19 @@
 # PyReconstruct User Guide
 
-PyReconstruct is a desktop application for tracing, annotating, and
-3D-reconstructing serial-section and volume electron-microscopy (EM) data. This
-guide covers installing PyReconstruct, opening and building a series, the
-tracing tools, the data lists, alignment, 3D reconstruction, and backups.
+PyReconstruct is a desktop application for serial-section and volume
+electron-microscopy (EM) data. Use it to trace, annotate and reconstruct
+structures in 3D. This guide tells you how to install PyReconstruct, make a
+series and use the tracing tools. It also gives information about the data
+lists, alignment, 3D reconstruction and backups.
 
 > **About screenshots.** The screenshots and clips show PyReconstruct on macOS
 > with a small test series.
 
-> **Shortcuts.** The shortcuts in this guide are the defaults. On macOS, use
-> `Cmd` for `Ctrl` and `Option` for `Alt`. On Windows and Linux, use `Ctrl` for
-> `Cmd` and `Alt` for `Option`.
-> [Keyboard shortcuts](#13-keyboard-shortcuts) lists both forms and says how to
-> change them. To find a command by name, press `Cmd+K`
+> **Shortcuts.** This guide shows the default shortcuts. On macOS, `Cmd`
+> replaces `Ctrl`, and `Option` replaces `Alt`. On Windows and Linux, `Ctrl`
+> replaces `Cmd`, and `Alt` replaces `Option`.
+> [Keyboard shortcuts](#13-keyboard-shortcuts) shows the two forms and tells
+> you how to change them. To find a command by name, press `Cmd+K`
 > ([Getting help](#14-getting-help)).
 
 ---
@@ -34,59 +35,66 @@ tracing tools, the data lists, alignment, 3D reconstruction, and backups.
 13. [Keyboard shortcuts](#13-keyboard-shortcuts)
 14. [Getting help](#14-getting-help)
 
-The guide ends with the [Credits](#credits).
+The [Credits](#credits) are at the end of the guide.
 
 ---
 
 ## 1. Installing PyReconstruct
 
-Install PyReconstruct with a one-click installer (recommended for most users)
-or from source (for developers and other platforms).
+There are two methods to install PyReconstruct. We recommend the one-click
+installer for most users. Developers, and users of other platforms, can install
+from source.
 
 ### One-click installers (Windows, macOS, and Linux)
 
-Download the build for your platform from the current stable release, **v1.26.0**.
-Windows, macOS, and the Linux AppImage include Python. Each link below downloads
-that platform's installer directly; every build, its SHA-256 checksum, and past
-versions are on the
-**[Releases page](https://github.com/dustenhubbard/PyReconstruct/releases/latest)**.
+Download the build for your platform from the
+current stable release, **v1.26.0**. The Windows, macOS and Linux AppImage
+builds include Python. Each link below downloads the installer for that
+platform. The
+**[Releases page](https://github.com/dustenhubbard/PyReconstruct/releases/latest)**
+has all builds, their SHA-256 checksums and the previous versions.
 
 #### Windows
 
 1. Download
-   [`PyReconstruct-1.26.0-Windows-x86_64-Setup.exe`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-Windows-x86_64-Setup.exe)
-   and run it.
-2. The builds are unsigned for now, so Windows SmartScreen may warn that the
-   publisher is unknown. Click **More info**, then **Run anyway**.
-3. Choose **Install for me only**, which needs no administrator rights, or
-   **Install for all users**, which asks for an administrator.
+   [`PyReconstruct-1.26.0-Windows-x86_64-Setup.exe`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-Windows-x86_64-Setup.exe).
+2. Open the downloaded file. The builds are not signed at this time. Thus,
+   Windows SmartScreen can show a warning that the publisher is unknown.
+3. If the warning shows, click **More info**, then click **Run anyway**.
+4. Select one of these modes:
+    - **Install for me only**: administrator rights are not necessary.
+    - **Install for all users**: an administrator must approve the
+      installation.
 
-To upgrade, run a newer installer and choose the same mode and folder. From a
-terminal, `/CURRENTUSER` and `/ALLUSERS` select the same modes.
+To upgrade, open a newer installer and select the same mode and the same
+folder. In a terminal, `/CURRENTUSER` and `/ALLUSERS` select the same modes.
 
 The installer adds the `pyreconstruct` and `pyrecon` terminal commands to your
-PATH, or to the system PATH for all users. Open a new terminal to use them.
+PATH. If you install for all users, it adds them to the system PATH. Open a new
+terminal to use these commands.
 
 #### macOS
 
-1. Download
-   [`PyReconstruct-1.26.0-macOS-arm64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-arm64.dmg)
-   for Apple Silicon, or
-   [`PyReconstruct-1.26.0-macOS-x86_64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-x86_64.dmg)
-   for an Intel Mac.
-2. Open the `.dmg` and drag **PyReconstruct** onto the **Applications** shortcut.
-3. Open PyReconstruct. It is signed with a Developer ID and notarized by Apple,
-   so the first launch shows the usual question for an app downloaded from the
-   internet. Click **Open**.
+1. Download the file for your Mac:
+    - Apple Silicon:
+      [`PyReconstruct-1.26.0-macOS-arm64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-arm64.dmg)
+    - Intel:
+      [`PyReconstruct-1.26.0-macOS-x86_64.dmg`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-macOS-x86_64.dmg)
+2. Open the `.dmg` file.
+3. Drag **PyReconstruct** onto the **Applications** shortcut.
+4. Open PyReconstruct. It has a Developer ID signature, and Apple notarized it.
+   The first time, macOS shows its usual message for an application from the
+   internet.
+5. Click **Open**.
 
 ![The PyReconstruct installer window on macOS: the PyReconstruct app icon on the left, an arrow, and the Applications folder shortcut on the right.](assets/images/user-guide/01-macos-dmg-window.png)
 
-`/Applications` makes PyReconstruct available to all users. For a per-user
-install, drag PyReconstruct into `~/Applications` instead. Replacing a shared
-copy may require an administrator's approval.
+If you put PyReconstruct in `/Applications`, all users can use it. To install
+it for one user, drag it into `~/Applications`. If you replace a shared copy,
+approval from an administrator can be necessary.
 
-Versions before 1.24.0 were not signed. To open one of those, clear the
-quarantine flag once in Terminal:
+Versions before 1.24.0 do not have a signature. To open one of these versions,
+use this command one time in Terminal. It clears the quarantine flag:
 
 ```
 xattr -dr com.apple.quarantine /Applications/PyReconstruct.app
@@ -94,26 +102,34 @@ xattr -dr com.apple.quarantine /Applications/PyReconstruct.app
 
 #### Linux
 
-On x86_64 Linux with glibc 2.28 or newer, install the AppImage with one command:
+On x86_64 Linux with glibc 2.28 or newer, use this command to install the
+AppImage:
 
 ```
 curl -fsSL https://pyreconstruct.org/install.sh | bash
 ```
 
-It needs no root and no Python, and it adds a `pyreconstruct` command and a menu
-entry. If FUSE is missing, its launcher unpacks PyReconstruct before each
-launch, which is slower, and the installer suggests a FUSE package.
+Root access and Python are not necessary. The installer adds a `pyreconstruct`
+command and a menu entry. If FUSE is missing, the launcher unpacks
+PyReconstruct each time you start it. This is slower, and the installer
+recommends a FUSE package.
 
-- To update, run the same command again.
-- For PyReconstruct Dev, the nightly build ([Update channels](#update-channels)),
-  end the command with `bash -s -- --dev`.
-- To uninstall, end it with `bash -s -- --uninstall`, or with
-  `bash -s -- --uninstall --dev` for Dev.
+- To update, use the same command again.
+- To install PyReconstruct Dev, the nightly build
+  ([Update channels](#update-channels)), end the command with
+  `bash -s -- --dev`.
+- To uninstall, end the command with `bash -s -- --uninstall`. For Dev, use
+  `bash -s -- --uninstall --dev`.
 
-You can also download
-[`PyReconstruct-1.26.0-linux-x86_64.AppImage`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-linux-x86_64.AppImage),
-mark it executable, and run it (without FUSE, add `--appimage-extract-and-run`).
-Or install from source with a system **Python 3.11, 3.12 or 3.13**:
+You can also install the AppImage manually:
+
+1. Download
+   [`PyReconstruct-1.26.0-linux-x86_64.AppImage`](https://github.com/dustenhubbard/PyReconstruct/releases/download/v1.26.0/PyReconstruct-1.26.0-linux-x86_64.AppImage).
+2. Make the file executable.
+3. Open the file. If you do not have FUSE, start the file from a terminal and
+   add `--appimage-extract-and-run` after the file name.
+
+You can also install from source with a system **Python 3.11, 3.12 or 3.13**:
 
 ```
 curl -fsSL https://pyreconstruct.org/install-from-source.sh | bash
@@ -121,33 +137,46 @@ curl -fsSL https://pyreconstruct.org/install-from-source.sh | bash
 
 ### From source (other platforms and developers)
 
-PyReconstruct needs **Python 3.11, 3.12 or 3.13**. Your system `python3` may be
-newer, and an install against it fails. The steps below use
-[uv](https://docs.astral.sh/uv/getting-started/installation/), which downloads
-Python 3.11 for you without changing your system Python. Install uv first; you
-also need Git. For 3.12 or 3.13, change `--python 3.11` to match.
+PyReconstruct must have **Python 3.11, 3.12 or 3.13**. Your system `python3`
+can be newer, and PyReconstruct does not install with a newer version. The
+steps below use [uv](https://docs.astral.sh/uv/getting-started/installation/).
+uv downloads Python 3.11 and does not change your system Python. For Python
+3.12 or 3.13, change `--python 3.11` to that version.
 
-For a quick, non-editable install of the latest unreleased code on `main`,
-create an environment:
+Install uv and Git before you start.
 
-```
-uv venv --python 3.11
-```
+**Install the newest code**
 
-Activate it with `source .venv/bin/activate` on macOS and Linux, or with
-`.venv\Scripts\Activate.ps1` in Windows PowerShell. Then:
+This procedure installs the newest unreleased code from `main`. The
+installation is not editable.
 
-```
-uv pip install git+https://github.com/dustenhubbard/PyReconstruct
-PyReconstruct
-```
+1. Make an environment:
 
-If you already have `python3.11` on PATH, plain `venv` and `pip` work in place
-of uv: `python3.11 -m venv .venv`, activate it the same way, then
-`pip install git+https://github.com/dustenhubbard/PyReconstruct`.
+    ```
+    uv venv --python 3.11
+    ```
 
-For development, clone the repository and let uv build the environment from the
-committed `uv.lock`:
+2. Activate the environment. On macOS and Linux, use
+   `source .venv/bin/activate`. In Windows PowerShell, use
+   `.venv\Scripts\Activate.ps1`.
+3. Install and start PyReconstruct:
+
+    ```
+    uv pip install git+https://github.com/dustenhubbard/PyReconstruct
+    PyReconstruct
+    ```
+
+If `python3.11` is on your PATH, you can use `venv` and `pip` as an alternative
+to uv:
+
+1. Use `python3.11 -m venv .venv`.
+2. Activate the environment as shown above.
+3. Use `pip install git+https://github.com/dustenhubbard/PyReconstruct`.
+
+**Install for development**
+
+Clone the repository. uv then builds the environment from the `uv.lock` file in
+the repository:
 
 ```
 git clone https://github.com/dustenhubbard/PyReconstruct
@@ -156,188 +185,233 @@ uv sync
 uv run PyReconstruct
 ```
 
-Plain `venv` works here too: in an activated environment, `pip install -e .`
-makes an editable install. For the full development setup, see
+You can also use `venv` here. In an activated environment, `pip install -e .`
+makes an editable installation. For the full development procedure, refer to
 [CONTRIBUTING.md](https://github.com/dustenhubbard/PyReconstruct/blob/main/CONTRIBUTING.md)
 and [DEV_UV.md](DEV_UV.md).
 
 ### Starting PyReconstruct
 
-- From an installer: open **PyReconstruct** like any other application, or
-  double-click a `.jser` file if PyReconstruct is its default application. In a
-  new terminal, `pyreconstruct path/to/series.jser` opens that series; for
-  PyReconstruct Dev the command is `pyreconstruct-dev`. On Linux,
-  if the command isn't found, use the full path the installer printed. On macOS
-  the commands are set up the first time PyReconstruct runs.
-- From a source install: run `PyReconstruct`, or
-  `PyReconstruct path/to/series.jser` to open a series. `PyReconstruct --help`
-  lists the other options.
+**If you used an installer**
+
+- Open **PyReconstruct** the same as other applications.
+- If PyReconstruct is the default application for `.jser` files, you can also
+  double-click a `.jser` file.
+- To open a series from a new terminal, use
+  `pyreconstruct path/to/series.jser`. For PyReconstruct Dev, the command is
+  `pyreconstruct-dev`.
+
+On Linux, if the terminal cannot find the command, use the full path that the
+installer showed. On macOS, PyReconstruct installs the commands the first time
+you start it.
+
+**If you installed from source**
+
+- To start PyReconstruct, use `PyReconstruct`.
+- To open a series, use `PyReconstruct path/to/series.jser`.
+- To see the other options, use `PyReconstruct --help`.
 
 ---
 
 ## 2. Keeping PyReconstruct up to date
 
-PyReconstruct installed from the Windows or macOS installer can update itself.
-The updater downloads the new build from GitHub Releases and **verifies it
-against a published SHA-256 checksum before installing**. If the checksum can't
-be reached or doesn't match, nothing is installed. On Linux,
-**Help ▸ Check for updates…** shows the terminal command that updates your
-installation ([Linux](#linux)).
+If you used the Windows or macOS installer, PyReconstruct can update itself.
+The updater downloads the new build from GitHub Releases. It **compares the
+build with a published SHA-256 checksum before it installs the build**. If the
+updater cannot get the checksum, or if the checksum does not agree, the updater
+does not install the build.
+
+On Linux, **Help ▸ Check for updates…** shows the terminal command that updates
+your installation ([Linux](#linux)).
 
 ### Update channels
 
-PyReconstruct comes as two builds that install side by side:
+PyReconstruct has two builds. You can install the two builds on the same
+computer.
 
-- **PyReconstruct** follows the **Stable** channel: builds tagged `vX.Y.Z`, for
-  everyday work.
-- **PyReconstruct Dev** follows the **Nightly** channel: early features with
-  less testing, tagged `vX.Y.Z.devYYYYMMDDHHMM`, with the date and time in UTC.
-  A new build is scheduled daily when there are new commits.
+- **PyReconstruct** uses the **Stable** channel. Use this build for your usual
+  work. Its tags have the form `vX.Y.Z`.
+- **PyReconstruct Dev** uses the **Nightly** channel. This build has early
+  features that had less testing. Its tags have the form
+  `vX.Y.Z.devYYYYMMDDHHMM`, with the date and time in UTC. There is a schedule
+  for one new build each day if there are new commits.
 
-Each build only offers updates from its own channel, so updating Dev keeps
-Stable in place. No setting switches channels. To install the other build, use
-the download link in the **Help** menu.
+Each build shows updates only from its channel. Thus, when you update Dev,
+Stable does not change. There is no setting to change the channel. To install
+the other build, use the download link in the **Help** menu.
 
 ### Checking for updates
 
 ![The update rows of the Help menu: Check for updates…, Automatically check for updates, which is checked, and Download PyReconstruct Dev (nightly)….](assets/images/user-guide/02-help-menu-updates.png)
 
-These steps are for updates that use the Windows or macOS installer. Eligible
-PyReconstruct Dev installs prepare the update for the next quit instead, as
-described below.
+Use these steps for updates with the Windows or macOS installer. Some
+installations of PyReconstruct Dev prepare the update for the next quit as an
+alternative. The end of this section gives more information.
 
-1. Choose **Help ▸ Check for updates…**. PyReconstruct checks GitHub Releases on
-   its channel. A message tells you if you're already up to date, or if the
-   channel has no installer for your platform.
-2. If there's a newer build, an update dialog shows the new version, the
-   download size, and a link to the release notes. Click **Download & Install**.
-3. PyReconstruct verifies the download, asks you to save any unsaved work,
-   closes, and opens the installer. Canceling the close cancels the installer
-   too.
-4. Complete the installation, then start PyReconstruct again:
-    - Windows, installed for you only: no administrator rights are needed.
-    - Windows, installed for all users: an administrator must run the
-      downloaded installer, choose **Install for all users**, and select the
-      existing installation folder.
-    - macOS: open the downloaded disk image and replace the existing copy in
-      `/Applications` or `~/Applications`. If you can't write to that folder,
-      an administrator must do it.
+1. Select **Help ▸ Check for updates…**. PyReconstruct looks for a newer build
+   on its channel in GitHub Releases. A message tells you if you have the
+   newest build, or if the channel has no installer for your platform.
+2. If there is a newer build, the update dialog shows. It shows the new
+   version, the download size and a link to the release notes. Click **Download
+   & Install**.
+3. PyReconstruct makes sure that the download is correct. If there are changes
+   that you did not save, it then tells you to save them. Save your work.
+4. PyReconstruct closes and opens the installer. If you cancel the close, you
+   also cancel the installer.
+5. Complete the installation:
+    - Windows, installed for one user: administrator rights are not necessary.
+    - Windows, installed for all users: an administrator must open the
+      downloaded installer, select **Install for all users** and select the
+      current installation folder.
+    - macOS: open the downloaded disk image and replace the copy in
+      `/Applications` or `~/Applications`. If you cannot write to that folder,
+      an administrator must do this step.
 
-    The update dialog says when an administrator is needed.
+    The update dialog tells you when an administrator is necessary.
+6. Start PyReconstruct again.
 
 ![The update dialog offering 9.9.9, an example version that does not exist: You have 1.25.0, channel Stable, download 178.7 MB, a Release notes for 9.9.9 link, and Later and Download & Install buttons.](assets/images/user-guide/02-update-dialog.png)
 
-The picture shows an example offer. Version 9.9.9 does not exist.
+The picture shows an example. There is no version 9.9.9.
 
-After a Stable update, PyReconstruct shows What's New once, unless you've turned
-off **Help ▸ Show What's new after each update**.
+After a Stable update, PyReconstruct shows What's New one time. To prevent
+this, set **Help ▸ Show What's new after each update** to off.
 
-PyReconstruct Dev's update dialog also lists the changes in the offered nightly
-and in the skipped nightlies that are still published. Eligible Dev installs
-stage the update for the next quit and offer **Restart Now**; if you cancel at
-the save prompt, the update stays staged for a later quit. Nightlies skip the
-What's New popup.
+The update dialog of PyReconstruct Dev also shows the changes in the new
+nightly. It includes the changes in the nightlies that you skipped, if they are
+available on GitHub. Some Dev installations prepare the update for the next
+quit and show **Restart Now**. If you cancel when PyReconstruct tells you to
+save, the update stays prepared for a subsequent quit. Nightlies do not show
+the What's New popup.
 
 ### Checking automatically on startup
 
-**Help ▸ Automatically check for updates** turns the startup check on or off. It
-is **on by default**. When it's on, an installed build normally checks for new
-updates in the background at most **once every 24 hours**. A Dev update you
-already chose can be prepared again at the next launch, even with automatic
-checking off. If there's a newer build, a download icon
-appears on the right of the status bar. Hover over it to see **Update
-available** and the version. The icon stays across launches until you click it,
-and a click opens the update just like **Help ▸ Check for updates…**. Turning
-the automatic check off also removes the icon.
+**Help ▸ Automatically check for updates** controls the check at startup. The
+**default is on**. When it is on, an installed build usually looks for updates
+in the background a maximum of **one time in 24 hours**. If you selected a Dev
+update before, PyReconstruct can prepare it again at the next start. This can
+occur when the automatic check is off.
+
+If there is a newer build, a download icon shows on the right of the status
+bar. Put the pointer on the icon to see **Update available** and the version.
+The icon stays when you start PyReconstruct again, until you click it. A click
+opens the update, the same as **Help ▸ Check for updates…**. If you set the
+automatic check to off, PyReconstruct also removes the icon.
 
 ![The update icon on the right of the status bar, with an example version shown on hover.](assets/images/user-guide/02-update-notice.png)
 
 ### Source / `pip` installs
 
-A source install updates the way it was installed:
+To update a source installation, use the same method that you used to install
+it.
 
-- After the quick uv install, activate the environment and run
+- **Quick uv installation:** activate the environment and use
   `uv pip install --upgrade git+https://github.com/dustenhubbard/PyReconstruct`.
-- In a uv checkout, run `git pull`, then `uv run PyReconstruct`, which re-syncs
-  `.venv` to the lockfile. With an editable install (`pip install -e .`),
-  `git pull` is usually all you need, since the working tree is what runs.
-- After the Linux source installer, **Help ▸ Check for updates…** checks its
-  release channel and shows the command that reinstalls it.
-- In an environment that has `pip` (a plain `venv`), **Help ▸ Check for
-  updates…** asks for a Git branch, starting with your saved choice or `main`,
-  then reinstalls PyReconstruct from it with `pip` and restarts.
-  `PyReconstruct --update` reinstalls the branch it detects, or `main` if it
-  finds none, and `PyReconstruct --switch <branch>` reinstalls from the branch
-  you name. The uv environments above have no `pip`, so all of this fails there
-  and PyReconstruct stays as it was. Update those with the uv commands above.
+- **uv checkout:** use `git pull`, then use `uv run PyReconstruct`. The second
+  command makes `.venv` agree with the lockfile again.
+- **Editable installation** (`pip install -e .`): `git pull` is usually
+  sufficient, because PyReconstruct uses the files in the working tree.
+- **Linux source installer:** select **Help ▸ Check for updates…**.
+  PyReconstruct examines its release channel and shows the command that
+  installs it again.
+- **Environment that has `pip`** (a plain `venv`): select **Help ▸ Check for
+  updates…**. PyReconstruct tells you to enter a Git branch. The initial value
+  is your saved branch or `main`. PyReconstruct then installs that branch with
+  `pip` and starts again.
 
-A source install on `main` is the supported way to follow every commit.
+In an environment that has `pip`, you can also use these commands:
+
+- `PyReconstruct --update` finds the current branch and installs it again. If
+  it finds no branch, it installs `main`.
+- `PyReconstruct --switch <branch>` installs the branch that you specify.
+
+The uv environments above do not have `pip`. Thus, these `pip` updates do not
+operate there, and PyReconstruct does not change. Update these environments
+with the uv commands above.
+
+If you want each new commit, use a source installation on `main`. This is the
+supported method.
 
 ---
 
 ## 3. Core concepts
 
-PyReconstruct is organized around serial-section microscopy: a block of tissue is
-cut into an ordered stack of thin sections, each imaged, and structures are traced
-through the stack.
+PyReconstruct is for serial-section microscopy. In this method, a block of
+tissue is cut into a stack of thin sections. A microscope makes an image of
+each section. You then trace structures through the stack.
 
 ### Key terms
 
-- **Series**: a complete project, made of an ordered set of sections plus
-  series-wide settings. You work on one series at a time. A series is stored as
-  a single `.jser` file ([The `.jser` file](#the-jser-file)).
-- **Section**: one cross-section in the stack. Each section has a number, a
-  background **image**, a **magnification** (`mag`, also called the calibration,
-  in µm per image pixel), a **thickness** (in µm), brightness/contrast, and its
-  own set of traces.
-- **Trace**: a single connected shape or curve drawn on one section. A trace can
-  be **closed** (an outline enclosing area, such as a cell cross-section) or
-  **open** (a curve with length but no enclosed area, such as a process or a
-  measurement line).
-- **Contour**: all traces with the same name **on a single section**.
-- **Object**: all traces with the same name **anywhere in the series**. Objects
-  are what you reconstruct in 3D and measure in the
-  [Object list](#object-list). No separate step makes an object: traces that
-  share a name are one object.
-- **Z-trace**: a single curve that runs **across sections** (each point has a
-  section number), used to measure distances through the volume.
-- **Flag**: a labeled, optionally colored marker placed at a point on a section,
-  with comments and a resolved/unresolved state. Use flags for to-do notes,
-  questions, and review.
-- **Transform**: a section's affine transform, six numbers `a b c d e f`: `a b d
-  e` give rotation/shear/scale and `c f` give x/y translation. The **same**
-  transform is applied to the section's image *and* its traces, so traces stay
-  fixed to the image.
-- **Alignment**: a named set of per-section transforms across the series. A
-  series can have several alignments and you can switch between them
-  ([Alignment](#10-alignment)).
-- **Host / inhabitant**: an optional parent/child relationship between objects.
-  One object (the inhabitant) can be hosted by another. Hosts keep related
-  structures organized and group them in the 3D scene.
+- **Series**: A full project. It contains a set of sections in sequence and the
+  settings for the series. You can work on only one series at a time.
+  PyReconstruct keeps a series in one `.jser` file
+  ([The `.jser` file](#the-jser-file)).
+- **Section**: One slice in the stack. Each section has:
+    - A number
+    - A background **image**
+    - A **magnification** (`mag`) in µm for each image pixel. The magnification
+      is also known as the calibration.
+    - A **thickness** in µm
+    - Values for brightness and contrast
+    - Its traces.
+- **Trace**: One connected shape or curve on one section. There are two types:
+    - A **closed** trace is an outline around an area. An example is the
+      outline of a cell.
+    - An **open** trace is a curve that has a length but no area. Examples are
+      a process and a measurement line.
+- **Contour**: All traces that have the same name **on one section**.
+- **Object**: All traces that have the same name **in the full series**. You
+  can reconstruct objects in 3D and measure them in the
+  [Object list](#object-list). There is no special step to make an object.
+  Traces with the same name are one object.
+- **Z-trace**: One curve that goes **across sections**. Each point has a
+  section number. Use a z-trace to measure distances through the volume.
+- **Flag**: A marker at a point on a section. A flag has a label, comments and
+  a condition (resolved or unresolved). It can also have a color. Use flags for
+  tasks, questions and inspections.
+- **Transform**: The affine transform of a section, with six numbers
+  (`a b c d e f`). The numbers `a b d e` give the rotation, the shear and the
+  scale. The numbers `c f` give the x and y translation. PyReconstruct applies
+  the **same** transform to the image and to the traces. Thus, the traces stay
+  in position on the image.
+- **Alignment**: A set of transforms with a name. The set has transforms for
+  the sections of the series. A series can have more than one alignment, and
+  you can change from one to a different one ([Alignment](#10-alignment)).
+- **Host / inhabitant**: A relation between two objects. One object (the
+  inhabitant) can have a different object as its host. This relation is
+  optional. Hosts keep related structures organized. They also put these
+  structures in groups in the 3D scene.
 
 ### The `.jser` file
 
-A `.jser` file is a JSON document with the series-level settings, the
-per-section data (including each section's image filename, magnification, and
-thickness), and the edit history.
+A `.jser` file is a JSON document. It contains:
 
-**The `.jser` does not contain the images themselves.** It stores their
-filenames, and the image files stay in the series' image folder. If you move or
-share a series, take the images along
-([Opening an existing series](#opening-an-existing-series) says how
-PyReconstruct finds them again).
+- The settings for the series
+- The data for each section, which includes the image file name, the
+  magnification and the thickness
+- The edit history.
 
-While a series is open, PyReconstruct unpacks it into a hidden working folder
-next to the `.jser` and repacks it when you save. Your unsaved work is in that
-folder, so don't move or delete it.
+**The `.jser` file does not contain the images.** For each image, it contains
+only the file name. The image files stay in the image folder of the series. If
+you move or share a series, also move or share the images.
+[Opening an existing series](#opening-an-existing-series) tells you how
+PyReconstruct finds the images again.
+
+While a series is open, PyReconstruct unpacks it into a hidden working folder.
+This folder is adjacent to the `.jser` file. PyReconstruct packs the series
+again when you save.
+
+**CAUTION: Do not move or delete the working folder. It contains your unsaved
+work.**
 
 ### Images and Zarr
 
-Section images can be **JPG/JPEG, PNG, TIF/TIFF, or BMP**.
+The section images can be **JPG/JPEG, PNG, TIF/TIFF or BMP** files.
 
-For large images, PyReconstruct can use multiscale **Zarr** image stores, which
-load only the parts of the image needed for the current view rather than the
-whole image on every section change. To convert a series' images, see
+For large images, PyReconstruct can use multiscale **Zarr** image stores. With
+a Zarr, PyReconstruct loads only the parts of the image that are necessary for
+the current view. It does not load the full image at each section change. To
+convert the images of a series, refer to
 [Image directory and Zarr conversion](#image-directory-and-zarr-conversion).
 
 ---
@@ -346,25 +420,26 @@ whole image on every section change. To convert a series' images, see
 
 ### The welcome series
 
-When PyReconstruct starts with no file, it opens the **welcome series**, a small
-demo you can use to try the tools. Changes to it can't be saved or backed up,
-and PyReconstruct closes it without asking. Create or open a series of your own
-to keep your work.
+If you start PyReconstruct without a file, it opens the **welcome series**.
+This is a small example that you can use to try the tools. You cannot save the
+changes or make a backup of them. PyReconstruct closes the welcome series and
+does not show a message. To keep your work, make or open a different series.
 
-PyReconstruct records a **username** with the edits you make. It starts as your
-computer login name; change it anytime under **File ▸ Change username…**.
+PyReconstruct records a **username** with your edits. The initial username is
+the login name of your computer. To change it, select **File ▸ Change
+username…**.
 
 ![The main window on first launch, showing the welcome series: a PyReconstruct logo image on the field, with the tool palette on the right and the trace palette at the bottom.](assets/images/user-guide/04-welcome-series.png)
 
 ### Opening an existing series
 
-**File ▸ Open series…** (`Cmd+O`) opens a `.jser` file.
+To open a `.jser` file, select **File ▸ Open series…** (`Cmd+O`).
 
-**File ▸ Open recent series** lists the last ten series you opened, newest
-first, without the one already open or paths that no longer exist. **Clear
-recents** empties the list.
+**File ▸ Open recent series** shows the last ten series that you opened. The
+newest is first. The list does not include the open series or files that
+PyReconstruct cannot find. To empty the list, select **Clear recents**.
 
-**File ▸ Close series** returns to the welcome series. It doesn't quit
+**File ▸ Close series** goes back to the welcome series. It does not quit
 PyReconstruct.
 
 <figure class="clip" markdown>
@@ -373,179 +448,247 @@ PyReconstruct.
 
 [▶ 6 s · loops](assets/videos/user-guide/04-open-series.mp4){ .clip-src }
 
-<figcaption markdown>**File ▸ Open series…**, then pick the `.jser` file. The file dialog is left out here.</figcaption>
+<figcaption markdown>**File ▸ Open series…**, then select the `.jser` file. The clip does not show the file dialog.</figcaption>
 </figure>
 
 ![A small test series open on section 0: a star, a circle, a triangle, a diamond and a rectangle traced over a gray image.](assets/images/user-guide/04-series-open.png)
 
-If PyReconstruct can't find a series' images when it opens, it looks for the
-current section's image file next to the `.jser`. If that isn't there either,
-it asks "Images not found. Would you like to locate them?" Choose **Yes** to
-pick the image folder, or **No** to open without the images. You can pick the
-folder or Zarr later with **Series ▸ Images ▸ Find/change image directory**.
+If PyReconstruct cannot find the images when it opens a series, it looks for
+the image of the current section adjacent to the `.jser` file. If the image is
+not there, PyReconstruct shows "Images not found. Would you like to locate
+them?"
 
-A series with no series code asks for one when it opens
-([step 6 below](#creating-a-new-series-from-images)).
+- Select **Yes** to find the image folder.
+- Select **No** to open the series without the images.
+
+To select the folder or the Zarr subsequently, use **Series ▸ Images ▸
+Find/change image directory**.
+
+If a series has no series code, PyReconstruct tells you to enter one when the
+series opens ([step 6 below](#creating-a-new-series-from-images)).
 
 #### Recovering an unsaved session
 
-If PyReconstruct stops unexpectedly (a crash, for example) and leaves its
-working folder behind, it can recover the work recorded there. The next time you
-open that series, it asks "An unsaved version of this series has been found.
-Would you like to open it?" This is only for a crash: if you choose not to save
-when you close a series, the unsaved work is gone.
+If PyReconstruct stops suddenly, for example because of a crash, the working
+folder can stay on the disk. PyReconstruct can recover the work from this
+folder. The next time you open the series, it shows this message: "An unsaved
+version of this series has been found. Would you like to open it?"
 
-- **Yes** opens the unsaved work. Check it, then save.
-- **No** deletes the unsaved work for good and opens the series as last saved.
-  If you aren't sure, click **Yes**.
+This is only for a crash. If you close a series and select not to save,
+PyReconstruct discards the unsaved work.
 
-Sometimes PyReconstruct can't tell which file in the working folder is which
-section, for example when the series file lists a file that is missing or lists
-a section or a file number twice, or when more than one file has a section's
-file number. Then it says why, in place of that question, and offers two
-choices:
+**CAUTION: If you are not sure, click Yes. If you click No, PyReconstruct
+permanently deletes the unsaved work.**
 
-- **Open last saved** moves the working folder aside, whole, to the path the
-  message shows, and opens the series as last saved. PyReconstruct doesn't
-  delete that folder.
-- **Cancel** opens nothing and leaves the working folder as it is.
+- **Yes** opens the unsaved work. Examine it, then save.
+- **No** deletes the unsaved work and opens the last saved version of the
+  series.
 
-If PyReconstruct can't move the folder aside, it says so and opens nothing.
-Don't delete the working folder: it may contain unsaved changes. Check that you
-have permission to rename folders where the series is saved, then open the
-series again.
+**If PyReconstruct cannot identify the section files**
 
-If PyReconstruct can't read the series file in the working folder, which lists
-its section files, or another file there it needs to check that list, or the
-folder has series files only under other names, it says the unsaved version
-can't be opened, in place of that question. It opens nothing and leaves the
-folder as it is. Don't delete or rename anything in it, and back it up before
-troubleshooting. PyReconstruct reads and saves the series file by the series'
-own name. A copy or a link under another name, even one that differs only in
-capitals, is never used in its place.
+Sometimes PyReconstruct cannot identify the section for each file in the
+working folder. For example, this can occur when:
 
-If the series is open in another PyReconstruct window, PyReconstruct shows
-**Series In Use** and doesn't open it, since two windows writing one series can
-corrupt it. Close it there first. Just after a crash, wait ten seconds and try
-again.
+- The series file refers to a missing file
+- The series file contains a section or a file number two times
+- More than one file has the file number of a section.
+
+PyReconstruct then shows a different message. It tells you the cause and gives
+you two alternatives:
+
+- **Open last saved** moves the full working folder to the path in the message.
+  It then opens the last saved version of the series. PyReconstruct does not
+  delete the folder that it moved.
+- **Cancel** does not open the series and does not change the working folder.
+
+If PyReconstruct cannot move the folder, it tells you and does not open the
+series.
+
+**CAUTION: Do not delete the working folder. It can contain unsaved changes.**
+
+Make sure that you have permission to change folder names in the location of
+the series. Then, open the series again.
+
+**If PyReconstruct cannot open the unsaved version**
+
+A different message tells you that PyReconstruct cannot open the unsaved
+version. This occurs when:
+
+- PyReconstruct cannot read the series file in the working folder. This file
+  contains the list of the section files.
+- PyReconstruct cannot read a different file that is necessary to examine that
+  list.
+- The folder has series files only with other names.
+
+PyReconstruct does not open the series and does not change the folder.
+
+**CAUTION: Do not delete files in the working folder or change their names.
+Make a copy of the folder before you try to find the problem.**
+
+PyReconstruct reads and saves the series file only with the name of the series.
+It does not use a copy or a link that has a different name. This includes a
+name that is different only in capital letters.
+
+**If the series is in use**
+
+If the series is open in a different PyReconstruct window, PyReconstruct shows
+**Series In Use** and does not open it. Two windows that write to the same
+series can cause damage to it. Close the series in the other window first.
+Immediately after a crash, wait ten seconds and try again.
 
 ### Creating a new series from images
 
-1. Choose **File ▸ New series ▸ From images…** (`Cmd+N`).
-2. Pick the section images. PyReconstruct sorts their filenames as text and
-   numbers the sections from 0 in that order. As text, `s10.tif` comes before
-   `s2.tif`, so use zero-padded names such as `s002.tif` and `s010.tif`.
+**Before you start**
+
+Make sure that the numbers in the image file names have the same number of
+digits. For example, use `s002.tif` and `s010.tif`. PyReconstruct sorts the
+file names as text. As text, `s10.tif` comes before `s2.tif`.
+
+**Procedure**
+
+1. Select **File ▸ New series ▸ From images…** (`Cmd+N`).
+2. Select the images of the sections. PyReconstruct gives a number to each
+   section in the sequence of the file names. The first number is 0.
 3. Type a name for the series.
-4. Enter your images' calibration in µm per pixel. The box starts at **0.002**
-   (2 nm per pixel).
-5. Enter your section thickness in µm. The box starts at **0.05**. Thickness
-   feeds the volume and flat-area calculations in the Object list.
-6. The series opens, and a **Series Code** box asks for a short code that
-   identifies this series whatever its file is called. PyReconstruct may suggest
-   one from the name. Keep it or type your own, then click **OK**; the box has
-   no Cancel. To change it later, use
-   **Series ▸ Series code ▸ Set series code…**.
-7. A notice shows the calibration and section thickness so you can check them.
-8. Choose where to save the `.jser`.
+4. Enter the calibration of your images in µm for each pixel. The initial value
+   is **0.002** (2 nm for each pixel).
+5. Enter the thickness of your sections in µm. The initial value is **0.05**.
+   The Object list uses the thickness to calculate the volume and the flat
+   area.
+6. The series opens and shows a **Series Code** box. This short code identifies
+   the series, also when the file name changes. PyReconstruct can show a code
+   that it makes from the series name. Keep this code, or type a different
+   code.
+7. Click **OK**. This box does not have a Cancel button.
+8. Read the notice. Make sure that the calibration and the section thickness
+   are correct.
+9. Select the folder for the `.jser` file, make sure that the file name is
+   correct, and save.
 
 ![The New Series prompt "Enter image calibration (µm/px)", with the default 0.002000, and Cancel and OK buttons.](assets/images/user-guide/04-new-series-calibration.png)
 
-To change the calibration later, use
-**Series ▸ Calibration ▸ Manually set pixel mag…**.
+**Changes after the procedure**
+
+- To change the series code, select **Series ▸ Series code ▸ Set series
+  code…**.
+- To change the calibration, select **Series ▸ Calibration ▸ Manually set pixel
+  mag…**.
 
 ### Other ways to create a series
 
-Also under **File ▸ New series**:
+**File ▸ New series** also has these commands:
 
-- **From scaled images…** builds from an existing scaled Zarr directory (expects
-  a `scale_1` folder), then runs the same name/calibration/thickness prompts.
-- **From legacy .ser…** creates a series from legacy *Reconstruct* XML `.ser` files.
-  It keeps the calibration in those files and shows it in the same notice. A
-  section with no image takes the calibration the other sections use.
-- **From neuroglancer zarr…** creates a series from a Neuroglancer Zarr.
+- **From scaled images…** makes a series from a scaled Zarr directory that you
+  have. The directory must contain a `scale_1` folder. PyReconstruct then tells
+  you to enter the name, the calibration and the thickness.
+- **From legacy .ser…** makes a series from the XML `.ser` files of legacy
+  *Reconstruct*. It keeps the calibration in those files and shows it in the
+  same notice. A section without an image gets the calibration of the other
+  sections.
+- **From neuroglancer zarr…** makes a series from a Neuroglancer Zarr.
 
 ### Image directory and Zarr conversion
 
-Under **Series ▸ Images**:
+**Series ▸ Images** has these commands:
 
-- **Find/change image directory** sets the folder, or the Zarr, that the series
-  reads its images from. The choice is saved with the series.
-- **Convert to scaled images** writes the series' images into a new scaled
-  Zarr. Choose a name that isn't in use; PyReconstruct adds `.zarr` if the
-  name doesn't end in `zarr`. If that path already exists, PyReconstruct says
-  "The output path already exists" and converts nothing, so try again with
-  another name. The conversion runs in its own **Zarr converter** window; keep
-  it open until it says "Zarr processing done". The series still reads its
-  original images afterward. To switch, choose the new Zarr with
-  **Find/change image directory**.
-- **Update image scales** adds the missing smaller image scales to a Zarr with
-  `scale_N` folders. It leaves the existing ones as they are, and it can't
-  update the older layout with images at the top level.
+- **Find/change image directory** sets the folder or the Zarr that contains the
+  images of the series. PyReconstruct saves this setting with the series.
+- **Convert to scaled images** writes the images of the series into a new
+  scaled Zarr.
+- **Update image scales** adds the missing smaller image scales to a Zarr that
+  has `scale_N` folders. It does not change the scales that are there. It
+  cannot update the previous layout, which has the images at the top level.
+
+To convert the images:
+
+1. Select **Convert to scaled images**.
+2. Enter a new name. If the name does not end in `zarr`, PyReconstruct adds
+   `.zarr`. If there is a file or a folder with that path, PyReconstruct shows
+   "The output path already exists" and does not convert the images. Then, try
+   again with a different name.
+3. Keep the **Zarr converter** window open until it shows "Zarr processing
+   done".
+4. Select **Find/change image directory** and select the new Zarr. If you do
+   not do this step, the series continues to use the initial images.
 
 ### When a Zarr names its images differently
 
-A Zarr made from a series' images may name them differently from the series,
-for example `IMG_000.tif` in the series and `000_IMG_grid000.tif` in the Zarr.
-The series then shows no images, even with the right Zarr chosen.
+A Zarr can have different image names from the series that it came from. For
+example, the series has `IMG_000.tif`, and the Zarr has `000_IMG_grid000.tif`.
+The series then shows no images, although you selected the correct Zarr.
 
-Choose the Zarr in **Series ▸ Images ▸ Find/change image directory**. If none of
-the series' image names is in the Zarr, PyReconstruct tries to pair each section
-with one Zarr image by the number in its image name:
+Select the Zarr in **Series ▸ Images ▸ Find/change image directory**. If the
+Zarr contains none of the image names of the series, PyReconstruct tries to
+find one Zarr image for each section. It compares the numbers in the image
+names:
 
-- It uses the first or the last number in each name. Zero padding does not
-  count, so `001` and `1` are the same number.
-- Both sides must have the same numbers, each once. An extra image, a missing
-  image or an offset (for example images numbered 1 to 100 against 0 to 99) is
-  refused.
-- If the first and the last number both fit but pair the images differently,
-  the match is refused, since which one is meant is not clear.
-- The pairing uses the number in the series' own image name, not the section
-  number. After you insert, remove or reorder sections, the two can differ.
+- PyReconstruct uses the first number or the last number in each name. Zeros at
+  the start have no effect. Thus, `001` and `1` are the same number.
+- The series and the Zarr must have the same numbers, and each number must
+  occur only one time. PyReconstruct refuses a match that has too many images,
+  a missing image or an offset. An example of an offset is images 1 to 100 and
+  images 0 to 99.
+- If the first number and the last number give two different matches,
+  PyReconstruct refuses the match, because the correct one is not clear.
+- PyReconstruct uses the number in the image name of the series, not the
+  section number. These numbers can be different after you insert, remove or
+  reorder sections.
 
-If the names cannot be paired, a message says why and no names change. If even
-one series image name is already in the Zarr, PyReconstruct treats the rest as
-missing images and offers no pairing.
+If PyReconstruct cannot match the names, a message tells you the cause and no
+names change. If the Zarr contains one or more of the image names of the
+series, PyReconstruct does not try to match the names. It identifies the others
+as missing images.
 
-If the names pair, a **Match Image Names** window lists each section with its
-current image name and the Zarr name it would get. It draws a few sections'
-traces over the proposed images so you can check the fit by eye. Sections whose
-image number is not their section number are flagged and drawn first.
+If the names match, the **Match Image Names** window shows each section with
+its current image name and its Zarr image name. The window also shows the
+traces of some sections on the new images. Look at these pictures to make sure
+that the match is correct. If an image number is different from its section
+number, the window identifies the section and shows it first.
 
 - **Use these names** gives each section its Zarr image name. The series file
   changes when you save.
-- **Cancel** changes no names. The series still points at the chosen Zarr, so
-  its images still do not show.
+- **Cancel** does not change the names. The series continues to use the
+  selected Zarr, and thus it does not show the images.
 
-Matching the names renames, moves and writes nothing in the Zarr, so other
-series that use it are not affected. If the Zarr
-has a `scale_1` folder but no smaller image scales, PyReconstruct may then ask
-whether to add them. **Yes** writes those scales into the Zarr, and **No**
-leaves it as it is. A Zarr with its images at the top level is shown without
-this offer.
+The match does not change, move or write data in the Zarr. Thus, it has no
+effect on other series that use the Zarr.
+
+If the Zarr has a `scale_1` folder but no smaller image scales, PyReconstruct
+can then show a message about these scales. **Yes** writes the scales into the
+Zarr. **No** does not change the Zarr. PyReconstruct does not show this message
+for a Zarr that has its images at the top level.
 
 ---
 
 ## 5. The main window and navigation
 
-The main window shows the current section's image with its traces drawn on top
-(the **field**). Floating overlays sit on the field: the **tool palette** (the
-column of tool buttons, top right by default), the **trace palette** (the
-preset buttons, bottom center), the section buttons, the brightness/contrast
-sliders, and a scale bar. Drag any of them to move it
-([getting one back](#showing-and-hiding-interface-elements)).
+The main window shows the image of the current section with its traces on top.
+This area is the **field**. These overlays are on the field:
+
+- The **tool palette**: the column of tool buttons. Its default position is the
+  top right.
+- The **trace palette**: the preset buttons at the bottom center
+- The section buttons
+- The brightness and contrast sliders
+- The scale bar.
+
+You can drag each overlay to move it
+([how to get an overlay back](#showing-and-hiding-interface-elements)).
 
 ![The main window with its parts labeled: the field, the tool palette at the top right, the brightness and contrast sliders, the section buttons at the bottom right, the trace palette at the bottom center, and the scale bar at the bottom left.](assets/images/user-guide/05-main-window-labeled.png)
 
 ### Moving between sections
 
-- `Page Up` / `Page Down`: next / previous section.
-- Mouse wheel over the field: up for the next section, down for the previous,
-  in any tool.
-- Trackpad over the field: swipe with two fingers. If the sections go the
-  wrong way, change **Reverse trackpad section scrolling** under **Series ▸
-  Options… ▸ User/Series**. It's on by default on macOS, is saved on this
-  computer, and doesn't affect a mouse wheel or zooming.
-- **Section ▸ Go to section…** (`Cmd+G`): jump to a section number.
+- `Page Up` and `Page Down`: go to the next section and the previous section.
+- Mouse wheel on the field: turn it up for the next section and down for the
+  previous section. This operates in all tools.
+- Trackpad on the field: swipe with two fingers.
+- **Section ▸ Go to section…** (`Cmd+G`): go to a section number.
+
+If the trackpad moves the sections in the incorrect direction, change **Reverse
+trackpad section scrolling** in **Series ▸ Options… ▸ User/Series**. On macOS,
+the default is on. PyReconstruct saves this setting on your computer. It has no
+effect on a mouse wheel or on zoom.
 
 <figure class="clip" markdown>
 
@@ -558,91 +701,144 @@ sliders, and a scale bar. Drag any of them to move it
 
 ### Panning and zooming (in any tool)
 
-- **Zoom** about the pointer: hold `Cmd` while you turn the mouse wheel or
-  swipe with two fingers on a trackpad.
-- **Pan**: press the middle mouse button and drag. With no middle button, as
-  on a trackpad, use the [Pan/Zoom](#panzoom-z) tool.
-- `Home` fits the view to the image. **View ▸ View magnification…** sets an
-  exact zoom, for a consistent figure scale.
+- To **zoom** at the pointer, hold `Cmd` and turn the mouse wheel. On a
+  trackpad, hold `Cmd` and swipe with two fingers.
+- To **pan**, press the middle mouse button and drag. If you do not have a
+  middle button, for example on a trackpad, use the [Pan/Zoom](#panzoom-z)
+  tool.
+- To make the image fit the view, press `Home`.
+- To set an accurate zoom, select **View ▸ View magnification…**. Use this when
+  figures must have the same scale.
 
 ### Brightness and contrast
 
-The sliders at the right change the current section, as do the keys: `=`
-and `-` raise and lower brightness, `]` and `[` contrast (also under **Edit ▸
-Brightness/contrast**). A series can keep several sets of these values,
-called profiles: see **Series ▸ Brightness/contrast profiles…**. The values
-a series starts with are the **original** profile, which can't be renamed or
-removed. A section file can hold a profile with values outside -100 to 100,
-or with values that aren't two numbers. A section with a profile in range is
-shown with one of those. Otherwise PyReconstruct draws any two numbers as
-stored, and a slider past 100 sits at its end. If the section a series opens
-on lacks the saved profile, or holds it out of range beside one in range,
-PyReconstruct uses another profile on that section, if one has two finite
-numbers. It uses a profile in range whenever the section has one. The status
-bar shows the profile's name, and the palette shows its values. You can't
-select a profile that isn't two numbers, or one out of range where the section
-has one in range: PyReconstruct says why and keeps the current profile. If it
-refuses the profile you selected in the profiles dialog, or can't check it in
-the section file, it leaves the other changes in the dialog unapplied.
+Use the sliders at the right to change the current section. You can also use
+these keys, or **Edit ▸ Brightness/contrast**:
+
+- `=` and `-` increase and decrease the brightness.
+- `]` and `[` increase and decrease the contrast.
+
+**Profiles**
+
+A profile is a set of brightness and contrast values. A series can have more
+than one profile. To see them, select **Series ▸ Brightness/contrast
+profiles…**. The values at the start of a series are the **original** profile.
+You cannot remove this profile or change its name.
+
+The status bar shows the name of the profile. The palette shows its values.
+
+**Changes to a profile**
 
 Before the first brightness or contrast change to a profile in an open series,
-**Preserve Profile** asks whether to work in a copy. **Yes** asks for a name and
-switches to a copy, so the original stays as it was. **No** changes the current
-profile and first keeps a copy, named like `original (backup)`. **Cancel**
-changes nothing. To change the current profile without the question or a backup,
-check **Change the current profile without asking or saving a backup** under
-**Series ▸ Options… ▸ View**. PyReconstruct then keeps no copy of the earlier
-values. Alignment changes still ask.
+PyReconstruct shows **Preserve Profile**:
 
-To set several sections at once, select them in the Section list, right-click
-and choose from **Brightness/contrast**. **Reset to 0, 0** shows each image as
-it was acquired. **Edit ▸ Undo** takes back the change on every section.
+- **Yes** makes a copy with a name that you enter, and PyReconstruct then uses
+  the copy. The initial profile does not change.
+- **No** changes the current profile. PyReconstruct first keeps a copy with a
+  name such as `original (backup)`.
+- **Cancel** does not make a change.
 
-Sections can differ in brightness and contrast even at the same values. To
-give them the same look, select the sections in the Section list (or all of
-them), right-click and choose **Brightness/contrast ▸ Optimize…**.
-PyReconstruct measures each selected section's image, leaving out black where
-a section has no image, and matches every one to their median look in a
-profile named **uniform**, then switches to it. A blank or near-white section
-keeps its values, and PyReconstruct names those afterward. The images are not
-changed, and the original profile keeps its values. A series opens with the
-profile it was saved with, so it opens with uniform until you switch. Running
-it again replaces the uniform values. **Edit ▸ Undo** takes back the whole run.
+If you do not want this message or a backup, select **Change the current
+profile without asking or saving a backup** in **Series ▸ Options… ▸ View**.
+PyReconstruct then does not keep a copy of the previous values. Alignment
+changes continue to show the message.
+
+**Changes to more than one section**
+
+1. Select the sections in the Section list.
+2. Right-click the selection and select a command from **Brightness/contrast**.
+
+**Reset to 0, 0** shows each image as the microscope recorded it. **Edit ▸
+Undo** undoes the change on all sections.
+
+**Make sections look the same**
+
+Sections can have different brightness and contrast when their values are the
+same. To make them look the same:
+
+1. Select the sections in the Section list. You can select all of them.
+2. Right-click the selection and select **Brightness/contrast ▸ Optimize…**.
+
+PyReconstruct measures the image of each selected section. It ignores black
+areas where a section has no image. It then adjusts each section to the median
+of the sections, in a profile with the name **uniform**. PyReconstruct then
+uses this profile.
+
+- A blank section or an almost white section keeps its values. PyReconstruct
+  shows you the names of these sections.
+- The images and the original profile do not change.
+- A series opens with the profile that you saved it with. Thus, it opens with
+  uniform until you select a different profile.
+- If you use **Optimize…** again, it replaces the uniform values.
+- **Edit ▸ Undo** undoes the full operation.
+
+**Export with brightness and contrast**
 
 **File ▸ Export series ▸ To Neuroglancer (Zarr)…** writes the images without
-brightness or contrast. To write them as the field shows them in the current
-profile, for example to train or run a model on images that look alike, check
-**Apply brightness/contrast** in its dialog. The export saves the series first.
-If an exported section lacks the current profile, holds it as anything but
-two numbers, or holds it with values outside -100 to 100 while the field
-shows another profile there, the export stops before it writes or replaces
-the Zarr.
+brightness or contrast. To write the images as the field shows them in the
+current profile, select **Apply brightness/contrast** in the dialog. For
+example, use this to train a model, or to use a model, on images that look the
+same. The export saves the series first.
+
+With **Apply brightness/contrast**, PyReconstruct first examines the sections
+in the export. The export stops before it writes or replaces the Zarr if one of
+these sections has one of these problems:
+
+- The section does not have the current profile.
+- The current profile of the section is not two numbers.
+- The current profile has values outside -100 to 100, and the field shows a
+  different profile for that section.
+
+**Profiles with incorrect values**
+
+A section file can contain a profile that has values outside -100 to 100, or
+values that are not two numbers. PyReconstruct then does these steps:
+
+- If the section has a profile in the range, PyReconstruct shows the section
+  with a profile in the range.
+- If the section has no profile in the range, PyReconstruct uses two numbers as
+  they are in the file. A slider for a value above 100 stays at its end.
+- Sometimes the first section that a series shows does not have the saved
+  profile. It can also have the saved profile out of the range together with a
+  profile in the range. PyReconstruct then uses a different profile on that
+  section, if one has two finite numbers.
+
+You cannot select a profile that is not two numbers. You also cannot select a
+profile out of the range if the section has one in the range. PyReconstruct
+tells you the cause and keeps the current profile.
+
+The profiles dialog can refuse the profile that you selected, or it can be
+unable to read the profile in the section file. The dialog then does not apply
+its other changes.
 
 ### Scale bar
 
-PyReconstruct picks a scale bar length that fits the room the other overlays
-leave, and the label shows it. Zoomed far out, with no room for the label,
-the bar is hidden.
+PyReconstruct selects a length for the scale bar that fits between the other
+overlays. The label shows the length. If you zoom out too far, there is no
+space for the label, and PyReconstruct hides the bar.
 
-To type a length, right-click the bar and choose **Set the scale bar
-length…**. If that length would cover the other overlays, PyReconstruct draws
-it shorter in steps of ten (3.2 µm becomes 0.32 µm, then 0.032 µm) until it
-fits, or hides the bar if none fits. The typed length is kept and is drawn
-again when the room comes back. **Size the scale bar automatically**, in the
-same menu, goes back to an automatic length.
+To set a length, right-click the bar and select **Set the scale bar length…**.
+If that length is too long for the space, PyReconstruct makes the bar shorter
+in steps of ten. For example, 3.2 µm becomes 0.32 µm, then 0.032 µm. If no
+length fits, PyReconstruct hides the bar. PyReconstruct keeps the length that
+you typed and uses it when there is sufficient space again.
+
+To use an automatic length again, right-click the bar and select **Size the
+scale bar automatically**.
 
 ### Showing and hiding interface elements
 
-**View** has a checkbox for each of **Trace palette**, **Section increment
-buttons**, **Brightness/contrast sliders** and **Scale bar**, and **View ▸
-Palette ▸ Reset palette position** puts every overlay back where it started.
+The **View** menu has a checkbox for each of these elements: **Trace palette**,
+**Section increment buttons**, **Brightness/contrast sliders** and **Scale
+bar**. To put all overlays back in their initial positions, select **View ▸
+Palette ▸ Reset palette position**.
 
-**View ▸ Left handed** swaps the tracing-pencil cursor side.
+**View ▸ Left handed** moves the pencil cursor to the opposite side.
 
 ### Theme
 
-**View ▸ Change theme…** offers **Default** and **Dark**. Or set it under
-**Series ▸ Options… ▸ View**.
+To change the theme, select **View ▸ Change theme…** and select **Default** or
+**Dark**. You can also set the theme in **Series ▸ Options… ▸ View**.
 
 ![The main window in the Dark theme: the menu bar, status bar and palette buttons turn dark gray.](assets/images/user-guide/05-dark-theme.png)
 
@@ -650,14 +846,18 @@ Palette ▸ Reset palette position** puts every overlay back where it started.
 
 ## 6. The tool palette
 
-Click a button in the tool palette, or press its key, to switch tools.
-Right-click the Pointer, Knife, Closed Trace, Open Trace, Grid or Flag button
-for that tool's settings.
+To change tools, click a button in the tool palette or press its key. To open
+the settings of a tool, right-click its button. The Pointer, Knife, Closed
+Trace, Open Trace, Grid and Flag tools have settings.
 
-In every tool except Pan/Zoom and Ztool, right-click the field to open the
-field menu ([Working with traces](#8-working-with-traces)). While a clicked
-line or a host link is under way, the right-click finishes the line or cancels
-the link instead, and a right-click on a flag opens that flag.
+To open the field menu, right-click the field
+([Working with traces](#8-working-with-traces)). This operates in all tools,
+but not in Pan/Zoom and Ztool. A right-click has a different effect in these
+conditions:
+
+- While you draw a line with clicks, a right-click completes the line.
+- While you make a host link, a right-click cancels the link.
+- On a flag, a right-click opens the flag.
 
 ![The tool palette column, each button labeled with its tool and default shortcut, as in the table below.](assets/images/user-guide/06-tool-palette-labeled.png)
 
@@ -681,54 +881,63 @@ The palette has eleven tools, top to bottom:
 
 ### Pointer (`P`)
 
-Selects and moves traces, z-trace points, and flags.
+The Pointer selects and moves traces, z-trace points and flags.
 
-- Click a trace to select or deselect it.
-- Click and drag on empty space to draw a selection region: by default a
-  freehand lasso that selects only the traces entirely inside it. Right-click
-  the Pointer button to switch between **Rectangle** and **Lasso**, or to have
-  the region select every trace it touches.
-- Click and drag a selected trace to move all selected items together.
+- To select or deselect a trace, click it.
+- To select an area, click an empty space and drag. The default area is a
+  freehand lasso that selects only the traces that are fully in it.
+- To move all selected items together, click a selected trace and drag.
+
+To change the selection area, right-click the Pointer button. You can select
+**Rectangle** or **Lasso**. You can also select all traces that the area
+touches.
 
 ![The Pointer settings dialog: Shape (Rectangle or Lasso), Select (All touched traces or Only completed encircled traces), and Display closest field item.](assets/images/user-guide/06-pointer-options.png)
 
 ### Pan/Zoom (`Z`)
 
-- Drag with the left button to pan.
-- Drag up or down with the right button to zoom.
+- To pan, drag with the left button.
+- To zoom, drag up or down with the right button.
 
 ### Knife (`K`)
 
-Slices selected traces along a freehand line.
+The Knife cuts selected traces along a freehand line.
 
-- Select the traces to cut first (they must share one object name and be all
-  open or all closed), then drag the Knife across them.
-- A piece smaller than 1% of the trace it came from is thrown away. To keep
-  small pieces, right-click the Knife button and lower **% original trace**
-  (default **1.0**). **Smooth cuts** is in the same dialog.
-- A closed trace whose outline crosses itself can't be cut: PyReconstruct says
-  so and cuts nothing. Redraw the crossing with the
-  [Scissors](#scissors-shiftk) tool, or for autosegmented traces try **Series ▸
-  Clean up ▸ Repair self-crossing traces…**.
-- A right-click part way through a cut is ignored, so a tablet pen's side
-  button set to right-click can't cancel the stroke. Clear **Ignore the other
-  mouse buttons** in the same dialog and that right-click abandons the cut and
-  opens the field menu.
+1. Select the traces to cut. They must have the same object name, and they must
+   be all open or all closed.
+2. Drag the Knife across the traces.
+
+The Knife discards a piece that is smaller than 1% of the initial trace. To
+keep small pieces, right-click the Knife button and decrease **% original
+trace** (the default is **1.0**). The same dialog has **Smooth cuts**.
+
+The Knife cannot cut a closed trace that has an outline that crosses itself.
+PyReconstruct tells you and does not cut the traces. Draw the crossing again
+with the [Scissors](#scissors-shiftk) tool. For autosegmented traces, try
+**Series ▸ Clean up ▸ Repair self-crossing traces…**.
+
+The Knife ignores a right-click during a cut. Thus, if the side button of a
+tablet pen is set to right-click, it cannot cancel the cut. To change this,
+clear **Ignore the other mouse buttons** in the same dialog. A right-click then
+cancels the cut and opens the field menu.
 
 ![The Knife settings dialog: % original trace set to 1.0, Smooth cuts, and Ignore the other mouse buttons, which is checked.](assets/images/user-guide/06-knife-options.png)
 
 ### Scissors (`Shift+K`)
 
-Reopens a trace so you can redraw part of it. Click near the part to replace,
-and the trace becomes a line of points that ends at the nearest point. Press
-`Backspace` to remove points from that end, click to place new ones, and
-right-click to finish. On an open trace the click also removes the shorter
-side.
+The Scissors open a trace again, and you can then draw part of it again.
+
+1. Click near the part that you want to replace. The trace becomes a line of
+   points that ends at the nearest point. On an open trace, the click also
+   removes the shorter side.
+2. Press `Backspace` to remove points from that end.
+3. Click to add new points.
+4. Right-click to complete the trace.
 
 ### Closed Trace (`C`) and Open Trace (`O`)
 
-Draw new [closed or open](#key-terms) traces with the selected preset's name
-and color.
+These tools draw new [closed or open](#key-terms) traces. A new trace gets the
+name and the color of the selected preset.
 
 <figure class="clip" markdown>
 
@@ -736,401 +945,570 @@ and color.
 
 [▶ 8 s · loops](assets/videos/user-guide/06-draw-closed-trace.mp4){ .clip-src }
 
-<figcaption markdown>**Click Closed Trace (or press `C`), then drag a loop and let go.** The trace takes the selected preset's name and color.</figcaption>
+<figcaption markdown>**Click Closed Trace (or press `C`), then drag a loop and release the button.** The trace gets the name and the color of the selected preset.</figcaption>
 </figure>
 
 #### Drawing modes
 
-Right-click either button to choose the drawing **mode**:
+To select the drawing **mode**, right-click one of the two buttons:
 
-- **Scribble**: hold and drag to draw freehand; release to finish.
-- **Poly**: click to place each point; right-click to finish; `Backspace`
-  removes the last point.
-- **Combo** (the default): a click with the pointer held still starts a
-  clicked line, however long the button is held; a press and drag scribbles.
+- **Scribble**: hold the button and drag to draw freehand. Release the button
+  to complete the trace.
+- **Poly**: click to add each point. Right-click to complete the trace.
+  `Backspace` removes the last point.
+- **Combo** (the default): a click that does not move the pointer starts a line
+  of points. The time that you hold the button has no effect. If you press the
+  button and drag, you draw freehand.
 
 ![The Closed Trace settings dialog: Mode (Scribble, Poly or Combo), Closed Trace Shape (Trace, Rectangle or Ellipse), Automatically merge overlapping traces, and Apply rolling average while scribbling.](assets/images/user-guide/06-closed-trace-mode-dialog.png)
 
 #### Shapes and merging
 
-For **Closed Trace** you can also pick a fixed **shape** (freehand **Trace**,
-**Rectangle**, or **Ellipse**; drag to size). **Automatically merge overlapping
-traces** merges a new closed trace with the closed traces it overlaps, when
-they have the same name and are both positive or both negative. **Only merge
-selected traces** is checked by default, so only selected traces merge; clear
-it to include unselected traces. Hidden traces are left alone unless **Toggle
-show all** is on. **Apply rolling average while scribbling** smooths a scribbled
-line when you release the mouse button.
+For **Closed Trace**, you can also select a **shape**: freehand **Trace**,
+**Rectangle** or **Ellipse**. For a rectangle or an ellipse, drag to set the
+dimensions.
+
+**Automatically merge overlapping traces** merges a new closed trace with the
+closed traces that it overlaps. The traces must have the same name, and they
+must be all positive or all negative.
+
+- The default for **Only merge selected traces** is on. Clear it to include
+  traces that are not selected.
+- PyReconstruct does not merge hidden traces unless **Toggle show all** is on.
+
+**Apply rolling average while scribbling** smooths a freehand line when you
+release the mouse button.
 
 ![A new closed trace, drawn freehand in orange beside the star.](assets/images/user-guide/06-closed-trace-drawn.png)
 
 ### Stamp (`S`)
 
-Places a copy of the selected preset's shape.
+The Stamp puts a copy of the shape of the selected preset on the section.
 
-- Click to drop one stamp centered on the pointer, at the preset's stamp
-  radius.
-- Click and drag to set the size of that stamp (diameter = drag distance).
+- To add one stamp, click. The pointer is the center of the stamp, and the
+  preset gives the stamp radius.
+- To set the dimension of the stamp, click and drag. The diameter is the
+  distance that you drag.
 
-Right-click the preset to set its shape and radius ([Presets](#presets)).
+To set the shape and the radius, right-click the preset ([Presets](#presets)).
 
 ### Grid (`G`)
 
-Click to place a rectangular array of traces. Right-click the Grid button to
-set the **Element size**, the **Distance** between elements and the **Number**
-of elements, each in X and Y. With **Sampling frame** checked (the default),
-each element is a counting frame for stereology: a red exclusion line and a
-green inclusion line. Clear it and each element is a copy of the selected
-preset's shape, stretched to the element size.
+Click to add a rectangular array of traces. To change the array, right-click
+the Grid button. You can set these values in X and Y:
+
+- The **Element size**
+- The **Distance** between the elements
+- The **Number** of elements.
+
+The default for **Sampling frame** is on. Each element is then a counting frame
+for stereology, with a red exclusion line and a green inclusion line. If you
+clear **Sampling frame**, each element is a copy of the shape of the selected
+preset. PyReconstruct stretches the shape to the element size.
 
 ![The Grid settings dialog: element size, distance and number in X and Y, and Sampling frame, which is checked.](assets/images/user-guide/06-grid-options.png)
 
 ### Flag (`F`)
 
-Click to place a [flag](#key-terms), a `⚑` marker, and fill in its name, color
-and an optional comment. Right-click the Flag button to set the default name
-and color, the flag size, and which flags are shown: **All flags**, **Only
-unresolved flags** (the default), or **No flags**.
+Click to add a [flag](#key-terms), which is a `⚑` marker. Enter its name and
+its color. You can also enter a comment.
+
+Right-click the Flag button to set the default name, the default color and the
+flag size. You can also set the flags that PyReconstruct shows: **All flags**,
+**Only unresolved flags** (the default) or **No flags**.
 
 ![The dialog a click with the Flag tool opens: Name (flag_1), Color, and an empty Comment box.](assets/images/user-guide/06-flag-new.png)
 
 ![The Flag settings dialog: Default name, Default color, Size of all flags, and Display (All flags, Only unresolved flags or No flags).](assets/images/user-guide/06-flag-options.png)
 
-Select and move flags with the Pointer tool. Right-click a flag to open its
-dialog, where you can edit its name and color, add comments, and mark it
-**Resolved**. The [Flag list](#flag-list) lists the flags of the whole series.
+Use the Pointer tool to select and move flags. To open the dialog of a flag,
+right-click the flag. In this dialog, you can change the name and the color,
+add comments and set the flag to **Resolved**. The [Flag list](#flag-list)
+shows the flags of the full series.
 
 ### Host (`Q`)
 
-Sets [host](#key-terms) relationships between objects. Click a first trace (the
-object that will be hosted), then click a second trace (its host); a line is
-drawn between them while you choose. Right-click, or change tools, to cancel an
-unfinished link. An object can't host itself, and two objects can't host each
-other. Hosts are also a column in the [Object list](#object-list) and can be
-set from its context menu.
+The Host tool sets [host](#key-terms) relations between objects.
+
+1. Click a trace of the object that will have a host. PyReconstruct draws a
+   line from this trace while you select the host.
+2. Click a trace of the host.
+
+To cancel a link before you complete it, right-click or change tools.
+
+An object cannot be its host, and two objects cannot be hosts of each other.
+The [Object list](#object-list) also has a column for hosts. You can set hosts
+from its context menu.
 
 ### Z-trace tool
 
-The **Ztool** button, the last in the palette, draws a
-[z-trace](#key-terms). It has no keyboard shortcut. Click to place a point,
-change sections with the mouse wheel, and click again. Right-click to finish;
-an unfinished z-trace is still there when you come back to Ztool from another
-tool. The z-trace takes the selected preset's name and color.
+The **Ztool** button is the last button in the palette. It draws a
+[z-trace](#key-terms) and has no keyboard shortcut.
+
+1. Click to add a point.
+2. Change sections with the mouse wheel.
+3. Click again to add the next point.
+4. Right-click to complete the z-trace.
+
+If you change to a different tool before you complete the z-trace, you can go
+back to Ztool and continue the z-trace. The z-trace gets the name and the color
+of the selected preset.
 
 ---
 
 ## 7. The trace palette
 
 The trace palette is the block of preset buttons at the bottom of the window.
-The selected preset gives new traces their name, color, tags and fill, and
-the Stamp tool its shape and stamp radius. Its name is shown in its color
-above the palette.
+The selected preset gives new traces their name, color, tags and fill. It gives
+the Stamp tool its shape and stamp radius. The name of the preset shows above
+the palette, in the color of the preset.
 
 ![The trace palette: two rows of ten preset buttons, with the selected preset's name, circle1, above them in orange.](assets/images/user-guide/07-trace-palette.png)
 
 ### Presets
 
-- The default palette has **20 presets**, arranged as two rows of ten.
-- Click a preset to select it, or use the number keys: `1` through `9` and `0`
-  for the first ten, `Shift+1` through `Shift+0` for the next ten, whatever
-  the layout.
-- Right-click a preset (or press `Cmd` and its number, with `Shift` for the
-  second ten) to edit its name, color, fill mode, tags, shape, and the
-  **Stamp radius (microns)** the Stamp tool uses.
+The default palette has **20 presets**, in two rows of ten.
+
+- To select a preset, click it or press a number key. `1` to `9` and `0` select
+  the first ten presets. `Shift+1` to `Shift+0` select the next ten. The layout
+  has no effect on these keys.
+- To edit a preset, right-click it. You can also press `Cmd` and its number,
+  with `Shift` for the second ten. You can change its name, color, fill mode,
+  tags and shape. You can also change the **Stamp radius (microns)** that the
+  Stamp tool uses.
 - To change the layout, set **Trace buttons per row** and **Tool columns** in
-  **Series ▸ Options… ▸ View**. PyReconstruct remembers both across series and
-  restarts. Buttons wrap or shrink to fit the window, and the window stops
-  shrinking while every button can still be clicked. A preset name too long
-  to fit is shown with its middle left out, so a number at the end stays
-  visible. Point at the name to see all of it.
+  **Series ▸ Options… ▸ View**. PyReconstruct uses these settings for all
+  series and keeps them after you quit.
+
+The buttons wrap or become smaller to fit the window. The window has a minimum
+size at which you can click each button. If a preset name is too long,
+PyReconstruct does not show the middle of the name. Thus, you can always see a
+number at the end. To see the full name, put the pointer on it.
 
 ![The dialog a right-click on a preset opens: Name, Color, Shape, Fill, Stamp radius (microns), Trace Tags and Object Groups.](assets/images/user-guide/07-trace-palette-edit.png)
 
 ### Buttons beside the palette
 
-The small buttons at the right of the palette number your presets:
+The small buttons at the right of the palette control the numbers in your
+presets:
 
-- **+** and **-** raise or lower a number in curly brackets in a preset's
-  name: `d{01}` draws traces named `d01` and, after **+**, `d02`.
-- The ring buttons set what **+** and **-** change: every preset (linked
-  rings, the default) or only the selected one (single ring).
-- **☰** opens [every palette for editing](#managing-palettes), and **?** shows
-  help.
+- **+** and **-** increase and decrease a number in curly brackets in the name
+  of a preset. For example, `d{01}` draws traces with the name `d01`. After
+  **+**, it draws `d02`.
+- The ring buttons set the presets that **+** and **-** change. The linked
+  rings (the default) are for all presets. The single ring is for only the
+  selected preset.
+- **☰** opens [all palettes, and you can then edit them](#managing-palettes).
+- **?** shows help.
 
-A number in angle brackets goes up with each trace you draw: `sp<01>` names
-its traces `sp01`, `sp02`, and so on.
+A number in angle brackets increases with each trace that you draw. For
+example, `sp<01>` gives the names `sp01`, `sp02`, and so on.
 
 ### Managing palettes
 
-A series can have more than one palette. **Series ▸ Trace palette ▸ Edit all
-palettes…** (`Cmd+Shift+P`, or the **☰** button) opens them all, one tab each.
-Each palette is a table with a row for each preset, in button order. Nothing
-changes in the series until you press **OK**.
+A series can have more than one palette. To open all palettes, select **Series
+▸ Trace palette ▸ Edit all palettes…** (`Cmd+Shift+P`) or click the **☰**
+button. Each palette has a tab with a table. The table has a row for each
+preset, in the sequence of the buttons. The series does not change until you
+click **OK**.
 
-- Double-click a cell to edit it, or press `Enter`. **Color** opens a dialog.
-- **Shape** and **Stamp Radius** are shown but can't be changed here, and
-  **Paste** and **Fill down** leave them as they are. To change them,
-  right-click the preset in the palette.
-- Drag or `Shift`-click to select a rectangle of cells.
-- **Copy** (`Cmd+C`) and **Paste** (`Cmd+V`) work within a palette, between
+**Edit the cells**
+
+- To edit a cell, double-click it or press `Enter`. **Color** opens a dialog.
+- To select a rectangle of cells, drag or `Shift`-click.
+- You cannot change **Shape** and **Stamp Radius** in the table. **Paste** and
+  **Fill down** do not change them. To change them, right-click the preset in
+  the palette.
+- **Copy** (`Cmd+C`) and **Paste** (`Cmd+V`) operate in a palette, between
   palettes and with a spreadsheet. A paste starts at the top left of the
-  selection. To paste one cell into many, select them all first.
+  selection. To paste one cell into many cells, select all of them first.
 - **Fill down** (`Cmd+D`) copies the top selected row into the rows below it.
-  In names, the last number goes up by 1 and keeps its zeros: `d10_plen_01` is
-  followed by `d10_plen_02`. For another step, type the first two names and
-  select at least three rows: `d10_plen_02` and `d10_plen_04` are followed by
-  `d10_plen_06`. A name with no number is copied as it is.
+  The last number in a name increases by 1 and keeps its zeros. For example,
+  `d10_plen_02` comes after `d10_plen_01`. If a name has no number, **Fill
+  down** copies the name with no change.
+- To use a different step, type the first two names and select a minimum of
+  three rows. For example, `d10_plen_06` comes after `d10_plen_02` and
+  `d10_plen_04`.
+
+**Change the rows and the palettes**
+
 - **Add buttons** puts a copy of each selected preset below the selection.
-  **Remove buttons** removes every selected row. A palette keeps at least one.
-- **Undo** (`Cmd+Z`) and **Redo** take back one change at a time while the
-  editor is open. Changes to the tabs count too.
-- Click **+** to add a palette. Right-click a tab to rename, duplicate, move or
-  delete that palette, or drag the tab to move it.
+- **Remove buttons** removes all selected rows. A palette must have a minimum
+  of one row.
+- **Undo** (`Cmd+Z`) and **Redo** operate on one change at a time while the
+  editor is open. This includes changes to the tabs.
+- To add a palette, click **+**.
+- To rename, duplicate, move or delete a palette, right-click its tab. You can
+  also drag the tab to move it.
 
-The number keys pick the first 20 presets. A key past the end of a shorter
-palette does nothing.
+The number keys select the first 20 presets. If a palette has less than 20
+presets, the remaining keys have no effect.
 
-In the same menu, **Reset current palette** restores the default presets,
-**Export as CSV…** saves the current palette, and **Import from CSV…** adds a
-file as a new palette.
+**Series ▸ Trace palette** also has these commands:
+
+- **Reset current palette** puts the default presets back.
+- **Export as CSV…** saves the current palette.
+- **Import from CSV…** adds a file as a new palette.
+
+**Copy attributes to a preset**
 
 **Edit ▸ Paste attributes to palette** (`Shift+G`) gives the selected preset
-the name, color and radius of the first copied trace, or of the first selected
-trace if the trace clipboard is empty. **Paste attributes to palette
-(+shape)** (`Cmd+Shift+G`) also copies its shape, tags and fill. Neither works
-in focus mode.
+the name, the color and the radius of the first copied trace. If the trace
+clipboard is empty, it uses the first selected trace. **Paste attributes to
+palette (+shape)** (`Cmd+Shift+G`) also copies the shape, the tags and the
+fill. These commands do not operate in focus mode.
 
 #### Palette CSV format
 
-The `TagsJSON` column stores tags as a JSON list, such as
-`["axon,1", "two words"]`. Imports also accept older files with space-separated
-tags in a `Tags` column. Each row needs six columns and equal numbers of finite
-X and Y coordinates, which must not all be the same point. The `Fill` column
-needs a style (`none`, `transparent`, or `solid`) and a condition (`none`,
-`selected`, `unselected`, or `always`), separated by a space. An invalid row
-cancels the import without changing any palette.
+A CSV file for a palette has these rules:
+
+- The `TagsJSON` column contains the tags as a JSON list, for example
+  `["axon,1", "two words"]`. An import also accepts previous files that have a
+  `Tags` column with spaces between the tags.
+- Each row must have six columns.
+- Each row must have the same number of X and Y coordinates. The coordinates
+  must be finite, and they must not all be the same point.
+- The `Fill` column must have a style and a condition, with a space between
+  them. The style is `none`, `transparent` or `solid`. The condition is `none`,
+  `selected`, `unselected` or `always`.
+
+If a row is not correct, PyReconstruct cancels the import and does not change a
+palette.
 
 ---
 
 ## 8. Working with traces
 
-Right-click the field to open the field menu. Its **Trace** submenu changes
-the selected traces on the current section, so **Trace ▸ Edit attributes…**
-(`Cmd+E`) renames only those traces, and they become a different object. To
-rename an object throughout the series, choose **Object ▸ Edit attributes of
-traces…** and leave its section range as it is, from the first section to the
-last. For z-traces, choose **Ztrace ▸ Edit z-trace attributes…**.
+To open the field menu, right-click the field. This menu has two different
+commands that change a name:
+
+- **Trace ▸ Edit attributes…** (`Cmd+E`) changes only the selected traces on
+  the current section. If you change their name, they become a different
+  object.
+- **Object ▸ Edit attributes of traces…** changes the object in the full
+  series. To change the name of an object on all sections, use this command. Do
+  not change the section range in the dialog, which is from the first section
+  to the last.
+
+For z-traces, select **Ztrace ▸ Edit z-trace attributes…**.
 
 ### Editing selected traces
 
-- **Edit attributes…** (`Cmd+E`): change name, color, tags and fill mode.
-- **Merge traces** (`Shift+M`): merge the exteriors of selected closed traces
-  with the same name and sign that overlap or touch. A selection containing
-  both positive and negative traces is left unchanged.
-- **Hide** (`Shift+H`): hide the selected traces. **View ▸ Unhide all traces**
-  (`Cmd+U`) in the field menu unhides every trace on the current section.
-- **Make negative** / **Make positive**: a negative trace cuts a hole in the
-  traces of the same name, which comes off the object's area and 3D volume.
-- **Cut**, **Copy** and **Paste** (`Cmd+X`, `Cmd+C`, `Cmd+V`). **Paste
-  attributes** (`Cmd+Shift+V`; the older `Cmd+B` still works) applies the
-  first copied trace's name, color, tags and fill mode to all selected traces.
-- **Delete** (`Delete` or `Backspace`): delete the selected traces.
+- **Edit attributes…** (`Cmd+E`) changes the name, the color, the tags and the
+  fill mode.
+- **Merge traces** (`Shift+M`) merges the external outlines of the selected
+  closed traces that overlap or touch. The traces must have the same name, and
+  they must be all positive or all negative. If the selection has positive and
+  negative traces, PyReconstruct does not change it.
+- **Hide** (`Shift+H`) hides the selected traces. To show all hidden traces on
+  the current section, select **View ▸ Unhide all traces** (`Cmd+U`) in the
+  field menu.
+- **Make negative** and **Make positive** change the sign of a trace. A
+  negative trace cuts a hole in the traces of the same name. PyReconstruct
+  subtracts the hole from the area and the 3D volume of the object.
+- **Cut**, **Copy** and **Paste** (`Cmd+X`, `Cmd+C`, `Cmd+V`) use the trace
+  clipboard.
+- **Paste attributes** (`Cmd+Shift+V`) gives all selected traces the name, the
+  color, the tags and the fill mode of the first copied trace. The previous
+  shortcut, `Cmd+B`, also operates.
+- **Delete** (`Delete` or `Backspace`) deletes the selected traces.
 
 ![The field context menu, opened on a selected star: Trace, Object, Ztrace, View and Series alignment submenus, then Cut, Copy, Copy to sections, Delete from sections, Paste, Paste attributes, Select all traces, Deselect all traces, Invert selection and Delete.](assets/images/user-guide/08-field-context-menu.png)
 
 ### Field menu and view toggles
 
-Also in the field menu:
+The field menu also has these commands:
 
-- **Select all traces** (`Cmd+A`) / **Deselect all traces** (`Cmd+D`). Hidden
-  traces are left out unless **Toggle show all** is on.
-- The **View** submenu has toggles; most put a colored border on the field:
-    - **Toggle hide all** (`H`, red border) hides every trace, and **Toggle
-      show all** (`A`, green border) shows every trace, hidden ones too.
-      Neither changes which traces are hidden.
-    - **Toggle section blend** (`Space`, cyan border) blends the current and
-      last-viewed section to compare them.
+- **Select all traces** (`Cmd+A`) and **Deselect all traces** (`Cmd+D`). These
+  commands do not include hidden traces unless **Toggle show all** is on.
+- The **View** submenu, which has toggles. Most toggles put a colored border on
+  the field:
+    - **Toggle hide all** (`H`, red border) hides all traces.
+    - **Toggle show all** (`A`, green border) shows all traces, also the hidden
+      traces.
+    - **Toggle section blend** (`Space`, cyan border) blends the current
+      section and the section that you saw before it. Use it to compare the two
+      sections.
     - **Toggle hide image** (`I`, magenta border) hides the image.
-    - **Toggle focus mode** (`X`) turns [focus mode](#focus-mode) on and off.
+    - **Toggle focus mode** (`X`) starts and stops [focus mode](#focus-mode).
+
+**Toggle hide all** and **Toggle show all** do not change which traces are
+hidden.
 
 ### Finding a contour
 
-**Section ▸ Find contour…** (`Shift+F`) finds a contour on the current
-section. **Series ▸ Find first object contour…** (`Cmd+F`) jumps to an
-object's first contour anywhere in the series.
+- **Section ▸ Find contour…** (`Shift+F`) finds a contour on the current
+  section.
+- **Series ▸ Find first object contour…** (`Cmd+F`) goes to the first contour
+  of an object in the series.
 
-Both move the view to the contour and select its traces that are shown. With
-**Toggle show all** (`A`) on, they also select a trace in a hidden group, but
-not one hidden by itself.
+The two commands move the view to the contour and select its shown traces. If
+**Toggle show all** (`A`) is on, they also select a trace in a hidden group.
+They do not select a trace that you hid with **Hide**.
 
 ### Undo and redo
 
-For an edit made in the field, **Undo** (`Cmd+Z`) and **Redo** (`Cmd+Y`) work
-on the section showing, newest first. Undo doesn't reach an edit made in the
-field on another section, so go back to that section first. An edit from the
-[Flag list](#flag-list) can be undone from another section, even if you edited
-only one flag.
+**Changes in the field**
 
-An edit across several sections, such as renaming an object through a list or
-the **Object** submenu, is one undo step. PyReconstruct may ask whether to undo
-it on **All sections** or **Only this section**; the second leaves the change
-on the other sections. It can also undo such a step without asking, on one
-section or throughout the series, even from a section the edit didn't touch. So
-look at what came back, and press `Cmd+Y` if you need to put it back.
+**Undo** (`Cmd+Z`) and **Redo** (`Cmd+Y`) operate on the section that you see.
+They start with the newest change. To undo a change that you made in the field
+on a different section, first go to that section.
 
-You can't undo deleting sections or reordering sections, and each warns
-before running. Imported palettes and
-brightness/contrast profiles can't be undone either.
+You can undo a change from the [Flag list](#flag-list) from a different
+section. This also applies if you changed only one flag.
 
-You can't undo a label import from a Zarr either, whether you choose **Series ▸
-Import series data ▸ From neuroglancer zarr labels…**, right-click the overlay
-and choose **Import labels**, or click **Import Contours**. An import that adds
-labels also clears the undo history, so `Cmd+Z` can't take back an edit you
-made before it.
+**Changes on more than one section**
 
-When a hidden group keeps imported labels out of view, a message lists the
-groups to turn on in **View ▸ Groups**. If **Toggle hide all** is on, turn it
-off too. With **Toggle show all** on, hidden groups are shown and there's no
-message about them.
+A change on more than one section is one undo step. An example is a new object
+name from a list or from the **Object** submenu. PyReconstruct can show a
+message with two alternatives:
+
+- **All sections** undoes the change on all sections.
+- **Only this section** undoes the change on this section and keeps it on the
+  other sections.
+
+PyReconstruct can also undo such a step and not show a message. It can do this
+on one section or in the full series. This can occur when you are on a section
+that the change did not include. Thus, look at the result after each undo. If
+it is not correct, press `Cmd+Y`.
+
+**Changes that you cannot undo**
+
+You cannot undo deleting sections or reordering sections. PyReconstruct shows a
+warning before it starts. You also cannot undo these operations:
+
+- An import of palettes or of brightness/contrast profiles.
+- An import of labels from a Zarr. This includes **Series ▸ Import series data
+  ▸ From neuroglancer zarr labels…**, **Import labels** in the menu of the
+  overlay, and the **Import Contours** button.
+
+**CAUTION: Examine your changes before you import labels. An import that adds
+labels also clears the undo history. You cannot undo the changes that you made
+before the import.**
+
+If imported labels are in a hidden group, PyReconstruct shows a message with
+the names of the groups. Set these groups to on in **View ▸ Groups**. If
+**Toggle hide all** is on, also set it to off. If **Toggle show all** is on,
+PyReconstruct shows the hidden groups and does not show the message.
 
 ### Focus mode
 
-To work on one object, press `P`, then `Cmd+D` to clear the selection. Click
-one of the object's traces and press `X` for focus mode.
-PyReconstruct switches to the Pointer tool, shows that object in yellow and
-every other trace in green, and selects the object's traces on each section
-you go to. Only the traces that are shown are selected: a hidden trace, or one
-in a hidden group, is left out, unless **Toggle show all** (`A`) is on. Turning
-**Toggle show all** off deselects the hidden traces it was showing. If none of
-the object's traces are shown, for example with **Toggle hide all** (`H`) on,
-`X` doesn't turn focus mode on. Press `X` again to leave.
+Use focus mode to work on one object.
 
-In focus mode a plain click doesn't select or deselect a trace, and a
-`Cmd+click` changes which object a trace belongs to. Don't copy anything
-(`Cmd+C`) while focus mode is on, because the `Cmd+click` uses whatever was
-copied last. If you did, press `X` to leave focus mode, press `Cmd+D` to clear
-the selection, click one of the object's traces and press `X` again.
+1. Press `P`.
+2. Press `Cmd+D` to clear the selection.
+3. Click one trace of the object.
+4. Press `X` to start focus mode.
+5. To stop focus mode, press `X` again.
 
-- On one of the focused object's traces, the `Cmd+click` takes the trace out,
-  into an object named `<object>_split`.
-- On another object's trace, it selects the trace, or deselects it if it was
-  selected. Then it gives every selected trace the name, color, tags and fill
-  that focus mode copied when you turned it on. So a trace that wasn't selected
-  joins the focused object, and one that was selected keeps its name.
+In focus mode, PyReconstruct changes to the Pointer tool. It shows the object
+in yellow and all other traces in green. It selects the traces of the object on
+each section that you go to.
 
-Both edits can be undone. Before version 1.21.0 the click was a `Shift+click`;
-change the modifier, or clear it to turn the click off, under **Help ▸
-Shortcuts list**.
+**Hidden traces**
 
-[Proofreading with focus mode](proofreading.md) goes through fixing split and
-merge errors in an autosegmented object, with pictures.
+PyReconstruct selects only the shown traces. It does not select a hidden trace
+or a trace in a hidden group unless **Toggle show all** (`A`) is on. If you set
+**Toggle show all** to off, PyReconstruct deselects the hidden traces.
+
+If no traces of the object are shown, `X` does not start focus mode. For
+example, this occurs when **Toggle hide all** (`H`) is on.
+
+**Clicks in focus mode**
+
+A click without a modifier key does not select or deselect a trace. A
+`Cmd+click` changes the object that a trace is part of:
+
+- On a trace of the focused object, the `Cmd+click` removes the trace from the
+  object. The trace becomes part of an object with the name `<object>_split`.
+- On a trace of a different object, the `Cmd+click` selects the trace. If the
+  trace was selected, the click deselects it. Then, PyReconstruct gives all
+  selected traces the name, the color, the tags and the fill that focus mode
+  copied when you started it. Thus, a trace that was not selected becomes part
+  of the focused object. A trace that was selected keeps its name.
+
+You can undo the two changes.
+
+**CAUTION: Do not copy (`Cmd+C`) while focus mode is on. The `Cmd+click` uses
+the attributes that you copied last.**
+
+If you copied while focus mode was on, start focus mode again:
+
+1. Press `X` to stop focus mode.
+2. Press `Cmd+D` to clear the selection.
+3. Click one trace of the object.
+4. Press `X`.
+
+Before version 1.21.0, the click was a `Shift+click`. To change the key, use
+**Help ▸ Shortcuts list**. If you clear the key, the click has no effect.
+
+[Proofreading with focus mode](proofreading.md) shows you how to correct split
+errors and merge errors in an autosegmented object. It has pictures.
 
 ### Duplicates
 
 !!! note "Being tested in PyReconstruct Dev"
-    Typing a new name in a row's **Name** cell, **Combine into** and its three
-    choices, and **Keep the original traces under their old names** are being
-    tested in PyReconstruct Dev. They come to PyReconstruct Stable with its next
-    release. PyReconstruct Stable 1.26.0 keeps one trace under one of the row's
-    names and deletes the others.
+    You can test these functions in PyReconstruct Dev: a new name in the
+    **Name** cell of a row, **Combine into** with its three alternatives, and
+    **Keep the original traces under their old names**. The next release of
+    PyReconstruct Stable will include them. PyReconstruct Stable 1.26.0 keeps
+    one trace with one of the names in the row and deletes the others.
 
-**Series ▸ Clean up ▸ Duplicates…** asks for an **Overlap threshold** (default
-0.95) and whether to **check locked traces** (default off), then lists the
-traces on one section whose outlines overlap that much, whether they share a
-name or not, one row per structure.
-In a row's **Name** cell, pick one of the row's names or type a new one; a name
-that is already an object elsewhere in the series takes the row's traces into
-that object. **Combine into** sets what combining a row does:
+This function compares the traces on each section and finds the traces that
+overlap. The **Overlap threshold** sets how much they must overlap. The traces
+can have the same name or different names.
 
-- **One trace, the most detailed** keeps one trace under the name, adds the tags
-  of the other traces to it, and deletes the others. The trace kept is the one
-  with the most points among those already under the name, or in the whole row
-  for a new name.
-- **All traces, renamed** gives every trace in the row the name and deletes
-  none. The traces still overlap, so the next scan lists them again, under the
-  one name.
-- **One merged outline** joins the row's traces into one outline under the
-  name, with the tags of every trace and the color of the most detailed one
-  under the name (or in the whole row, for a new name), and deletes the
-  traces. A row is left as it is when it has an open trace, mixes positive
-  and negative traces, or does not merge into one outline that matches the
-  traces' combined area; PyReconstruct says which rows and why.
-  Check **Keep the original traces under their old names** to add the outline
-  and delete nothing. That needs a name new to the row, and the originals are
-  listed again on the next scan.
+1. Select **Series ▸ Clean up ▸ Duplicates…**.
+2. Set the **Overlap threshold**. The default is 0.95.
+3. If you want to include locked traces, select **check locked traces**. The
+   default is off.
+4. Click **OK**. If PyReconstruct finds duplicates, it shows a list with one
+   row for each structure.
+5. In the **Name** cell of a row, select one of the names or type a new name.
+   If the series has an object with this name, the traces in the row become
+   part of that object.
+6. Set **Combine into** to one of the alternatives below.
+7. If you selected **One merged outline** and you want to keep the initial
+   traces, select **Keep the original traces under their old names**. For this,
+   the name must be new to the row.
+8. Click **Combine selected** or **Combine all**. PyReconstruct shows a
+   message. Confirm that you want to combine the traces.
 
-**Combine selected** and **Combine all** ask first. Each combine is one undo
-step; if undo asks, choose **All sections** to put back everything the combine
-changed. A row that would delete or rename a trace of a locked object, or add
-a trace to one, is skipped, and PyReconstruct says which.
+**Combine into** has these alternatives:
+
+- **One trace, the most detailed** keeps one trace with the name, adds the tags
+  of the other traces to it, and deletes the others. PyReconstruct keeps the
+  trace that has the most points. It looks only at the traces that have the
+  name. For a new name, it looks at the full row.
+- **All traces, renamed** gives the name to all traces in the row and does not
+  delete a trace. The traces continue to overlap. Thus, the next scan shows
+  them again, with the one name.
+- **One merged outline** makes one outline from the traces of the row and
+  deletes the traces. The outline has the name and the tags of all traces. It
+  gets the color of the most detailed trace that has the name. For a new name,
+  PyReconstruct looks at the full row.
+
+**Rules for "One merged outline"**
+
+PyReconstruct does not change a row that has one of these problems, and it
+tells you the row and the cause:
+
+- The row has an open trace.
+- The row has positive and negative traces.
+- The traces do not merge into one outline that agrees with the area of all the
+  traces together.
+
+If **Keep the original traces under their old names** is selected,
+PyReconstruct adds the outline and does not delete the traces. The next scan
+shows the initial traces again.
+
+**Undo and locked objects**
+
+Each combine operation is one undo step. If undo shows a message, select **All
+sections** to undo all of the operation.
+
+PyReconstruct does not combine a row if this changes a locked object. It tells
+you which rows it did not combine. This applies when the operation deletes a
+trace of a locked object, changes the name of the trace, or adds a trace to the
+object.
 
 ![The Duplicates list with three rows: star traced twice on section 0, tri01 and triangle on section 1 with its Name cell empty, and square traced twice on section 2; below it, Combine into set to One trace, the most detailed.](assets/images/user-guide/08-duplicates.png)
 
 ### Importing traces from another series
 
-To bring objects or traces from one series into another, open the series that
-should receive them. Save it, then make a copy of its `.jser` file: undo takes
-back most of an import, but not all of it. Then choose **Series ▸ Import series
-data ▸ From another series…** and pick the other `.jser`. If the two series'
-average calibrations differ, PyReconstruct asks before it goes on.
+Use this procedure to copy objects or traces from one series into a different
+series.
 
-On the **Traces** tab, check **Import traces**, then choose what comes in:
+**CAUTION: Make a copy of the `.jser` file before you import. Undo cannot
+remove all the data that an import adds.**
 
-- **From section** and **to** limit the import to a range of sections. Both
-  ends are included, and both must be sections of the open series. Sections
-  the other series does not have are skipped.
-- **Object regex filters** limits the import to the objects you name. Pick a
-  name from the list or type one. Each entry must match the whole object name,
-  so `d01` brings in `d01` only, and `d01.*` brings in `d01`, `d01_spine` and so
-  on. Use **+** to add more names. Leave the list empty for every object,
-  apart from any group limit below.
-- **Restrict to obj groups** limits the import to objects in the groups you
-  pick, as they are grouped in the other series. With both filters set, an
-  object must pass both.
-- **Import object attributes** also brings in object groups, hosts, user
-  columns and 3D settings, but not
+1. Open the series that will receive the traces.
+2. Save the series.
+3. Make a copy of its `.jser` file.
+4. Select **Series ▸ Import series data ▸ From another series…**.
+5. Select the other `.jser` file. If the average calibrations of the two series
+   are different, PyReconstruct shows a message. Select **Yes** to continue or
+   **No** to stop.
+6. On the **Traces** tab, select **Import traces**.
+7. Set the options for the traces that you want. The options are below this
+   procedure.
+8. Click **OK**.
+
+**Options that select the traces**
+
+- **From section** and **to** set a range of sections. The import includes the
+  two section numbers that you enter. These two sections must be in the open
+  series. PyReconstruct ignores sections that the other series does not have.
+- **Object regex filters** import only the objects that you name. Select a name
+  from the list or type one. Each entry must match the full object name. For
+  example, `d01` imports only `d01`, and `d01.*` imports `d01`, `d01_spine` and
+  so on. To add more names, use **+**. If the list is empty, this filter
+  includes all objects.
+- **Restrict to obj groups** imports only the objects in the groups that you
+  select. PyReconstruct uses the groups of the other series. If you set the two
+  filters, an object must agree with the two.
+- **Import object attributes** also imports the object groups, the hosts, the
+  user columns and the 3D settings. It does not import
   [z-trace smoothing](#smoothing-an-object-along-a-z-trace).
 
-The other options decide what happens where two traces of the same object
-overlap on a section, one from each series. Hold the pointer on an option
-with a `ˀ` for its tip.
+**Options for traces that overlap**
 
-- **Overlap threshold** sets how much two traces must overlap to count as the
-  same trace. 0.95 suits most cases.
-- **Above the threshold**, the two traces are the same trace. **Current series
-  only** (the default) or **importing series only** keeps one and gives it the
-  other's tags. **Both series** keeps both, so the object has duplicates.
-- **Below the threshold**, the two traces overlap but differ. **Both series**
-  (the default) keeps both. Picking one series deletes the other series'
-  overlapping trace and flags each trace it deletes.
-- **Flag conflicts** flags the traces the import could not sort out, such as
-  the pairs **Both series** keeps below the threshold.
-- **Check series histories** uses both series' histories to keep deletions
-  and renames made in one series only. It can keep one series' version where
-  the overlap choices alone would keep both; its tip says how it decides. If
-  the two histories have no shared start, PyReconstruct says so and asks
-  whether to go on with a plain merge of both series.
+These options apply when two traces of the same object overlap on a section,
+one from each series. If an option has a `ˀ`, put the pointer on it to see more
+information.
 
-The other tabs bring in z-traces, flags, object groups, alignments, palettes
-and brightness/contrast profiles from the same series in the same pass.
+- **Overlap threshold** sets how much two traces must overlap to be the same
+  trace. For most series, 0.95 is satisfactory.
+- **Above the threshold** is for two traces that are the same. **Current series
+  only** (the default) and **importing series only** keep one trace and give it
+  the tags of the other. **Both series** keeps the two traces. Thus, the object
+  then has duplicates.
+- **Below the threshold** is for two traces that overlap but are different.
+  **Both series** (the default) keeps the two traces. If you select one series,
+  PyReconstruct deletes the trace of the other series that overlaps. It puts a
+  flag at each trace that it deletes.
+- **Flag conflicts** puts a flag at the traces for which the import could not
+  make a decision. Examples are the pairs that **Both series** keeps below the
+  threshold.
+- **Check series histories** uses the histories of the two series. It keeps
+  deletions and new names that are in only one series. It can keep the version
+  of one series although the overlap options keep the two versions. The
+  information for this option tells you how it makes the decision. If the
+  histories do not have the same start, PyReconstruct tells you. You can then
+  continue with a usual merge of the two series, or stop.
 
-Click **OK**. Each tab's import can be its own undo step, so a traces and
-flags import takes two undos (`Cmd+Z`), and the first takes back the flags.
-When undo asks, pick **All sections**, or the other sections keep the import.
-Some of what an import adds stays, such as imported tag sets, and undo does
-not take back imported palettes or brightness/contrast profiles. To get the
-series back as it was before the import, open the copy you made.
+**Other tabs**
+
+The other tabs import z-traces, flags, object groups, alignments, palettes and
+brightness/contrast profiles. The import does them at the same time, from the
+same series.
+
+**Undo an import**
+
+The import from each tab can be a different undo step. For example, press
+`Cmd+Z` two times to undo an import of traces and flags. The first `Cmd+Z`
+removes the flags, and the second removes the traces. When undo shows a
+message, select **All sections**. If you do not, the other sections keep the
+import.
+
+Undo does not remove all imported data. For example, imported tag sets stay.
+Undo also does not remove imported palettes or brightness/contrast profiles. To
+get the series from before the import, open the copy that you made.
 
 ---
 
 ## 9. Data lists
 
-The **Lists** menu opens the lists below and the series history. A list docks to
-the left of the field; later lists become tabs beside it, and the same list can
-be open twice. **View ▸ Show/Hide lists** (`Cmd+Option+S`) hides the docked lists
-and brings them back. On the same computer, a series reopens with the lists it
-had open when it closed, each with the filters it had. Someone you send the
-series to starts with their own lists.
+Use the **Lists** menu to open the lists below and the series history.
+
+- A list opens at the left of the field. Subsequent lists become tabs adjacent
+  to it. You can open the same list two times.
+- To hide the docked lists or show them again, select **View ▸ Show/Hide
+  lists** (`Cmd+Option+S`). Docked lists are the lists that are attached to the
+  main window. Floating lists stay open.
+- On the same computer, a series opens with the lists and the filters that it
+  had when you closed it. If you send the series to a different person, that
+  person starts with their lists.
 
 | List | Open with | Shows |
 |---|---|---|
@@ -1144,37 +1522,50 @@ series to starts with their own lists.
 
 ### Features shared by the lists
 
-Each list has its own menu bar.
+Each list has a menu bar.
 
-- **List ▸ Set columns…** chooses the columns and their order (**Columns ▸ Set
-  columns…** in the Object list). PyReconstruct keeps your choice for this
-  series, for your user account on this computer, with no need to save. The
-  columns shown when you hover over a trace (**Series ▸ Options… ▸ View**) are
-  kept the same way.
-- **List ▸ Export…** writes the rows and columns shown to CSV.
-- **List ▸ Refresh** reloads the list. The Object list also updates as you
-  trace.
+- **List ▸ Set columns…** sets the columns and their sequence. In the Object
+  list, this command is **Columns ▸ Set columns…**. PyReconstruct keeps your
+  columns for this series and for your user account on this computer. It is not
+  necessary to save. PyReconstruct also keeps the hover columns. These are the
+  columns that show when you put the pointer on a trace (**Series ▸ Options… ▸
+  View**).
+- **List ▸ Export…** writes the shown rows and columns to a CSV file.
+- **List ▸ Refresh** loads the list again. The Object list also updates while
+  you trace.
 - Most lists have a **Filter** menu. A name filter is a regular expression that
-  must match the name from start to end, with `#` for one digit: `d##` shows
-  `d01` but not `d01sp01`, and `d##.*` shows both. Some lists also filter by
-  group or tag.
-- **`Delete` or `Backspace` deletes the selected objects, traces, sections,
-  z-traces or flags from the series, not only their rows.** In the Object list
-  that is every trace of the object, and PyReconstruct doesn't ask first. Undo
-  (`Cmd+Z`) brings it back. Deleting sections asks first and can't be undone.
-- `Cmd+C` copies the selected cells. Right-click a selection for the context
-  menu.
-- **Invert selection**, in every context menu, swaps selected and unselected
-  among the rows shown. Rows a filter hides are left alone.
+  must match the full name. `#` is one digit. For example, `d##` shows `d01`
+  but not `d01sp01`, and `d##.*` shows the two. Some lists also have filters
+  for groups or tags.
+- `Cmd+C` copies the selected cells.
+- To open the context menu, right-click a selection.
+- **Invert selection**, in all context menus, selects the shown rows that are
+  not selected and deselects the others. It does not change rows that a filter
+  hides.
 
-A series file also holds default columns for each list and for the hover
-display. Anyone who opens the series without personal choices starts with
-those defaults. To share your choices, use **Series ▸ List and hover columns
-▸ Set as series default…** and save the series. **Series ▸ List and hover columns ▸ Use series default…** removes your
-own columns for the series from this computer and shows its defaults again.
-Each covers all five lists and the hover display. Your own columns follow the
-series code, so a newer copy of the same series opens with them too. An older
-PyReconstruct shows the series defaults.
+**CAUTION: Do not press `Delete` or `Backspace` to remove only a row from a
+list. These keys delete the selected objects, traces, sections, z-traces or
+flags from the series.**
+
+In the Object list, these keys delete all traces of the object, and
+PyReconstruct does not show a message first. To undo this, press `Cmd+Z`. For
+sections, PyReconstruct tells you to confirm, and you cannot undo the deletion.
+
+**Default columns of a series**
+
+A series file also contains default columns for each list and for the hover
+columns. A person who did not set columns starts with these defaults.
+
+- To share your columns, select **Series ▸ List and hover columns ▸ Set as
+  series default…**. Then save the series.
+- To remove your columns for the series from this computer, select **Series ▸
+  List and hover columns ▸ Use series default…**. PyReconstruct then shows the
+  defaults of the series.
+
+Each command applies to all five lists and the hover columns. PyReconstruct
+uses the series code to identify your columns. Thus, a newer copy of the same
+series also opens with them. An older version of PyReconstruct shows the
+defaults of the series.
 
 ![The Object list docked to the left of the field, with its List, Selection, Filter, Find, Groups and Columns menus, and one row per object.](assets/images/user-guide/09-object-list.png)
 
@@ -1186,120 +1577,208 @@ PyReconstruct shows the series defaults.
 
 [▶ 7 s · loops](assets/videos/user-guide/09-open-object-list.mp4){ .clip-src }
 
-<figcaption markdown>**Lists ▸ Object list** docks the list beside the field. Its close button puts it away.</figcaption>
+<figcaption markdown>**Lists ▸ Object list** opens the list adjacent to the field. To close the list, click its close button.</figcaption>
 </figure>
 
-Double-click a row to go to the object's first section. By default the list
-shows **Name**, **Start** and **End** (first and last sections), **Host**,
-**Groups**, **Locked** (blocks trace additions, deletions and edits; visibility
-can still change, and the Trace list can ask to unlock first), **Last user**,
-**Comment** and **3D** (check the box to put the object in the 3D scene). Turn
-the rest on in
-**Columns ▸ Set columns…**:
-the measurements **Count** (number of traces), **Flat area**, **Volume** and
-**Radius** (average over the traces), and **Superhosts**, **Trace tags**,
-**Curate**, **Alignment** and **Configuration** (open, closed or mixed).
-**Columns ▸ Create categorical column…** adds your own.
+To go to the first section of an object, double-click its row.
 
-- **Flat area** adds the area of each closed trace and, for each open trace, its
-  length × its section's thickness ([how flat area is calculated](flat-area.md)).
-  **Volume** adds each closed trace's area × its section's thickness.
-- The context menu acts on the object on every section: **Edit attributes of
-  traces…**, **Object attributes** (comment, hosts, groups, alignment, lock),
-  **Operations** (copy, edit radius or shape, smooth, split into individual
-  objects, hide), **Set curation**, **3D**
-  ([3D reconstruction](#11-3d-reconstruction)), **Create ztrace**, **View
-  history** and **Delete**.
-- The **Filter** menu has regex, group, tag, curation, configuration and host
-  filters. **Filter ▸ Selected traces only** limits the list to the objects with
-  a trace selected in the field, and the rows change with the selection.
-- **Filter ▸ Regex filter…** has a Show field and a Hide field. An object is
-  listed when its name matches a Show line and no Hide line. With Show empty,
-  Hide `d03` lists every object except `d03`.
-- **Find ▸ Go to first contour** and **Go to last contour** go to the object's
-  first and last sections.
-- An object's curation status is blank, *Needs curation* or *Curated*; set it
-  with **Set curation**. **View ▸ Toggle curation in object lists**
-  (`Cmd+Shift+C`) shows or hides the curation columns (**CR**, **Status**,
-  **User**, **Date**) in every Object list.
+**Columns**
 
-**Series ▸ Restore object curation status from log** brings back curation that
-no longer shows, for example after recovering an unsaved session. It gives each
-object the status of its newest curation entry in the history still stored in the
-series; it can't read entries moved out with **Series ▸ Log ▸ Offload log
-history…**. It only fills gaps: a *Curated* object stays as it is, and no status
-is cleared or lowered. One `Cmd+Z` undoes it.
+The default columns are:
+
+- **Name**
+- **Start** and **End**: the first and the last section
+- **Host**
+- **Groups**
+- **Locked**: prevents new traces, deletions and changes. You can hide and show
+  a locked object. The Trace list can show a message that lets you unlock the
+  object first.
+- **Last user**
+- **Comment**
+- **3D**: select the box to put the object in the 3D scene.
+
+To show the other columns, use **Columns ▸ Set columns…**:
+
+- **Count**: the number of traces
+- **Flat area**: the area of each closed trace, and the length of each open
+  trace multiplied by the thickness of its section. PyReconstruct adds these
+  values ([how flat area is calculated](flat-area.md)).
+- **Volume**: the area of each closed trace multiplied by the thickness of its
+  section. PyReconstruct adds these values.
+- **Radius**: the average of the traces
+- **Superhosts**, **Trace tags**, **Curate** and **Alignment**
+- **Configuration**: open, closed or mixed.
+
+To add a column, select **Columns ▸ Create categorical column…**.
+
+**Context menu**
+
+The commands in the context menu apply to the object on all sections:
+
+- **Edit attributes of traces…**
+- **Object attributes**: comment, hosts, groups, alignment and lock
+- **Operations**: copy, edit the radius or the shape, smooth, divide into
+  individual objects, and hide
+- **Set curation**
+- **3D** ([3D reconstruction](#11-3d-reconstruction))
+- **Create ztrace**
+- **View history**
+- **Delete**.
+
+**Filters**
+
+- The **Filter** menu has filters for regular expressions, groups, tags,
+  curation, configuration and hosts.
+- **Filter ▸ Selected traces only** shows only the objects that have a selected
+  trace in the field. The rows change when the selection changes.
+- **Filter ▸ Regex filter…** has a Show field and a Hide field. The list shows
+  an object if its name matches a line in Show and no line in Hide. If Show is
+  empty and Hide has `d03`, the list shows all objects but not `d03`.
+
+**Find ▸ Go to first contour** and **Go to last contour** go to the first and
+the last section of the object.
+
+**Curation**
+
+The curation status of an object is blank, *Needs curation* or *Curated*. To
+set it, use **Set curation**. **View ▸ Toggle curation in object lists**
+(`Cmd+Shift+C`) shows or hides the curation columns in all Object lists. These
+columns are **CR**, **Status**, **User** and **Date**.
+
+Sometimes the curation status does not show, for example after you recover an
+unsaved session. To get it back, select **Series ▸ Restore object curation
+status from log**. PyReconstruct reads the history in the series. It gives each
+object the status from its newest curation entry.
+
+- This command can add a missing status or change *Needs curation* to
+  *Curated*. A *Curated* object does not change. The command does not clear a
+  status or make it lower.
+- It cannot read entries that you moved out with **Series ▸ Log ▸ Offload log
+  history…**.
+- To undo the command, press `Cmd+Z` one time.
 
 ### Trace list
 
-Lists the traces on the current section and follows you between sections.
-Double-click a trace to find it in the field. Columns: **Name**, **Tags**,
-**Hidden**, **Closed**, **Length**, **Area**, **Radius**, and, once turned on in
-**List ▸ Set columns…**, **Index**, **Centroid** and **Feret** diameters. **List
-▸ Export all traces in series…** writes every trace in the series to CSV. The
-context menu can edit/smooth/merge traces, set open/closed, make
-negative/positive, hide, edit shape/radius, create a flag on a trace, and delete.
+This list shows the traces on the current section. When you change sections,
+the list also changes. To find a trace in the field, double-click it.
+
+- The default columns are **Name**, **Tags**, **Hidden**, **Closed**,
+  **Length**, **Area** and **Radius**.
+- To show the **Index**, **Centroid** and **Feret** diameters, use **List ▸ Set
+  columns…**.
+- **List ▸ Export all traces in series…** writes all traces in the series to a
+  CSV file.
+- With the context menu, you can edit, smooth, merge, hide and delete traces.
+  You can also make traces open or closed, and negative or positive. You can
+  edit the shape and the radius, and create a flag on a trace.
 
 ![The Trace list docked to the left of the field, with a row for each trace on the current section.](assets/images/user-guide/09-trace-list.png)
 
 ### Section list
 
 !!! note "Being tested in PyReconstruct Dev"
-    The **Comment**, **Alignment changed**, **Autoseg labels** and **Autoseg
-    skipped** columns are being tested in PyReconstruct Dev. They come to PyReconstruct Stable with its
-    next release.
+    You can test these columns in PyReconstruct Dev: **Comment**, **Alignment
+    changed**, **Autoseg labels** and **Autoseg skipped**. The next release of
+    PyReconstruct Stable will include them.
 
-Lists every section. Double-click a row to go to that section. Columns:
-**Section** (number; calibration-grid sections are marked), **Thickness**,
-**Locked**, **Brightness**, **Contrast** and **Image Source**. Opening a saved
-series locks its sections ([Locking sections](#locking-sections)).
+This list shows all sections. To go to a section, double-click its row. The
+default columns are **Section**, **Thickness**, **Locked**, **Brightness**,
+**Contrast** and **Image Source**. **Section** shows the number and also
+identifies calibration-grid sections. When you open a saved series,
+PyReconstruct locks its sections ([Locking sections](#locking-sections)).
 
-Four more columns are off until you turn them on in **List ▸ Set columns…**:
+The default for these four columns is off. To show them, use **List ▸ Set
+columns…**:
 
-- **Comment** is a note for the section; double-click the cell to type one.
-  Comments save with the series, and a locked section can still have one.
-- **Alignment changed** shows when the section's transform in the current
-  alignment last changed, in your computer's time zone. The list's title shows
-  that alignment. A transform set before this column existed shows "Unknown".
-- **Autoseg labels** says what the autoseg labels have on each section:
-  "Labeled", "No labels", "Not in volume" (the section has no slice in them), or
-  "Unreadable" (the Zarr, group or label data can't be read). It reads the
-  Zarr and label group of the series' last **Series ▸ Import series data ▸ From
-  neuroglancer zarr labels…**, the first group when you import several at once.
-  **List ▸ Set autoseg labels…** lets you pick another group. PyReconstruct
-  checks the folder and group metadata before saving your choice with the
-  series. If that check fails, it tells you why and keeps your previous choice.
-  The cells are blank until you import or pick labels. They read "Checking..."
-  while PyReconstruct reads the label data, which can take longer over a
-  network share. If the label data is damaged, a cell can read "Unreadable"
-  even when the group passed the check. **List ▸ Refresh** reads the labels again.
-  The series saves the Zarr's folder as it was on the computer that set it. On
-  another computer that folder is usually missing and the cells read
-  "Unreadable". **List ▸ Locate autoseg labels on this computer…** shows the
-  saved folder and label group, then asks for your copy of that Zarr, which
-  must hold the same label group. PyReconstruct keeps where your copy is for
-  this series, for your user account on this computer, and the series file
-  doesn't change. The series needs a series code for this. **List ▸ Use saved
-  autoseg labels location** reads the saved folder again. A new import or
-  **Set autoseg labels…** replaces the saved folder, and a copy located for the
-  old one no longer applies.
-- **Autoseg skipped** shows why an autosegmentation skipped the section, for a
-  series whose autosegmentation pipeline records it. It is blank for every other
-  section, and you can't edit it.
+- **Comment** is a note for the section. To type a comment, double-click the
+  cell. PyReconstruct saves the comments with the series. You can also add a
+  comment to a locked section.
+- **Alignment changed** shows when the transform of the section last changed in
+  the current alignment. The time is in the time zone of your computer. The
+  title of the list shows the alignment. If the transform is older than this
+  column, the cell shows "Unknown".
+- **Autoseg labels** shows if the autosegmentation labels include the section.
+- **Autoseg skipped** shows why an autosegmentation skipped the section. The
+  autosegmentation pipeline must record this information. The cell is blank for
+  all other sections, and you cannot edit it.
 
-The context menu locks and unlocks sections, sets brightness and contrast (set,
-increment, match the section in view, or optimize into the uniform profile),
-edits thickness, comment and image source, inserts a section above or below,
-copies the selected values, and deletes sections. **Modify ▸ Edit all image sources…** bulk-renames image
-sources, and **Modify ▸ Reorder sections** renumbers the sections in order.
-Deleting sections and **Reorder sections** can't be undone, and
-PyReconstruct warns first.
+**Autoseg labels**
 
-**Insert section**, **Reorder sections** and **Delete sections** record the new
-section numbers in the series file, and each section file keeps its name. If the
-new section list needs a file number that more than one file in the working
-folder has, PyReconstruct lists those files and stops. Don't delete or rename
-them, and back up the working folder before troubleshooting.
+A cell in this column shows one of these results:
+
+- "Labeled"
+- "No labels"
+- "Not in volume": the labels have no slice for the section.
+- "Unreadable": PyReconstruct cannot read the Zarr, the group or the label
+  data.
+- "Checking...": PyReconstruct reads the label data at this time. This can be
+  slower on a network drive.
+- Blank: you did not import or select labels.
+
+PyReconstruct reads the Zarr and the label group from the last **Series ▸
+Import series data ▸ From neuroglancer zarr labels…**. If you imported more
+than one group at the same time, it reads the first group.
+
+- To select a different group, use **List ▸ Set autoseg labels…**.
+  PyReconstruct examines the metadata of the folder and the group, then saves
+  your selection with the series. If the metadata is not correct, PyReconstruct
+  tells you the cause and keeps the previous selection.
+- To read the labels again, use **List ▸ Refresh**.
+
+If the label data has damage, a cell can show "Unreadable" for a group that
+PyReconstruct accepted.
+
+**Autoseg labels on a different computer**
+
+The series contains the path of the Zarr folder on the computer that set it. On
+a different computer, this folder is usually missing, and the cells show
+"Unreadable".
+
+1. Make sure that the series has a series code.
+2. Select **List ▸ Locate autoseg labels on this computer…**. PyReconstruct
+   shows the saved folder and the label group.
+3. Select your copy of the Zarr. It must contain the same label group.
+
+PyReconstruct keeps this location for the series and for your user account on
+this computer. The series file does not change. To read the saved folder again,
+select **List ▸ Use saved autoseg labels location**. A new import or **Set
+autoseg labels…** replaces the saved folder. The location of your copy then has
+no effect.
+
+**Context menu and Modify menu**
+
+With the context menu, you can:
+
+- Lock and unlock sections
+- Set the brightness and the contrast, increase or decrease them, or make them
+  the same as on the section in view
+- Optimize the brightness and the contrast into the uniform profile
+- Edit the thickness, the comment and the image source
+- Insert a section above or below
+- Copy the selected values
+- Delete sections.
+
+**Modify ▸ Edit all image sources…** changes the names of all image sources.
+**Modify ▸ Reorder sections** gives the sections new numbers in sequence.
+
+**CAUTION: Make sure that the selected sections are correct before you delete
+them. You cannot undo this operation.**
+
+**CAUTION: Make sure that you want new numbers for all sections before you use
+Reorder sections. This command ignores the selection, and you cannot undo it.**
+
+PyReconstruct shows a warning before each of these operations.
+
+**Files of the sections**
+
+**Insert section**, **Reorder sections** and **Delete sections** write the new
+section numbers in the series file. The section files keep their names.
+
+Sometimes the new section list needs a file number that more than one file in
+the working folder has. PyReconstruct then shows these files and stops.
+
+**CAUTION: Do not delete these files or change their names. Make a copy of the
+working folder before you try to find the problem.**
 
 ![The Section list docked to the left of the field, with a row for each section: thickness, locked, brightness and contrast.](assets/images/user-guide/09-section-list.png)
 
@@ -1307,237 +1786,378 @@ them, and back up the working folder before troubleshooting.
 
 ### Z-trace list
 
-Lists all z-traces. Double-click a row to go to the z-trace's first point.
-Columns: **Name**, **Start**, **End**, **Distance** (length), **Groups**,
-**Alignment**. The context menu edits attributes, smooths, manages the z-trace
-in 3D and in groups, changes its alignment, and deletes.
+This list shows all z-traces. To go to the first point of a z-trace,
+double-click its row. The columns are **Name**, **Start**, **End**,
+**Distance** (length), **Groups** and **Alignment**.
 
-- **Find ▸ Go to first point** and **Go to last point** go to the z-trace's point
-  on its **Start** or **End** section, whichever way it was drawn. The field
-  centers on the point and, when z-traces are shown, selects it. In focus mode,
-  which hides z-traces, the focused object is selected instead.
+With the context menu, you can edit the attributes of a z-trace, smooth it,
+change its alignment and delete it. You can also control the z-trace in 3D and
+in groups.
+
+**Find ▸ Go to first point** and **Go to last point** go to the point of the
+z-trace on its **Start** or **End** section. The direction in which you drew
+the z-trace has no effect. The point becomes the center of the field. If
+z-traces are shown, PyReconstruct selects the point. Focus mode hides z-traces.
+Thus, in focus mode, PyReconstruct selects the focused object as an
+alternative.
 
 ![The Z-trace list docked to the left of the field, with the name, start, end and distance of each z-trace.](assets/images/user-guide/09-ztrace-list.png)
 
 ### Flag list
 
-Lists flags across the series; resolved flags are hidden by default. Columns:
-**Section**, **Color**, **Flag** (name), **Last Comment** and, once turned on in
-**List ▸ Set columns…**, **Resolved**. Double-click jumps to the flag. The
-context menu opens the flag to view/edit and add comments, marks flags
-resolved/unresolved, filters by color, copies, deletes, or deletes all flags with
-a given name. The **Filter** menu has **Display resolved flags**, a name regex, a
-color filter and a comment filter.
+This list shows the flags in the series. The default is to hide resolved flags.
+To go to a flag, double-click its row.
+
+- The columns are **Section**, **Color**, **Flag** (name) and **Last Comment**.
+  To show **Resolved**, use **List ▸ Set columns…**.
+- With the context menu, you can open a flag to see it, edit it and add
+  comments. You can also set flags to resolved or unresolved, filter by color,
+  and copy or delete flags. One command deletes all flags that have the same
+  name.
+- The **Filter** menu has **Display resolved flags** and filters for names,
+  colors and comments. The name filter is a regular expression.
 
 ![The Flag list docked to the left of the field, with one flag: section 0, red, flag_1.](assets/images/user-guide/09-flag-list.png)
 
 ### Series history
 
-**Lists ▸ Series history** opens a read-only **History** window (Date, Time, User,
-Object, Sections, Event), newest first. The Object list's **View history** shows
-the same window filtered to the selected objects. Long histories can be trimmed
-with **Series ▸ Log ▸ Offload log history…**, which moves older entries to an
-external CSV. If an offload fails, the series keeps its original history; fix
-the error and retry.
+**Lists ▸ Series history** opens the **History** window. You cannot edit this
+window. It shows the date, the time, the user, the object, the sections and the
+event. The newest entry is first. **View history** in the Object list shows the
+same window for only the selected objects.
 
-From a source install, `PyReconstruct --check-history path/to/series.jser` lists
-unreadable history rows. Give it a folder to check `.jser` files in its
-subfolders too, excluding hidden files and folders. It changes nothing.
+To make a long history shorter, select **Series ▸ Log ▸ Offload log history…**.
+This moves older entries to an external CSV file. If an error occurs, the
+series keeps its initial history. Correct the error and try again.
+
+If you installed from source,
+`PyReconstruct --check-history path/to/series.jser` shows the history rows that
+PyReconstruct cannot read. If you give it a folder, it also examines the
+`.jser` files in the subfolders. It does not include hidden files and folders.
+This command does not change the files.
 
 ---
 
 ## 10. Alignment
 
-The active [alignment](#key-terms) positions each section's image and traces,
-and measurements use it unless an object has an alignment of its own. Switching
-alignments leaves the image files and the stored trace coordinates as they are.
+The active [alignment](#key-terms) gives the position of the image and the
+traces on each section. Measurements also use the active alignment, unless the
+object has a different alignment. When you change to a different alignment, the
+image files and the saved trace coordinates do not change.
 
-Every series includes a special **`no-alignment`** entry (the identity transform).
-It can't be edited, renamed, or deleted, and you can't edit transforms while it is
-active. Switch to another alignment first.
+All series have a special alignment with the name **`no-alignment`**. This is
+the identity transform. You cannot edit it, delete it or change its name. You
+also cannot edit transforms while it is active. Change to a different alignment
+first.
 
 ### Locking sections
 
-Opening a saved series locks every section. Recovering an unsaved session keeps
-that session's locks. Before you change a section's transform, unlock it:
+When you open a saved series, PyReconstruct locks all sections. When you
+recover an unsaved session, PyReconstruct keeps the locks of that session.
+Unlock a section before you change its transform.
 
-- **Alignments ▸ Unlock current section** (`Cmd+Shift+U`) unlocks the current
-  section.
-- In the [Section list](#section-list), clear the **Locked** box, or select rows
-  (`Cmd+A` selects all), right-click and choose **Unlock sections**. **Lock
-  sections** locks them again.
+**Unlock the current section**
 
-A lock blocks changes to the section's transform through typed numbers,
-keyboard nudges, **Estimate affine transform**, **Align by correlation** or
-propagation. Keyboard nudges of the section and **Estimate affine transform** do
-nothing and show no message. It also blocks the Section
-list's thickness and image-source edits and deletion, and **Edit all image
-sources…** and **Reorder sections** need every section unlocked. It doesn't block
-brightness, contrast or comment changes, or **Alignments ▸ Import alignments**,
-which writes its alignment on every section.
+Select **Alignments ▸ Unlock current section** (`Cmd+Shift+U`).
+
+**Unlock sections in the Section list**
+
+1. Open the [Section list](#section-list).
+2. Select the rows of the sections. To select all rows, press `Cmd+A`.
+3. Right-click the rows.
+4. Select **Unlock sections**.
+
+To unlock one section, you can also clear its **Locked** box. To lock the
+sections again, select **Lock sections**.
+
+**Changes that a lock prevents**
+
+A lock prevents changes to the transform of the section with these functions:
+
+- Typed numbers
+- Keyboard nudges (small movements)
+- **Estimate affine transform**
+- **Align by correlation**
+- Propagation.
+
+If you use a keyboard nudge or **Estimate affine transform** on a locked
+section, the section does not change. PyReconstruct 1.26.0 does not show a
+message when this occurs. Newer versions tell you the cause.
+
+A lock also prevents these operations in the Section list:
+
+- A change to the thickness
+- A change to the image source
+- The deletion of the section.
+
+Unlock all sections before you use **Edit all image sources…** or **Reorder
+sections**.
+
+**Changes that a lock does not prevent**
+
+**CAUTION: A lock does not prevent changes from Alignments ▸ Import alignments.
+This function writes its alignment on all sections.**
+
+You can also change the brightness, the contrast and the comments of a locked
+section.
 
 ### Switching and managing alignments
 
-- To switch, click **Alignment:** in the status bar and pick one, or right-click
-  the field and pick one in the **Series alignment** submenu.
-- **Alignments ▸ Edit alignments…** (`Cmd+Shift+A`) opens the alignment dialog.
-  Pick an alignment and click **OK** to switch to it. **New…** copies the current
-  alignment under a name you give; **Rename…** and **Remove** act on the one you
-  picked. Nothing changes until you click **OK**.
-- An object can have an alignment of its own: right-click it in the Object list
-  and choose **Object attributes ▸ Change object alignment…**.
+**Change to a different alignment**
+
+Click **Alignment:** in the status bar and select an alignment. You can also
+right-click the field and use the **Series alignment** submenu.
+
+**Edit the list of alignments**
+
+**Alignments ▸ Edit alignments…** (`Cmd+Shift+A`) opens the alignment dialog.
+
+- To change to an alignment, select it and click **OK**.
+- **New…** makes a copy of the current alignment with a name that you enter.
+- **Rename…** and **Remove** apply to the alignment that you selected.
+
+The series does not change until you click **OK**.
+
+**Give an object a different alignment**
+
+1. Right-click the object in the Object list.
+2. Select **Object attributes ▸ Change object alignment…**.
 
 ![The alignment dialog: a list of the alignments, default and no-alignment, with Remove, Rename and New buttons.](assets/images/user-guide/10-edit-alignments.png)
 
 ### Checking an alignment from the side
 
-**Alignments ▸ Side view…** opens a window with cuts down through the stack. Each
-section gives one row of image, the first section at the top. Where the sections
-line up, shapes run smoothly from row to row. A section that is out of place
-steps sideways.
+**Alignments ▸ Side view…** opens a window that shows vertical cuts through the
+stack. Each section is one row of the image. The first section is at the top.
+If the sections are aligned, shapes continue smoothly from row to row. If a
+section is not in the correct position, its row moves to the side.
 
-Select a trace first and the cuts go through the middle of it. With nothing
-selected they go through the middle of the view. The top picture cuts along x and
-the one below along y, because a step along y doesn't show in a cut along x.
+If you select a trace first, the cuts go through the middle of the trace. If
+you do not, they go through the middle of the view. The top picture is a cut
+along x, and the bottom picture is a cut along y. The two are necessary,
+because a cut along x does not show an error along y.
 
 ![The side view of a traced dendrite in two alignments. In its own alignment, on the left, the outline runs smoothly but the tissue far from it is broken up. In the default alignment, on the right, the outline and the tissue step sideways at the same sections.](assets/images/user-guide/10-side-view.png)
 
-- **Alignment** and **Compare with** put two alignments next to each other. An
-  object with an alignment of its own starts with that one on the left. An
-  alignment fit to one object can be right there and wrong a few micrometers
-  away, and the picture shows how far it holds.
-- **Sections** and **Width** set how much to show. At first that is up to 50
-  sections on each side of the current one, 10 µm wide.
-- **Height** starts to scale, from the section thickness. A stretched picture
-  says so in its corner.
-- **Mark the object** marks each place where the object's trace crosses the cut.
-- Point at a row to read its section number, and click it to go to that section.
-- Blue is where there is no image: past its edge, a missing image file, or a
-  section without that alignment. Point at it to read which.
+**Controls**
 
-The side view only reads the series. Clicking a row does what paging to that
-section does, but not while propagation recording is on. After you edit a trace
-or a transform, or insert or delete sections, click **Redraw**. It reads
-everything again but never moves the cuts: they stay at the same place in the
-tissue, also when you moved or deleted the trace you started from. To move them,
-select a trace and choose **Side view…** again, which also sets the alignments
-and the sections anew. Do the same after you delete the section you started
-from. Large PNG and JPG files take longest to read, and **Cancel** keeps the
-rows read so far.
+- **Alignment** and **Compare with** show two alignments adjacent to each
+  other. If the object has a different alignment from the series, that
+  alignment starts on the left. An alignment that fits one object can be
+  correct there and incorrect a small number of micrometers away. The picture
+  shows how far the alignment is correct.
+- **Sections** and **Width** set how much you see. The initial values are a
+  maximum of 50 sections on each side of the current section, and a width of 10
+  µm.
+- **Height** starts to scale. It uses the section thickness. If the picture is
+  stretched, a label in its corner tells you.
+- **Mark the object** puts a mark at each position where the trace of the
+  object crosses the cut.
+- To see the section number of a row, put the pointer on it. To go to that
+  section, click the row.
+- Blue shows that there is no image. The cause can be the edge of the image, a
+  missing image file or a section without that alignment. To see the cause, put
+  the pointer on the blue area.
+
+**Update the picture**
+
+The side view only reads the series. When you click a row, PyReconstruct goes
+to that section, the same as with `Page Up` and `Page Down`. This does not
+operate while PyReconstruct records a propagation.
+
+After you edit a trace or a transform, or after you insert or delete sections,
+click **Redraw**. This reads all the data again, but it does not move the cuts.
+They stay at the same position in the tissue, also if you moved or deleted the
+initial trace.
+
+To move the cuts, select a trace and select **Side view…** again. This also
+sets the alignments and the sections again. Do the same if you delete the
+initial section.
+
+Large PNG and JPG files are the slowest to read. If you click **Cancel**, the
+window keeps the rows that it read.
 
 ### Adjusting a section's transform
 
-Before the first manual or assisted transform adjustment to an existing
-alignment in an open series, **Preserve Profile** asks whether to work in a
-copy. **Yes** asks for a name and switches to a copy, so the original stays as
-it was. **No** changes the current alignment and first keeps a copy, named like
-`default (backup)`. **Cancel** changes nothing. Switching to another existing
-alignment can bring the question back.
+**The Preserve Profile message**
 
-- **Alignments ▸ Edit transformation…** (`Cmd+T`): type the six transform numbers
-  `a b c d e f`. On a locked section and in `no-alignment`, PyReconstruct refuses
-  and says why.
-- **Keyboard nudges**:
-    - Arrow keys shift the section by the **Fine step**, `Cmd+arrow` by the
-      **Finest step**, `Shift+arrow` by the **Coarse step** (set in **Series ▸
-      Options… ▸ User/Series**). With traces or z-traces selected, the arrow keys
-      move those instead, so press `Cmd+D` first.
-    - `Cmd+Shift+Left` / `Cmd+Shift+Right` rotate the section about the pointer.
-    - `F1` and `F2` scale the section in X and Y, `F3` and `F4` shear it; `Shift`
-      reverses. Rotating, scaling and shearing change the section even when
-      traces are selected.
-    - On a locked section and in `no-alignment`, a nudge changes nothing and
-      says why once, not on every key press.
+PyReconstruct shows **Preserve Profile** before the first transform change to
+an alignment that was in the series. This applies to manual and assisted
+changes. The message does not show for the copy that you make with **Yes**.
+
+- **Yes** tells you to enter a name and changes to a copy of the alignment. The
+  initial alignment does not change.
+- **No** changes the current alignment. PyReconstruct first keeps a copy with a
+  name such as `default (backup)`.
+- **Cancel** does not make a change.
+
+If you change to a different alignment, the message can show again.
+
+**Type the numbers**
+
+Select **Alignments ▸ Edit transformation…** (`Cmd+T`) and type the six
+transform numbers `a b c d e f`. If the section is locked or if `no-alignment`
+is active, PyReconstruct refuses the change and tells you the cause.
+
+**Use the keyboard**
+
+- The arrow keys move the section by the **Fine step**. `Cmd+arrow` uses the
+  **Finest step**, and `Shift+arrow` uses the **Coarse step**. To set these
+  steps, use **Series ▸ Options… ▸ User/Series**.
+- If traces or z-traces are selected, the arrow keys move them and not the
+  section. Thus, press `Cmd+D` first.
+- `Cmd+Shift+Left` and `Cmd+Shift+Right` rotate the section around the pointer.
+- `F1` and `F2` scale the section in X and Y. `F3` and `F4` shear it. To change
+  the direction, hold `Shift`.
+- When you rotate, scale or shear, the section changes, also if traces are
+  selected.
+- If the section is locked or if `no-alignment` is active, these keys do not
+  change the section. Versions after 1.26.0 tell you the cause one time, not
+  each time you press a key.
 
 ![The Edit section transform prompt, with the identity transform 1 0 0 0 1 0.](assets/images/user-guide/10-edit-transformation.png)
 
 ### Assisted alignment
 
-These two commands line the current section up with the *comparison section*,
-the one you viewed just before it. So visit the section that's in the right
-place, then the one to align.
+Two commands align the current section with the *comparison section*. This is
+the section that you saw immediately before the current section. Thus, go to
+the section that is in the correct position first. Then go to the section that
+you will align.
 
-- **Alignments ▸ Estimate affine transform** uses traces that mark the same
-  landmarks on both sections. On the comparison section, select 3 or more traces
-  of one name, one at a time. Go to the section to align, select the matching
-  traces in the same order, and choose the command. PyReconstruct computes the
-  affine transform that best maps one set of trace centers onto the other. The
-  centers must not all lie on one straight line on either section. If the traces
-  can't give a usable transform, PyReconstruct says so and keeps the current
-  transform. With no comparison section the command does nothing. On a locked
-  section or in `no-alignment`, it changes nothing and says why.
-- **Alignments ▸ Align by correlation** (`Cmd+\`) shifts the current section
-  until the part of its image in view lines up with the comparison section. It
-  doesn't rotate or scale. It ignores pixels at or below the dark cutoff and at
-  or above the bright cutoff, including black image borders. Set the cutoffs in
-  **Series ▸ Options… ▸ User/Series**; the defaults are 5 and 250 on a 0 to 255
-  scale. Display brightness and contrast don't affect it. When no reliable match
-  is found, the section stays where it is and a message says why and what to
-  try. On Windows, 1Password can use `Ctrl+\` for its own autofill shortcut,
-  and then PyReconstruct never receives the key. If that happens, choose the
-  command from the **Alignments** menu, or give it other keys in **Help ▸
-  Shortcuts list** ([Keyboard shortcuts](#13-keyboard-shortcuts)). You can also
-  change that shortcut in 1Password.
+**Estimate affine transform**
+
+This command uses traces that show the same landmarks on the two sections.
+
+1. Go to the comparison section.
+2. Select three or more traces that have the same name, one at a time. Their
+   centers must not be on one straight line.
+3. Go to the section that you will align.
+4. Select the related traces in the same sequence. Their centers must also not
+   be on one straight line.
+5. Select **Alignments ▸ Estimate affine transform**.
+
+PyReconstruct calculates the affine transform that best moves the centers of
+one set of traces to the centers of the other set. If PyReconstruct cannot
+calculate a transform from the traces, it tells you and keeps the current
+transform. PyReconstruct cannot find all errors in the selection. Thus, examine
+the result.
+
+If there is no comparison section, the command has no effect. If the section is
+locked or if `no-alignment` is active, the command changes nothing. Versions
+after 1.26.0 tell you the cause.
+
+**Align by correlation**
+
+**Alignments ▸ Align by correlation** (`Cmd+\`) moves the current section until
+the shown part of its image aligns with the comparison section. It does not
+rotate or scale the section.
+
+- The command ignores very dark and very bright pixels, which include black
+  image borders. It ignores pixels at the dark cutoff or below it, and pixels
+  at the bright cutoff or above it. The defaults are 5 and 250 on a scale of 0
+  to 255. To set the cutoffs, use **Series ▸ Options… ▸ User/Series**.
+- The brightness and the contrast on the screen have no effect on the result.
+- If PyReconstruct cannot find a reliable match, the section does not move. A
+  message tells you the cause and gives you alternatives.
+
+On Windows, 1Password can use `Ctrl+\` for its autofill shortcut. PyReconstruct
+then does not receive the key. If this occurs, use one of these methods:
+
+- Select the command from the **Alignments** menu.
+- Set a different shortcut in **Help ▸ Shortcuts list**
+  ([Keyboard shortcuts](#13-keyboard-shortcuts)).
+- Change the shortcut in 1Password.
 
 ### Align by correlation, then propagate across a range
 
-When a section and every section after it are off by the same shift, fix the
-first and propagate the fix.
+Sometimes a section and all the sections after it have the same shift. Correct
+the first section, then propagate the correction.
 
-1. Unlock the sections to change ([Locking sections](#locking-sections));
-   propagation skips locked ones.
-2. Visit the last section that's in the right place, then the next one.
-3. Press `Cmd+\` for **Align by correlation**. Answer **Preserve Profile** if it
-   appears, then check the alignment before continuing. If PyReconstruct reports
-   no reliable match, adjust the view and try again.
-4. Choose **Alignments ▸ Propagate transform ▸ Start propagation recording**
-   before leaving this section. A red dot shows on the field while recording.
-   The recording includes the change you just made here, unless you undid it.
-5. In **Alignments ▸ Propagate transform**, choose **Propagate to end** for the
-   unlocked sections after this one, or **Propagate to start** for those before
-   it. If some sections are locked, PyReconstruct asks whether to continue
-   without them. For a shorter range, visit
-   the sections yourself: each unlocked section gets the change once.
-6. Choose **Alignments ▸ Propagate transform ▸ End propagation recording**.
+1. Unlock the sections that you will change
+   ([Locking sections](#locking-sections)). Propagation ignores locked
+   sections.
+2. Go to the last section that is in the correct position. Then go to the next
+   section.
+3. Press `Cmd+\` to use **Align by correlation**. If **Preserve Profile**
+   shows, select an alternative.
+4. Make sure that the alignment is correct. If PyReconstruct did not find a
+   reliable match, adjust the view and try again.
+5. Stay on this section and select **Alignments ▸ Propagate transform ▸ Start
+   propagation recording**. A red dot shows on the field during the recording.
+   The recording includes the change that you made on this section, unless you
+   undid it.
+6. In **Alignments ▸ Propagate transform**, select one of these commands. If
+   some sections are locked, PyReconstruct tells you, and you can continue
+   without them.
+    - **Propagate to end** changes the unlocked sections after this section.
+    - **Propagate to start** changes the unlocked sections before this section.
 
-Starting recording first also works: every transform change made while recording
-is added, whether a correlation, a nudge or a typed transform.
+    For a shorter range, do not use these commands. Keep the recording on and
+    go to each section of the range. Each unlocked section gets the change one
+    time.
+7. Select **Alignments ▸ Propagate transform ▸ End propagation recording**.
+
+You can also start the recording first. PyReconstruct then adds all transform
+changes that you make during the recording. These can be correlations, nudges
+or typed transforms.
 
 ### Importing transforms
 
-**Alignments ▸ Import alignments**:
+**Alignments ▸ Import alignments** has three commands.
 
-- **From another series (.jser)…**: choose a series, then which of its alignments
-  to bring over and what to call each one here (each starts with its own name).
-  Importing under a name this series already uses replaces that alignment on
-  every section, and PyReconstruct lists the alignments at risk and asks first.
-  Differing calibrations are flagged first, and transforms are rescaled to this
-  series' pixel size. Sections missing from the other series get an identity
-  transform.
-- **From .txt file…**: one line per section, `section a b c d e f` (the integer
-  section number followed by the six transform numbers). Every section number
-  must exist in the series; the translation terms are interpreted in pixels and
-  scaled by the section magnification. Blank lines are skipped. Any other line
-  that doesn't fit, a number that isn't finite or a transform that can't be
-  inverted stops the import with a message that gives the line, before any
-  section's transform changes. A file with no transforms stops it too.
-- **From SWiFT project…**: transforms from an AlignEM-SWiFT project, at the
-  scale you choose. The number of transforms must match the number of sections.
-  They go to the sections in order, so the series does not have to start at
-  section 0. With `Includes cal grid` checked, the section marked as the cal grid
-  gets the identity transform and the SWiFT stack goes to the other sections. If
-  no section or more than one is marked, the first section gets it, and the
-  message after the import says so.
+**From another series (.jser)…**
 
-Text and SWiFT imports use an alignment named after the file with the date
-appended, and the series switches to that alignment after import. If the name
-already exists, PyReconstruct asks whether to replace its transforms; **No**
-keeps the existing transforms and the current alignment. Files with the same
-name in different folders get the same alignment name when imported on the same
-date.
+Select a series, then select the alignments to import. You can change the name
+of each alignment. The initial name is the name in the other series.
 
-Alignments are also one tab of **Series ▸ Import series data ▸ From another
-series…**, which brings in traces, flags or palettes in the same pass
+- If the open series has an alignment with the same name, the import replaces
+  that alignment on all sections. PyReconstruct first shows these alignments
+  and tells you to confirm.
+- If the calibrations are different, PyReconstruct tells you first. It adjusts
+  the transforms to the pixel size of the open series.
+- A section that is missing from the other series gets an identity transform.
+
+**From .txt file…**
+
+The file has one line for each section, `section a b c d e f`. This is the
+section number and the six transform numbers.
+
+- The section number must be an integer, and the section must be in the series.
+- The translation numbers are in pixels. PyReconstruct multiplies them by the
+  magnification of the section.
+- PyReconstruct ignores blank lines.
+
+The import stops if a line has an incorrect form, a number that is not finite,
+or a transform that has no inverse. The message shows the line, and no section
+changes. The import also stops if the file has no transforms.
+
+**From SWiFT project…**
+
+This command imports the transforms from an AlignEM-SWiFT project, at the scale
+that you select. The number of transforms must be the same as the number of
+sections. PyReconstruct gives them to the sections in sequence. Thus, it is not
+necessary that the series starts at section 0.
+
+If you select `Includes cal grid`, the section that has the calibration-grid
+mark gets the identity transform. The other sections get the SWiFT stack. If no
+section or more than one section has the mark, the first section gets the
+identity transform. The message after the import tells you.
+
+**Names of text and SWiFT imports**
+
+The new alignment gets the name of the file, with the date at the end.
+PyReconstruct changes to this alignment after the import. Files that have the
+same name in different folders get the same alignment name on the same date.
+
+If the name is in the series before the import, PyReconstruct tells you to
+confirm that it can replace the transforms. **No** keeps the transforms and the
+current alignment.
+
+**Import alignments with other data**
+
+**Series ▸ Import series data ▸ From another series…** also has a tab for
+alignments. With this command, you can import traces, flags or palettes at the
+same time
 ([Importing traces from another series](#importing-traces-from-another-series)).
 
 ---
@@ -1546,12 +2166,17 @@ series…**, which brings in traces, flags or palettes in the same pass
 
 ### Generating a 3D object
 
-Open the Object list, select one or more objects, right-click and choose **3D ▸
-Add to scene**. Checking an object's box in the **3D** column or a
-`Shift+double-click` on its row does the same. The first time, this opens the 3D
-scene window; after that, objects are added to the open scene. Meshes are built
-in the background while the status bar shows "Generating 3D…". Z-traces are
-added, as tubes, from the Z-trace list's context menu.
+1. Open the Object list.
+2. Select one or more objects.
+3. Right-click the selection and select **3D ▸ Add to scene**.
+
+You can also select the box of an object in the **3D** column, or
+`Shift+double-click` its row.
+
+The first time, PyReconstruct opens the 3D scene window. After that, it adds
+objects to the open scene. It makes the meshes in the background, and the
+status bar shows "Generating 3D…". To add z-traces as tubes, use the context
+menu of the Z-trace list.
 
 <figure class="clip walkthrough" markdown>
 
@@ -1559,143 +2184,207 @@ added, as tubes, from the Z-trace list's context menu.
 
 [▶ 16 s · loops](assets/videos/user-guide/11-add-to-scene.mp4){ .clip-src }
 
-<figcaption markdown>**Lists ▸ Object list**, click the first object, `Shift+click` the last, right-click the selection, then **3D ▸ Add to scene**. The series is a made-up one: d01 a dendrite, d01sp01 its spine, ax01 an axon, ast01 astroglia.</figcaption>
+<figcaption markdown>Open **Lists ▸ Object list**. Click the first object and `Shift+click` the last. Right-click the selection, then select **3D ▸ Add to scene**. The series is an example that we made: d01 is a dendrite, d01sp01 is its spine, ax01 is an axon and ast01 is astroglia.</figcaption>
 </figure>
 
 ![The 3D scene window with four objects as surfaces, a star, a triangle, a rectangle and a circle, and a gray one-micron scale cube.](assets/images/user-guide/11-3d-scene.png)
 
 ### Navigating the 3D scene
 
+**Move the view**
+
 - `Left-drag` rotates, `Middle-drag` pans and `Right-drag` zooms. `Cmd+drag`
   also rotates.
-- `Double-click` an object to jump the 2D field to that point on its section.
-  This works for objects from the open series, not ones added from another.
-- Click meshes to select them. With objects selected: arrow keys translate in X/Y,
-  `Cmd+Up` and `Cmd+Down` translate in Z, `Shift+arrow`, `Cmd+Shift+Up` and
-  `Cmd+Shift+Down` rotate. `Delete` or `Backspace` removes them from the scene,
-  not from the series; `[` / `]` step their opacity.
-- Set the camera along an axis with `X` / `Y` / `Z`, fit everything with `Home`
-  ("Focus on all"), and center on the selection with `F`.
-- Press `?` in the scene to open its shortcut help.
+- `X`, `Y` and `Z` set the camera along an axis.
+- `Home` ("Focus on all") makes all objects fit the view.
+- `F` puts the selection in the center.
+- `Double-click` an object to go to that point on its section in the 2D field.
+  This operates for objects of the open series. It does not operate for objects
+  that you added from a different series.
+
+**Change the selected objects**
+
+To select a mesh, click it. You can then use these keys:
+
+- The arrow keys move the objects in X and Y. `Cmd+Up` and `Cmd+Down` move them
+  in Z.
+- `Shift+arrow`, `Cmd+Shift+Up` and `Cmd+Shift+Down` rotate the objects.
+- `[` and `]` change the opacity in steps.
+- `Delete` or `Backspace` removes the objects from the scene. It does not
+  remove them from the series.
+
+To see the shortcuts of the scene, press `?` in the scene.
 
 ### 3D model types
 
 Each object has a **3D Type**. To set it, right-click the object in the Object
-list and choose **3D ▸ Edit 3D settings…**:
+list and select **3D ▸ Edit 3D settings…**.
 
-- **Surface** (default): a smoothed surface reconstructed from the object's traces
-  (negative traces are subtracted, e.g. to hollow out a structure).
-- **Spheres**: one sphere per trace, sized to the trace's radius (good for
-  point-like or stamped objects).
-- **Contours**: each trace rendered as a thin slab, showing the raw cross-sections.
+- **Surface** (the default) is a smooth surface that PyReconstruct makes from
+  the traces of the object. It subtracts negative traces. For example, use
+  negative traces to make a structure hollow.
+- **Spheres** makes one sphere for each trace. The sphere has the radius of the
+  trace. Use this type for objects that are points or stamps.
+- **Contours** shows each trace as a thin slab. You then see the cross-sections
+  as you traced them.
 
-The same dialog sets the object's **Opacity**, from 0 to 1.
+The same dialog sets the **Opacity** of the object, from 0 to 1.
 
 ### Smoothing an object along a z-trace
 
-Sections that are off by a little give a jagged object in 3D. If you have a
-z-trace through the object and a smoothed copy of it, PyReconstruct can take the
-jumps out: it shifts each section of the object by the smoothed z-trace minus the
-raw one.
+If the alignment of the sections has small errors, the object is not smooth in
+3D. You can correct this with a z-trace through the object and a smooth copy of
+that z-trace. PyReconstruct subtracts the raw z-trace from the smoothed
+z-trace. It then moves each section of the object by the difference.
 
-1. In the Z-trace list, right-click the z-trace and choose **Smooth**. Leave
-   **Create new ztrace** checked, so you keep the raw one.
-2. In the Object list, right-click the object and choose **3D ▸ Smooth along
-   z-trace…**. Select more than one object to shift them together, for example a
-   dendrite and its spines.
-3. Pick the **Raw z-trace** and the **Smoothed z-trace**. PyReconstruct shows the
-   largest shift before it changes anything.
+1. In the Z-trace list, right-click the z-trace and select **Smooth**. Keep
+   **Create new ztrace** selected, because the raw z-trace is also necessary.
+2. In the Object list, right-click the object and select **3D ▸ Smooth along
+   z-trace…**. To move more than one object together, select all of them first.
+   An example is a dendrite and its spines.
+3. Select the **Raw z-trace** and the **Smoothed z-trace**. PyReconstruct shows
+   the largest shift before it makes a change.
 
-Only the 3D scene and exported meshes change. The traces, the alignment, the
-lists and **3D ▸ Export quantitative data** stay as they are. In the scene, the
-text for a smoothed object starts with its name and the smoothed z-trace's, and a
-double-click still goes to the traces.
+This changes only the 3D scene and the exported meshes. It does not change the
+traces, the alignment, the lists or **3D ▸ Export quantitative data**. In the
+scene, the text for a smoothed object starts with its name and the name of the
+smoothed z-trace. A double-click continues to go to the traces.
 
-- The object and both z-traces need the same alignment.
-- A section without a point on both z-traces gets a shift between those of the
-  nearest sections that have one. Past the ends it gets the shift of the last one.
-- If you edit either z-trace, the object is rebuilt with it. If you delete one,
-  the object is no longer smoothed, and PyReconstruct tells you.
-- **3D ▸ Remove z-trace smoothing** shows the object as traced again.
-- The series file keeps the setting. An import from another series and a copy of
-  the object leave it out.
+- The object and the two z-traces must have the same alignment.
+- Some sections do not have a point on the two z-traces. PyReconstruct
+  calculates the shift of such a section from the nearest section on each side
+  that has the two points. After the ends of the z-traces, a section gets the
+  shift of the last section that has the two points.
+- If you edit one of the z-traces, PyReconstruct makes the object again. If you
+  delete one, the object is not smoothed, and PyReconstruct tells you.
+- To show the object as you traced it, select **3D ▸ Remove z-trace
+  smoothing**.
+- The series file keeps this setting. An import from a different series and a
+  copy of the object do not include it.
 
 ### 3D quality settings
 
-**Scene ▸ 3D settings…** in the scene window and **Series ▸ Options… ▸ View** in
-the main window open the same controls:
+**Scene ▸ 3D settings…** in the scene window and **Series ▸ Options… ▸ View**
+in the main window open the same controls:
 
-- The **XY Resolution** slider goes from less detail (faster) to more detail
-  (slower).
+- The **XY Resolution** slider sets the quantity of detail. More detail is
+  slower.
 - **3D smoothing** is Humphrey (recommended), Mutable Diffusion Laplacian,
-  Taubin or None, with a number of **Smoothing iterations**.
-- **Screenshot resolution (dpi)** applies from the next screenshot on.
-- **Auto-refresh edited objects** ([Scene window menus](#scene-window-menus)).
+  Taubin or None. **Smoothing iterations** sets the number of iterations.
+- **Screenshot resolution (dpi)** applies to the subsequent screenshots.
+- **Auto-refresh edited objects** updates the scene
+  ([Scene window menus](#scene-window-menus)).
 
-Changing the resolution, the smoothing or its iterations rebuilds the open
-scene's meshes, those from other series included, and keeps their colors, opacity
-and positions.
+If you change the resolution, the smoothing or the iterations, PyReconstruct
+makes the meshes of the open scene again. This includes meshes from other
+series. The meshes keep their colors, opacity and positions.
 
 ### Scene window menus
 
-The scene window has its own menu bar:
+The scene window has a menu bar.
 
-- **Scale cube**: toggle a reference cube with the `C` key (or **Scale Cube ▸
-  Display in scene**). Click it to select it, and move it like any object. Edit
-  its **edge length (µm)**, color, opacity, and outline width via **Edit ▸ Edit
-  attributes…** (`Cmd+E`).
-- **Scene ▸ Refresh edited objects** (`Cmd+R`) rebuilds the objects whose traces
-  you've edited. With **Scene ▸ Auto-refresh edited objects** on (the default),
-  returning to the scene window does it for you. **Scene ▸ Reload selected**
-  (`Cmd+Shift+R`) rebuilds only the selected objects and z-traces. Both keys
-  work in the scene window.
-- **Scene ▸ View ▸ Orthographic** is on in every new scene, so an object keeps
-  the same size at any depth. Turn it off for perspective, where nearer objects
-  look larger.
+**Scale cube**
+
+The scale cube is a reference cube. To show or hide it, press `C` or select
+**Scale Cube ▸ Display in scene**. You can select it with a click and move it
+the same as an object. To change its **edge length (µm)**, color, opacity and
+outline width, select **Edit ▸ Edit attributes…** (`Cmd+E`).
+
+**Update the objects**
+
+- **Scene ▸ Refresh edited objects** (`Cmd+R`) makes the objects again if you
+  edited their traces.
+- If **Scene ▸ Auto-refresh edited objects** is on (the default), PyReconstruct
+  does this when you go back to the scene window.
+- **Scene ▸ Reload selected** (`Cmd+Shift+R`) makes only the selected objects
+  and z-traces again.
+
+The two shortcuts operate in the scene window.
+
+**Change the scene**
+
+- **Scene ▸ View ▸ Orthographic** is on in all new scenes. An object then has
+  the same dimensions at all depths. To see perspective, set it to off. Nearer
+  objects then look larger.
 - **Scene ▸ Change background** sets the background color.
-- **Scene ▸ Organize scene…** (`Cmd+Shift+H`) lines objects up side by side, by
+- **Scene ▸ Organize scene…** (`Cmd+Shift+H`) puts the objects in a line, by
   host group or individually.
-- **Scene ▸ Set translate/rotate step…** sets the movement increments (default
-  0.1 µm and 10°).
-- **File ▸ Save scene…** saves the scene (objects, colors, camera) to a JSON
-  file; **File ▸ Load scene…**, or **Series ▸ 3D ▸ Load 3D scene…** in the main
-  window, opens it again. **File ▸ Add to scene** adds the objects of a saved
-  scene, or objects from another series, to the open scene. The saved camera
-  includes the projection and the orthographic zoom. A scene saved by an older
-  version, without a projection, reopens in perspective.
+- **Scene ▸ Set translate/rotate step…** sets the steps for movement. The
+  defaults are 0.1 µm and 10°.
+
+**Save and load a scene**
+
+- **File ▸ Save scene…** saves the objects, the colors and the camera to a JSON
+  file. The camera includes the projection and the orthographic zoom.
+- **File ▸ Load scene…** opens a saved scene. In the main window, you can use
+  **Series ▸ 3D ▸ Load 3D scene…**.
+- **File ▸ Add to scene** adds objects to the open scene. The objects can come
+  from a saved scene or from a different series.
+
+A scene from an older version can have no projection. It opens in perspective.
 
 ### Saving images and exporting meshes
 
-- **Scene ▸ Save scene screenshot…** saves a rendered image (PNG, JPG, TIF, or BMP)
-  at the configured DPI.
-- **Scene ▸ Export scene…** exports everything in the scene as one Wavefront
-  `.obj` (with a `.mtl` material file). If either file already exists,
-  PyReconstruct asks once before it replaces both; **Cancel** writes nothing.
-- To export single objects, right-click them in the Object list and choose **3D
-  ▸ Export meshes** and a format: **Wavefront (.obj)**, **Object File Format
-  (.off)**, **Stanford PLY (.ply)**, **STL (.stl)** or **Collada (.dae)**.
-  Surface and Spheres objects export; Contours objects and z-trace tubes don't.
-  Collada needs the `pycollada` package, which the installers don't include;
-  without it the item is disabled and reads **Collada (.dae) (not installed)**.
-  An object [smoothed along a z-trace](#smoothing-an-object-along-a-z-trace) is
-  exported with its shifts, and `_smooth-` and the z-trace's name are added to the
-  file name.
-- **3D ▸ Export quantitative data**, in the same menu, writes each object's
-  surface area and volume to CSV. Contours objects are skipped, and PyReconstruct
-  lists any object it couldn't measure. Smoothing along a z-trace never changes
-  these numbers.
-    - A Surface object's **surface area** is measured on its mesh, so check the mesh
-      and the 3D quality settings first. Its **volume** is the **Volume** in the
-      [Object list](#object-list): each closed trace's area × its section's thickness.
-    - For Surface objects, open traces add no volume. An object with only open traces
-      gets 0. A negative trace subtracts its whole area, even outside the object, so
-      the total can be negative. Where two positive traces overlap, the shared area
-      counts twice. A trace that crosses itself can count too little, so repair it
-      first with **Series ▸ Clean up ▸ Repair self-crossing traces…**.
-    - A Spheres object is measured from its trace radii.
-    - Earlier versions measured a Surface object's volume on its mesh, which can
-      read too high for curved and thin objects. Don't mix those volumes with new
-      ones in one analysis. Export them again.
+**Save an image**
+
+**Scene ▸ Save scene screenshot…** saves an image as PNG, JPG, TIF or BMP. It
+uses the DPI in the settings.
+
+**Export the full scene**
+
+**Scene ▸ Export scene…** exports all the items in the scene as one Wavefront
+`.obj` file with a `.mtl` material file. If there is a file with one of these
+names, PyReconstruct shows a message one time. If you confirm, it replaces the
+two files. **Cancel** does not write a file.
+
+**Export individual objects**
+
+1. Right-click the objects in the Object list.
+2. Select **3D ▸ Export meshes**, then select a format: **Wavefront (.obj)**,
+   **Object File Format (.off)**, **Stanford PLY (.ply)**, **STL (.stl)** or
+   **Collada (.dae)**.
+
+You can export Surface objects and Spheres objects. You cannot export Contours
+objects and z-trace tubes.
+
+Collada must have the `pycollada` package. The installers do not include it. If
+the package is missing, you cannot select the menu item, and it shows **Collada
+(.dae) (not installed)**.
+
+An object that is
+[smoothed along a z-trace](#smoothing-an-object-along-a-z-trace) keeps its
+shifts in the export. PyReconstruct adds `_smooth-` and the name of the z-trace
+to the file name.
+
+**Export the surface area and the volume**
+
+**3D ▸ Export quantitative data**, in the same menu, writes the surface area
+and the volume of each object to a CSV file. It ignores Contours objects. It
+shows a list of the objects that it could not measure. Smoothing along a
+z-trace has no effect on these numbers.
+
+- PyReconstruct measures the **surface area** of a Surface object on its mesh.
+  Thus, examine the mesh and the 3D quality settings first.
+- The **volume** of a Surface object is the **Volume** in the
+  [Object list](#object-list). This is the area of each closed trace multiplied
+  by the thickness of its section.
+- PyReconstruct uses the radii of the traces to measure a Spheres object.
+
+These rules apply to the volume of a Surface object:
+
+- Open traces do not add volume. If an object has only open traces, its volume
+  is 0.
+- PyReconstruct subtracts the full area of a negative trace, also if the trace
+  is outside the object. Thus, the total can be negative.
+- If two positive traces overlap, PyReconstruct counts the shared area two
+  times.
+- If a trace crosses itself, the volume can be too small. Repair the trace
+  first with **Series ▸ Clean up ▸ Repair self-crossing traces…**.
+
+**CAUTION: Do not use volumes from earlier versions together with new volumes
+in one analysis. Export the earlier volumes again.** Earlier versions measured
+the volume of a Surface object on its mesh. For curved and thin objects, that
+volume can be too large.
 
 ---
 
@@ -1704,89 +2393,132 @@ The scene window has its own menu bar:
 ### Saving
 
 **File ▸ Save** (`Cmd+S`) writes the series to its `.jser` file. PyReconstruct
-does **not** save on a timer, so save often. It asks before you close a series
-with unsaved changes, and after a crash it offers to recover the session when
-you open the series again
+does **not** save automatically at an interval. Thus, save frequently.
+
+If you close a series that has changes that you did not save, PyReconstruct
+shows a message first. After a crash, PyReconstruct can recover the session
+when you open the series again
 ([Recovering an unsaved session](#recovering-an-unsaved-session)).
 
-**File ▸ Save as…** saves the series to a new `.jser` file and goes on working
-in that file. The old file stays as it was at your last save. For a spare
-copy, make a backup instead.
+**File ▸ Save as…** saves the series to a new `.jser` file. You then continue
+to work in the new file. The previous file stays the same as at your last save.
+If you only want a copy, make a backup.
 
 !!! note "Being tested in PyReconstruct Dev"
-    **Fast local copy for large series** (**Series ▸ Options… ▸ Files**) is
-    being tested in PyReconstruct Dev, and is off unless you turn it on. With
-    it on, **Save** can write to a copy on your computer and leave the `.jser`
-    as it was. The `.jser` and its auto-backup are written when you close the
-    series or choose **File ▸ Export series ▸ To .jser now**, so do one of
-    those before you share the `.jser`.
+    You can test **Fast local copy for large series** (**Series ▸ Options… ▸
+    Files**) in PyReconstruct Dev. The default is off. When it is on, **Save**
+    can write to a copy on your computer and not change the `.jser` file.
+    PyReconstruct writes the `.jser` file and its auto-backup when you close
+    the series or select **File ▸ Export series ▸ To .jser now**. Thus, do one
+    of these before you share the `.jser` file.
 
 ### Backups
 
-A backup saves the series as an ordinary `.jser` file in a folder you choose,
-under a name you set up. It doesn't contain the images, so back those up
-separately. There are two ways to make one:
+A backup is a standard `.jser` file that contains the series. You set the
+folder and the file name. A backup does not contain the images. Thus, you must
+also make a copy of the images.
 
-- **File ▸ Backup ▸ Backup now…** (`Cmd+Shift+B`) writes a backup of the series
-  as it is now, unsaved changes included, optionally with a comment in the file
-  name. It doesn't save the series' own `.jser`. Use **File ▸ Save** for that.
-- With auto-backup on (below), PyReconstruct writes a backup each time
-  **Save** or **Save as…** writes the `.jser`.
+There are two methods to make a backup:
+
+- **Manual:** Select **File ▸ Backup ▸ Backup now…** (`Cmd+Shift+B`). The
+  backup includes the changes that you did not save. You can add a comment to
+  the file name. This method does not save the `.jser` file of the series. To
+  save that file, select **File ▸ Save**.
+- **Automatic:** Set auto-backup to on. Then, PyReconstruct writes a backup
+  each time **Save** or **Save as…** writes the `.jser` file.
 
 #### Backup settings
 
-Backups need a folder, so set one before your first backup.
+Set a backup folder before you make the first backup.
 
-1. Choose **File ▸ Backup ▸ Settings…** (or **Series ▸ Options… ▸ Backup**).
-2. Under **My Defaults (all series)**, pick the **Backup Folder**, on separate
-   storage from your working `.jser` if you can.
-3. To back up on every save, check **Auto-backup (create backup on every
-   save)** there too. Do this for active projects. Then click **OK**.
+1. Select **File ▸ Backup ▸ Settings…** or **Series ▸ Options… ▸ Backup**.
+2. Find **My Defaults (all series)** and select the **Backup Folder**. If
+   possible, use a different storage device from the one that contains your
+   `.jser` file.
+3. To make a backup each time you save, select **Auto-backup (create backup on
+   every save)** in the same area. Do this for active projects.
+4. Click **OK**.
 
 ![The Backup Settings dialog: This Series, My Defaults (all series) with the backup folder and auto-backup, and Backup Naming with the example backup file name.](assets/images/user-guide/12-backup-settings.png)
 
-Every series uses these defaults unless you clear **Use my defaults for this
-series** and set its own folder and auto-backup under **This Series**. A series
-that already had a backup folder or auto-backup of its own keeps them until you
-check that box. The settings are stored on your computer, not in the `.jser`,
-so set them again on another computer.
+A series uses these defaults unless it has different settings. If a series had
+a backup folder or auto-backup before, it keeps them. To use the defaults for
+that series, select **Use my defaults for this series**.
+
+To use different settings for one series:
+
+1. Clear **Use my defaults for this series**.
+2. Set the folder and auto-backup below **This Series**.
+
+PyReconstruct keeps the settings on your computer, not in the `.jser` file. If
+you use a different computer, set them again.
 
 #### Backup file names
 
-Under **Backup Naming**, check the parts of the name: **Prefix**, **Series**
-(the series code), **Filename** (the series name), **Date**, **Time**, **User**
-and **Suffix**, joined in that order by the **Delimiter**. The `?` beside
-**Date** and **Time** shows their codes. **Example Backup File Name** shows the
-name the backup gets. A name already taken gets a numeric suffix (`-01`, `-02`,
-…). The naming is shared across all series.
+Below **Backup Naming**, select the parts of the file name. The parts are
+always in this sequence:
+
+1. **Prefix**
+2. **Series**: the series code
+3. **Filename**: the series name
+4. **Date**
+5. **Time**
+6. **User**
+7. **Suffix**.
+
+The **Delimiter** is the text between the parts. To see the codes for **Date**
+and **Time**, use the `?` adjacent to them. **Example Backup File Name** shows
+the name that the backup will get.
+
+If there is a file with that name, PyReconstruct adds a number at the end
+(`-01`, `-02`, …). All series use the same name settings.
 
 #### If the backup folder is missing
 
-If the backup folder is missing when a backup is due (for example a
-disconnected network drive), PyReconstruct asks you to set it. The save itself
-still goes through. If you don't set a valid folder, no backup is made and
-auto-backup is turned off for that series, and it stays off when the folder is
-back. To turn it on again, open the backup settings, set the folder and check
-**Auto-backup (create backup on every save)** under **This Series**, or check
-**Use my defaults for this series** if your defaults have auto-backup on.
+Sometimes PyReconstruct cannot find the folder when it must make a backup. For
+example, this can occur when you disconnect a network drive. PyReconstruct then
+tells you to set the folder. If you used **Save** or **Save as…**,
+PyReconstruct also completes that save.
+
+If you do not set a correct folder, PyReconstruct does not make a backup. It
+also sets auto-backup to off for that series. Auto-backup stays off when the
+folder is available again.
+
+To set auto-backup to on again:
+
+1. Open the backup settings.
+2. Set the folder below **This Series**.
+3. Select **Auto-backup (create backup on every save)** below **This Series**.
+
+If auto-backup is on in your defaults, you can select **Use my defaults for
+this series** as an alternative.
 
 #### Restoring a backup
 
-To restore a backup, open it with **File ▸ Open series…**, then use **File ▸
-Save as…** to save it where you keep the series. Otherwise your next save
-overwrites the backup.
+**CAUTION: Do not use Save before you complete step 2. If you do, PyReconstruct
+replaces the data in the backup.**
+
+1. Select **File ▸ Open series…** and open the backup.
+2. Select **File ▸ Save as…** and save the file in the folder where you keep
+   the series.
 
 ---
 
 ## 13. Keyboard shortcuts
 
-These are the defaults, in the groups and words of **Help ▸ Shortcuts list**
-(`?`). Each table gives the macOS keys in one column and the Windows and Linux
-keys in the next.
+These tables show the default shortcuts. They have the same groups and the same
+words as **Help ▸ Shortcuts list** (`?`). Each table has one column for macOS
+and one column for Windows and Linux.
 
-To change a shortcut, click its box in the list, press the new keys and click
-**OK**. Shortcuts shown as plain text, such as `Page Up`, `Page Down`, the
-arrow keys and `?`, are fixed.
+To change a shortcut:
+
+1. Select **Help ▸ Shortcuts list**.
+2. Click the box of the shortcut.
+3. Press the new keys.
+4. Click **OK**.
+
+You cannot change the shortcuts that have no box. Examples are `Page Up`,
+`Page Down`, the arrow keys and `?`.
 
 ![The Shortcuts list: editable boxes for the shortcuts that can be changed, plain text for the fixed ones, and Reset Defaults, Cancel and OK buttons.](assets/images/user-guide/13-shortcuts-list.png)
 
@@ -1941,51 +2673,76 @@ arrow keys and `?`, are fixed.
 
 ## 14. Getting help
 
-To find a command, press `Cmd+K` and type part of its name in the search box at
-the top of the **Help** menu. Click a result to run it.
+**Find a command**
 
-**Help ▸ Online resources** links to:
+1. Press `Cmd+K`. The search box at the top of the **Help** menu opens.
+2. Type part of the name of the command.
+3. Click a result to use the command.
 
-- this [PyReconstruct user guide](https://pyreconstruct.org/USER_GUIDE/),
-- the [Harris lab wiki](https://pyreconstruct.org/harrislabwiki/) and its
-  [PyReconstruct guide](https://cloud.wikis.utexas.edu/wiki/spaces/khlab/pages/53543200/PyReconstruct+user+guide),
-- PyReconstruct's [source code](https://github.com/dustenhubbard/PyReconstruct),
-- the [Kristen Harris Lab website](https://synapseweb.clm.utexas.edu/harrislab) and
-  the [Atlas of Ultrastructural Neurocytology](https://synapseweb.clm.utexas.edu/atlas).
+**Online resources**
 
-Found a bug, have a feature idea, or want to improve the docs? Please open an
-issue on
-**[GitHub Issues](https://github.com/dustenhubbard/PyReconstruct/issues)**.
-**Help ▸ Diagnostics ▸ Report a bug…** and **Help ▸ Diagnostics ▸ Request a
-feature…** open the form there with your version and OS already filled in.
+**Help ▸ Online resources** has links to:
 
-If you report another way, choose **Help ▸ Diagnostics ▸ Copy diagnostic
-report…**, click **Copy report to clipboard** and paste the report in.
+- This [PyReconstruct user guide](https://pyreconstruct.org/USER_GUIDE/)
+- The [Harris lab wiki](https://pyreconstruct.org/harrislabwiki/) and its
+  [PyReconstruct guide](https://cloud.wikis.utexas.edu/wiki/spaces/khlab/pages/53543200/PyReconstruct+user+guide)
+- The [source code](https://github.com/dustenhubbard/PyReconstruct) of
+  PyReconstruct
+- The [Kristen Harris Lab website](https://synapseweb.clm.utexas.edu/harrislab)
+  and the
+  [Atlas of Ultrastructural Neurocytology](https://synapseweb.clm.utexas.edu/atlas).
 
-If something goes wrong, a window shows an error report. **Report a bug on
-GitHub** and **Email developers** fill in the report for you. PyReconstruct
-replaces home folders it recognizes with `~` and your user name with `USER`
-where it can. Names and paths can still appear, so check the text before you
-send it. Either link can leave out the middle of a long report. **Copy report to
-clipboard** keeps the full text, including file paths.
+**Report a bug or recommend a feature**
 
-If PyReconstruct says it could not open your email program or web browser from
-that window, write to `issues@pyreconstruct.org`. If the message has a **Copy
-email text** button, click it and paste the report into your email. The copy has
-every line, with home folders and your user name replaced the same way.
+Open an issue on
+**[GitHub Issues](https://github.com/dustenhubbard/PyReconstruct/issues)**. You
+can also use an issue to recommend a change to these docs. These commands open
+the form and fill in your version and your operating system:
 
-To write by email, choose **Help ▸ Diagnostics ▸ Email developers ▸ Bug
-report…** or **Feature request…**. Your mail program opens a new email with a
-few questions and your PyReconstruct version, operating system and Python
-version filled in. Answer the questions, change anything you like, then send it.
-You can also attach a short screen recording and say what you're doing as you
-record. Check it for anything private first. PyReconstruct never records,
-attaches or sends anything itself.
+- **Help ▸ Diagnostics ▸ Report a bug…**
+- **Help ▸ Diagnostics ▸ Request a feature…**
 
-If PyReconstruct says it could not open your email program, write to
-`issues@pyreconstruct.org`. If the message has a **Copy email text** button,
-click it and paste the questions and setup details into your email. If neither
-an email nor a message appears, write to the same address and paste in the
+If you use a different method to send a report, include the diagnostic report:
+
+1. Select **Help ▸ Diagnostics ▸ Copy diagnostic report…**.
+2. Click **Copy report to clipboard**.
+3. Paste the report into your message.
+
+**If an error report shows**
+
+When an error occurs, a window shows an error report. **Report a bug on
+GitHub** and **Email developers** fill in the report for you.
+
+**CAUTION: Read the text before you send it. It can contain names and paths.**
+PyReconstruct replaces the home folders that it identifies with `~`. Where
+possible, it replaces your user name with `USER`.
+
+The two links can remove the middle of a long report. **Copy report to
+clipboard** keeps the full text, which includes file paths.
+
+**Send an email**
+
+1. Select **Help ▸ Diagnostics ▸ Email developers ▸ Bug report…** or **Feature
+   request…**. Your email program opens a new email. It contains some
+   questions, your PyReconstruct version, your operating system and your Python
+   version.
+2. Answer the questions. You can change all of the text.
+3. If it helps, attach a short screen recording. Speak during the recording and
+   tell us what you do.
+4. Make sure that the recording does not show private information.
+5. Send the email.
+
+PyReconstruct does not record, attach or send data automatically.
+
+**If the email program or the web browser does not open**
+
+Write to `issues@pyreconstruct.org`. If the message in PyReconstruct has a
+**Copy email text** button, click it and paste the text into your email. From
+an error report, this copy has all lines of the report, with the same
+replacements for home folders and your user name. From the **Help** menu, it
+has the questions and the information about your computer.
+
+If you see no email and no message, write to the same address and paste the
 diagnostic report.
 
 ---

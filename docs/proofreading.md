@@ -1,54 +1,68 @@
 # Proofreading with focus mode
 
-An autosegmented series comes with mistakes in it, and proofreading means going
-through one object, section by section, and fixing them. Do it in **focus
-mode**. It highlights the object you're working on, and a `Cmd+click` moves a
-trace into that object or out of it.
+An autosegmented series contains errors. To proofread is to examine one object,
+section by section, and correct its errors. Use **focus mode** for this task.
+Focus mode highlights the object that you examine. A `Cmd+click` adds a trace
+to that object or removes a trace from it.
 
-An object is every trace with the same name, so moving a trace into an object
-means giving it that name.
+An object is all the traces that have the same name. Thus, when you add a trace
+to an object, you give the trace the name of that object.
 
-Shortcuts here are the macOS ones, so on Windows and Linux use `Ctrl` wherever
-you see `Cmd`.
+This page shows the macOS shortcuts. On Windows and Linux, `Ctrl` replaces
+`Cmd`.
 
 In the clips, `d02` is a dendrite and `ax02ves` is the vesicles of one bouton.
-Anything named `auto_boundaries_` or `auto_vesicles_` still has the name the
-autosegmentation gave it.
+The autosegmentation gave the names that start with `auto_boundaries_` or
+`auto_vesicles_`.
 
 ## Before you start
 
-Make a copy of the `.jser` file before you open the series, and leave the copy
-alone. You can open it later to see what the autosegmentation looked like
-before your fixes.
+**Make a copy of the series**
 
-Then pick the object you're going to proofread and give it a name you'll
-recognize. Press `P` for the Pointer tool and `Cmd+D` to clear the selection,
-then click one of its traces. Its name shows at the top left of the field,
-under **Selected Traces**. Right-click the trace, choose **Object ▸ Edit
-attributes of traces…**, type the name and click **OK**. That renames every
-trace of the object, on every section.
+Make a copy of the `.jser` file before you open the series. Do not change the
+copy. You can open it subsequently to see the autosegmentation before your
+corrections.
 
-Open the [Object list](USER_GUIDE.md#object-list) (**Lists ▸ Object list**,
-`Cmd+Shift+O`) and find the new name. Right-click it and choose **3D ▸ Add to
-scene** to look at the object in 3D before you go through the sections. A flat
-face, two spines joined into one, or a spine with no head is often easier to
-see there. Double-click the spot in the 3D scene and the field goes to that
-place on its section.
+**Give the object a name**
 
-Autosegmented traces are often jagged. To smooth them, right-click the object
-again and choose **Operations ▸ Smooth object traces**. It smooths the object's
-traces on every section and lists any it had to skip.
+1. Press `P` to select the Pointer tool.
+2. Press `Cmd+D` to clear the selection.
+3. Click one trace of the object that you will proofread. The name of the
+   object shows below **Selected Traces**, at the top left of the field.
+4. Right-click the trace and select **Object ▸ Edit attributes of traces…**.
+5. Type a name that you can easily identify.
+6. Click **OK**. This changes the name of all traces of the object, on all
+   sections.
 
-Name and smooth the object before you turn focus mode on. Focus mode goes by
-the name the object had when you turned it on.
+**Look at the object in 3D**
+
+1. Open the [Object list](USER_GUIDE.md#object-list) (**Lists ▸ Object list**,
+   `Cmd+Shift+O`).
+2. Find the new name and right-click it.
+3. Select **3D ▸ Add to scene**.
+4. Look for errors. Examples are a flat face, two spines that are incorrectly
+   connected, or a spine that has no head. These errors are frequently easier
+   to see in 3D.
+5. To go to an error, double-click it in the 3D scene. The field then shows
+   that position on its section.
+
+**Smooth the traces**
+
+Autosegmented traces frequently have rough edges. To smooth them, right-click
+the object in the Object list and select **Operations ▸ Smooth object traces**.
+PyReconstruct smooths the traces of the object on all sections. If it cannot
+smooth some traces, it shows a list of them.
+
+Change the name and smooth the traces before you start focus mode. Focus mode
+uses the name that the object has when you start it.
 
 ## Turn on focus mode
 
-1. Double-click the object in the Object list. PyReconstruct goes to the
-   object's first section and selects its traces there.
-2. Press `X`. The object turns yellow and every other trace turns green. That's
-   only how focus mode displays them, so the colors saved with your traces
-   don't change.
+1. Double-click the object in the Object list. PyReconstruct goes to the first
+   section of the object and selects its traces there.
+2. Press `X`. The object becomes yellow and all other traces become green.
+   Focus mode only shows these colors. It does not change the colors that you
+   save with the traces.
 
 <figure class="clip" markdown>
 
@@ -56,61 +70,79 @@ the name the object had when you turned it on.
 
 [▶ 7 s · loops](assets/videos/proofreading/01-turn-on-focus-mode.mp4){ .clip-src }
 
-<figcaption markdown>**Double-click the object in the Object list, then press `X`.** The label at the top of the field shows which object is in focus.</figcaption>
+<figcaption markdown>**Double-click the object in the Object list, then press `X`.** The label at the top of the field shows the object that is in focus.</figcaption>
 </figure>
 
-The other way in starts on the section you're on. With focus mode off, press
-`P`, then `Cmd+D`, click one of the object's traces and press `X`.
+You can also start on the section that you see:
+
+1. Make sure that focus mode is off.
+2. Press `P`, then press `Cmd+D`.
+3. Click one trace of the object.
+4. Press `X`.
 
 ## Go through the object
 
-Press `Page Up` for the next section and `Page Down` for the one before, or
-`Fn+↑` and `Fn+↓` on a MacBook. The object's traces are already selected on
-each section, except hidden ones. While **Toggle show all** (`A`) is on, the
-hidden traces are shown, and the sections you go to select them too.
+Press `Page Up` to go to the next section. Press `Page Down` to go to the
+previous section. On a MacBook, press `Fn+↑` and `Fn+↓`.
 
-On each section, look for green pieces that belong to the object
-([split errors](#fix-a-split-error)) and parts of the yellow that don't
-([merge errors](#fix-a-merge-error)), and fix what you find.
+PyReconstruct selects the traces of the object on each section. It does not
+select hidden traces. If **Toggle show all** (`A`) is on, PyReconstruct shows
+the hidden traces and also selects them on each section that you go to.
 
-When you can't tell which structure a piece belongs to, press `H` to hide the
-traces and look at the image (`H` again brings them back), or go a section or
-two up and down and watch where the piece goes.
+On each section, look for these errors and correct them:
 
-Save as you go (`Cmd+S`), because PyReconstruct doesn't save on a timer.
+- Green pieces that are part of the object ([split errors](#fix-a-split-error))
+- Yellow parts that are not part of the object
+  ([merge errors](#fix-a-merge-error)).
 
-While focus mode is on, a plain click doesn't select or deselect a trace, and
-z-traces and flags aren't drawn. To select other traces, press `Cmd+D` and drag
-around them ([Change many traces at once](#change-many-traces-at-once)).
+Sometimes it is not clear which structure a piece is part of. Use one of these
+methods:
 
-Don't copy anything (`Cmd+C`) while focus mode is on. After a copy, a
-`Cmd+click` on a green trace and **Paste attributes** give traces the name of
-what you copied, not your object's.
+- Press `H` to hide the traces, and look at the image. Press `H` again to show
+  the traces.
+- Look at one or two sections before and after this section to see where the
+  piece goes.
 
-The Object list's **Start** and **End** columns show the object's first and
-last sections. When you've been through them all, press `X` again to leave
-focus mode.
+Save frequently (`Cmd+S`). PyReconstruct does not save automatically at an
+interval.
+
+**CAUTION: Do not copy (`Cmd+C`) while focus mode is on. If you copy, a
+`Cmd+click` on a green trace and Paste attributes give traces the name of the
+copied trace.**
+
+While focus mode is on, a click without a modifier key does not select or
+deselect a trace. PyReconstruct does not show z-traces and flags. To select
+other traces, press `Cmd+D` and drag around them
+([Change many traces at once](#change-many-traces-at-once)).
+
+The **Start** and **End** columns in the Object list show the first and last
+sections of the object. After you examine all the sections, press `X` again to
+stop focus mode.
 
 ## Fix a split error
 
-A split error is one structure broken into two or more objects. In the clip
-below, the autosegmentation cut the dendrite along a straight line and gave one
-side a different name.
+A split error occurs when one structure is divided into two or more objects. In
+the clip below, the autosegmentation cut the dendrite along a straight line. It
+gave one side a different name.
 
-1. [Zoom in](USER_GUIDE.md#panning-and-zooming-in-any-tool) on the green trace
-   and put the pointer on it.
-2. Check **Closest trace** in the status bar at the bottom of the window. It
-   shows the trace a click will change. A nearby outline can take the click
-   even when the pointer is inside another trace, so make sure it isn't your
-   object's name or the name of something inside the piece, like a vesicle
-   inside a bouton.
-3. `Cmd+click` the trace. It turns yellow and takes the name, color, tags and
-   fill of the focused object. The piece now belongs to the object, so the
-   error is fixed on this section.
-4. To make one outline of the two, press `Shift+M`. It only joins closed traces
-   that overlap or touch. Pieces the autosegmentation cut apart often have a
-   hairline gap between them, and then they stay two traces of the same object,
-   with no message.
+1. [Zoom in](USER_GUIDE.md#panning-and-zooming-in-any-tool) on the green trace.
+2. Put the pointer on the trace.
+3. Look at **Closest trace** in the status bar, at the bottom of the window. It
+   shows the trace that a click will change. This can be a different trace that
+   has an outline near the pointer. This can occur although the pointer is in
+   the green trace.
+4. Make sure that **Closest trace** does not show the name of your object. Also
+   make sure that it does not show a structure in the piece, for example a
+   vesicle in a bouton.
+5. `Cmd+click` the trace. The trace becomes yellow. It gets the name, the
+   color, the tags and the fill of the focused object. The piece is then part
+   of the object, and this corrects the error on this section.
+6. To make one outline from the two traces, press `Shift+M`. This merges only
+   closed traces that touch or overlap.
+
+**NOTE:** There is frequently a very small gap between the pieces that the
+autosegmentation cut. If there is a gap, `Shift+M` does not merge the traces
+and does not show a message. They stay two traces of the same object.
 
 <figure class="clip" markdown>
 
@@ -121,31 +153,41 @@ side a different name.
 <figcaption markdown>**`Cmd+click` the green trace, then press `Shift+M`.**</figcaption>
 </figure>
 
-The `Cmd+click` changes only the section you're on, so do this on each section
-where the piece shows up.
+A `Cmd+click` changes only the section that you see. Thus, do these steps on
+each section that shows the piece.
 
 ## Fix a merge error
 
-A merge error is two or more structures joined in one object. In the clip
-below, the `d02` trace also covers a thin process that only touches the
-dendrite.
+A merge error occurs when one object contains two or more structures. In the
+clip below, the `d02` trace also contains a thin process. This process only
+touches the dendrite.
 
-1. Zoom in on the place where the two structures meet.
-2. Press `K` for the [Knife](USER_GUIDE.md#knife-k) tool and drag a line along
-   the border between them. Start the drag outside the yellow trace and end it
-   outside the trace on the other side. The Knife cuts every selected trace the
-   line crosses, and all of the object's traces that are shown start out
-   selected (hidden ones too while **Toggle show all** is on), so keep the line
-   off its other traces.
-3. Press `P` to get the Pointer tool back.
-4. Check the cut before you click anything. **Selected Traces**, at the top
-   left of the field, shows `d02` for one trace and `d02 * 2` for two. When a
-   cut makes two pieces of one trace, the count goes up by one. If it didn't go
-   up, don't `Cmd+click`, because the click would move all of the trace out to
-   `d02_split`. Press `K` and cut again, or see
+1. Zoom in on the area where the two structures touch.
+2. Press `K` to select the [Knife](USER_GUIDE.md#knife-k) tool.
+
+    **CAUTION: Keep the line away from the other traces of the object. The
+    Knife cuts each selected trace that the line crosses.** At the start, all
+    the shown traces of the object are selected. If **Toggle show all** is on,
+    the hidden traces are also selected.
+
+3. Put the pointer outside the yellow trace.
+4. Drag a line along the border between the two structures. Stop the line
+   outside the trace, on the opposite side.
+5. Press `P` to select the Pointer tool.
+
+    **CAUTION: Make sure that the cut is correct before you `Cmd+click`. If
+    there is no cut, the click moves all of the trace to `d02_split`.**
+
+6. Look at **Selected Traces**, at the top left of the field. `d02` shows that
+   one trace is selected. `d02 * 2` shows that two traces are selected.
+7. Make sure that the number increased by one. This shows that the cut made two
+   pieces from one trace.
+8. If the number did not increase, do not `Cmd+click`. Do steps 2 to 7 again.
+   If this occurs again, refer to
    [A small piece disappears after a cut](#a-small-piece-disappears-after-a-cut).
-5. `Cmd+click` the piece that doesn't belong. It turns green and goes to a new
-   object, named for the focused object with `_split` at the end.
+9. `Cmd+click` the piece that is not part of the object. The piece becomes
+   green and moves to a new object. The new object has the name of the focused
+   object, with `_split` at the end.
 
 <figure class="clip" markdown>
 
@@ -153,34 +195,48 @@ dendrite.
 
 [▶ 10 s · loops](assets/videos/proofreading/03-fix-merge-error.mp4){ .clip-src }
 
-<figcaption markdown>**Press `K` and drag across the trace, press `P`, then `Cmd+click` the piece that doesn't belong.** After the cut, the count at the top left goes from `d02 * 2` to `d02 * 3`. The piece is now its own object, `d02_split`.</figcaption>
+<figcaption markdown>**Press `K` and drag across the trace, press `P`, then `Cmd+click` the piece that is not part of the object.** After the cut, the number at the top left changes from `d02 * 2` to `d02 * 3`. After the click, the piece is a different object, `d02_split`.</figcaption>
 </figure>
 
-To take a trace out of the object when none of it belongs, skip the cut and
-`Cmd+click` the trace.
+**Remove a full trace**
 
-Every piece you take out of `d02` gets the same name, `d02_split`, whichever
-section it's on. If all the pieces are one structure, rename `d02_split` in the
-Object list (right-click it and choose **Edit attributes of traces…**).
+If no part of a trace is part of the object, do not cut the trace. `Cmd+click`
+it.
 
-If a piece belongs to an object that already exists, press `X`, click a trace
-of that object, press `X` again and `Cmd+click` the piece. That leaves you in
-focus mode on the other object, so go back to `d02` the same way.
+**Change the name of the removed pieces**
+
+All the pieces that you remove from `d02` have the same name, `d02_split`. This
+applies to all sections. If all the pieces are one structure, change the name:
+
+1. Right-click `d02_split` in the Object list.
+2. Select **Edit attributes of traces…**.
+3. Type the new name and click **OK**.
+
+**Move a piece to a different object**
+
+Use this procedure if the piece is part of an object that is in the series.
+
+1. Press `X` to stop focus mode.
+2. Click a trace of the other object.
+3. Press `X` to start focus mode again.
+4. `Cmd+click` the piece.
+
+Focus mode is then on for the other object. To go back to `d02`, do steps 1 to
+3 again with a trace of `d02`.
 
 ## Change many traces at once
 
-For a lot of small traces, like the vesicles in one bouton, it's quicker to
-select them together than to click each one.
+An object can have many small traces, for example the vesicles in one bouton.
+It is quicker to select these traces together than to click each one.
 
-1. Press `Cmd+D` to deselect all traces. The object's own traces start out
-   selected, and with them still selected a drag that starts on the object
-   moves it.
-2. Drag a tight loop around the traces with the Pointer tool. By default the
-   loop takes every trace that's completely inside it, whatever object the
-   trace belongs to.
-3. Press `Cmd+Shift+V` (**Paste attributes**). The selected traces turn yellow
-   and join the focused object. There's nothing to copy first, because focus
-   mode copied the focused object when you turned it on.
+1. Press `Cmd+D` to deselect all traces. The traces of the object are selected
+   at the start. If they stay selected, a drag that starts on the object moves
+   the object.
+2. Use the Pointer tool to drag a loop near the traces and around them. The
+   default loop selects each trace that is fully in the loop, from all objects.
+3. Press `Cmd+Shift+V` (**Paste attributes**). The selected traces become
+   yellow and become part of the focused object. It is not necessary to copy
+   first. Focus mode copied the focused object when you started it.
 
 <figure class="clip" markdown>
 
@@ -191,80 +247,120 @@ select them together than to click each one.
 <figcaption markdown>**Press `Cmd+D`, drag a loop around the traces, then press `Cmd+Shift+V`.**</figcaption>
 </figure>
 
-Don't `Cmd+click` a green trace you selected with a drag. The click deselects
-that trace and leaves its name alone. Use **Paste attributes**.
+Do not `Cmd+click` a green trace that you selected with a drag. The click
+deselects that trace and does not change its name. Use **Paste attributes**.
 
-To drag a rectangle instead, or to take every trace the loop touches,
-right-click the Pointer button in the tool palette.
+To change how a drag selects traces, right-click the Pointer button in the tool
+palette. You can drag a rectangle as an alternative to a loop. You can also
+select each trace that the loop touches.
 
-You can delete a group the same way. Press `Cmd+D`, drag around the traces and
-press `Delete`. It deletes everything that's selected, so don't skip the
-`Cmd+D`.
+**Delete many traces**
+
+**CAUTION: Do not skip step 1. `Delete` removes all selected traces, and the
+traces of the object can be selected.**
+
+1. Press `Cmd+D`.
+2. Drag a loop around the traces.
+3. Press `Delete`.
 
 ## If something goes wrong
 
-`Cmd+Z` undoes a `Cmd+click` in either direction, and a cut, a merge or a paste
-too. It takes back your changes on the section you're on, newest first, so
-press it once at a time and look at what came back.
+Press `Cmd+Z` to undo a `Cmd+click`, a cut, a merge or a paste. PyReconstruct
+undoes your changes on the section that you see, and starts with the newest
+change. Press `Cmd+Z` one time, and look at the result before you press it
+again.
 
 ### `Cmd+Z` takes back more than your fixes
 
-Once your fixes on a section are gone, the next press can take back the
-smoothing or the rename, on that section or on every section. If PyReconstruct
-asks whether to undo on **All sections** or **Only this section**, click
-**Cancel**. If it didn't ask and you went too far, `Cmd+Y` puts it back.
+After `Cmd+Z` undoes all your corrections on a section, it can undo more. It
+can undo the smooth operation or the name change, on that section or on all
+sections.
+
+- If PyReconstruct tells you to select **All sections** or **Only this
+  section**, click **Cancel**.
+- If PyReconstruct did not show this message and you undid too much, press
+  `Cmd+Y`.
 
 ### `X` doesn't turn focus mode on
 
-If `X` does nothing, or PyReconstruct asks you to select a trace, no trace is
-selected. Press `P`, click one of the object's traces and press `X` again. If
-the click picked up a z-trace point instead of the trace, turn off **View ▸
-Show z-traces** first. If PyReconstruct says none of the object's traces are
-shown: if **Toggle hide all** is on, press `H` to turn it off. Clear the
-selection with `Cmd+D`, click a shown trace of the object and press `X`. Use
-`A` to show hidden traces if needed.
+If `X` has no effect, or if PyReconstruct tells you to select a trace, no trace
+is selected:
+
+1. Press `P`.
+2. Click one trace of the object. If the click selects a z-trace point, set
+   **View ▸ Show z-traces** to off and click the trace again.
+3. Press `X`.
+
+If PyReconstruct tells you that no traces of the object are shown:
+
+1. If **Toggle hide all** is on, press `H` to set it to off.
+2. Press `Cmd+D` to clear the selection.
+3. Click a shown trace of the object. If it is necessary, press `A` first to
+   show the hidden traces.
+4. Press `X`.
 
 ### `Shift+M` does nothing, or the Knife asks for a selection
 
-Nothing is selected. That happens after an undo and after `Cmd+D`. Press `X`
-to leave focus mode, press `P`, click one of the object's traces and press `X`
-again.
+No trace is selected. This occurs after an undo and after `Cmd+D`.
 
-If the object's traces are selected and `Shift+M` leaves them as two with no
-message, there's a gap between them. They're still one object
+1. Press `X` to stop focus mode.
+2. Press `P`.
+3. Click one trace of the object.
+4. Press `X`.
+
+If the traces are selected, but `Shift+M` does not merge them and shows no
+message, there is a gap between them. They stay one object
 ([Fix a split error](#fix-a-split-error)).
 
 ### The Knife says the outline crosses over itself
 
-Nothing was cut. The message can come from any selected trace, even one the
-line doesn't cross, and a very small trace can set it off when the view is
-wide. Zoom in and cut again. If it keeps coming back, a trace may cross over
-itself. **Series ▸ Clean up ▸ Repair self-crossing traces…** asks first, then
-repairs the small crossings on every section and lists the traces it couldn't
-repair. Fix those with the [Scissors](USER_GUIDE.md#scissors-shiftk) tool.
+The Knife did not cut a trace. One of the selected traces caused this message.
+This can be a trace that the line does not cross. A very small trace can also
+cause the message when the view is wide.
+
+1. Zoom in and cut again.
+2. If the message shows again, a trace possibly crosses itself. Select **Series
+   ▸ Clean up ▸ Repair self-crossing traces…**. If PyReconstruct finds small
+   crossings that it can repair, it shows a message. If you confirm, it repairs
+   them on all sections. It then shows a list of the traces that it could not
+   repair.
+3. Repair the traces on the list with the
+   [Scissors](USER_GUIDE.md#scissors-shiftk) tool.
 
 ### A small piece disappears after a cut
 
-By default the Knife throws away a piece smaller than 1% of the area of the
-trace it came from. Undo the cut, right-click the Knife button in the tool
-palette, set **% original trace** to 0 and click **OK**. Then select the
-object's traces again (press `X`, press `P`, click one and press `X` again),
-press `K` and cut again.
+The Knife discards small pieces. The default is to discard a piece that is
+smaller than 1% of the area of the initial trace.
+
+1. Undo the cut.
+2. Right-click the Knife button in the tool palette.
+3. Set **% original trace** to 0 and click **OK**.
+4. Select the traces of the object again. To do this, press `X`, press `P`,
+   click one trace and press `X` again.
+5. Press `K` and cut again.
 
 ### A trace gets the wrong name
 
-If you copied other traces (`Cmd+C`) while focus mode was on, a `Cmd+click` on
-a green trace and **Paste attributes** give the copied name. Undo it, press `X`
-to leave focus mode, press `P`, click one of your object's traces and press `X`
-again.
+This occurs if you copied other traces (`Cmd+C`) while focus mode was on. A
+`Cmd+click` on a green trace and **Paste attributes** then give the copied
+name.
+
+1. Undo the change.
+2. Press `X` to stop focus mode.
+3. Press `P`.
+4. Click one trace of your object.
+5. Press `X`.
 
 ### Nothing is yellow after a rename
 
-You renamed the focused object while focus mode was on. Focus mode keeps the
-old name, so nothing is yellow, and the next `Cmd+click` brings the old name
-back. Press `X` to leave focus mode, then
-[turn it on again](#turn-on-focus-mode). Next time, press `X` before you
-rename.
+This occurs if you change the name of the focused object while focus mode is
+on. Focus mode keeps the previous name. Thus, no trace is yellow, and the next
+`Cmd+click` gives the previous name again.
+
+1. Press `X` to stop focus mode.
+2. [Start focus mode again](#turn-on-focus-mode).
+
+To prevent this problem, press `X` before you change the name.
 
 ## Shortcuts
 
@@ -283,6 +379,7 @@ rename.
 | `Cmd+S` | Save |
 | `Page Up` / `Page Down` | Next / previous section |
 
-These are the defaults. You can change all of them except `Page Up` and
-`Page Down` under **Help ▸ Shortcuts list**, along with the key you hold for
-the focus mode click. Before version 1.21.0 that click was a `Shift+click`.
+These are the default shortcuts. You can change them in **Help ▸ Shortcuts
+list**, but you cannot change `Page Up` and `Page Down`. You can also change
+the key that you hold for the focus mode click. Before version 1.21.0, that
+click was a `Shift+click`.
