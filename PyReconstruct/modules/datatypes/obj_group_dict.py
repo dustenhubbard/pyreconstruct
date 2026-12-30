@@ -14,6 +14,8 @@ class ObjGroupDict():
         self.objects = {}
         self.series = series
         self.contain_type = contain_type
+        # group : its members, sorted, kept between saves (getGroupDict)
+        self._sorted : dict[str, list[str]] = {}
 
         # the documented default is "no existing groups"; the empty-group scan
         # below dereferences groups before the "if groups:" guard reaches it
@@ -127,14 +129,35 @@ class ObjGroupDict():
         Group names and their member lists are both sorted: the members are a set
         in memory, so unsorted output made identical content serialize to
         different bytes across processes (canonical ordering).
+
+        Every save asks for this, and sorting a large group is slow, so each
+        group's sorted members are kept and used again while the group holds
+        exactly those members. That is checked at every call, so a change made
+        directly to ``groups`` is seen too.
         """
         groups = {}
+        kept = {}
         for g in sorted(self.groups, key=str):
             members = self.groups[g]
-            # unconditional: a bare set reaching the writer raises TypeError in
-            # both orjson and the stdlib fallback, so the old empty-set
-            # passthrough was a latent save crash
-            groups[g] = sorted(members, key=str)
+            # only plain strings are kept: equal ones are written the same, and
+            # other equal values may not be (1 == True == 1.0)
+            if type(members) is set and set(map(type, members)) <= {str}:
+                ordered = self._sorted.get(g)
+                if (
+                    ordered is None
+                    or len(ordered) != len(members)
+                    or not members.issuperset(ordered)
+                ):
+                    ordered = sorted(members)
+                kept[g] = ordered
+                # a copy, so a caller that changes its list leaves this one alone
+                groups[g] = ordered.copy()
+            else:
+                # sorted even when empty: a bare set reaching the writer raises
+                # TypeError in both orjson and the stdlib fallback, so the old
+                # empty-set passthrough was a latent save crash
+                groups[g] = sorted(members, key=str)
+        self._sorted = kept
         return groups
     
     def getGroupList(self) -> list:
