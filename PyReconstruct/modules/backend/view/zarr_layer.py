@@ -14,7 +14,8 @@ os.environ['QT_IMAGEIO_MAXALLOC'] = "0"  # disable max image size
 
 from PyReconstruct.modules.datatypes import (
     Series,
-    Section
+    Section,
+    Transform
 )
 
 class ZarrLayer():
@@ -86,6 +87,9 @@ class ZarrLayer():
             raw.shape[-2],
         )
 
+        # each section's transform at the export (see alignmentNotice)
+        self.alignment = raw.attrs.get("alignment") or {}
+
         # defaults
         self.selected_ids = []
 
@@ -93,6 +97,25 @@ class ZarrLayer():
         if self.is_labels:
             self.id_colors = {}
     
+    def alignmentNotice(self, section : Section) -> str:
+        """Say when the overlay can be out of place on a section, else "".
+
+        The overlay is drawn where the export had the section, so it is out
+        of place once the section has another transform. A section the
+        overlay has no slice for has nothing to compare.
+        """
+        z = None if self.zarr is None else self.placement.slice_index(section.n)
+        if z is None or z >= self.zarr.shape[-3]:  # an image's channels are first
+            return ""
+        saved = self.alignment.get(str(section.n))
+        if saved is not None and section.tform.equals(Transform(saved)):
+            return ""
+        found = "no alignment" if saved is None else "a different alignment"
+        return (
+            f"Section {section.n}: the overlay can be out of place.\n"
+            f"The zarr has {found} for this section."
+        )
+
     def _screenGrid(self, pixmap_dim, window):
         """Map the screen onto zarr pixel coordinates.
 

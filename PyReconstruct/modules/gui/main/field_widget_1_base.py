@@ -542,6 +542,9 @@ class FieldWidgetBase:
         # every focus mode change and every resize ends in a redraw
         self.updateFocusHint()
 
+        if self.mainwindow.zarr_palette:
+            self.mainwindow.zarr_palette.updateNotice(self.zarr_layer, self.section)
+
     def roiBox(self) -> tuple:
         """The ROI box as (center x, center y, width, height) in field units,
         or None while it is off or not yet placed."""
