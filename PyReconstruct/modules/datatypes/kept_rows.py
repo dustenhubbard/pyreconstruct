@@ -5,8 +5,10 @@ Once a series has an edit, every section change saves the section it leaves,
 and the B section if one is open, and most commands on traces save them first.
 Most of their traces are the same as at the save before. A save still looks at
 every trace, so a change made by a script counts like any other. It writes a
-trace's row again, and checks its row in the columnar store, only when the
-trace is not made of the very same objects as before (`Trace.keptRow`).
+trace's row again only when the trace is not made of the very same objects as
+before (`Trace.keptRow`). It checks a row of the columnar store when it wrote
+that trace's row again, or when the store's row is not as the last save left
+it. When those are too many, it rebuilds the store instead (`rowsToCheck`).
 
 This is only for speed, so when in doubt nothing is kept. A save takes the last
 one's `KeptRows` out as it starts, and puts its own in the section as the last
@@ -16,9 +18,11 @@ save that found the store wrong, or with other code let in
 (`Section.before_replace`).
 
 The rows are made before the file is written and the store is checked after it.
-An edit through `Section` in between raises the store's generation, and then
-nothing is kept. One made on a trace alone in between is not looked for: it is
-assumed that nothing makes one while its section is saved.
+An edit through `Section` raises the store's generation. The save notes that
+number before its first row, and compares it just before it checks the store
+and again just before it puts its rows in the section. If it moved, nothing is
+kept. An edit made on a trace alone meanwhile is not looked for: it is assumed
+that nothing makes one while its section is saved.
 """
 
 from operator import is_
@@ -37,8 +41,9 @@ class KeptRows():
 
             Params:
                 last (KeptRows): the rows of the section's last save, or None
-                generation (int): the generation of the section's store. Each
-                    write to it raises that, and so does a new store
+                generation (int): the generation of the section's store, or
+                    None without one. Each edit through `Section` raises it,
+                    and a store the section rebuilds starts higher
         """
         self.last = last
         self.generation = generation
@@ -113,8 +118,9 @@ def rowsToCheck(kept : KeptRows, checked : CheckedColumns, columns : SectionColu
 
     Every other row matched its trace when the last save checked the store.
     The trace is made of the same objects as when that save made its rows, and
-    the row is as it was at the check. Nothing went through `Section` between
-    those two moments, and it is assumed that no trace changed alone there.
+    the row is as it was at the check. No edit went through `Section` from
+    before those rows were made until after the check, or nothing would have
+    been kept. It is assumed that no trace changed alone in that time.
 
         Params:
             kept (KeptRows): this save's rows

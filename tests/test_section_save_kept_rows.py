@@ -728,6 +728,70 @@ def test_an_edit_after_its_row_was_made_is_not_taken_for_that_row(section, chang
     _checkSaved(section)
 
 
+def test_a_save_with_an_edit_after_its_first_row_checks_the_whole_store(section, capsys):
+    trace, other = section.contours["obj00"]
+
+    class Editing(Trace):
+        """Hides two traces whose rows are made, one of them on its own."""
+        def getList(self, include_name=True):
+            section.setTraceAttribute(trace, "hidden", True)
+            other.hidden = True
+            return super().getList(include_name)
+
+    section.contours["obj19"][1].__class__ = Editing
+    _save(section)
+    # that save says so itself: the next one is not needed to find it
+    assert "had drifted" in capsys.readouterr().err
+    assert section._columns.getFlag(section.traceRows()[other], "hidden")
+
+
+@pytest.mark.parametrize("changed, editor, edited", [
+    (0, ("obj19", 1), ("obj00", 0)),
+    (30, ("obj00", 0), ("obj19", 1)),
+], ids=["few rows", "all rows"])
+def test_an_edit_while_the_store_is_checked_is_not_taken_for_the_row_written(
+        section, changed, editor, edited, capsys):
+    trace = section.contours[edited[0]][edited[1]]
+    during = []
+
+    class Editing(Trace):
+        """Once its row is made, hides the trace when its name is next read,
+        which is when the store is checked."""
+        armed = False
+
+        def getList(self, include_name=True):
+            row = super().getList(include_name)
+            self.armed = True
+            return row
+
+        @property
+        def name(self):
+            if self.armed:
+                self.armed = False
+                during.append(section._finishing)
+                section.setTraceAttribute(trace, "hidden", True)
+            return self._name
+
+    editing = section.contours[editor[0]][editor[1]]
+    section.hideTraces(section.tracesAsList()[1:changed], log_event=False)
+    capsys.readouterr()
+    editing.__class__ = Editing
+    _save(section)
+    editing.__class__ = Trace
+    # the edit came after the save first looked for one, and the check passed
+    assert len(during) == 1 and during[0].checked is not None
+    assert "had drifted" not in capsys.readouterr().err
+    # taken back on the trace alone: the store still has the edit
+    trace.hidden = False
+    _save(section)
+    assert capsys.readouterr().err.count("had drifted") == 1
+    _checkSaved(section)
+    for _ in range(2):
+        _save(section)
+        _checkSaved(section)
+    assert "had drifted" not in capsys.readouterr().err
+
+
 # --- a pass over the sections that is stopped once its file is written ------
 
 def _fieldHolding(series, n):
@@ -836,6 +900,7 @@ def test_random_edits_undo_and_stopped_saves_always_save_as_from_nothing(
                     stopped += 1
                     continue
             # this save never came to that step, so it is one like any other
+            _checkSaved(section)
         elif what in ("hide", "delete", "move", "add", "rename"):
             edit(what)
         _save(section)

@@ -383,8 +383,10 @@ def seriesMag(mags) -> float:
 ## rows are then checked one by one (`_checkFewRows`). An out-of-class edit
 ## between two saves needs no report: it is still found, and one that left the
 ## store wrong still goes through the rebuild and its warning. During a save
-## only an edit through Section is noticed, by the store's generation. A save
-## that did not go the ordinary way keeps nothing, and the next one rebuilds.
+## only an edit through Section is looked for, by the store's generation: just
+## before the store is checked, and again as the save's last step. A save that
+## saw one, or did not go the ordinary way, keeps nothing, and the next one
+## rebuilds.
 ##
 ## One thing that has NOT changed: the rebuild runs AFTER the write, for the
 ## same reason the comparison did. A fault in the derived copy must never cost a
@@ -1952,7 +1954,7 @@ class Section():
         try:
             self.series.data.fileHolds(self, state)
             if kept is not None and kept.generation != getattr(self._columns, "generation", None):
-                kept = self._finishing = None  # edited after its row was made
+                kept = self._finishing = None  # edited since the first row was made
             self._rebuildColumnarStoreForSave()
 
             # before _noteWritten: a field copy it reloads gets these same ids
@@ -1969,8 +1971,10 @@ class Section():
             self._finishing = None
 
         self._noteWritten()
-        # last, so only a save that went well leaves anything
-        if kept is not None and kept.checked is not None:
+        # last, so only a save that went well leaves anything, and only if no
+        # edit came in while the store was checked
+        if (kept is not None and kept.checked is not None
+                and kept.generation == getattr(self._columns, "generation", None)):
             self._kept = kept
 
     def _noteWritten(self):
