@@ -692,7 +692,7 @@ def test_the_groups_that_still_exist_are_offered_again(field, main_window, monke
     _drag(field, AREA)
     _drag(field, (230, 230, 260, 260))
 
-    assert rows == [(True, "multicombo", ["", GROUP], [GROUP])]
+    assert rows == [(True, "multicombo", [GROUP], [GROUP])]
     assert _selected(field) == ["ves_edge_out", "ves_out"]
 
 

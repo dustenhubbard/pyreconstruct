@@ -23,11 +23,14 @@ class CompleterBox(QComboBox):
         self.currentTextChanged.connect(self.checkText)
     
     def checkText(self, new_text : str):
-        """Ensure that text matches one of the options."""
+        """Ensure that text matches one of the options, or is being deleted."""
         if not self.check_text:
             return
         
-        if self.completer().currentCompletion() or self.findText(new_text) != -1:
+        if (
+            self.completer().currentCompletion() or self.findText(new_text) != -1
+            or self.current_text.startswith(new_text)
+        ):
             self.current_text = new_text
         else:
             self.check_text = False
@@ -35,10 +38,12 @@ class CompleterBox(QComboBox):
             self.check_text = True
     
     def focusOutEvent(self, event):
-        if self.check_text and self.findText(self.currentText()) == -1:
-            t = self.completer().currentCompletion()
-            if t:
-                self.setCurrentText(self.completer().currentCompletion())
-            else:
-                self.setCurrentText(self.itemText(0))
+        """Complete the text if exactly one option starts with it. An empty or
+        ambiguous text stays as it is, for the window to check."""
+        text = self.currentText()
+        if self.check_text and text and self.findText(text) == -1:
+            options = [self.itemText(i) for i in range(self.count())]
+            fits = [option for option in options if option.startswith(text)]
+            if len(fits) == 1:
+                self.setCurrentText(fits[0])
         super().focusOutEvent(event)

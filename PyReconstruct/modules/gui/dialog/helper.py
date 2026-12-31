@@ -131,7 +131,7 @@ class MultiInput(QWidget):
         self.setLayout(vbl)
     
     def makeCombo(self):
-        """One dropdown row: the options, their tooltips, blank when free text is allowed."""
+        """One dropdown row, blank: the options and their tooltips."""
         w = CompleterBox(
             self, self.combo_items,
             allow_new=(not self.restrict_to_opts), sort=self.sort_items,
@@ -140,11 +140,10 @@ class MultiInput(QWidget):
             tip = self.combo_tooltips.get(w.itemText(i))
             if tip:
                 w.setItemData(i, tip, Qt.ToolTipRole)
-        if not self.restrict_to_opts:
-            # an editable combobox opens on its first option; a free-text row
-            # starts empty, like the line edit it replaces, so "+" does not
-            # silently propose the alphabetically first tag
-            w.setCurrentText("")
+        # an editable combobox opens on its first option; a row starts empty,
+        # like the line edit it replaces, so "+" does not silently propose the
+        # alphabetically first name
+        w.setCurrentIndex(-1)
         return w
 
     def add(self):
