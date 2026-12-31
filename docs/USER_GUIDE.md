@@ -2046,9 +2046,10 @@ pointer on its title.
 - The box above each column sets the alignment of its pictures. The field keeps
   its own alignment.
 - The left column starts with the alignment in the field. If the object has a
-  different alignment, the right column shows it. The list shows **(set for this
-  object)** after its name. To see only one alignment, select **No comparison**
-  on the right.
+  different alignment, the right column shows it. If the field already shows the
+  alignment of the object, the left column starts with **default**.
+- The list shows **(set for this object)** after the name of the alignment of the
+  object. To see only one alignment, select **No comparison** on the right.
 - An alignment that fits one object can be correct there and incorrect a small
   number of micrometers away. The picture shows how far the alignment is correct.
 - The colored lines show where the trace of the object crosses the cut.
@@ -2081,29 +2082,37 @@ put a separate window back in its position, double-click its title bar.
 
 **Correct a section while you look at it**
 
-The side view only reads the series. When you click a row, PyReconstruct goes
-to that section, the same as with `Page Up` and `Page Down`. This does not
-operate while PyReconstruct records a propagation.
+The pictures and the controls in the panel do not change the series. Only
+**Unlock section** changes it: the current section is then unlocked. When you
+click a row, PyReconstruct goes to that section, the same as with `Page Up` and
+`Page Down`. This does not operate while PyReconstruct records a propagation.
 
 After you change a trace, a transform or the brightness, the panel reads the
 changed rows again. It also does this after **Undo**, and after you insert or
-delete sections. The cuts stay at the same position in the tissue, also if you
-moved or deleted the initial trace.
+delete sections. If a different tab hides the panel, it waits until you click its
+tab. The cuts stay at the same position in the tissue, also if you moved or
+deleted the initial trace.
 
-If the field shows the alignment of the object, a line below the pictures tells
-you what the arrow keys move:
+A line below the pictures tells you what the arrow keys do. It shows only if the
+field and one of the columns show the alignment of the object:
 
 - If the section is free, the arrow keys move its image and its traces together.
 - If the section is locked, click **Unlock section** first.
 - If traces are selected, the arrow keys move only those traces. To move the
-  section, click **Deselect traces** first.
+  section, click **Deselect traces**. If the section is locked, then click
+  **Unlock section**.
+- If a selected trace is in a locked object, the arrow keys move nothing. Unlock
+  the object, or click **Deselect traces**.
+- If PyReconstruct could not read a section again after a failed import, you
+  cannot edit that section. Go to two other sections, then go back to it.
 
 To move the cuts, select a trace and select **Side view…** again. This also
 sets the alignments and the sections again. Do the same if you delete the
 initial section.
 
 Large PNG and JPG files are the slowest to read. If you click **Cancel**, the
-panel keeps the rows that it read. To read the other rows, click **Redraw**.
+panel keeps the rows that it read, and its controls show the values for those
+rows. To read the other rows, click **Redraw**.
 
 ### Aligning around an object
 

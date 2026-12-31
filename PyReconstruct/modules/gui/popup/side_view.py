@@ -10,6 +10,7 @@ are written to the working files.
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
@@ -91,6 +92,28 @@ def tickStep(span : float, count : int) -> float:
     return 10 * power
 
 
+def sameItems(a, b) -> bool:
+    """True if two lists hold the very same objects, in order."""
+    return a is not None and b is not None and len(a) == len(b) and all(x is y for x, y in zip(a, b))
+
+
+def sameOutlines(a : list, b : list) -> bool:
+    """True if two lists of outlines (objectOutlines) have the same points."""
+    return len(a) == len(b) and all(
+        p_closed == q_closed and np.array_equal(p, q) for (p, p_closed), (q, q_closed) in zip(a, b)
+    )
+
+
+@dataclass
+class DrawnOutlines:
+    """The object's outlines that a row's marks were made from, and what they
+    were read from, taken together."""
+    outlines : list
+    measured : list       # the series data's items for them, or None if not known
+    file : tuple = None   # the state of the file they were read from, if one was
+    problem : str = ""    # why there are none
+
+
 @lru_cache(maxsize=None)
 def _patterns() -> tuple:
     """The brushes for no image (slanted lines) and for a row that is not read
@@ -143,11 +166,17 @@ class CutPicture(QWidget):
         """Show an empty cut through these sections, to be filled by setRow."""
         self.cut = cut
         self.numbers = numbers
-        self.edges = np.concatenate([[0.0], np.cumsum(thicknesses)])
         self.rows = [None] * len(numbers)
         self.marks = [[] for _ in numbers]
         # as drawn: gray where there is image, clear where there is none
         self.pixels = np.zeros((len(numbers), COLUMNS), np.uint32)
+        self.setThicknesses(thicknesses)
+
+    def setThicknesses(self, thicknesses : list):
+        """Make the rows as high as these sections are thick. What they show
+        stays."""
+        self.edges = np.concatenate([[0.0], np.cumsum(thicknesses)])
+        self.thinnest = min((t for t in thicknesses if t > 0), default=0)
         self.fitHeight()
         self.update()
 
@@ -181,11 +210,14 @@ class CutPicture(QWidget):
         self.fitHeight()
         self.update()
 
-    def setCurrent(self, n):
-        """Mark the row of the section the field shows, if there is one."""
-        if n != self.current:
-            self.current = n
-            self.update()
+    def setCurrent(self, n) -> bool:
+        """Mark the row of the section the field shows, if there is one, and
+        say if that is another row."""
+        if n == self.current:
+            return False
+        self.current = n
+        self.update()
+        return True
 
     def setMarkColor(self, color : QColor):
         self.color = color
@@ -215,8 +247,7 @@ class CutPicture(QWidget):
             return to_scale
         high = max(self.room, LEAST_ROW * len(self.numbers))
         # a section much thinner than the others still gets a pixel to click
-        thinnest = min(t for t in np.diff(self.edges) if t > 0)
-        high = max(high, min(self.edges[-1] / thinnest, MOST_HEIGHT))
+        high = max(high, min(self.edges[-1] / self.thinnest, MOST_HEIGHT))
         # never flatter than to scale: that would hide a step
         return max(to_scale, high / self.edges[-1])
 
@@ -234,9 +265,9 @@ class CutPicture(QWidget):
         self.fitHeight()
         self.resized.emit()
 
-    def rowMiddle(self, index : int) -> float:
-        """The height in the widget of the middle of a row."""
-        return self.AXIS + (self.edges[index] + self.edges[index + 1]) / 2 * self.rowScale()
+    def rowMiddles(self) -> np.ndarray:
+        """The height in the widget of the middle of each row."""
+        return self.AXIS + (self.edges[:-1] + self.edges[1:]) / 2 * self.rowScale()
 
     def _lineAt(self, y : float) -> float:
         """The window's line of device pixels at a height in the widget. With a
@@ -340,7 +371,7 @@ class CutPicture(QWidget):
         """A thin line across at the section the field shows."""
         if self.current not in self.numbers:
             return
-        y = math.floor(self.rowMiddle(self.numbers.index(self.current)))
+        y = math.floor(self.rowMiddles()[self.numbers.index(self.current)])
         painter.fillRect(QRectF(0, y - 1, self.width(), 3), QColor(0, 0, 0, 90))
         painter.fillRect(QRectF(0, y, self.width(), 1), QColor(255, 255, 255))
 
@@ -388,26 +419,28 @@ class SectionNumbers(QWidget):
         self.update()
 
     def shownNumbers(self) -> list:
-        """The numbers to print, as (number, height of its row's middle): round
-        ones, and always the current section's. One that would touch that is
-        left out."""
+        """The numbers to print, as (number, height of its middle, height of
+        its row's middle): round ones, and always the current section's. One
+        that would touch that is left out."""
         picture = self.picture
         if picture is None or not picture.numbers:
             return []
         high = self.fontMetrics().height()
         room = picture.height() - picture.AXIS
         step = max(1, round(tickStep(len(picture.numbers), int(room // (high * 1.6)))))
-        middles = [picture.rowMiddle(i) for i in range(len(picture.numbers))]
-        shown = []
+        middles = picture.rowMiddles()
+        # whole, also beside a thin row at the end
+        printed = np.minimum(middles, picture.height() - high / 2)
         here = None
         if picture.current in picture.numbers:
-            here = middles[picture.numbers.index(picture.current)]
+            here = printed[picture.numbers.index(picture.current)]
+        shown = []
         last = -math.inf
-        for n, y in zip(picture.numbers, middles):
+        for n, y, row in zip(picture.numbers, printed.tolist(), middles.tolist()):
             if n == picture.current:
-                shown.append((n, y))
+                shown.append((n, y, row))
             elif n % step == 0 and y - last >= high and (here is None or abs(y - here) >= high):
-                shown.append((n, y))
+                shown.append((n, y, row))
                 last = y
         return shown
 
@@ -416,21 +449,24 @@ class SectionNumbers(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         color = self.palette().windowText().color()
         painter.setPen(color)
-        for n, y in self.shownNumbers():
+        high = self.fontMetrics().height()
+        for n, y, row in self.shownNumbers():
             current = n == self.picture.current
             painter.setFont(self.boldFont() if current else self.font())
             painter.drawText(
-                QRectF(self.ARROW, y - 10, self.width() - self.ARROW - 7, 20),
+                QRectF(self.ARROW, y - high / 2, self.width() - self.ARROW - 7, high),
                 Qt.AlignRight | Qt.AlignVCenter, str(n),
             )
-            line = math.floor(y) + 0.5
+            line = math.floor(row) + 0.5
             painter.drawLine(QPointF(self.width() - 4, line), QPointF(self.width(), line))
             if current:
+                # its tip is at the row, and all of it above the end
+                back = min(line, self.picture.height() - 6)
                 painter.save()
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(color)
                 painter.drawPolygon(QPolygonF([
-                    QPointF(self.ARROW - 1, line), QPointF(1, line - 5.5), QPointF(1, line + 5.5),
+                    QPointF(self.ARROW - 1, line), QPointF(1, back - 5.5), QPointF(1, back + 5.5),
                 ]))
                 painter.restore()
         painter.end()
@@ -511,14 +547,12 @@ class SideViewWindow(QDockWidget):
         self.near_file = None     # and its file, which it keeps when renumbered
         self.wanted = [None, None]  # the alignments chosen, there or not
         self.names = None         # the alignments there were when last looked
-        self.outlines = {}        # section number -> the object's outlines
-        self.traced = {}          # and the series' measures of them then
+        self.drawn = {}           # section number -> its DrawnOutlines
         self.files = {}           # section number -> its file, as last drawn
         self.sources = {}         # and what its rows were read from
         self.places = {}          # and where that put it (placeKey)
         self.on = set()           # the sections to look for the object on
         self.problems = []        # what the last redraw could not do
-        self.unreadable = {}      # section number -> why its traces are not read
         self.result = ""          # what the last read had to say
         # one pool for every read, so a read under way when the next one starts
         # still counts toward the limit
@@ -530,7 +564,11 @@ class SideViewWindow(QDockWidget):
         self.numbers = []         # the sections drawn, a row each
         self.rows = {}            # and each one by its file (_fileKey)
         self.cuts = {}
-        self.live = []
+        self.drawn_with = None    # what the controls said then (_controls)
+        self.told = None          # what the line on the arrow keys is about
+        self.exposed = False      # False behind another panel's tab too
+        self.redraw_waits = False  # for the panel to be seen again
+        self.held_back = []       # rows that came while the series was busy
 
         self._buildControls()
         self._buildPictures()
@@ -538,14 +576,17 @@ class SideViewWindow(QDockWidget):
         self.redraw_timer = QTimer(self)
         self.redraw_timer.setSingleShot(True)
         self.redraw_timer.setInterval(SETTLE)
-        self.redraw_timer.timeout.connect(self.redraw)
+        self.redraw_timer.timeout.connect(self._redrawSeen)
         self.update_timer = QTimer(self)
         self.update_timer.setSingleShot(True)
         self.update_timer.setInterval(SETTLE)
         self.update_timer.timeout.connect(self.readChanged)
+        self.held_back_timer = QTimer(self)
+        self.held_back_timer.setSingleShot(True)
+        self.held_back_timer.setInterval(50)
+        self.held_back_timer.timeout.connect(self._showHeldBack)
 
-        # behind another panel's tab it is not told of section changes
-        self.visibilityChanged.connect(lambda shown: shown and self.fieldChanged())
+        self.visibilityChanged.connect(self._setExposed)
         # the window's own menu of panels would bring it back as it was, with
         # another series' place in it. The Alignments menu opens it.
         self.toggleViewAction().setVisible(False)
@@ -795,6 +836,7 @@ class SideViewWindow(QDockWidget):
                 trace (Trace): a trace in the field to cut through, if not
                     the selected one
         """
+        self._endRead()  # its rows are of the place before
         section = self.mainwindow.field.section
         self.near = section.n
         self.near_file = self.series.sections[section.n]
@@ -888,6 +930,23 @@ class SideViewWindow(QDockWidget):
     def redrawSoon(self, *_):
         self.redraw_timer.start()
 
+    def _setExposed(self, shown : bool):
+        """Note if the panel can be seen. Qt calls one behind another panel's
+        tab visible. Nothing is compared or read there, so when it is seen
+        again it catches up."""
+        self.exposed = shown
+        if not shown:
+            return
+        if self.redraw_waits:
+            self.redrawSoon()
+        self.fieldChanged()
+
+    def _redrawSeen(self):
+        """The redraw that the controls asked for, once it can be seen."""
+        self.redraw_waits = not self.exposed
+        if self.exposed:
+            self.redraw()
+
     def _busy(self) -> bool:
         """True while the series is half way through something: its progress
         bar lets timers in, with the section index, the pixel sizes or the
@@ -899,8 +958,13 @@ class SideViewWindow(QDockWidget):
         )
 
     def _heldSections(self) -> list:
+        """The sections the field holds now, which may be newer than their
+        files. Never kept: a page turned during a read changes them."""
         field = self.mainwindow.field
         return [s for s in (field.section, field.b_section) if s is not None]
+
+    def _heldSection(self, n : int):
+        return next((s for s in self._heldSections() if s.n == n), None)
 
     def redraw(self, *_):
         """Read every row again in the same place, with the controls as they
@@ -911,12 +975,11 @@ class SideViewWindow(QDockWidget):
         if self._busy():
             self.redraw_timer.start()
             return
-        self.cancel()
-        self.update_timer.stop()
+        self._stop()
         self._fillAlignments()
-        self.live = self._heldSections()
-        self.outlines, self.traced, self.unreadable = {}, {}, {}
-        self.sources = sectionSources(self.series, self.live)
+        live = self._heldSections()
+        self.drawn, self.places = {}, {}
+        self.sources = sectionSources(self.series, live)
         self.files = dict(self.series.sections)
         self.near = self.series.sectionOfFile(self.near_file, self.near)
         low, high = sorted((self.first.value(), self.last.value()))
@@ -926,7 +989,7 @@ class SideViewWindow(QDockWidget):
         thicknesses = [self.sources[n].thickness for n in numbers]
         self.on = set()
         if self.name is not None:
-            self.on = self.series.sectionsToRead([self.name]) | {s.n for s in self.live}
+            self.on = self.series.sectionsToRead([self.name]) | {s.n for s in live}
         self.problems = []
         self.cuts = {}
         for column, alignment in enumerate(self._shownAlignments()):
@@ -948,6 +1011,7 @@ class SideViewWindow(QDockWidget):
             self.titles[axis].setToolTip("\n".join(
                 self._where(self.cuts[key]) for key in self.cuts if key[1] == axis
             ))
+        self.drawn_with = self._controls()
         self._placeHeads()
         self._applyLook()
         self._sayHeight()
@@ -982,35 +1046,76 @@ class SideViewWindow(QDockWidget):
         tform = source.tforms.get(alignment) if source is not None else None
         return tform.map(*(v * source.mag for v in self.place)) if tform is not None else None
 
-    def _measures(self, n : int):
-        """What the series has measured of the object's traces on a section.
-        They change with the traces, and no file is read for them."""
-        found = self.series.data.getTraceData(self.name, n) if self.name else None
-        return found and [(t.closed, t.length, t.area, t.radius, t.centroid) for t in found]
+    def _controls(self) -> tuple:
+        """What the controls that a redraw takes up say."""
+        return (
+            list(self.wanted), self._shownAlignments(),
+            [box.value() for box in (self.first, self.last, self.width_um)],
+        )
 
-    def _outlinesOn(self, n : int) -> list:
-        """The object's outlines on a section, read once until they change."""
-        measures = self._measures(n)
-        if n not in self.outlines or measures != self.traced[n]:
-            self.traced[n] = measures
-            self.outlines[n] = []
-            self.unreadable.pop(n, None)
-            if measures or n in self.on:
-                try:
-                    self.outlines[n] = objectOutlines(self.series, n, self.name, self.live)
-                except (OSError, ValueError, KeyError) as e:
-                    self.unreadable[n] = f"The traces of section {n} could not be read ({e})."
-        return self.outlines[n]
+    def _restoreControls(self):
+        """Have the controls say again what the pictures were drawn with."""
+        if self.drawn_with is None:
+            return
+        self.wanted, alignments, values = self.drawn_with
+        for box, name in zip((self.left, self.right), alignments):
+            with QSignalBlocker(box):
+                box.setCurrentIndex(max(0, box.findData(name)))
+        for box, value in zip((self.first, self.last, self.width_um), values):
+            with QSignalBlocker(box):
+                box.setValue(value)
+
+    def _measured(self, n : int) -> list:
+        """The series data's items for the object's traces on a section. Each
+        edit makes them anew, so the same ones mean the same traces."""
+        return list(self.series.data.getTraceData(self.name, n) or ()) if self.name else []
+
+    def _readOutlines(self, n : int) -> DrawnOutlines:
+        """The object's outlines on a section now, with what they are read
+        from. Not while the series is busy, which writes the files."""
+        measured = self._measured(n)
+        section = self._heldSection(n)
+        if self.name is None or section is None and not measured and n not in self.on:
+            return DrawnOutlines([], measured)
+        if section is not None:
+            # Save leaves a held copy out, and its file holds something else
+            return DrawnOutlines(
+                objectOutlines(self.series, n, self.name, [section]),
+                None if section.predatesPutBack() else measured,
+            )
+        file = self.series.data.fileState(n)  # before the read
+        try:
+            return DrawnOutlines(objectOutlines(self.series, n, self.name), measured, file)
+        except (OSError, ValueError, KeyError) as e:
+            return DrawnOutlines([], measured, problem=f"The traces of section {n} could not be read ({e}).")
+
+    def _outlinesChanged(self, n : int) -> bool:
+        """True if a row's marks may not be from the outlines there are now.
+        Their measures do not tell: two shapes can have the same."""
+        drawn, measured, section = self.drawn[n], self._measured(n), self._heldSection(n)
+        if self.name is None:
+            return False
+        if section is not None:
+            now = objectOutlines(self.series, n, self.name, [section])
+            if drawn.problem or not sameOutlines(now, drawn.outlines):
+                return True
+            drawn.measured = None if section.predatesPutBack() else measured
+        elif not sameItems(drawn.measured, measured):
+            # a refresh of the lists measures them all again, and writes no file
+            if drawn.file is None or self.series.data.fileState(n) != drawn.file:
+                return True
+            drawn.measured = measured
+        return False
 
     def readChanged(self):
         """Read again the rows that are no longer what the series has, and only
         those: after a move, an edit or an undo, here or on every section."""
-        if not self.isVisible() or self.redraw_timer.isActive():
+        if not self.exposed or self.redraw_timer.isActive():
             return
         if self._busy() or not self.stopped.is_set():
             self.update_timer.start()
             return
-        self._sayKeys()
+        self._sayKeys()  # the object can have another alignment now
         shown = self._shownAlignments()
         if self._alignmentsNow() != self.names:
             self._fillAlignments()
@@ -1029,19 +1134,21 @@ class SideViewWindow(QDockWidget):
         if not self.cuts:
             return
 
-        self.live = self._heldSections()
-        jobs, moved = {}, []
+        live = self._heldSections()
+        jobs, moved, thicker = {}, [], False
         for i, n in enumerate(self.numbers):
-            if any(self.pictures[key].rows[i] is None for key in self.cuts):
-                continue  # a read that was canceled left it out
-            old, new = self.sources[n], sectionSource(self.series, n, self.live)
-            if (new.thickness, new.mag) != (old.thickness, old.mag):
+            old, new = self.sources[n], sectionSource(self.series, n, live)
+            if new.mag != old.mag:
                 self.redraw()
                 return
+            if new.thickness != old.thickness:
+                old.thickness, thicker = new.thickness, True
+            if any(self.pictures[key].rows[i] is None for key in self.cuts):
+                continue  # a read that was canceled left it out
             if placeKey(new, shown) != self.places[n]:
                 moved.append(n)
             elif imageKey(new) == imageKey(old):
-                if self._measures(n) != self.traced.get(n):
+                if self._outlinesChanged(n):
                     jobs[i] = []  # its traces alone
                 continue
             jobs[i] = list(self.cuts)
@@ -1052,10 +1159,14 @@ class SideViewWindow(QDockWidget):
             return
         # the section the cuts were placed on, moved alone, moves in the
         # picture as any other does, and the cuts stay until the next redraw
+        if thicker:
+            for key in self.cuts:
+                self.pictures[key].setThicknesses([self.sources[n].thickness for n in self.numbers])
+            for gutter in self.gutters.values():
+                gutter.update()
+            self._sayHeight()
         if jobs:
             self._startReading(jobs, quiet=len(jobs) <= READ_QUIETLY)
-        else:
-            self.live = []
 
     def _startReading(self, jobs : dict, quiet : bool):
         """Read rows on other threads, and show each as it comes.
@@ -1069,7 +1180,9 @@ class SideViewWindow(QDockWidget):
         self.waiting = set(jobs)
         self.asked = len(jobs)
         shown = self._shownAlignments()
-        self.places = {n: placeKey(source, shown) for n, source in self.sources.items()}
+        for i in jobs:
+            n = self.numbers[i]
+            self.places[n] = placeKey(self.sources[n], shown)
 
         def read(index, source, keys):
             if stopped.is_set():
@@ -1104,17 +1217,18 @@ class SideViewWindow(QDockWidget):
         if stopped is not self.stopped or stopped.is_set():
             return
         n = self.numbers[index]
-        if self._numberNow(n) == n and n not in self.series.data["sections"]:
-            # the lists are refreshing, and their progress bar let this in
-            QTimer.singleShot(50, lambda: self._showRows(result))
+        if self._busy() or self._numberNow(n) == n and n not in self.series.data["sections"]:
+            # a progress bar let this in, with the files or the lists half done
+            self.held_back.append(result)
+            self.held_back_timer.start()
             return
         if self._numberNow(n) != n or self._magNow(n) != self.sources[n].mag:
-            # renumbered or calibrated since this read began, and perhaps not
-            # done yet: its progress bar lets these signals in
+            # renumbered or calibrated since this read began
             self._endRead()
             self.redrawSoon()
             return
-        outlines = self._outlinesOn(n)
+        self.drawn[n] = self._readOutlines(n)
+        outlines = self.drawn[n].outlines
         read = dict(zip(keys, rows))
         for key, cut in self.cuts.items():
             tform = self.sources[n].tforms.get(cut.alignment)
@@ -1128,6 +1242,12 @@ class SideViewWindow(QDockWidget):
         if not self.waiting:
             self._finish()
 
+    def _showHeldBack(self):
+        """Send the rows that were held back again."""
+        results, self.held_back = self.held_back, []
+        for result in results:
+            self.rows_read.emit(result)
+
     def _endRead(self):
         self.stopped.set()
         self.progress.hide()
@@ -1140,13 +1260,13 @@ class SideViewWindow(QDockWidget):
                 text (str): what is to be said of the read itself
         """
         self._endRead()
-        problems = [*self.problems, *(self.unreadable[n] for n in sorted(self.unreadable))]
+        problems = [*self.problems, *(self.drawn[n].problem for n in sorted(self.drawn) if self.drawn[n].problem)]
         own = self.objectAlignment()
         if own and own not in self.series.alignmentNames():
             problems.insert(0, f'The object\'s alignment "{own}" is not in the series.')
-        if self.cuts and self.name is not None and not problems and not self._isTraced():
+        # canceled while the files are half done, it does not look in them
+        if self.cuts and self.name is not None and not problems and not self._busy() and not self._isTraced():
             problems.append(f'"{self.name}" is no longer in the series, so it is not marked.')
-        self.live = []
         if text:
             problems.append(text)
         if len(problems) > 2:
@@ -1165,14 +1285,27 @@ class SideViewWindow(QDockWidget):
         self.update_timer.start()
 
     def _isTraced(self) -> bool:
-        return any(self._outlinesOn(n) for n in self.sources)
+        """True if the object is on a row, or on a section past them."""
+        return any(drawn.outlines for drawn in self.drawn.values()) or any(
+            self._readOutlines(n).outlines for n in self.sources if n not in self.drawn
+        )
+
+    def _stop(self):
+        """Stop reading, and drop what waits to be read."""
+        self.redraw_timer.stop()
+        self.update_timer.stop()
+        self.redraw_waits = False
+        self._endRead()
 
     def cancel(self, *_):
         """Stop reading, and drop a redraw that waits for the controls to
-        settle. Rows read so far stay; a read under way finishes into nothing."""
-        self.redraw_timer.stop()
-        self.update_timer.stop()
-        if self.stopped.is_set():
+        settle: they say again what is drawn. Rows read so far stay; a read
+        under way finishes into nothing."""
+        reading = not self.stopped.is_set()
+        if self.redraw_timer.isActive() or self.redraw_waits:
+            self._restoreControls()
+        self._stop()
+        if not reading:
             return
         for index in self.waiting:
             for picture in (self.pictures[key] for key in self.cuts):
@@ -1226,46 +1359,68 @@ class SideViewWindow(QDockWidget):
         return self.series.data["sections"][n]["mag"]
 
     def fieldChanged(self):
-        """Mark the row of the section the field shows now, and look a moment
-        later for what else changed. Called at the end of each redraw of the
-        field, so nothing is compared here."""
+        """Mark the row of the section the field shows now, say what the arrow
+        keys do there, and look a moment later for what else changed. Called
+        at the end of each redraw of the field, so nothing is compared here."""
         file = self.series.sections.get(self.mainwindow.field.section.n)
         n = self.rows.get(self._fileKey(file)) if file is not None else None
-        for picture in self.pictures.values():
-            picture.setCurrent(n)
-        for gutter in self.gutters.values():
-            gutter.update()
+        if any([picture.setCurrent(n) for picture in self.pictures.values()]):
+            for gutter in self.gutters.values():
+                gutter.update()
+        self._sayKeys()
         self.update_timer.start()
 
     def _sayKeys(self):
         """Say what the arrow keys do to the section in the field, while it
         shows the object's own alignment and so do the pictures."""
-        series, section = self.series, self.mainwindow.field.section
+        series, field = self.series, self.mainwindow.field
+        section = field.section
         own = self.objectAlignment()
-        about = own == series.alignment != "no-alignment" and own in self._shownAlignments()
+        about = own == series.alignment != "no-alignment" and own in {cut.alignment for cut in self.cuts.values()}
         self.keys_row.setVisible(about)
         if not about:
+            self.told = None
             return
-        selected = bool(section.selected_traces or section.selected_ztraces)
-        hidden = self.mainwindow.field.hide_trace_layer  # and then the menu deselects nothing
-        if selected:
-            text = "Arrow keys move the selected traces." + (" Show the traces to deselect them." if hidden else "")
+        selected = [*section.selected_traces, *section.selected_ztraces]
+        deselect = unlock = False
+        # the same as the field refuses, in the same order (translate)
+        if section.predatesPutBack():
+            text = (
+                f"Section {section.n} cannot be edited until it is read again. "
+                "Go to two other sections, then back."
+            )
+        elif selected:
+            if any(series.getAttr(name, "locked") for name in {t.name for t in section.selected_traces}):
+                text = "A selected trace is in a locked object and cannot move."
+            else:
+                text = "Arrow keys move the selected traces."
+            deselect = not field.hide_trace_layer
+            if not deselect:  # and then the menu deselects nothing
+                text += " Show the traces to deselect them."
         elif section.align_locked:
-            text = f"Section {section.n} is locked."
+            text, unlock = f"Section {section.n} is locked.", True
         else:
             text = f"Arrow keys move section {section.n}, image and traces together."
+        self.told = [section, *selected]
         self.keys_label.setText(text)
-        self.deselect_button.setVisible(selected and not hidden)
-        self.unlock_button.setVisible(not selected and section.align_locked)
+        self.deselect_button.setVisible(deselect)
+        self.unlock_button.setVisible(unlock)
 
     def _unlock(self):
-        self.mainwindow.field.unlockSection()
-        self._sayKeys()
-        self.mainwindow.field.setFocus()
+        self._act(self.unlock_button, self.mainwindow.field.unlockSection)
 
     def _deselect(self):
-        self.mainwindow.field.deselectAllTraces()
+        self._act(self.deselect_button, self.mainwindow.field.deselectAllTraces)
+
+    def _act(self, button, command):
+        """Do what a button beside the line says, if the field still has the
+        section and the selection that the line named when it was clicked. If
+        not, the line names the new ones, and nothing else happens."""
+        told = self.told
         self._sayKeys()
+        if sameItems(told, self.told) and not button.isHidden():
+            command()
+            self._sayKeys()
         self.mainwindow.field.setFocus()
 
     def goToSection(self, n : int):
@@ -1287,13 +1442,14 @@ class SideViewWindow(QDockWidget):
 
     def closeEvent(self, event):
         self.cancel()
+        self.told = None
         super().closeEvent(event)
 
     def seriesClosed(self):
         """Close, and let go of everything read from the series."""
         self.close()
-        self.sources, self.outlines, self.live, self.cuts = {}, {}, [], {}
-        self.traced, self.places = {}, {}
+        self.sources, self.drawn, self.cuts, self.places = {}, {}, {}, {}
+        self.told = self.drawn_with = None
         self.files, self.numbers, self.rows = {}, [], {}
         for gutter in self.gutters.values():
             gutter.setPicture(None)

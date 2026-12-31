@@ -26,6 +26,7 @@ from shiboken6 import getCppPointer
 
 from PyReconstruct.modules.backend.view import side_view as sv
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
+from PyReconstruct.modules.datatypes.trace_id import sectionFileDigest
 
 pytestmark = pytest.mark.gui
 
@@ -1274,7 +1275,7 @@ def test_the_numbers_are_round_and_the_current_one_is_always_there(drawn):
     gutter = drawn.gutter
 
     def numbers():
-        return [n for n, _ in gutter.shownNumbers()]
+        return [n for n, *_ in gutter.shownNumbers()]
 
     high = gutter.fontMetrics().height()  # the numbers go as close as the font lets them
     drawn.setRoom(64 * high)
@@ -1288,11 +1289,11 @@ def test_the_numbers_are_round_and_the_current_one_is_always_there(drawn):
     assert numbers() == [100, 105, 110, 115, 120, 125, 130, 133, 140, 145, 150, 155]
     drawn.setCurrent(135)
     assert numbers() == list(range(100, 160, 5))
-    heights = [y for _, y in gutter.shownNumbers()]
+    heights = [y for _, y, _ in gutter.shownNumbers()]
     assert min(np.diff(heights)) >= high
     clicked = []
     gutter.clicked.connect(clicked.append)
-    for n, y in gutter.shownNumbers():
+    for n, y, _ in gutter.shownNumbers():
         QTest.mouseClick(gutter, Qt.LeftButton, pos=QPoint(20, round(y)))
         assert clicked.pop() == n
 
@@ -1303,7 +1304,7 @@ def test_the_current_number_is_bold(drawn, monkeypatch):
 
     def ink(n):
         """How much is written on the line of a number, past the arrow's lane."""
-        y = dict(gutter.shownNumbers())[n]
+        y = {number: middle for number, middle, _ in gutter.shownNumbers()}[n]
         part = grabbed(gutter)[int(y) - 6:int(y) + 7, gutter.ARROW + 1:gutter.width() - 5].mean()
         return -part if dark else part
 
@@ -1330,7 +1331,7 @@ def test_no_image_and_not_read_look_unlike_tissue_and_each_other(drawn):
     pixels = grabbed(drawn)
 
     def row(i):
-        y = round(drawn.rowMiddle(i))
+        y = round(drawn.rowMiddles()[i])
         return pixels[y - 5:y + 5].reshape(-1, 3)
 
     tissue, gap, unread = row(0), row(1), row(2)
@@ -1340,7 +1341,7 @@ def test_no_image_and_not_read_look_unlike_tissue_and_each_other(drawn):
     assert drawn.hasGap()
     # lines join corner to corner, dots stand alone
     def across(i):
-        y = round(drawn.rowMiddle(i))
+        y = round(drawn.rowMiddles()[i])
         lines = pixels[y - 5:y + 4].mean(axis=2)
         return (lines > lines.min() + 30).any(axis=1)
     assert across(1).all() and not across(2).all()
@@ -1353,7 +1354,7 @@ def test_a_mark_shows_on_any_gray(drawn, color):
     drawn.setMarkColor(QColor(*color))
     for gray in range(0, 256, 15):
         drawn.setRow(5, whole(gray), [0.0])
-        y = round(drawn.rowMiddle(5))
+        y = round(drawn.rowMiddles()[5])
         around = grabbed(drawn)[y, 140:160].mean(axis=1)
         assert abs(around - gray).max() > 60
 
@@ -1506,6 +1507,16 @@ def test_a_new_pixel_size_is_drawn_at_once(followed, main_window):
     assert allAt(followed, [1.5 * v for v in OBJECT]) and allRead(followed)
 
 
+def test_a_new_pixel_size_of_one_section_moves_the_place(followed, main_window):
+    """The cuts go through a pixel of that section."""
+    main_window.field.section.setMag(1.5 * MAG)
+    main_window.field.saveState()
+    main_window.field.generateView()
+    settle(followed)
+    assert followed.cuts[0, sv.ALONG_X].center == pytest.approx([1.5 * v for v in OBJECT])
+    assert followed.sources[3].mag == pytest.approx(1.5 * MAG) and allRead(followed)
+
+
 def test_a_new_thickness_makes_the_rows_higher(followed, main_window):
     picture = followed.pictures[0, sv.ALONG_X]
     assert picture.edges[-1] == pytest.approx(SECTIONS * 0.05)
@@ -1513,6 +1524,27 @@ def test_a_new_thickness_makes_the_rows_higher(followed, main_window):
     main_window.field.generateView()
     settle(followed)
     assert picture.edges[-1] == pytest.approx((SECTIONS + 1) * 0.05) and allRead(followed)
+    # its row alone is twice as high, in each picture, and the images stay
+    for shown in followed.pictures.values():
+        assert np.diff(shown.edges) == pytest.approx([0.05] * 3 + [0.1] + [0.05] * (SECTIONS - 4))
+    assert followed.read == [] and followed.sources[3].thickness == 0.1
+    followed.first.setValue(2)
+    settle(followed)
+    assert picture.edges[-1] == pytest.approx((SECTIONS - 1) * 0.05)
+
+
+def test_a_new_thickness_changes_the_scale_that_is_named(followed, main_window):
+    main_window.resize(1100, 700)
+    QTest.qWait(50)
+    settle(followed)
+    before, gutter = followed.stretch.itemText(0), followed.gutters[sv.ALONG_X]
+    rows = [row for _, _, row in gutter.shownNumbers()]
+    for section in (main_window.field.section, main_window.field.b_section):
+        section.thickness = 1.0
+    main_window.field.generateView()
+    settle(followed)
+    assert followed.stretch.itemText(0) not in (before, "Fit panel")
+    assert [row for _, _, row in gutter.shownNumbers()] != rows and followed.read == []
 
 
 def test_nothing_is_compared_while_hidden_or_while_the_series_is_busy(followed, main_window, monkeypatch):
@@ -1573,6 +1605,328 @@ def test_a_page_turned_beside_the_panel_leaves_every_file_alone(followed, main_w
     changed = {os.path.basename(p) for p in before if p in after and before[p] != after[p]}
     assert not {name for name in changed if name.rsplit(".", 1)[-1].isdigit()}
     assert followed.read == []
+
+
+def test_what_the_panel_does_by_itself_writes_nothing(followed, main_window, monkeypatch):
+    """Its timers too: they run where no command does."""
+    from PySide6.QtCore import QSettings
+    main_window.changeAlignment("local")
+    settle(followed)
+    series, field = main_window.series, main_window.field
+    series.saveJser()
+    main_window.saveAllData()
+    series.modified = series.unsaved_series_data = False
+    written = []
+    real = QSettings.setValue
+    monkeypatch.setattr(QSettings, "setValue", lambda self, key, *a: (written.append(key), real(self, key, *a))[1])
+    held = [s for s in (field.section, field.b_section) if s is not None]
+    state = [(s.n, s.isModified(), s.align_locked, s.getDict()) for s in held]
+    folder = os.path.dirname(series.jser_fp)
+    before = contents(folder)
+    followed.fieldChanged()
+    settle(followed)
+    followed.redraw()
+    settle(followed)
+    followed.width_um.setValue(4)
+    settle(followed)
+    followed.right.setCurrentIndex(followed.right.findData("no-alignment"))
+    settle(followed)
+    assert len(followed.read) == 3 * SECTIONS
+    assert (series.modified, series.unsaved_series_data) == (False, False)
+    assert [(s.n, s.isModified(), s.align_locked, s.getDict()) for s in held] == state
+    assert [s for s in (field.section, field.b_section) if s is not None] == held
+    assert contents(folder) == before and written == []
+
+
+def rectangle(main_window, wide, high):
+    """Give the object this shape around its center, as an edit does."""
+    field = main_window.field
+    trace = field.section.contours["d1"][0]
+    field.section.removeTrace(trace)
+    (x, y), w, h = OBJECT, wide / 2, high / 2
+    trace.points = [(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)]
+    field.section.addTrace(trace)
+    field.saveState()
+    field.generateView()
+
+
+def test_a_shape_with_the_same_measures_moves_the_marks(followed, main_window):
+    """A turned rectangle: its length, area, radius and center are the same."""
+    main_window.changeSection(6)
+    marks = followed.pictures[0, sv.ALONG_X].marks
+
+    def measured():
+        return [
+            (t.closed, t.length, t.area, t.radius, t.centroid)
+            for t in main_window.series.data.getTraceData("d1", 6)
+        ]
+
+    rectangle(main_window, 4, 2)
+    settle(followed)
+    assert marks[6] == pytest.approx([-2, 2])
+    before = measured()
+    rectangle(main_window, 2, 4)
+    assert measured() == before
+    settle(followed)
+    assert marks[6] == pytest.approx([-1, 1])
+    main_window.field.undoState()
+    settle(followed)
+    assert marks[6] == pytest.approx([-2, 2]) and followed.read == []
+
+
+def test_a_shape_changed_in_every_file_moves_the_marks(followed, main_window):
+    """The same, on sections that the field does not hold."""
+    series, field = main_window.series, main_window.field
+    marks = followed.pictures[0, sv.ALONG_X].marks
+    main_window.saveAllData()
+    x, y = OBJECT
+    for w, h in ((2, 1), (1, 2)):
+        for n in (0, 5, 6):
+            section = series.loadSection(n)
+            trace = section.contours["d1"][0]
+            section.removeTrace(trace)
+            trace.points = [(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)]
+            section.addTrace(trace)
+            section.save()
+        field.reload()
+        settle(followed)
+        assert [marks[n] for n in (0, 5, 6)] == [pytest.approx([-w, w])] * 3
+    assert followed.read == []
+
+
+@pytest.mark.parametrize("n, dx", [(5, 0.25), (6, 0.5)])
+def test_an_edit_made_during_a_read_is_drawn(followed, main_window, monkeypatch, n, dx):
+    """On a section that the field did not hold when the read began, so its
+    file does not have the edit yet."""
+    field = main_window.field
+    gate = holdReads(monkeypatch)
+    try:
+        followed.redraw()
+        main_window.changeSection(n)
+        field.section.selected_traces = [field.section.contours["d1"][0]]
+        field.translate(dx, 0)
+    finally:
+        gate.set()
+    settle(followed)
+    marks = followed.pictures[0, sv.ALONG_X].marks
+    assert marks[n] == pytest.approx([dx - 1, dx + 1])
+    redrawn(followed)
+    assert marks is not followed.pictures[0, sv.ALONG_X].marks
+    assert followed.pictures[0, sv.ALONG_X].marks[n] == pytest.approx([dx - 1, dx + 1])
+
+
+@pytest.mark.parametrize("paged", ["later", "at once"])
+def test_a_copy_that_is_not_saved_gives_way_to_its_file(followed, main_window, paged):
+    """A failed import put the file back, and the field still has the shape
+    that the import wrote."""
+    series, field = main_window.series, main_window.field
+    marks = followed.pictures[0, sv.ALONG_X].marks
+    main_window.changeSection(5)
+    main_window.saveAllData()
+    path = os.path.join(series.getwdir(), series.sections[5])
+    with open(path, "rb") as f:
+        before = f.read()
+    rectangle(main_window, 4, 2)
+    main_window.saveAllData()
+    with open(path, "rb") as f:
+        written = f.read()
+    assert written != before
+    with open(path, "wb") as f:
+        f.write(before)
+    series.markSectionPutBack(5, sectionFileDigest(written))
+    field.generateView()
+    settle(followed)
+    if paged == "at once":
+        redrawn(followed)  # and nothing was compared since
+    marks = followed.pictures[0, sv.ALONG_X].marks
+    assert marks[5] == pytest.approx([-2, 2])
+    main_window.changeSection(2)
+    main_window.changeSection(1)
+    settle(followed)
+    assert marks[5] == pytest.approx([-1, 1])
+
+
+def letIn(panel):
+    """What a progress bar does between two steps: rows that came are shown."""
+    QApplication.sendPostedEvents(panel, QEvent.MetaCall)
+
+
+@pytest.fixture
+def fileReads(monkeypatch):
+    """The sections whose outlines are read from their files."""
+    from PyReconstruct.modules.gui.popup import side_view as gui
+    asked = []
+    real = gui.objectOutlines
+
+    def watched(series, n, name, live=()):
+        if not any(section.n == n for section in live):
+            asked.append(n)
+        return real(series, n, name, live)
+
+    monkeypatch.setattr(gui, "objectOutlines", watched)
+    return asked
+
+
+def test_no_file_is_read_again_that_has_not_changed(followed, main_window, fileReads):
+    """Neither for a page, which saves, nor when the lists are refreshed,
+    which measures every trace again."""
+    main_window.changeSection(0)
+    unlock(main_window, 1)
+    main_window.field.translate(0.1, 0)  # from the first edit on, every page saves
+    redrawn(followed)
+    settle(followed)
+    fileReads.clear()
+    for n in (3, 4, 5, 6, 5, 4):
+        main_window.changeSection(n)
+    settle(followed)
+    assert fileReads == []
+    before = followed._measured(2)
+    main_window.series.data.refresh(show_progress=False)
+    followed.fieldChanged()
+    settle(followed)
+    assert followed._measured(2)[0] is not before[0]
+    # but for the two that were in the field at the redraw
+    assert set(fileReads) <= {0, 1}
+    fileReads.clear()
+    followed.fieldChanged()
+    settle(followed)
+    assert fileReads == []
+
+
+@pytest.mark.parametrize("task", ["save", "pass"])
+@pytest.mark.parametrize("then", ["go on", "Cancel", "close"])
+def test_no_file_is_read_while_the_series_is_saved_or_changed(followed, main_window, fileReads, task, then):
+    series, during = main_window.series, []
+    main_window.changeSection(5)
+    main_window.changeSection(6)  # so the first sections are in files alone
+    main_window.saveAllData()
+    followed.redraw()
+    followed.readers.shutdown(wait=True)  # every row is sent, none is shown yet
+    fileReads.clear()
+
+    def step():
+        letIn(followed)
+        if then == "Cancel":
+            followed.cancel_button.click()
+        elif then == "close":
+            followed.close()
+        QTest.qWait(60)
+        during.append(len(fileReads))
+
+    if task == "save":
+        class Reporter:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def set_progress(self, value):
+                step()
+
+            def finish(self):
+                pass
+
+        series.setProgressReporter(Reporter)
+        series.saveJser()
+    else:
+        for _ in series.enumerateSections(show_progress=False):
+            step()
+    assert during and set(during) == {0}
+    if then == "go on":
+        assert len(followed.waiting) == SECTIONS and followed.message == ""
+        settle(followed)
+        assert allRead(followed) and len(set(fileReads)) == SECTIONS - 2
+        assert followed.pictures[0, sv.ALONG_X].marks[6] == pytest.approx([-1, 1])
+    else:
+        QTest.qWait(200)
+        assert fileReads == []
+        assert not any(row for picture in followed.pictures.values() for row in picture.rows)
+
+
+def test_behind_another_tab_nothing_is_read_until_it_is_seen(followed, main_window, monkeypatch):
+    from PyReconstruct.modules.gui.popup import side_view as gui
+    main_window.field.openList(list_type="object")
+    objects = main_window.field.table_manager.tables["object"][0]
+    main_window.tabifyDockWidget(objects, followed)
+    followed.raise_()
+    QTest.qWait(50)
+    settle(followed)
+    compared = []
+    real = gui.sectionSource
+    monkeypatch.setattr(gui, "sectionSource", lambda *a, **k: (compared.append(a[1]), real(*a, **k))[1])
+    objects.raise_()
+    QTest.qWait(50)
+    assert followed.isVisible() and followed.visibleRegion().isEmpty()
+    main_window.field.translate(0.25, 0)
+    QTest.qWait(400)
+    assert compared == followed.read == []
+    followed.raise_()
+    settle(followed)
+    assert followed.read == [3]
+    assert followed.pictures[0, sv.ALONG_X].marks[3] == pytest.approx([-0.75, 1.25])
+    # and a redraw that was asked for waits as well
+    followed.width_um.setValue(6)
+    objects.raise_()
+    QTest.qWait(400)
+    assert followed.read == [3]
+    followed.raise_()
+    settle(followed)
+    assert len(followed.read) == 1 + SECTIONS and followed.cuts[0, sv.ALONG_X].width == 6
+
+
+@pytest.mark.parametrize("control", ["right", "none", "left", "range", "width"])
+def test_after_cancel_the_controls_say_what_is_drawn(followed, main_window, monkeypatch, control):
+    def controls():
+        boxes = (followed.first, followed.last, followed.width_um)
+        return followed.left.currentData(), followed.right.currentData(), *(box.value() for box in boxes)
+
+    main_window.field.translate(0.1, 0)  # the first one also writes a backup in every file
+    settle(followed)
+    before = controls()
+    drawn = {key: picture.pixels.copy() for key, picture in followed.pictures.items()}
+    gate = holdReads(monkeypatch)
+    try:
+        main_window.field.translate(0.1, 0)
+        followed.readChanged()
+        assert not followed.stopped.is_set()
+        if control == "right":
+            followed.right.setCurrentIndex(followed.right.findData("no-alignment"))
+        elif control == "none":
+            followed.right.setCurrentIndex(0)
+        elif control == "left":
+            followed.left.setCurrentIndex(followed.left.findData("no-alignment"))
+        elif control == "range":
+            followed.first.setValue(2)
+        else:
+            followed.width_um.setValue(5)
+        assert controls() != before and followed.redraw_timer.isActive()
+        followed.cancel()
+    finally:
+        gate.set()
+    assert controls() == before
+    settle(followed)
+    assert controls() == before and followed.wanted == ["default", "local"]
+    for key, picture in followed.pictures.items():
+        assert [i for i in range(SECTIONS) if (picture.pixels[i] != drawn[key][i]).any()] == [3]
+        assert followed.cuts[key].alignment == before[key[0]]
+
+
+def test_another_place_drops_the_rows_of_the_one_before(followed, main_window, monkeypatch):
+    """The series is busy, so the new place is not drawn yet."""
+    section = main_window.field.section
+    other = section.contours["d1"][0].copy()
+    other.name = "other"
+    section.addTrace(other, log_event=False)
+    main_window.field.saveState()
+    settle(followed)
+    followed.redraw()
+    followed.readers.shutdown(wait=True)
+    section.selected_traces = [other]
+    with monkeypatch.context() as patch:
+        patch.setattr(type(main_window.series), "seriesStepRunning", lambda self: True)
+        main_window.openSideView()
+        assert followed.name == "other" and followed.redraw_timer.isActive()
+    QTest.qWait(100)
+    assert followed.stopped.is_set() and followed.redraw_timer.isActive()
+    assert not any(row for picture in followed.pictures.values() for row in picture.rows)
 
 
 ## ------------------------------------------------------------- the arrow keys
@@ -1670,3 +2024,140 @@ def test_a_page_does_not_move_the_pictures_when_a_button_comes(font_scale, align
     QTest.qWait(1)
     heights.add(aligned.scroll.height())
     assert len(heights) == 1
+
+
+def test_the_line_follows_the_field_at_once(aligned, main_window, monkeypatch):
+    """Also while the images are read, which can take long."""
+    main_window.changeSection(5)
+    gate = holdReads(monkeypatch)
+    try:
+        aligned.redraw()
+        assert said(aligned) == ("Section 5 is locked.", "Unlock section")
+        aligned.goToSection(6)
+        assert said(aligned) == ("Section 6 is locked.", "Unlock section")
+        QTest.mouseClick(aligned.unlock_button, Qt.LeftButton)
+        locks = {n: main_window.series.data["sections"][n]["locked"] for n in (5, 6)}
+        assert locks == {5: True, 6: False}
+        assert said(aligned) == ("Arrow keys move section 6, image and traces together.",)
+        section = main_window.field.section
+        section.selected_traces = [section.contours["d1"][0]]
+        main_window.field.generateView()
+        assert said(aligned) == ("Arrow keys move the selected traces.", "Deselect traces")
+    finally:
+        gate.set()
+    settle(aligned)
+
+
+def test_a_button_acts_only_on_what_its_line_names(aligned, main_window, monkeypatch):
+    field = main_window.field
+    main_window.changeSection(5)
+    five = field.section
+    assert said(aligned) == ("Section 5 is locked.", "Unlock section")
+    # the field has gone on, and its redraw has not told the panel yet
+    with monkeypatch.context() as patch:
+        patch.setattr(field, "tellSideView", lambda: None)
+        main_window.changeSection(6)
+    six = field.section
+    QTest.mouseClick(aligned.unlock_button, Qt.LeftButton)
+    assert five.align_locked and six.align_locked
+    assert said(aligned) == ("Section 6 is locked.", "Unlock section")
+    QTest.mouseClick(aligned.unlock_button, Qt.LeftButton)
+    assert five.align_locked and not six.align_locked
+    # and the same with another selection
+    six.selected_traces = [six.contours["d1"][0]]
+    field.generateView()
+    other = Trace("other", (0, 0, 0))
+    other.points, other.closed = [(1, 1), (2, 1), (2, 2)], True
+    six.addTrace(other)
+    six.selected_traces = [other]
+    QTest.mouseClick(aligned.deselect_button, Qt.LeftButton)
+    assert six.selected_traces == [other]
+    QTest.mouseClick(aligned.deselect_button, Qt.LeftButton)
+    assert six.selected_traces == []
+
+
+def test_it_does_not_promise_what_the_field_refuses(aligned, main_window, monkeypatch):
+    from PyReconstruct.modules.gui.main import field_widget_2_trace as traces
+    field, series, refused = main_window.field, main_window.series, []
+    monkeypatch.setattr(traces, "notify", refused.append)
+    section = field.section
+    trace = section.contours["d1"][0]
+    series.setAttr("d1", "locked", True)
+    # the section moves all the same
+    field.generateView()
+    assert said(aligned) == (MOVES,)
+    section.selected_traces = [trace]
+    field.generateView()
+    assert said(aligned) == ("A selected trace is in a locked object and cannot move.", "Deselect traces")
+    before = list(trace.points)
+    field.translate(0.1, 0)
+    assert trace.points == before and len(refused) == 1
+    aligned.deselect_button.click()
+    assert section.selected_traces == [] and said(aligned) == (MOVES,)
+    # a copy that could not be read again takes no edit
+    series.markSectionPutBack(4, None)
+    field.generateView()
+    cannot = "Section 4 cannot be edited until it is read again. Go to two other sections, then back."
+    assert said(aligned) == (cannot,)
+    place = section.tform.getList()
+    field.translate(0.1, 0)
+    assert section.tform.getList() == place and len(refused) == 2
+    section.align_locked = True
+    section.selected_traces = [trace]
+    field.generateView()
+    assert said(aligned) == (cannot,)
+    # as it says
+    for n in (1, 0, 4):
+        main_window.changeSection(n)
+    assert not field.section.predatesPutBack()
+    assert said(aligned) != (cannot,)
+
+
+## ------------------------------------------------------------ what it costs
+
+def test_the_numbers_work_out_the_height_of_the_rows_once(drawn, monkeypatch):
+    asked = []
+    real = type(drawn).fitScale
+    monkeypatch.setattr(type(drawn), "fitScale", lambda self: (asked.append(1), real(self))[1])
+    drawn.gutter.grab()
+    assert len(asked) == 1
+    asked.clear()
+    drawn.setCurrent(130)
+    drawn.gutter.grab()
+    assert len(asked) == 1
+
+
+def test_the_numbers_are_drawn_again_only_for_another_section(followed, main_window, monkeypatch):
+    painted = []
+    for gutter in followed.gutters.values():
+        monkeypatch.setattr(gutter, "update", lambda *a: painted.append(1))
+    main_window.field.generateView()
+    settle(followed)
+    assert painted == []
+    main_window.changeSection(5)
+    assert len(painted) == 2
+
+
+@pytest.mark.parametrize("last", [0.05, 0.001])
+def test_the_number_of_the_last_row_is_whole(drawn, last):
+    """However thin the row is that it stands beside."""
+    gutter = drawn.gutter
+    drawn.setCut(cut(), list(range(100, 200)), [0.05] * 99 + [last])
+    gutter.resize(gutter.width(), drawn.height())
+    ground = grabbed(gutter)[2, -8]
+    half = gutter.fontMetrics().height() / 2
+
+    def ink(n, lane):
+        """How high the number of section n is written, or its arrow drawn."""
+        drawn.setCurrent(n)
+        y = next(y for number, y, _ in gutter.shownNumbers() if number == n)
+        lines = (grabbed(gutter)[:, lane] != ground).any(axis=2).any(axis=1)
+        return lines[max(0, round(y - half)):].sum() if n == 199 else lines[round(y - half):round(y + half)].sum()
+
+    # digits are as high as each other, so a number cut short is less high
+    for lane in (slice(gutter.ARROW + 1, gutter.width() - 5), slice(0, gutter.ARROW)):
+        assert ink(199, lane) >= ink(144, lane) > 5
+    drawn.setCurrent(199)
+    shown = [y for _, y, _ in gutter.shownNumbers()]
+    assert min(np.diff(shown)) >= gutter.fontMetrics().height()
+    assert drawn.rowAt(gutter.shownNumbers()[-1][2]) == 99
