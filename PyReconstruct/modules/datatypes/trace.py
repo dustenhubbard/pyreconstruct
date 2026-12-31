@@ -9,11 +9,13 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from .lazy_points import LazyPoints
 from .transform import Transform
 from .points import Points
 
 from PyReconstruct.modules.calc import centroid, distance, feret
 from PyReconstruct.modules.constants import blank_palette_contour, exportText
+from PyReconstruct.modules.constants.fast_json import orjson_dumps, orjson_fragment
 from PyReconstruct.modules.calc import point_list_2_pix
 
 from PyReconstruct.modules.datatypes_legacy import (
@@ -140,6 +142,10 @@ def _roundedFloatPairs(points):
     for i in np.flatnonzero(~exact).tolist():
         rounded[i] = round(values[i], 7)
     return rounded[0::2], rounded[1::2]
+
+
+# the types of value whose object cannot change, so it is always written the same
+_FIXED_TYPES = frozenset((int, float, bool, str))
 
 
 # trace -> (its points as they were, rounded x, rounded y), see _roundedPoints
@@ -537,6 +543,55 @@ class Trace():
         x, y = rounded
         _ROUNDED[self] = (tuple(points), array("d", x), array("d", y))
         return x, y
+
+    def keptRow(self, kept : Optional[tuple] = None) -> Optional[tuple]:
+        """getList(include_name=False) as JSON, reused while the trace is made
+        of the same objects.
+
+        A row is kept only when nothing it was made from can change in place:
+        the points are tuples of two floats, and the name, the flags, the tags
+        and each value of the color and the fill mode are exactly int, float,
+        bool or str. It is used again only while the trace holds those very
+        objects. Equal is not enough: 1 and True, or 0.0 and -0.0, are equal
+        and are written differently. Only the types are compared, never a
+        value of another class, whose own code would answer.
+
+            Params:
+                kept (tuple): what this gave for the trace before, or None
+            Returns:
+                (tuple): `kept` itself if it still holds, or else the points,
+                    the other values, the tags and the row's JSON, ready to
+                    place in a document (orjson_fragment). None for a trace
+                    whose row cannot be kept
+            Raises:
+                Exception: whatever orjson raises for a value it refuses
+        """
+        points, color, fill_mode, tags = self.points, self.color, self.fill_mode, self.tags
+        if not (type(self) is Trace
+                and (type(points) is list or type(points) is LazyPoints)
+                and (type(color) is list or type(color) is tuple)
+                and (type(fill_mode) is list or type(fill_mode) is tuple)
+                and type(tags) is set
+                and all([type(tag) is str for tag in tags])):
+            return None
+        values = (self._name, self.closed, self.negative, self.hidden,
+                  len(color), *color, *fill_mode)
+        if kept is not None:
+            was_points, was_values, was_tags, _ = kept
+            if (len(was_points) == len(points)
+                    and len(was_values) == len(values)
+                    and all(map(is_, was_values, values))
+                    and was_tags == tags
+                    and all(map(is_, was_points, points))):
+                return kept
+        if not _FIXED_TYPES.issuperset(map(type, values)):
+            return None
+        row = self.getList(include_name=False)
+        # held only when every point is a tuple of two floats
+        rounded = _ROUNDED.get(self)
+        if rounded is None:
+            return None
+        return rounded[0], values, frozenset(tags), orjson_fragment(orjson_dumps(row))
 
     def getXMLObj(self, xml_image_tform : XMLTransform = None, legacy_format : bool = False):
         """Returns the trace data as an XML object.

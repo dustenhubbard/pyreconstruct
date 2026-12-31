@@ -559,6 +559,19 @@ def _traceCoordinates(trace, carried=None) -> "np.ndarray | list":
     return array
 
 
+def heldCoordinates(trace) -> "np.ndarray | None":
+    """The read-only array `_traceCoordinates` last gave for a trace, or None.
+
+    Only for a caller that knows the points have not changed since then.
+    """
+    if type(trace.points) is LazyPoints:
+        array = trace.points.loadedArray()
+        if array is not None:
+            return array
+    kept = _HELD_COORDINATES.get(trace)
+    return None if kept is None else kept[1]
+
+
 def coordinatesFromRow(x, y):
     """A stored row's x and y lists as an `(n, 2)` float64 array, or None.
 
@@ -1590,6 +1603,94 @@ class SectionColumns():
             return FILL_MODE_OVERFLOW
         self._fill_mode_overflow.pop(row, None)
         return code
+
+
+class CheckedColumns():
+    """A store's columns as they were when its rows were known to match the
+    section's traces.
+
+    `changedRows` compares the store with this copy, so it sees a row changed
+    by any route: the store's own entry points, a write into a column view or
+    into a row's coordinate array. Coordinates are not copied: each row has
+    the read-only array its trace's points were read into (`heldCoordinates`).
+
+    A drag retires a row for each trace at every step, so a store can hold far
+    more removed rows than live ones. Only the live ones are gone through.
+    """
+
+    def __init__(self, columns: SectionColumns, held: dict):
+        """Copy the columns.
+
+            Params:
+                columns (SectionColumns): the store, just checked
+                held (dict): `{row: (its tags, its coordinates)}` for every
+                    live row. The tags are the store's own frozenset, and the
+                    coordinates are a read-only array or None. A row with None
+                    always counts as changed
+        """
+        self._store = weakref.ref(columns)
+        self._numbers = [column.copy() for column in self._numericColumns(columns)]
+        self._held = held
+
+    @classmethod
+    def ofTraces(cls, columns: SectionColumns, rows):
+        """The copy for a store whose every row was just checked by a rebuild.
+
+            Params:
+                columns (SectionColumns): the store
+                rows (dict): `{Trace: row}` for the section's traces
+        """
+        return cls(columns, {
+            row: (columns._tags[row], heldCoordinates(trace)) for trace, row in rows.items()
+        })
+
+    def withRows(self, columns: SectionColumns, rows, checked: dict):
+        """The copy for the same store once some rows were checked again.
+
+            Params:
+                columns (SectionColumns): the store
+                rows (dict): `{Trace: row}` for the section's traces
+                checked (dict): `{row: Trace}` for the rows checked, which are
+                    all that `changedRows` gave and every new row
+        """
+        held = {row: self._held[row] for row in rows.values() if row not in checked}
+        for row, trace in checked.items():
+            _traceCoordinates(trace)
+            held[row] = columns._tags[row], heldCoordinates(trace)
+        return CheckedColumns(columns, held)
+
+    def isOf(self, columns: SectionColumns) -> bool:
+        """True if this is a copy of that very store, not of one it replaced."""
+        return self._store() is columns
+
+    @staticmethod
+    def _numericColumns(columns: SectionColumns) -> list:
+        return [columns.colorColumn, columns.fillModeColumn,
+                *(columns.flagColumn(name) for name in BOOL_ATTRIBUTES)]
+
+    def changedRows(self, columns: SectionColumns, live) -> set:
+        """The rows that may no longer hold what they held at the check.
+
+        A new row is among them, and so is a row whose fill mode is kept
+        outside its column. Removed rows may be. A row's name is left out: its
+        place in the store's index says it, and the section compares that with
+        its contours.
+
+            Params:
+                columns (SectionColumns): the store
+                live (iterable): its live rows
+        """
+        rows = set(np.flatnonzero(columns.fillModeColumn == FILL_MODE_OVERFLOW).tolist())
+        for was, now in zip(self._numbers, self._numericColumns(columns)):
+            differs = now[:len(was)] != was
+            if differs.any():
+                rows.update(np.nonzero(differs)[0].tolist())
+        for row in live:
+            tags, coordinates = self._held.get(row, (None, None))
+            if (coordinates is None or tags is not columns._tags[row]
+                    or coordinates.tobytes() != columns.getCoordinates(row).tobytes()):
+                rows.add(row)
+        return rows
 
 
 class TraceView():
