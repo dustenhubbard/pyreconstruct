@@ -15,6 +15,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from PyReconstruct.modules.datatypes import Transform
 from PyReconstruct.modules.gui.main.field_widget_5_mouse import SCISSORS
 from tests.test_find_shown_traces import _reopened, roi_mode, window  # noqa: F401  (fixtures)
 from tests.test_focus_entry_hidden_trace import _click, _key
@@ -60,6 +61,7 @@ def _state(section):
         {name: [(t, section.traceID(t)) for t in contour]
          for name, contour in section.contours.items()},
         list(section.added_traces), list(section.removed_traces), list(section.temp_hide),
+        set(section.modified_contours),
     )
 
 
@@ -229,3 +231,35 @@ def test_an_ordinary_pickup_and_cancel(window, before):  # noqa: F811
     assert (states.undo_states, states.redo_states) == history
     assert _contours(window) == before[1]
     _assert_all_drawn(window)
+
+
+@pytest.mark.parametrize("beside, shown", [(0, 2), (1.2, 0)], ids=["in the box", "beside it"])
+def test_the_roi_box_shows_the_same_traces_at_the_pickup_and_after(
+    window, before, beside, shown  # noqa: F811
+):
+    """An object with its own, stretched alignment can count as inside the ROI
+    box by its saved radius and not by its traces as they are drawn. While a cut
+    is open the drawn traces count, so they do at the pickup too."""
+    field, section = window.field, window.field.section
+    section.tforms["pinned"] = Transform([1, 0, 0, 0, 3, 0])
+    window.series.setAttr("prior", "alignment", "pinned")
+    section.modified_contours.add("prior")
+    field.saveState()
+    field.roi_box_on = field.roi_keep_whole = True
+    field.roi_box_center = section.tform.map(4.5, 3.5 + beside)
+    field.roi_box_size = (0.2, 0.2)
+    field.generateView()
+
+    def drawn():
+        return sum(t.name == "prior" for t in field.section_layer.traces_in_view)
+
+    window.mouse_palette.activateModeButton("Scissors")
+    assert drawn() == 3
+    marks = set(section.modified_contours)
+    _click(window, 4)
+    assert field.is_scissoring and section.modified_contours == marks
+    assert drawn() == shown
+    field.generateView(generate_image=False)
+    assert drawn() == shown
+    field.cancelScissors()
+    assert drawn() == 3

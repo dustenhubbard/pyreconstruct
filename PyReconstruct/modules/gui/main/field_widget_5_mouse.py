@@ -1322,6 +1322,11 @@ class FieldWidgetMouse(FieldWidgetData):
                 # only once that has worked: a redraw that fails leaves it in
                 # its place in the section.
                 self.section.temp_hide.append(trace)
+                # Its object counts as edited in this redraw too, so the ROI
+                # box shows the same traces now and while the cut is open.
+                edited = self.section.modified_contours
+                unmarked = trace.name not in edited
+                edited.add(trace.name)
                 try:
                     self.generateView(generate_image=False)
                     # remember where the trace sits in its contour, so a cancel can
@@ -1334,6 +1339,8 @@ class FieldWidgetMouse(FieldWidgetData):
                     raise
                 finally:
                     self.section.temp_hide.remove(trace)
+                    if unmarked:
+                        edited.discard(trace.name)
 
                 # From here on the cut is open, and a save, Undo or Backspace
                 # puts the trace back or finishes the cut.
