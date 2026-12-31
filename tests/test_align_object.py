@@ -522,7 +522,7 @@ def test_the_copy_is_named_when_the_changed_file_does_not_read(
     (folder, copies), = keptCopies(series).items()
     assert sorted(copies) == [15]
     said = error.value.report_summary
-    assert "Another program changed section 15, so no alignment was made" in said and folder in said
+    assert "Another program changed section 15, so PyReconstruct stopped the command" in said and folder in said
     notes = "".join(error.value.__notes__)
     assert error.value.report_each_time and folder in notes
     assert "back as they were" not in notes
@@ -610,7 +610,7 @@ def test_a_trace_not_in_the_file_of_another_program_is_kept_in_a_copy(
     (folder, copies), = keptCopies(series).items()
     assert sorted(copies) == [15, 23] and "mine" in json.loads(copies[15])["contours"]
     notice = main_window_dialogs.notices[-1]
-    assert "changed section 23, so no alignment was made" in notice
+    assert "changed section 23, so PyReconstruct stopped the command" in notice
     assert "Sections 15 and 23 stay as another program left them" in notice and folder in notice
     # the field shows the file of that program, and takes an edit
     section = editAndReopen(window, 15, tmp_path / "after.jser")
@@ -723,6 +723,43 @@ def test_a_file_that_is_locked_for_a_moment_is_still_told_apart(
     assert told == (whose == "another's")
     # only what that program replaced is worth a copy
     assert list(keptCopies(series).values()) == ([{5: before}] if whose == "another's" else [])
+
+
+@pytest.mark.parametrize("reads_it", [True, False])
+def test_it_claims_no_undo_when_another_program_saved_every_new_file(
+    window, answer, main_window_dialogs, monkeypatch, reads_it,
+):
+    """The files are left as they are, so the new alignment is in all of them."""
+    series = window.series
+    files = [Path(series.getwdir()) / name for name in series.sections.values()]
+    write, load, last = Section._writeFile, series.loadSection, max(series.sections)
+
+    def writing(section, data):
+        write(section, data)
+        if "d1" in section.tforms and section.n == last:
+            for file in files:
+                file.write_bytes(file.read_bytes() + b"\n")
+
+    def loading(n):
+        if not reads_it and series.sectionPutBack(n)[0] and not series.sectionPassRunning():
+            raise PermissionError(errno.EACCES, "busy")
+        return load(n)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(series, "loadSection", loading)
+    answer(ok)
+    if reads_it:
+        window.alignAroundObject()
+        said = main_window_dialogs.notices[-1]
+        assert 'has an alignment named "d1"' in said
+    else:
+        with pytest.raises(PermissionError) as error:
+            window.alignAroundObject()
+        said = error.value.report_summary
+    assert all("d1" in json.loads(file.read_bytes())["tforms"] for file in files)
+    assert f"changed section {min(series.sections)}, so PyReconstruct stopped the command" in said
+    assert "no alignment" not in said and "undid" not in said
+    assert series.getAttr("d1", "alignment") != "d1"
 
 
 def test_it_tells_of_an_alignment_left_in_the_file_of_another_program(

@@ -171,7 +171,7 @@ def _sayWhatIsLeft(error : Exception, changed : _Changed):
     another program changed does not read (TraceImportRollback._sayWhatMayBeLeft)."""
     setattr(error, "report_each_time", True)
     setattr(error, "report_summary", (
-        f"Another program changed section {changed.n}, so no alignment was made. "
+        f"Another program changed section {changed.n}, so PyReconstruct stopped the command. "
         f"{changed.left} The report below says why PyReconstruct could not "
         f"read section {changed.n} again."
     ))

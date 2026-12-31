@@ -2113,9 +2113,10 @@ the new alignment, use **Undo** (`Cmd+Z`).
 - A section without the object moves with the run before it, or with the first
   run.
 - The new alignment is correct near the object. Farther away it can be incorrect.
-- If another program changes a section file during this command, PyReconstruct does
-  not make the alignment. It keeps the changed file. If PyReconstruct has a different
-  copy from before the change, the message gives the folder that contains the copy.
+- If another program changes a section file during this command, PyReconstruct stops
+  and tries to undo its changes. It keeps the changed file. Some sections can still
+  have the new alignment. If PyReconstruct has a different copy from before the
+  change, the message gives the folder that contains the copy.
 
 To move one section more, press `Cmd+D` and use the arrow keys
 ([Adjusting a section's transform](#adjusting-a-sections-transform)). If the

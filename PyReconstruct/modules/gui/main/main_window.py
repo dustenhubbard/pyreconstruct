@@ -4354,7 +4354,7 @@ class MainWindow(QMainWindow):
                 if name in series.data["sections"][changed.n]["tforms"] else ""
             )
             notify(
-                f"Another program changed section {changed.n}, so no alignment was made. "
+                f"Another program changed section {changed.n}, so PyReconstruct stopped the command. "
                 f"{has_it}Try again to use the changed section."
                 + (f"\n\n{changed.left}" if changed.left else "")
             )
