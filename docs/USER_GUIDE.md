@@ -2004,8 +2004,11 @@ The series does not change until you click **OK**.
 
 ### Checking an alignment from the side
 
-**Alignments ▸ Side view…** opens a window that shows vertical cuts through the
-stack. Each section is one row of the image. The first section is at the top.
+**Alignments ▸ Side view…** opens a panel at the right of the field. It shows
+vertical cuts through the stack. Each section is one row of the image. The first
+section is at the top. An arrow at the left of a picture shows the row of the
+current section.
+
 If the sections are aligned, shapes continue smoothly from row to row. If a
 section is not in the correct position, its row moves to the side.
 
@@ -2026,8 +2029,10 @@ because a cut along x does not show an error along y.
 - **Sections** and **Width** set how much you see. The initial values are a
   maximum of 50 sections on each side of the current section, and a width of 10
   µm.
-- **Height** starts to scale. It uses the section thickness. If the picture is
-  stretched, a label in its corner tells you.
+- **Height** starts at **Fill**. The rows then fill the height of the panel, and
+  it is easy to click one section. If there are many sections, the panel
+  scrolls. A label in the corner shows the height multiplier. **To scale** uses
+  the section thickness and does not stretch the picture.
 - **Mark the object** puts a mark at each position where the trace of the
   object crosses the cut.
 - To see the section number of a row, put the pointer on it. To go to that
@@ -2035,6 +2040,12 @@ because a cut along x does not show an error along y.
 - Blue shows that there is no image. The cause can be the edge of the image, a
   missing image file or a section without that alignment. To see the cause, put
   the pointer on the blue area.
+
+**Move the panel**
+
+To make the panel wider, drag its left edge. To make the panel a separate
+window, drag its title bar. You can also drag it to the left of the field. To
+put a separate window back in its position, double-click its title bar.
 
 **Update the picture**
 
@@ -2053,6 +2064,56 @@ initial section.
 
 Large PNG and JPG files are the slowest to read. If you click **Cancel**, the
 window keeps the rows that it read.
+
+### Aligning around an object
+
+Use **Alignments ▸ Align around object…** if an object is aligned in most
+sections but steps to the side at some of them. PyReconstruct makes a new
+alignment for that object. In it, runs of sections move until the steps are
+gone. The images and the traces move together, so each trace stays on its
+structure. The initial alignment does not change.
+
+1. Go to a section in a run that is in the correct position.
+2. Select the trace of the object.
+3. Select **Alignments ▸ Align around object…**.
+4. Enter a name for the new alignment. The initial name is the name of the
+   object. If an alignment has that name, PyReconstruct adds a number.
+5. Examine **Steps to remove**.
+6. If the object really bends at a step, clear that step.
+7. Make sure that **Stay in place** shows the run that must not move.
+8. Click **OK**.
+
+![The Align around object dialog: a name, the alignment to copy, the smallest step, a list of three steps with check marks, and the run of sections that stays in place.](assets/images/user-guide/10-align-object.png)
+
+PyReconstruct changes to the new alignment and gives it to the object. The side
+view opens and shows the new alignment adjacent to the initial one. To remove
+the new alignment, use **Undo** (`Cmd+Z`).
+
+- **Copy of** sets the alignment that the new one starts from.
+- **Smallest step** sets how large a step must be before PyReconstruct lists
+  it. The initial value is 0.2 µm. It is larger if the object is not smooth from
+  section to section.
+- Some steps can be bends, so PyReconstruct does not select them. **After a gap**
+  shows that the object has no trace on the sections before the step. **Outline
+  changes** shows that the outline of the object is different there, for example
+  at a branch. Select such a step only if the images show that sections are out
+  of position.
+- Each run moves as one piece, so the bends of the object in a run do not
+  change. PyReconstruct compares each step with the path of the object in the
+  sections near it.
+- **Also even out single sections** is for an object that is out of position in
+  many sections. Each section can then move a small distance, also in the run
+  that stays in place. Steps that you clear keep their size.
+- When you even out single sections, short bends of the object become smaller. A
+  bend that repeats every 20 sections loses approximately one tenth. A bend that
+  repeats every 11 sections loses half.
+- A section without the object moves with the run before it, or with the first
+  run.
+- The new alignment is correct near the object. Farther away it can be incorrect.
+
+To move one section more, press `Cmd+D` and use the arrow keys
+([Adjusting a section's transform](#adjusting-a-sections-transform)). If the
+section is locked, unlock it first.
 
 ### Adjusting a section's transform
 

@@ -566,6 +566,10 @@ MENUBAR_EXPECTED.insert(
     MENUBAR_EXPECTED.index((1, "act", "changealignment_act")) + 1,
     (1, "act", "sideview_act"),
 )
+MENUBAR_EXPECTED.insert(
+    MENUBAR_EXPECTED.index((1, "act", "sideview_act")) + 1,
+    (1, "act", "alignobject_act"),
+)
 
 
 @pytest.fixture(autouse=True)
@@ -610,7 +614,7 @@ def test_menubar_action_and_submenu_counts():
     personal choices and the series defaults.
     """
     rows = _rows()
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 132
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 133
     assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 33
 
 

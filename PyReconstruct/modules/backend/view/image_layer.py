@@ -37,6 +37,8 @@ MAX_OVERLAYS = 1000
 
 class ImageLayer():
 
+    read_back = None  # this image's own read (SectionLayer.readBack)
+
     def __init__(self, section : Section, series : Series):
         """Create the image field.
 
@@ -79,6 +81,9 @@ class ImageLayer():
             # the image read ahead for this section, when there is one and
             # the file is still the one it was read from; else read it now
             self.image = _READ_AHEAD.take(src_path)
+            if self.image is None and self.read_back is not None:
+                self.image = self.read_back.take(src_path, wait=False)
+            self.read_back = None
             if self.image is None:
                 self.image = QImage(src_path)
             if self.image.isNull():
@@ -89,12 +94,12 @@ class ImageLayer():
                 self.image = _sampleableImage(loaded)
                 self.bw, self.bh = self.image.width(), self.image.height()
                 self.base_corners = [(0, 0), (0, self.bh), (self.bw, self.bh), (self.bw, 0)]
-                self.image_found = True
                 # what _sampleWindow draws from, read in place with no
                 # per-view copy; the same image unless alpha has to be
                 # premultiplied at full depth first
                 self._draw_image = _drawableImage(loaded, self.image)
                 self._pixels = _PixelView(self._draw_image)
+                self.image_found = True
 
     def readAhead(self, section_num : int) -> None:
         """Start reading another section's image, for a change to it later.
@@ -701,10 +706,10 @@ class _ReadAhead:
             image = None
         return before, image
 
-    def take(self, path : str):
+    def take(self, path : str, wait=True):
         """The image read ahead for path, or None.
 
-        Waits for the read of path when it is under way or pending. A request
+        Waits for its read, or forgets that read when wait is False. A request
         for another file is left where it is: a layer built for some other
         purpose (a snap, the brightness and contrast optimizer) must not cost
         the next section change its image. The next start replaces it.
@@ -712,7 +717,7 @@ class _ReadAhead:
         with self._cond:
             if path != self._wanted:
                 return None
-            while (self._result is None and self._wanted == path
+            while (wait and self._result is None and self._wanted == path
                    and self._worker is not None):
                 self._cond.wait()
             result = self._result if self._wanted == path else None

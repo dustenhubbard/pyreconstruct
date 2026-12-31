@@ -224,6 +224,10 @@ class FieldWidgetBase:
             self.section_read_timer = QTimer(self)
             self.section_read_timer.setSingleShot(True)
             self.section_read_timer.timeout.connect(self._readAheadSection)
+            # reads the image of a B section left undrawn, once steps pause
+            self.image_back_timer = QTimer(self)
+            self.image_back_timer.setSingleShot(True)
+            self.image_back_timer.timeout.connect(self._readBackImage)
         self.section_read_target = None
 
         ## Initialize hover columns from series option
@@ -406,6 +410,7 @@ class FieldWidgetBase:
                 # as a change that draws at once does, before its draw
                 self.readAheadImage(self.view_read_ahead)
         self.view_read_ahead = 0
+        stepped = self.view_stale
 
         self.prepareView()
 
@@ -463,8 +468,17 @@ class FieldWidgetBase:
 
         self.syncViewState()
 
+        side_view = getattr(self.mainwindow, "side_view", None)
+        if side_view is not None and side_view.isVisible():
+            side_view.fieldChanged()
+
         if update:
             self.update()
+
+        b_layer = self.b_section_layer
+        if stepped and b_layer is not None and b_layer._image_pending:
+            # a burst left the B section's image unread: read it after a pause
+            self.image_back_timer.start(75)
 
     def prepareView(self):
         """The part of a redraw that sets the window, the scaling and the
@@ -1023,22 +1037,28 @@ class FieldWidgetBase:
                 if self.section.n in self.series.sections else 0)
         self.section_read_timer.stop()
         self.section_read_target = None
+        self.image_back_timer.stop()
         if abs(step) != 1:
             READ_AHEAD.drop()
 
         ## The requested section may already be loaded as the B section -- the
-        ## A/B flicker asks for exactly that. Swapping is then the whole change
-        ## and nothing is read from disk.
+        ## A/B flicker asks for exactly that. Swapping is then the whole change.
+        ## An image that failed, or one left unread unless the draw waits, is read first.
         self.view_read_ahead = 0
         if self.b_section is not None and self.b_section.n == new_section_num:
+            layer = self.b_section_layer
+            if layer.load_failed or (layer._image_pending and not self.defer_view):
+                layer.loadImage()
             self.swapABsections()
 
         else:
             ## Read the section and build its view BEFORE any field state
-            ## moves, because these two lines are the only ones here that can
-            ## fail. Both touch the filesystem: the section file, which the OS
-            ## may not have finished releasing after the save that precedes
-            ## every jump from a list, and whatever image the layer opens.
+            ## moves, because both can fail: they touch the section file,
+            ## which the OS may not have finished releasing after the save
+            ## that precedes every jump from a list, and whatever image the
+            ## layer opens. A queued PNG step leaves its image to the draw,
+            ## and one that cannot be read then shows the section without it
+            ## (SectionLayer.loadImage).
             ##
             ## This used to run the other way round, swapping first and then
             ## loading. The swap trades `section_layer` for `b_section_layer`,
@@ -1052,11 +1072,15 @@ class FieldWidgetBase:
             ## first means a failure leaves the field displaying the section it
             ## was already displaying.
             new_section = self.series.loadSection(new_section_num)
-            new_section_layer = SectionLayer(new_section, self.series)
+            new_section_layer = SectionLayer(
+                new_section, self.series,
+                defer_image=(self.defer_view and not self.series.src_dir.endswith("zarr")
+                             and new_section.src.lower().endswith(".png")),
+            )
             self.series_states[new_section]  # its first undo goes back to this
 
-            ## Nothing below this line can fail: the field moves from one whole
-            ## state to another.
+            ## Nothing in this block reads the section or its image again: the
+            ## field moves from one whole state to another.
             self.b_section = self.section
             self.b_section_layer = self.section_layer
             self.section = new_section
@@ -1136,6 +1160,12 @@ class FieldWidgetBase:
                 if self.b_section is None or target != self.b_section.n:
                     self.section_read_target = target
                     self.section_read_timer.start(75)
+
+    def _readBackImage(self):
+        """Read the undrawn B section's image on another thread, so a step
+        back to it does not decode it while drawing."""
+        if self.b_section_layer is not None:
+            self.b_section_layer.readBack()
 
     def _readAheadSection(self):
         number = self.section_read_target

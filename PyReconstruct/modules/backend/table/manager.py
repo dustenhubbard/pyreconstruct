@@ -287,6 +287,17 @@ class TableManager():
                 # hands the rest of the drag to the window system.
                 tb.installEventFilter(self._tab_drag_filter)
 
+    def _unwireTabBars(self):
+        """Let go of the dock tab bars. Qt keeps them, empty, and what is
+        connected to one held this manager and its series in memory."""
+        for tb in self._dockTabBars():
+            if tb.property("pyrecon_close_wired"):
+                tb.setProperty("pyrecon_close_wired", False)
+                tb.tabCloseRequested.disconnect()
+                tb.tabBarDoubleClicked.disconnect()
+                tb.customContextMenuRequested.disconnect()
+                tb.removeEventFilter(self._tab_drag_filter)
+
     def _floatTabbedList(self, tab_bar, index):
         """Float the list behind a double-clicked tab."""
         table = self._tableForTab(tab_bar, index)
@@ -362,6 +373,11 @@ class TableManager():
                     table.close()
                     self._syncTitleBars()
                     return
+        # the side view, which can be dropped onto the lists
+        side_view = getattr(self.mainwindow, "side_view", None)
+        if side_view is not None and shiboken6.getCppPointer(side_view)[0] == ptr:
+            side_view.close()
+            self._syncTitleBars()
 
     def _syncTitleBars(self):
         """Re-decide every list's docked title bar; see syncDockedTitleBar.
@@ -741,3 +757,4 @@ class TableManager():
         for n, l in self.tables.items():
             for t in list(l):
                 t.close()
+        self._unwireTabBars()
