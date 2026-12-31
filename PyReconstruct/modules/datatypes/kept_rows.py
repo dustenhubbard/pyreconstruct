@@ -10,9 +10,15 @@ trace is not made of the very same objects as before (`Trace.keptRow`).
 
 This is only for speed, so when in doubt nothing is kept. A save takes the last
 one's `KeptRows` out as it starts, and puts its own in the section as the last
-thing it does (`Section._afterWrite`). After a save that failed or was stopped,
-whatever the reason, or one during which other code could change the section
-(`Section.before_replace`), the next save does all the work again.
+thing it does (`Section._afterWrite`). A save that fails or is stopped part-way
+keeps nothing, and the next one does all the work again. So it does after a
+save that found the store wrong, or with other code let in
+(`Section.before_replace`).
+
+The rows are made before the file is written and the store is checked after it.
+An edit through `Section` in between raises the store's generation, and then
+nothing is kept. One made on a trace alone in between is not looked for: it is
+assumed that nothing makes one while its section is saved.
 """
 
 from operator import is_
@@ -26,13 +32,16 @@ from .columnar_store import CheckedColumns, SectionColumns
 class KeptRows():
     """The rows one save wrote, and the store's columns as it checked them."""
 
-    def __init__(self, last : "Optional[KeptRows]" = None):
-        """Start a save.
+    def __init__(self, last : "Optional[KeptRows]", generation : Optional[int]):
+        """Start a save, before its first row is made.
 
             Params:
                 last (KeptRows): the rows of the section's last save, or None
+                generation (int): the generation of the section's store. Each
+                    write to it raises that, and so does a new store
         """
         self.last = last
+        self.generation = generation
         ## {Trace: its keptRow, or None for a row that cannot be kept}
         self.rows : dict = {}
         ## [(contour name, [its traces' keptRows]), ...] in the order written
@@ -102,8 +111,10 @@ def rowsToCheck(kept : KeptRows, checked : CheckedColumns, columns : SectionColu
                 contours : dict, rows : dict, most : float) -> Optional[dict]:
     """The store's rows a save has to compare with their traces.
 
-    Every other row matched its trace at the last save, and neither has
-    changed since.
+    Every other row matched its trace when the last save checked the store.
+    The trace is made of the same objects as when that save made its rows, and
+    the row is as it was at the check. Nothing went through `Section` between
+    those two moments, and it is assumed that no trace changed alone there.
 
         Params:
             kept (KeptRows): this save's rows

@@ -3,8 +3,8 @@ the slow work again only for the traces that changed.
 
 Every save still looks at every trace. The file it writes, the store it leaves
 and the ids it records must be the ones a save that starts from nothing gives,
-however a trace was changed. A save that failed or was stopped keeps nothing,
-and once its file is written the deletes and the field's copies follow it.
+however a trace was changed. A save that fails or is stopped part-way keeps
+nothing, and once its file is written the deletes and the field's copies follow it.
 """
 import copy
 import random
@@ -268,6 +268,7 @@ def test_a_point_that_can_change_in_place_is_always_checked(section):
 def test_a_flag_that_can_change_in_place_is_always_written_again(section):
     trace = section.contours["obj05"][0]
     trace.hidden = [1]
+    section.resyncColumnarStore()
     _save(section)
     trace.hidden[0] = 2
     _save(section)
@@ -278,6 +279,7 @@ def test_a_tag_whose_text_changes_is_written_again(section):
     label = Label("a")
     trace, other = section.contours["obj05"]
     trace.tags = {label, "b"}
+    section.resyncColumnarStore()
     _save(section)
     label.written = "z"
     _save(section)
@@ -287,6 +289,7 @@ def test_a_tag_whose_text_changes_is_written_again(section):
 def test_a_tag_of_another_class_does_not_pass_for_the_kept_one(section):
     trace = section.contours["obj05"][0]
     trace.tags = {"a", "b"}
+    section.resyncColumnarStore()
     _save(section)
     label = Label("a")
     label.written = "z"
@@ -363,6 +366,7 @@ def test_points_of_another_class_are_not_kept():
 @pytest.mark.parametrize("points", [[(1, 2), (3, 4)], [[1.0, 2.0], [3.0, 4.0]]], ids=["whole numbers", "lists"])
 def test_a_row_that_cannot_be_kept_is_made_once_a_save(section, work, points):
     section.contours["obj05"][0].points = points
+    section.resyncColumnarStore()
     for _ in range(2):
         work.clear()
         _save(section)
@@ -551,16 +555,19 @@ def _stopReplace(monkeypatch, when, error):
     monkeypatch.setattr(atomic_io, "replace_with_retry", replace)
 
 
-def _stopAt(name, when):
-    def stop(monkeypatch):
-        real = getattr(Section, name)
+def _failStep(name, owner=Section, after=False):
+    """A step of the save that raises, before or after its work."""
+    def fail(patch, error=KeyboardInterrupt):
+        real, failed = getattr(owner, name), []
 
-        def stopped(self, *args, **kwargs):
-            if when == "after":
-                real(self, *args, **kwargs)
-            raise KeyboardInterrupt
-        monkeypatch.setattr(Section, name, stopped)
-    return stop
+        def stopped(self, *args):
+            if after:
+                real(self, *args)
+            failed.append(name)
+            raise error
+        patch.setattr(owner, name, stopped)
+        return failed
+    return fail
 
 
 STOPS = {
@@ -568,13 +575,13 @@ STOPS = {
     "refused after the replace": lambda m: _stopReplace(m, "after", OSError(5, "I/O error")),
     "stopped before the replace": lambda m: _stopReplace(m, "before", KeyboardInterrupt()),
     "stopped after the replace": lambda m: _stopReplace(m, "after", KeyboardInterrupt()),
-    "stopped before the write": _stopAt("_writeFile", "before"),
-    "stopped before the store check": _stopAt("_rebuildColumnarStoreForSave", "before"),
-    "stopped after the store check": _stopAt("_rebuildColumnarStoreForSave", "after"),
-    "stopped at the few rows": _stopAt("_checkFewRows", "before"),
-    "stopped in the rebuild": _stopAt("_rebuildColumnarStore", "after"),
-    "stopped at the ids": _stopAt("_recordSavedTraceIDs", "before"),
-    "stopped at the deletes": _stopAt("_noteWritten", "before"),
+    "stopped before the write": _failStep("_writeFile"),
+    "stopped before the store check": _failStep("_rebuildColumnarStoreForSave"),
+    "stopped after the store check": _failStep("_rebuildColumnarStoreForSave", after=True),
+    "stopped at the few rows": _failStep("_checkFewRows"),
+    "stopped in the rebuild": _failStep("_rebuildColumnarStore", after=True),
+    "stopped at the ids": _failStep("_recordSavedTraceIDs"),
+    "stopped at the deletes": _failStep("_noteWritten"),
 }
 
 
@@ -586,7 +593,10 @@ def test_the_save_after_a_stopped_one_sees_every_change_since(section, monkeypat
     traces = section.tracesAsList()
     for trace in traces[:changed]:
         section.setTraceAttribute(trace, "hidden", True)
-    traces[-1].points[0] = (55.0, 55.0)
+    section.setTraceGeometry(traces[-1], [(55.0, 55.0), (56.0, 57.0)])
+    if stop is STOPS["stopped in the rebuild"]:
+        # a store the few rows do not settle, so the rebuild is reached
+        traces[-2].hidden = True
     with monkeypatch.context() as patch, pytest.raises((OSError, KeyboardInterrupt)):
         stop(patch)
         _save(section)
@@ -676,6 +686,48 @@ def test_an_edit_while_the_file_is_put_in_place_is_not_taken_for_the_row_written
     _checkSaved(section)
 
 
+def test_a_trace_changed_alone_while_the_file_is_put_in_place_keeps_nothing(section, capsys):
+    trace = section.contours["obj05"][0]
+    # the store has the change already, so the check finds the two the same
+    section.setTraceAttribute(trace, "hidden", True)
+    trace.hidden = False
+    section.comment = "a new file"
+    section.before_replace = lambda: setattr(trace, "hidden", True)
+    _save(section)
+    del section.before_replace
+    trace.hidden = False
+    _save(section)
+    assert "had drifted" in capsys.readouterr().err
+    _checkSaved(section)
+
+
+@pytest.mark.parametrize("changed, hide", [
+    (0, lambda s, t: s.setTraceAttribute(t, "hidden", True)),
+    (30, lambda s, t: s.setTraceAttribute(t, "hidden", True)),
+    (30, lambda s, t: setattr(t, "hidden", True)),
+], ids=["few rows", "all rows", "all rows, the trace alone"])
+def test_an_edit_after_its_row_was_made_is_not_taken_for_that_row(section, changed, hide, capsys):
+    trace = section.contours["obj00"][0]
+
+    class Editing(Trace):
+        """Its row is made after that of the trace, which it then hides."""
+        def getList(self, include_name=True):
+            hide(section, trace)
+            return super().getList(include_name)
+
+    last = section.contours["obj19"][1]
+    last.__class__ = Editing
+    section.hideTraces(section.tracesAsList()[1:changed], log_event=False)
+    _save(section)
+    last.__class__ = Trace
+    # taken back on the trace alone: the store still has the edit
+    trace.hidden = False
+    capsys.readouterr()
+    _save(section)
+    assert "had drifted" in capsys.readouterr().err
+    _checkSaved(section)
+
+
 # --- a pass over the sections that is stopped once its file is written ------
 
 def _fieldHolding(series, n):
@@ -693,18 +745,6 @@ def _fieldHolding(series, n):
     field.table_manager = SimpleNamespace(changeSection=lambda section: None)
     series.setPassWriteHook(field.refreshPassWrite)
     return field
-
-
-def _failStep(name, owner=Section):
-    def fail(patch, error):
-        failed = []
-
-        def stopped(self, *args):
-            failed.append(name)
-            raise error
-        patch.setattr(owner, name, stopped)
-        return failed
-    return fail
 
 
 @pytest.mark.parametrize("error", [MemoryError(), KeyboardInterrupt()], ids=["no memory", "stopped"])
@@ -773,6 +813,7 @@ def test_random_edits_undo_and_stopped_saves_always_save_as_from_nothing(
             section.editTraceAttributes(some, f"obj{rng.randrange(20):02d}", None, None, (None, None))
         states.addState(section, real_series)
 
+    stopped = 0
     for _ in range(45):
         what = rng.choice(["hide", "delete", "move", "add", "rename", "undo", "redo", "script", "stop", "none"])
         if what == "undo" and states.undo_states:
@@ -792,9 +833,11 @@ def test_random_edits_undo_and_stopped_saves_always_save_as_from_nothing(
                 try:
                     _save(section)
                 except (OSError, KeyboardInterrupt):
-                    pass
-            continue
+                    stopped += 1
+                    continue
+            # this save never came to that step, so it is one like any other
         elif what in ("hide", "delete", "move", "add", "rename"):
             edit(what)
         _save(section)
         _checkSaved(section)
+    assert stopped

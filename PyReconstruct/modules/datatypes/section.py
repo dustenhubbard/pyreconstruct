@@ -380,10 +380,11 @@ def seriesMag(mags) -> float:
 ## The rebuild is left out when few rows can differ. The save keeps what its
 ## traces were made of and a copy of the store's columns (`kept_rows.py`), and
 ## at the next save compares both with what is there now. Up to a tenth of the
-## rows are then checked one by one (`_checkFewRows`). This trusts no report of
-## an edit, so an out-of-class edit is still found, and one that left the store
-## wrong still goes through the rebuild and its warning. A save that did not go
-## the ordinary way keeps nothing, and the next one rebuilds.
+## rows are then checked one by one (`_checkFewRows`). An out-of-class edit
+## between two saves needs no report: it is still found, and one that left the
+## store wrong still goes through the rebuild and its warning. During a save
+## only an edit through Section is noticed, by the store's generation. A save
+## that did not go the ordinary way keeps nothing, and the next one rebuilds.
 ##
 ## One thing that has NOT changed: the rebuild runs AFTER the write, for the
 ## same reason the comparison did. A fault in the derived copy must never cost a
@@ -1778,7 +1779,7 @@ class Section():
                 (tuple): the bytes, and the KeptRows or None
         """
         if have_orjson() and self.before_replace is None:
-            kept = KeptRows(last)
+            kept = KeptRows(last, getattr(self._columns, "generation", None))
             try:
                 d = self.getDict(kept=kept)
                 data = fast_dumps(d)
@@ -1787,7 +1788,7 @@ class Section():
                     return data, kept
                 return data, None  # no row that can be kept, or rows with ids
             except Exception:
-                pass
+                pass  # every row is made again
         return fast_dumps(self.getDict()), None
 
     def save(self, update_series_data=True):
@@ -1950,6 +1951,8 @@ class Section():
         self._finishing = kept
         try:
             self.series.data.fileHolds(self, state)
+            if kept is not None and kept.generation != getattr(self._columns, "generation", None):
+                kept = self._finishing = None  # edited after its row was made
             self._rebuildColumnarStoreForSave()
 
             # before _noteWritten: a field copy it reloads gets these same ids
@@ -2667,7 +2670,7 @@ class Section():
             self._keepChecked()
             return
 
-        self._keepChecked()
+        # nothing is kept: a trace may have changed since its row was made
         self._warnAboutTheStore(
             f"the columnar store for section {self.n} had drifted "
             f"from the object model and was rebuilt at save. No data was lost "
