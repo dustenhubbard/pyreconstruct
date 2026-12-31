@@ -89,6 +89,7 @@ def _build_scissors_stub():
     section.selected_traces = [trace]
     section.selected_ztraces = []
     section.selected_flags = []
+    section.temp_hide = []
     section.modified_contours = set()
     section.added_traces = []
     section.removed_traces = []

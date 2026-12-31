@@ -1099,25 +1099,15 @@ class FieldWidgetMouse(FieldWidgetData):
         and a held Backspace keeps repeating after this cancel; with the
         trace selected, the next repeat would delete it.
         """
-        self.putBackPickedTrace(self.tracing_trace)
-        self.generateView()
-
-    def putBackPickedTrace(self, trace):
-        """End a scissors cut with the trace it picked up back in the section,
-        without a redraw. For a cancel, and a pickup that failed.
-
-            Params:
-                trace (Trace): the trace the pickup took out
-        """
         self.is_scissoring = False
         self.is_line_tracing = False
         self.current_trace = []
         self.deactivateMouseBoundaryTimer()
 
+        trace = self.tracing_trace
         index = self.scissors_index
         self.scissors_index = None
-        # not taken out yet, if the pickup failed early
-        if trace not in self.section.contours.get(trace.name, []):
+        if trace is not None:
             # back in its old place, so the contour order and the Trace List
             # rows that index into it are as they were before the pickup
             self.section.addTrace(trace, log_event=False, index=index)
@@ -1134,6 +1124,7 @@ class FieldWidgetMouse(FieldWidgetData):
         self.setTracingTrace(
             self.mainwindow.mouse_palette.selectedTrace()
         )
+        self.generateView()
 
     def cancelOpenScissorsCut(self):
         """Back out of a scissors cut that is still open, before a write or reload.
@@ -1279,53 +1270,64 @@ class FieldWidgetMouse(FieldWidgetData):
                         "Please unlock before modifying."
                     )
                     return
+                trace = self.selected_trace
+                # here too, since a redraw below can fail before the selection
+                # is cleared, and Backspace would then delete the trace
+                self.section.deselectAllTraces()
+                self.deselectAllTraces()
+                line = self.section_layer.traceToPix(trace)
+
+                # find the index of the closest point
+                least_dist = distance(self.clicked_x, self.clicked_y, *line[0])
+                least_i = 0
+                for (i, p) in enumerate(line):
+                    d = distance(self.clicked_x, self.clicked_y, *p)
+                    if d < least_dist:
+                        least_dist = d
+                        least_i = i
+
+                # reverse the trace if closed (to operate same as legacy version)
+                if trace.closed:
+                    mode = CLOSEDTRACE
+                    line = line[least_i:] + line[:least_i]
+                    line.reverse()
+                else:
+                    mode = OPENTRACE
+                    # calculate distance for each segment
+                    seg1 = line[:least_i+1]
+                    seg2 = line[least_i:]
+                    if lineDistance(seg2, closed=False) > lineDistance(seg1, closed=False):
+                        line = seg2[::-1]
+                    else:
+                        line = seg1
+
+                # Draw the section without the trace, and take the trace out
+                # only once that has worked: a redraw that fails leaves it in
+                # its place in the section.
+                self.section.temp_hide.append(trace)
                 try:
-                    self.is_scissoring = True
-                    self.deselectAllTraces()
+                    self.generateView(generate_image=False)
                     # remember where the trace sits in its contour, so a cancel can
                     # put it back in the same place (Trace List rows are indexes)
-                    self.scissors_index = self.section.contours[
-                        self.selected_trace.name
-                    ].index(self.selected_trace)
-                    self.section.deleteTraces([self.selected_trace], log_event=False)
-                    self.generateView(generate_image=False)
-                    self.current_trace = self.section_layer.traceToPix(self.selected_trace)
-
-                    # find the index of the closest point
-                    least_dist = distance(self.clicked_x, self.clicked_y, *self.current_trace[0])
-                    least_i = 0
-                    for (i, p) in enumerate(self.current_trace):
-                        d = distance(self.clicked_x, self.clicked_y, *p)
-                        if d < least_dist:
-                            least_dist = d
-                            least_i = i
-
-                    # reverse the trace if closed (to operate same as legacy version)
-                    if self.selected_trace.closed:
-                        self.mouse_mode = CLOSEDTRACE
-                        self.current_trace = self.current_trace[least_i:] + self.current_trace[:least_i]
-                        self.current_trace.reverse()
-                    else:
-                        self.mouse_mode = OPENTRACE
-                        # calculate distance for each segment
-                        seg1 = self.current_trace[:least_i+1]
-                        seg2 = self.current_trace[least_i:]
-                        if lineDistance(seg2, closed=False) > lineDistance(seg1, closed=False):
-                            self.current_trace = seg2[::-1]
-                        else:
-                            self.current_trace = seg1
-                    self.is_line_tracing = True
-                    self.activateMouseBoundaryTimer()
-                    self.mainwindow.checkActions()
-                    self.tracing_trace = self.selected_trace
-                    self.update()
+                    index = self.section.contours[trace.name].index(trace)
+                    self.section.deleteTraces([trace], log_event=False)
                 except BaseException:
-                    # the pickup is not logged and has no undo state, so the
-                    # trace goes back before the error goes on; the picture
-                    # may lack it, and the next redraw reads every trace
+                    # the picture may lack the trace: read all in the next redraw
                     self.series.picture_out_of_date = True
-                    self.putBackPickedTrace(self.selected_trace)
                     raise
+                finally:
+                    self.section.temp_hide.remove(trace)
+
+                # From here on the cut is open, and a save, Undo or Backspace
+                # puts the trace back or finishes the cut.
+                self.scissors_index = index
+                self.tracing_trace = trace
+                self.current_trace = line
+                self.mouse_mode = mode
+                self.is_scissoring = self.is_line_tracing = True
+                self.activateMouseBoundaryTimer()
+                self.mainwindow.checkActions()
+                self.update()
 
     def knifePress(self, event):
         """Called when mouse is pressed in knife mode.
