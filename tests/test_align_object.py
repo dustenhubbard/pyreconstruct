@@ -532,7 +532,7 @@ def test_the_copy_is_named_when_the_changed_file_does_not_read(
     else:
         # the field still has the section from before the undo
         told, = drawn(window, monkeypatch)
-        assert "after it undid a new alignment" in told and "import" not in told
+        assert "after it tried to undo a new alignment" in told and "import" not in told
 
 
 def test_a_section_changed_before_its_copy_is_not_called_back(window, answer, main_window_dialogs, monkeypatch):
@@ -633,7 +633,7 @@ def test_an_edit_that_the_field_refuses_names_the_alignment(window, answer, main
         window.alignAroundObject()
     monkeypatch.undo()
     told, = drawn(window, monkeypatch)
-    assert "after it undid a new alignment" in told and "import" not in told
+    assert "after it tried to undo a new alignment" in told and "import" not in told
 
 
 def test_a_save_that_leaves_out_an_untouched_section_claims_no_edit(

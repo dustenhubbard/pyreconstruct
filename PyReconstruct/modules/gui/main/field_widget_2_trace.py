@@ -47,7 +47,7 @@ FOCUS_NOTHING_SHOWN = (
 def heldSectionNotice(series, n : int) -> str:
     """What an edit refused on a held copy of section n says
     (refuseHeldSection)."""
-    after = "the failed import" if putBackJob(series, n) == "import" else "it undid a new alignment"
+    after = "the failed import" if putBackJob(series, n) == "import" else "it tried to undo a new alignment"
     return (
         f"Section {n} cannot be edited. PyReconstruct could not read it again "
         f"after {after}.\n\n"
