@@ -986,8 +986,8 @@ def test_a_section_rebuilt_from_a_files_key_set_still_carries_no_alignment(
 
 
 def test_every_mutation_entry_point_bumps_the_generation():
-    """All six of them, enumerated in the module docstring so a later operation
-    log can attach at the same points."""
+    """They are enumerated in the module docstring so a later operation log can
+    attach at the same points."""
     store = SectionColumns(1)
     generations = [store.generation]
 
@@ -1487,8 +1487,7 @@ def test_a_rebuild_carries_the_ids_it_is_given_and_issues_for_the_rest(
 
     The rebuild path. Before ids were carried, this appended every row with no
     id, so the issuer minted a fresh one for each. And
-    `Section.resyncColumnarStore` reaches it from fourteen call sites, plus
-    every `save()`.
+    `Section.resyncColumnarStore` and every `save()` reach it.
 
     (Every one that cannot tell that the store is right without a rebuild,
     `Section._checkFewRows`.)
@@ -3059,10 +3058,8 @@ def _removeTraceCallersIn(paths, root):
     """Map `"<path>:<function>" -> does that function re-add what it removed?`
 
     The classifier is `addTrace` appearing anywhere in the same function, which
-    is what separates `Section.editTraceAttributes` (remove / mutate / add the
-    same object) and `Series.splitObject` (remove / `.copy()` / add the copy)
-    from `Section.deleteTraces` and `series.py`'s four deletion methods, which
-    mean the removal.
+    is what separates a caller that puts a trace back, the removed one or a new
+    one, from a caller that means the removal.
 
     Takes the paths rather than finding them, so the test below can point it at
     a source file of its own and watch the classification move.

@@ -436,13 +436,12 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 
 
 ## The modules allowed to call `resyncColumnarStore`, and what each is
-## repairing. Enumerated rather than counted so that adding a fifth is a
-## visible edit to this list with a reviewer looking at it. Every one of these
-## edits a section's traces or contours WITHOUT going through a `Section`
-## mutator, so no dual-write hook sees it -- and every one of them was a
+## repairing. None is left. Enumerated rather than counted so that adding one is
+## a visible edit to this list with a reviewer looking at it. Every site below
+## edited a section's traces or contours WITHOUT going through a `Section`
+## mutator, so no dual-write hook saw it -- and every one of them was a
 ## `ColumnarDualWriteMismatch` raised in a real session before it called the
-## repair. The rows marked NO LONGER edit through `Section` now and call no
-## repair:
+## repair. The rows marked NO LONGER call no repair now:
 ##
 ##   state_manager.py         undoState, redoState        NO LONGER: contours go back
 ##                                                        through
@@ -460,7 +459,8 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ##                                                        Section.setTraceGeometry
 ##   series.py                combineDuplicateTraces      NO LONGER: merges tags through
 ##                                                        Section.setTraceAttribute
-##   conversions.py           seriesToLabels group delete contour keys deleted
+##   conversions.py           seriesToLabels group delete NO LONGER: the export
+##                                                        deletes nothing
 ##   field_widget_2_trace.py  findFlag import-conflict    NO LONGER: hides and shows
 ##                                                        through the same
 ##   field_widget_2_trace.py  smoothTraces                NO LONGER: the same as
@@ -494,7 +494,6 @@ def test_section_py_neither_reads_nor_writes_the_environment():
 ## which modules perform an out-of-class EDIT, and the edit is the thing that
 ## goes wrong.
 REPAIR_SITES = {
-    "modules/backend/autoseg/conversions.py": "seriesToLabels group deletion",
     # series.py left this list: deleteObjects goes through
     # Section.removeContour, hideObjects, hideAllTraces,
     # restoreObjectVisibility and combineDuplicateTraces write through
@@ -516,7 +515,7 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
     What survives, and is the property that actually protects the design, is
     narrower and sharper than "nobody has heard of it": **nothing outside
     `section.py` performs a store write.** No module calls a `_dualWrite` hook,
-    reaches into `_column_rows`, or drives `SectionColumns`' six mutation entry
+    reaches into `_column_rows`, or drives `SectionColumns`' mutation entry
     points against a section's store. The single exception is
     `resyncColumnarStore`, the public repair, and it is allowed only at the
     sites named in `REPAIR_SITES`.
@@ -575,8 +574,6 @@ def test_only_section_py_writes_the_store_and_the_repair_sites_are_pinned():
 ## The functions outside `section.py` that set, replace or delete an entry of a
 ## section's `contours`, or the whole dict.
 CONTOUR_REBINDS = {
-    "modules/backend/autoseg/conversions.py::exportTraces":
-        "REPAIRED: deletes the group's contours, then resyncColumnarStore()",
     "modules/backend/func/xml_json_conversions.py::sectionJSONtoXML":
         "NOT A SECTION: a legacy XML section, which has no store",
 }
@@ -908,9 +905,6 @@ def test_the_trace_setter_list_is_derived_from_trace_and_still_matches():
 ##                  These share method names with `Trace` (`magScale`) but the
 ##                  store shadows none of them.
 OUT_OF_CLASS_TRACE_EDITS = {
-    "modules/backend/autoseg/conversions.py::exportTraces":
-        "DETACHED: setHidden on traces held aside, before addTrace puts them "
-        "back; the store learns the value at insertion",
     "modules/backend/func/state_manager.py::FieldState.getContours":
         "NOT A SECTION: writes .closed on a Trace.fromList product while "
         "rebuilding a saved FieldState; no Section and no store exist yet",

@@ -712,7 +712,7 @@ def seriesToZarr(series : Series,
 
 def seriesToLabels(series: Series,
                    data_fp: str,
-                   group: Union[str, None] = None,
+                   group: str,
                    window: Union[List, None] = None,
                    img_mag: float = 0.00254,
                    chunk_size: tuple = EXPORT_CHUNKS,
@@ -727,10 +727,12 @@ def seriesToLabels(series: Series,
         Params:
             series (Series): the series
             data_fp (str): the filepath for the zarr
-            group (str): the group to export as labels (None if retraining)
+            group (str): the group to export as labels; a name can be empty
         Returns:
             (bool) True if every section exported
     """
+    if group is None:
+        raise ValueError("the labels export needs a group.")
 
     # extract data from raw
     data_zg = zarr.open(data_fp)
@@ -785,20 +787,7 @@ def seriesToLabels(series: Series,
     )
     pixmap_dim = shape[2], shape[1]  # the w and h of the 2D array
 
-    if group:
-        
-        is_group = True
-        del_group = None
-        group_or_tag = group
-        
-    # if retrain, use tag and search for group to delete
-    else:
-        
-        is_group = False
-        del_group = series.getRecentSegGroup()
-        group_or_tag = f"{del_group}_keep"
-
-    dataset_name = f"labels_{group_or_tag}"
+    dataset_name = f"labels_{group}"
 
     # create labels datasets; every write goes through this Array object,
     # which holds write_empty_chunks
@@ -819,9 +808,7 @@ def seriesToLabels(series: Series,
     ## One label per object for the whole export, so an object keeps its label
     ## on every section and no two objects share one. Every worker draws only
     ## objects from this group.
-    name_ids = labelIds(
-        series.object_groups.getGroupObjects(group if is_group else del_group)
-    )
+    name_ids = labelIds(series.object_groups.getGroupObjects(group))
     gt_lookup = {}
 
     # create threadpool: one worker per block of chunk_size[0] sections
@@ -832,9 +819,8 @@ def seriesToLabels(series: Series,
         threadpool.createWorker(
             _exportTraceBlock,
             [
-                (labels, snum, series, group_or_tag, is_group, z, window,
-                 pixmap_dim, del_group, alignment[str(snum)], name_ids,
-                 gt_lookup)
+                (labels, snum, series, group, z, window, pixmap_dim,
+                 alignment[str(snum)], name_ids, gt_lookup)
                 for z, snum in enumerate(sections[z0:z0 + depth], start=z0)
             ]
         )
@@ -845,9 +831,6 @@ def seriesToLabels(series: Series,
 
     ## written once here: a write from each worker kept only the last one's
     data_zg[dataset_name].attrs["gt_lookup"] = gt_lookup
-
-    if del_group:
-        series.object_groups.removeGroup(del_group)
 
     return True
 
@@ -1059,12 +1042,10 @@ def _exportTraceBlock(jobs : list):
 def exportTraces(labels,
                  snum : int,
                  series : Series,
-                 group_or_tag : str,
-                 is_group : bool,
+                 group : str,
                  z : int,
                  window : list,
                  pixmap_dim : tuple,
-                 del_group : str = None,
                  tform_list=None,
                  name_ids : dict = None,
                  gt_lookup : dict = None):
@@ -1074,12 +1055,10 @@ def exportTraces(labels,
             labels: the zarr labels array
             snum (int): the section number
             series (Series): the series
-            group_or_tag (str): the group or tag to include as labels
-            is_group (bool): True if the previous entry is a group, False if tag
+            group (str): the group to include as labels
             z (int): the z position of the section in the zarr
             window (list): the frame for the raw export
             pixmap_dim (tuple): the w and h in pixels for the arr output
-            del_group (str): the group to delete
             tform_list (list): the transform to apply to the traces
             name_ids (dict): the label for each object name in the export
             gt_lookup (dict): filled with the name and label of each object drawn
@@ -1093,20 +1072,9 @@ def exportTraces(labels,
 
     ## Gather traces
     traces = []
-    
-    if is_group:
-        group = group_or_tag
-        for cname in series.object_groups.getGroupObjects(group):
-            if cname in section.contours:
-                traces += section.contours[cname].getTraces()
-
-    else:
-        tag = group_or_tag
-        for cname in series.object_groups.getGroupObjects(del_group): # only search recent seg group to save time
-            if cname in section.contours:
-                for trace in section.contours[cname]:
-                    if tag in trace.tags:
-                        traces.append(trace)
+    for cname in series.object_groups.getGroupObjects(group):
+        if cname in section.contours:
+            traces += section.contours[cname].getTraces()
 
     array, sec_id_dict = slayer.generateLabelsArray(
             pixmap_dim,
@@ -1119,30 +1087,6 @@ def exportTraces(labels,
     labels[z] = array
     if gt_lookup is not None:
         gt_lookup.update(sec_id_dict)
-
-    # delete group if requested
-    if not is_group:
-        if del_group:
-            deleted = False
-            for cname in series.object_groups.getGroupObjects(del_group):
-                if cname in section.contours:
-                    del(section.contours[cname])
-                    deleted = True
-            if deleted:
-                # Contours dropped from outside `Section`, so the columnar store
-                # still holds their rows and its row map still keys on their
-                # traces. Rebuild before the addTrace loop below, whose own
-                # consistency check would otherwise raise on drift this deletion
-                # caused rather than on anything the loop did.
-                section.resyncColumnarStore()
-            # add the traces of interest back in
-            for trace in traces:
-                trace.setHidden(True)
-                section.addTrace(trace)
-            # under the shared lock for the same reason importSection's save
-            # is: this runs on the export pool's workers too
-            with _SHARED_SERIES_LOCK:
-                section.save()
 
 
 class _FirstChannel:
