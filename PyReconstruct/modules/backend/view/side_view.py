@@ -122,15 +122,19 @@ class _Section:
         return self.bc
 
 
-def sectionSources(series, live=()) -> dict:
-    """Every section's source, by number. For the GUI thread.
+def sectionSources(series, live=(), numbers=None) -> dict:
+    """The sources of sections, by number. For the GUI thread.
 
         Params:
             series (Series): the open series
             live (iterable): the sections the field holds, whose transforms
                 may be newer than the series data
+            numbers (iterable): the sections, or None for every one
     """
-    return {n: sectionSource(series, n, live) for n in sorted(series.sections)}
+    held = {}
+    for section in live:
+        held.setdefault(section.n, [section])
+    return {n: sectionSource(series, n, held.get(n, ())) for n in sorted(series.sections if numbers is None else numbers)}
 
 
 def sectionSource(series, n : int, live=()) -> SectionSource:

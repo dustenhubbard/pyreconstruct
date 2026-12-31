@@ -2055,6 +2055,9 @@ pointer on its title.
 - The colored lines show where the trace of the object crosses the cut.
 - To see the section number of a row, put the pointer on it. To go to that
   section, click the row or its number.
+- If many rows are thin, the panel does not print all the numbers. A printed
+  number then covers some rows. If you click it, you go to the section with that
+  number.
 - Slanted lines (**Hatched**) show that there is no image. The cause can be the edge of the
   image, a missing image file or a section without that alignment. To see the
   cause, put the pointer on the slanted lines.
@@ -2087,11 +2090,17 @@ The pictures and the controls in the panel do not change the series. Only
 click a row, PyReconstruct goes to that section, the same as with `Page Up` and
 `Page Down`. This does not operate while PyReconstruct records a propagation.
 
-After you change a trace, a transform or the brightness, the panel reads the
-changed rows again. It also does this after **Undo**, and after you insert or
-delete sections. If a different tab hides the panel, it waits until you click its
-tab. The cuts stay at the same position in the tissue, also if you moved or
-deleted the initial trace.
+After you change a transform or the brightness, the panel reads the changed rows
+again. After you change a trace, it moves the colored lines. It also does this
+after **Undo**. After you insert or delete sections, it reads all the rows again.
+If a different tab hides the panel, it stops, and continues when you click its
+tab. It also stops while PyReconstruct saves or changes all the sections.
+
+The cuts stay at the same position in the field until you select **Side view…**
+again. **Redraw** does not move them. If you move a section, only its row moves in
+the picture. This is also true for the section where you opened the side view. If
+you import or replace a full alignment, the tissue can move away from the cuts.
+Select **Side view…** again to put them back on the object.
 
 A line below the pictures tells you what the arrow keys do. It shows only if the
 field and one of the columns show the alignment of the object:
@@ -2101,6 +2110,8 @@ field and one of the columns show the alignment of the object:
 - If traces are selected, the arrow keys move only those traces. To move the
   section, click **Deselect traces**. If the section is locked, then click
   **Unlock section**.
+- If you go to a different section or change the selection while you hold one of
+  these buttons down, the button does nothing. Click it again.
 - If a selected trace is in a locked object, the arrow keys move nothing. Unlock
   the object, or click **Deselect traces**.
 - If PyReconstruct could not read a section again after a failed import, you
