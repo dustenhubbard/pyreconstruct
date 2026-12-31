@@ -720,8 +720,9 @@ class SideViewWindow(QDockWidget):
             button.setAttribute(Qt.WA_LayoutUsesWidgetRect)
         # as high with a button or two lines of text as without: paging must
         # not move the pictures
+        self.keys_label.setText("\n")
         self.keys_row.setMinimumHeight(max(
-            self.unlock_button.sizeHint().height(), 2 * self.keys_label.fontMetrics().lineSpacing(),
+            self.unlock_button.sizeHint().height(), self.keys_label.sizeHint().height(),
         ))
         self.keys_row.hide()
 

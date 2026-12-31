@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 import zarr
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QMouseEvent
+from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTabBar
 from shiboken6 import getCppPointer
@@ -1276,8 +1276,11 @@ def test_the_numbers_are_round_and_the_current_one_is_always_there(drawn):
     def numbers():
         return [n for n, _ in gutter.shownNumbers()]
 
+    high = gutter.fontMetrics().height()  # the numbers go as close as the font lets them
+    drawn.setRoom(64 * high)
+    gutter.resize(gutter.width(), drawn.height())
     assert numbers() == list(range(100, 160, 2))
-    drawn.setRoom(300)
+    drawn.setRoom(24 * high)
     gutter.resize(gutter.width(), drawn.height())
     assert numbers() == list(range(100, 160, 5))
     drawn.setCurrent(133)
@@ -1286,7 +1289,7 @@ def test_the_numbers_are_round_and_the_current_one_is_always_there(drawn):
     drawn.setCurrent(135)
     assert numbers() == list(range(100, 160, 5))
     heights = [y for _, y in gutter.shownNumbers()]
-    assert min(np.diff(heights)) >= gutter.fontMetrics().height()
+    assert min(np.diff(heights)) >= high
     clicked = []
     gutter.clicked.connect(clicked.append)
     for n, y in gutter.shownNumbers():
@@ -1645,7 +1648,17 @@ def test_selected_traces_are_what_the_arrow_keys_move(aligned, main_window):
     assert said(aligned) == ("Section 4 is locked.", "Unlock section")
 
 
-def test_a_page_does_not_move_the_pictures_when_a_button_comes(aligned, main_window):
+@pytest.fixture(params=[1, 1.5])
+def font_scale(qapp, request):
+    font = qapp.font()
+    scaled = QFont(font)
+    scaled.setPointSizeF(font.pointSizeF() * request.param)
+    qapp.setFont(scaled)
+    yield
+    qapp.setFont(font)
+
+
+def test_a_page_does_not_move_the_pictures_when_a_button_comes(font_scale, aligned, main_window):
     QTest.qWait(20)
     heights = {aligned.scroll.height()}
     main_window.field.section.align_locked = True
