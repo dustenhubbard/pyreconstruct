@@ -1070,11 +1070,12 @@ def exportTraces(labels,
     else:
         tform = None
 
-    ## Gather traces
+    ## Gather traces by object name, the order labelIds numbers them in: the
+    ## last object drawn keeps an overlap, and a set's order changes per process
+    names = series.object_groups.getGroupObjects(group)
     traces = []
-    for cname in series.object_groups.getGroupObjects(group):
-        if cname in section.contours:
-            traces += section.contours[cname].getTraces()
+    for cname in sorted(name for name in names if name in section.contours):
+        traces += section.contours[cname].getTraces()
 
     array, sec_id_dict = slayer.generateLabelsArray(
             pixmap_dim,
