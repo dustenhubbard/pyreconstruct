@@ -5,7 +5,7 @@ once anything in the series is edited that save runs on every step. It used
 to rewrite both files and rebuild both stores each time, which on a large
 series was most of a section change. Now `Section.save` still builds the
 bytes, and writes them only when they differ from the bytes in the file,
-read back to compare. It still rebuilds the store on every save: equal bytes
+read back to compare. It still checks the store on every save: equal bytes
 do not mean the store matches the traces.
 
 The fixture series is in an older file format, so the first save of each of

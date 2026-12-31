@@ -19,6 +19,8 @@ from .flag import Flag, LegacyFlagIDs
 from .transform import Transform
 from .log import LogSetPair
 from .trace_id import sectionFileDigest
+from .columnar_store import CheckedColumns
+from .kept_rows import KeptRows, rowsToCheck
 
 from PyReconstruct.modules.calc import (
     getDistanceFromTrace,
@@ -38,6 +40,7 @@ from PyReconstruct.modules.constants import (
     SECTION_KEYS,
     OPTIONAL_SECTION_KEYS
 )
+from PyReconstruct.modules.constants.fast_json import have_orjson
 
 from PyReconstruct.modules.backend.exports import export_svg, export_png
 
@@ -300,11 +303,12 @@ def seriesMag(mags) -> float:
 ## REBUILD AT SAVE, NOT COMPARE, AND EXACTLY WHAT IT BUYS
 ## ------------------------------------------------------
 ## Because the count kept being wrong, `save()` stopped asking whether the store
-## already agrees with the object model and now simply REBUILDS it from the
-## object model instead (`_rebuildColumnarStoreForSave`, called where the
-## comparison used to run). The object model is authoritative; the store is
-## derived from it; so there is nothing left to compare, and the store cannot be
-## stale at `save()` time whenever a store can be built from the section at all.
+## already agrees with the object model and now REBUILDS it from the object
+## model instead (`_rebuildColumnarStoreForSave`, called where the comparison
+## used to run), unless few rows can differ and those match (below). The object
+## model is authoritative; the store is derived from it; so there is nothing
+## left to compare, and the store cannot be stale at `save()` time whenever a
+## store can be built from the section at all.
 ##
 ## **What that removes, precisely:** an out-of-class edit can no longer leave a
 ## section unsaveable, and can no longer abort a multi-section operation partway
@@ -372,6 +376,17 @@ def seriesMag(mags) -> float:
 ## unconditionally would invalidate every generation-keyed cache on every
 ## mouse-wheel scroll. Because the comparison says when nothing moved, the
 ## common case keeps the store it already had, untouched, generation included.
+##
+## The rebuild is left out when few rows can differ. The save keeps what its
+## traces were made of and a copy of the store's columns (`kept_rows.py`), and
+## at the next save compares both with what is there now. Up to a tenth of the
+## rows are then checked one by one (`_checkFewRows`). An out-of-class edit
+## between two saves needs no report: it is still found, and one that left the
+## store wrong still goes through the rebuild and its warning. During a save
+## only an edit through Section is looked for, by the store's generation: just
+## before the store is checked, and again as the save's last step. A save that
+## saw one, or did not go the ordinary way, keeps nothing, and the next one
+## rebuilds.
 ##
 ## One thing that has NOT changed: the rebuild runs AFTER the write, for the
 ## same reason the comparison did. A fault in the derived copy must never cost a
@@ -466,6 +481,12 @@ def _traceDifferences(stored : Trace, obj : Trace) -> list:
 ## holds 1,291 of them. The log file this print lands in rotates at 2 MB, so an
 ## unbounded report would evict the history somebody is reading it for.
 DRIFT_REPORT_LIMIT = 20
+
+
+## The largest share of a section's rows a save checks one by one. Checking a
+## row builds its trace again, which costs as much as rebuilding seven rows
+## of the store, so above this a save rebuilds the whole store.
+ROW_CHECK_SHARE = 0.1
 
 
 def _rowsAgree(before, before_rows, after, after_rows) -> bool:
@@ -794,6 +815,10 @@ class Section():
     ## Why an autosegmentation skipped this section, as the pipeline that
     ## made the series wrote it; "" when it did not. The app only reads it.
     autoseg_skipped = ""
+    ## What the last save wrote and checked, if all of it went well, and what
+    ## the save now finishing wrote (kept_rows.py)
+    _kept : Optional[KeptRows] = None
+    _finishing : Optional[KeptRows] = None
 
     def __init__(self, n : int, series):
         """Load the section file.
@@ -1561,6 +1586,12 @@ class Section():
         issuer = getattr(self.series, "trace_id_issuer", None)
         if issuer is None:
             return
+        kept = self._finishing
+        digest = None if kept is None else kept.digest
+        if digest is None:
+            digest = sectionFileDigest(data)
+            if kept is not None:
+                kept.digest = digest
         ids = self._persistedTraceIDs()
         by_contour = {}
         for name in sorted(self.contours, key=str):
@@ -1569,12 +1600,12 @@ class Section():
                 continue
             row_ids = [ids.get(trace) for trace in contour]
             if None in row_ids:
-                issuer.recordSaved(self.n, sectionFileDigest(data), None)
+                issuer.recordSaved(self.n, digest, None)
                 return
             by_contour[name] = row_ids
-        issuer.recordSaved(self.n, sectionFileDigest(data), by_contour)
+        issuer.recordSaved(self.n, digest, by_contour)
 
-    def getDict(self, keyed_rows : bool = None) -> dict:
+    def getDict(self, keyed_rows : bool = None, kept : Optional[KeptRows] = None) -> dict:
         """Convert section object into a dictionary.
 
         Trace rows come out in one of two shapes, and the argument that picks
@@ -1609,6 +1640,9 @@ class Section():
             Params:
                 keyed_rows (bool): force keyed rows on/off; None consults
                                    `PYRECON_JSER_KEYED_ROWS`
+                kept (KeptRows): filled with the rows, for a save. A
+                                 positional row it can keep comes out as
+                                 ready JSON, which only fast_dumps can read
             Returns:
                 (dict) all of the compiled section data
         """
@@ -1656,6 +1690,8 @@ class Section():
                             # alphabet.
                             row = {"id": trace_id, **row}
                         rows.append(row)
+                elif kept is not None:
+                    rows = kept.contourRows(contour_name, self.contours[contour_name])
                 else:
                     rows = [
                         trace.getList(include_name=False)
@@ -1728,6 +1764,35 @@ class Section():
                 section_file.flush()
                 os.fsync(section_file.fileno())
    
+    def _bytesToSave(self, last : Optional[KeptRows]) -> tuple:
+        """The bytes of the section file, and the rows to keep for the next save.
+
+        Compact, to cut the cost of writing them and of reading them back on
+        every saveJser. A row the last save wrote is copied, not written
+        again. If that fails anywhere, the section is written whole and
+        nothing is kept: orjson can refuse a value, and the stdlib, which then
+        writes the document, cannot copy a row. With `before_replace` set,
+        other code runs before the store is checked and may change a trace
+        whose row is made here, so nothing is kept either.
+
+            Params:
+                last (KeptRows): what the last save kept, or None
+            Returns:
+                (tuple): the bytes, and the KeptRows or None
+        """
+        if have_orjson() and self.before_replace is None:
+            kept = KeptRows(last, getattr(self._columns, "generation", None))
+            try:
+                d = self.getDict(kept=kept)
+                data = fast_dumps(d)
+                if any(kept.rows.values()):
+                    kept.noteRest(d)
+                    return data, kept
+                return data, None  # no row that can be kept, or rows with ids
+            except Exception:
+                pass  # every row is made again
+        return fast_dumps(self.getDict()), None
+
     def save(self, update_series_data=True):
         """Save file into json.
         
@@ -1774,6 +1839,8 @@ class Section():
         profiles = None if cached is None else cached["bc_profiles"]
         # the bytes of the write started below, if one is
         writing = None
+        # taken out until this save is done: one that fails leaves nothing
+        kept, self._kept = self._kept, None
         # the state of the file written (_writeFile)
         self._written_state = None
         try:
@@ -1781,10 +1848,7 @@ class Section():
             if update_series_data:
                 self.series.data.updateSection(self, update_traces=True, hold_deletes=True)
 
-            d = self.getDict()
-            # internal hidden working file -- write compact bytes to cut
-            # serialization cost and the bytes re-read on every saveJser
-            data = fast_dumps(d)
+            data, kept = self._bytesToSave(kept)
             # Every section change saves the section left and the B section, and
             # once anything in the series is edited it does so on every step. A
             # section whose file already holds these bytes is not written again:
@@ -1831,8 +1895,9 @@ class Section():
         # existed to police was wrong four times running, so the
         # question is no longer asked: the store is rebuilt from the object
         # model, which owns every value, and cannot then be stale whenever a
-        # store can be built from the section at all. The module header sets
-        # out what that removes, what it does not, and the one shape (an
+        # store can be built from the section at all. (When only few rows can
+        # differ, those are compared instead: see EVERY SAVE below.) The module
+        # header sets out what that removes, what it does not, and the one shape (an
         # out-of-class rename) where no store can be built and the section
         # keeps the one it had with a warning in the log instead.
         #
@@ -1867,28 +1932,56 @@ class Section():
         #
         # EVERY SAVE, WRITTEN OR NOT
         # --------------------------
-        # A save that wrote nothing still rebuilds. Equal bytes do not mean an
-        # equal store: an edit outside Section can leave the bytes as they
-        # were and the store out of step (a contour swapped for a copy of
+        # A save that wrote nothing still checks the store. Equal bytes do not
+        # mean an equal store: an edit outside Section can leave the bytes as
+        # they were and the store out of step (a contour swapped for a copy of
         # itself, a point moved below the 7-place rounding, a trace hidden
-        # through Section and shown again outside it). Nothing cheaper than
-        # the rebuild sees all of those.
-        self._afterWrite(data, state)
+        # through Section and shown again outside it). The traces and the
+        # store's columns are compared with what the last save checked, and
+        # the store is rebuilt when more than a few rows differ
+        # (_checkFewRows).
+        self._afterWrite(data, state, kept)
 
-    def _afterWrite(self, data : bytes, state : Optional[tuple]):
+    def _afterWrite(self, data : bytes, state : Optional[tuple], kept : Optional[KeptRows] = None):
         """Finish a save once the section file holds these bytes.
 
             Params:
                 data (bytes): the bytes the file holds
                 state (tuple): the state of that file (SeriesData.fileState)
+                kept (KeptRows): the rows in those bytes, for the next save
         """
-        self.series.data.fileHolds(self, state)
+        self._finishing = kept
+        try:
+            self.series.data.fileHolds(self, state)
+            if kept is not None and kept.generation != getattr(self._columns, "generation", None):
+                kept = self._finishing = None  # edited since the first row was made
+            self._rebuildColumnarStoreForSave()
 
-        self._rebuildColumnarStoreForSave()
+            # before _noteWritten: a field copy it reloads gets these same ids
+            self._recordSavedTraceIDs(data)
+        except BaseException as error:
+            # The file has these bytes all the same. Left out, the next save
+            # of a copy the field holds would bring back what a pass deleted.
+            try:
+                self._noteWritten()
+            except BaseException:
+                raise error  # the first one
+            raise
+        finally:
+            self._finishing = None
 
-        # before the hook below: a field copy it reloads gets these same ids
-        self._recordSavedTraceIDs(data)
+        self._noteWritten()
+        # last, so only a save that went well leaves anything, and only if no
+        # edit came in while the store was checked
+        if (kept is not None and kept.checked is not None
+                and kept.generation == getattr(self._columns, "generation", None)):
+            self._kept = kept
 
+    def _noteWritten(self):
+        """Finish what waited for the section file to be written: the deletes,
+        and the copies of the section the field holds. The deletes go by the
+        traces and the field reads the file again, so both are right even when
+        the store could not be checked."""
         try:
             self.series.data.finishDeletes(self)
         finally:
@@ -2274,7 +2367,7 @@ class Section():
 
         The work behind `resyncColumnarStore` (the public repair), behind
         `replaceContours` (undo, redo and import) and behind
-        `_rebuildColumnarStoreForSave` (the rebuild every `save()` runs). Read
+        `_rebuildColumnarStoreForSave` (the rebuild a `save()` runs). Read
         `resyncColumnarStore`'s docstring for the generation-counter and
         identity-map reasoning, which belongs to this method and is documented
         there because that is the name callers use.
@@ -2433,6 +2526,10 @@ class Section():
     def _rebuildColumnarStoreForSave(self):
         """Make the store correct at `save()` by rebuilding it, and report drift.
 
+        **When few rows can differ, only those are checked** (`_checkFewRows`),
+        and the rebuild is left out if they all match. Everything below is
+        about the rebuild, which decides whenever that check cannot.
+
         This replaced `_assertColumnsMatchObjectModel("save")`, and the
         difference is the whole point: the old call asked whether the store
         already agreed with the object model and raised at the user when it did
@@ -2503,7 +2600,7 @@ class Section():
         edit cannot cost a save and cannot cost the session, not that every
         out-of-class edit is repairable.
         """
-        if self._columns is None:
+        if self._columns is None or self._checkFewRows():
             return
 
         before = self._columns
@@ -2574,8 +2671,10 @@ class Section():
         if not drift:
             self._columns = before
             self._column_rows = before_map
+            self._keepChecked()
             return
 
+        # nothing is kept: a trace may have changed since its row was made
         self._warnAboutTheStore(
             f"the columnar store for section {self.n} had drifted "
             f"from the object model and was rebuilt at save. No data was lost "
@@ -2584,6 +2683,47 @@ class Section():
             f"outside Section without calling resyncColumnarStore():\n  "
             + "\n  ".join(drift)
         )
+
+    def _checkFewRows(self) -> bool:
+        """True if the store is right, found without a rebuild.
+
+        The last save left every row matching its trace. So only a row that
+        changed since, or whose trace did, is compared with the trace now, and
+        only while they are at most ROW_CHECK_SHARE of the section. False
+        means that the rebuild has to decide: there are more, one of them does
+        not match, or anything else is in doubt. Reports nothing.
+        """
+        kept = self._finishing
+        checked = None if kept is None or kept.last is None else kept.last.checked
+        if kept is None or checked is None:
+            return False
+        columns : Any = self._columns
+        rows = self._column_rows
+        try:
+            check = rowsToCheck(kept, checked, columns, self.contours, rows, ROW_CHECK_SHARE * len(rows))
+            if check is None or any(
+                _traceDifferences(columns.materializeTrace(row), trace)
+                for row, trace in check.items()
+            ):
+                return False
+            if check:
+                checked = checked.withRows(columns, rows, check)
+        except Exception:
+            return False
+        kept.finish(checked)
+        return True
+
+    def _keepChecked(self):
+        """Note the store for the next save, now that a rebuild has made sure
+        that every row of it matches its trace. If that fails, for want of
+        memory say, this save keeps nothing and goes on."""
+        kept = self._finishing
+        if kept is not None:
+            columns : Any = self._columns
+            try:
+                kept.finish(CheckedColumns.ofTraces(columns, self._column_rows))
+            except Exception:
+                pass
 
     def _warnAboutTheStore(self, message : str):
         """Report a save-time store problem where a user can retrieve it.

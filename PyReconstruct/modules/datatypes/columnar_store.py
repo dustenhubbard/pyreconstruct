@@ -116,7 +116,7 @@ this small:
 The one path that did **not** keep them in step was `fromSection`, which walked
 `sorted(section.contours, key=str)` and therefore built every rebuilt store's
 index in sorted key order regardless of what the section's own order was. That
-mattered more than it sounds: every `save()` rebuilds the store, so a session's
+mattered more than it sounds: every `save()` rebuilt the store, so a session's
 insertion order was erased several times a second. `fromSection` now seeds the
 index's keys from `section.contours` before it appends anything -- see the
 method -- which fixes the key ORDER without moving a single row NUMBER.
@@ -508,13 +508,14 @@ def _traceCoordinates(trace, carried=None) -> "np.ndarray | list":
     """A trace's points as an `(n, 2)` float64 array, reused while they are
     the same point objects.
 
-    Every save rebuilds the section's store from its traces, and once a series
-    has an edit every section change saves two sections, most of whose traces
-    have not changed since the store was last built; converting their points
-    is most of a rebuild. The array is kept beside the point objects it came
-    from and used again only when the trace's points list holds the very same
-    objects in the same order, and every one is a tuple whose values are
-    floats or ints: such a tuple cannot change, so the same objects give the
+    A save can rebuild the section's store from its traces, and once a series
+    has an edit every section change saves the section it leaves, and the B
+    section if one is open. Most of their traces have not changed since the
+    store was last built; converting their points is most of a rebuild. The
+    array is kept beside the point objects it came from and used again only
+    when the trace's points list holds the very same objects in the same
+    order, and every one is a tuple whose values are floats or ints: such a
+    tuple cannot change, so the same objects give the
     same array. A list with any other object, a moved or replaced point
     included, is converted again. The types are checked at the first reuse
     rather than when the array is kept, which a section load does for every
@@ -557,6 +558,19 @@ def _traceCoordinates(trace, carried=None) -> "np.ndarray | list":
     array.flags.writeable = False
     _HELD_COORDINATES[trace] = (tuple(points), array, False)
     return array
+
+
+def heldCoordinates(trace) -> "np.ndarray | None":
+    """The read-only array `_traceCoordinates` last gave for a trace, or None.
+
+    Only for a caller that knows the points have not changed since then.
+    """
+    if type(trace.points) is LazyPoints:
+        array = trace.points.loadedArray()
+        if array is not None:
+            return array
+    kept = _HELD_COORDINATES.get(trace)
+    return None if kept is None else kept[1]
 
 
 def coordinatesFromRow(x, y):
@@ -769,7 +783,7 @@ class SectionColumns():
         What does need to change is the index's KEY order, which is the only
         place between-contour order lives (module docstring). Sorting the
         append walk sorted the keys with it, so every rebuild -- and that
-        includes every `save()` -- threw away the section's own contour order
+        included every `save()` -- threw away the section's own contour order
         and replaced it with the file's. Seeding the keys from
         `section.contours` first, in the section's order, and then appending in
         sorted order gives both: `setdefault` in `appendRow` finds every key
@@ -792,7 +806,9 @@ class SectionColumns():
         same trace, edited" into "a different trace" to anything that later
         merges, which is the one property `trace_id.py` says a merge cannot
         lose. It also leaked the outgoing id into the issuer's taken-set, so a
-        long session's index filled with ids no row held.
+        long session's index filled with ids no row held. (A save now leaves
+        the rebuild out when it can tell that the store is right without one,
+        `Section._checkFewRows`.)
 
         `carried_ids` is how a caller says which traces already have one. It is
         keyed on the `Trace` OBJECT, not on a name or a row number, because
@@ -1589,6 +1605,98 @@ class SectionColumns():
             return FILL_MODE_OVERFLOW
         self._fill_mode_overflow.pop(row, None)
         return code
+
+
+class CheckedColumns():
+    """A store's columns as they were when its rows were known to match the
+    section's traces.
+
+    `changedRows` compares the store with this copy, so it sees a row changed
+    by any route: the store's own entry points, a write into a column view or
+    into a row's coordinate array. Coordinates are not copied: each row has
+    the read-only array its trace's points were read into (`heldCoordinates`).
+
+    A drag retires a row for each trace at every step, so a store can hold far
+    more removed rows than live ones. The numeric columns are compared whole,
+    the tags and the coordinates only for the live rows.
+    """
+
+    def __init__(self, columns: SectionColumns, held: dict):
+        """Copy the columns.
+
+            Params:
+                columns (SectionColumns): the store, just checked
+                held (dict): `{row: (its tags, its coordinates)}` for every
+                    live row. The tags are the store's own frozenset, and the
+                    coordinates are a read-only array or None. A row with None
+                    always counts as changed
+        """
+        self._store = weakref.ref(columns)
+        self._numbers = [column.copy() for column in self._numericColumns(columns)]
+        self._held = held
+
+    @classmethod
+    def ofTraces(cls, columns: SectionColumns, rows):
+        """The copy for a store whose every row was just checked by a rebuild.
+
+            Params:
+                columns (SectionColumns): the store
+                rows (dict): `{Trace: row}` for the section's traces
+        """
+        return cls(columns, {
+            row: (columns._tags[row], heldCoordinates(trace)) for trace, row in rows.items()
+        })
+
+    def withRows(self, columns: SectionColumns, rows, checked: dict):
+        """The copy for the same store once some rows were checked again.
+
+            Params:
+                columns (SectionColumns): the store
+                rows (dict): `{Trace: row}` for the section's traces
+                checked (dict): `{row: Trace}` for the rows checked, which are
+                    all that `changedRows` gave and every new row
+        """
+        held = {row: self._held[row] for row in rows.values() if row not in checked}
+        for row, trace in checked.items():
+            _traceCoordinates(trace)
+            held[row] = columns._tags[row], heldCoordinates(trace)
+        return CheckedColumns(columns, held)
+
+    def isOf(self, columns: SectionColumns) -> bool:
+        """True if this is a copy of that very store, not of one it replaced."""
+        return self._store() is columns
+
+    @staticmethod
+    def _numericColumns(columns: SectionColumns) -> list:
+        return [columns.colorColumn, columns.fillModeColumn,
+                *(columns.flagColumn(name) for name in BOOL_ATTRIBUTES)]
+
+    def changedRows(self, columns: SectionColumns, live) -> set:
+        """The rows that may no longer hold what they held at the check.
+
+        A new row is among them, and so is a row whose fill mode is kept
+        outside its column. Removed rows may be. A row's name is left out: its
+        place in the store's index says it, and the section compares that with
+        its contours.
+
+            Params:
+                columns (SectionColumns): the store
+                live (iterable): its live rows
+        """
+        rows = set(np.flatnonzero(columns.fillModeColumn == FILL_MODE_OVERFLOW).tolist())
+        for was, now in zip(self._numbers, self._numericColumns(columns)):
+            differs = now[:len(was)] != was
+            if differs.any():
+                rows.update(np.nonzero(differs)[0].tolist())
+        for row in live:
+            tags, held = self._held.get(row, (None, None))
+            now = columns.getCoordinates(row)
+            # the same bytes read as another type or shape are other points
+            if (held is None or tags is not columns._tags[row]
+                    or held.dtype != now.dtype or held.shape != now.shape
+                    or held.tobytes() != now.tobytes()):
+                rows.add(row)
+        return rows
 
 
 class TraceView():

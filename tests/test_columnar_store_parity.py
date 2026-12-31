@@ -1489,6 +1489,9 @@ def test_a_rebuild_carries_the_ids_it_is_given_and_issues_for_the_rest(
     id, so the issuer minted a fresh one for each. And
     `Section.resyncColumnarStore` and every `save()` reach it.
 
+    (Every one that cannot tell that the store is right without a rebuild,
+    `Section._checkFewRows`.)
+
     Keyed on the `Trace` object because that is the only correlation there is:
     `Trace` carries no id attribute of any kind, so an id cannot be read off
     the object being re-appended.
