@@ -64,6 +64,18 @@ def sectionPutBack(series, n : int) -> tuple:
     return (0, None) if get is None else get(n)
 
 
+def markSectionUnknown(series, n : int, written):
+    """Note that a section's file may be another program's: undoing a
+    realignment could not read it, or found it changed again. Save then
+    refuses the copies read before now (Section._readBeforePutBack).
+
+        Params:
+            written (bytes): sectionFileDigest of what the realignment wrote
+    """
+    series.markSectionPutBack(n, written)
+    series.__dict__.setdefault("_unknown_files", {})[n] = sectionPutBack(series, n)[0]
+
+
 def markBCProfilesUnconfirmed(series, n : int):
     """Series.markBCProfilesUnconfirmed, or nothing for a stand-in series."""
     mark = getattr(series, "markBCProfilesUnconfirmed", None)
@@ -73,7 +85,8 @@ def markBCProfilesUnconfirmed(series, n : int):
 
 class ChangedAfterFailedImport(RuntimeError):
     """A copy of a section read before a failed trace import put its file
-    back was changed, and Section.save did not write it."""
+    back (or a realignment could not, markSectionUnknown) was changed, and
+    Section.save did not write it."""
 
 
 def sameBCValue(a, b) -> bool:
@@ -1965,6 +1978,17 @@ class Section():
         digest = sectionFileDigest(data)
         if digest != written and digest != getattr(self, "_refused_digest", None):
             self._refused_digest = digest
+            if self.series.__dict__.get("_unknown_files", {}).get(self.n) == count:
+                raise ChangedAfterFailedImport(
+                    f"Section {self.n} was not saved. Its file was locked, or "
+                    "another program changed it, while PyReconstruct undid a "
+                    "new alignment. PyReconstruct cannot tell whose file it "
+                    "is now. The copy in the window is older and was changed "
+                    "after that, so saving it could remove the changes of the "
+                    "other program. Save again to save the series without the "
+                    "changes made to this copy, or note them and open the "
+                    "series again."
+                )
             raise ChangedAfterFailedImport(
                 f"Section {self.n} was not saved. Its copy in the window was "
                 "read before a failed trace import put the section's file "
@@ -1978,7 +2002,7 @@ class Section():
         # stderr reaches the log file (see _warnAboutTheStore)
         print(
             f"WARNING: section {self.n} was not saved: this copy of it was "
-            "read before a failed import put its file back",
+            "read before a failed import or realignment was undone",
             file=sys.stderr,
         )
         return True
@@ -1999,6 +2023,10 @@ class Section():
                 return f.read() == data
         except OSError:
             return False
+
+    ## Called with the new file ready, just before each try to put it in the
+    ## place of the old one. If it raises, the old one stays (RealignRollback.write).
+    before_replace = None
 
     def _writeFile(self, data : bytes):
         """Write the section file.
@@ -2027,8 +2055,8 @@ class Section():
             from .section_read_ahead import READ_AHEAD
             # Windows cannot replace a file still held by our speculative reader.
             READ_AHEAD.stop()
-            replace_with_retry(tmp_fp, self.filepath)
-        except OSError:
+            replace_with_retry(tmp_fp, self.filepath, before_replace=self.before_replace)
+        except BaseException:
             # leave the original file untouched; clean up the partial temp
             try:
                 os.remove(tmp_fp)

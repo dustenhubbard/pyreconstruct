@@ -322,6 +322,7 @@ def return_alignments_menu(self):
         [
             ("changealignment_act", "Edit alignments...", self.series, self.modifyAlignments),
             ("sideview_act", "Side view...", "", self.openSideView),
+            ("alignobject_act", "Align around object...", "", self.alignAroundObject),
             None,
             {
                 "attr_name": "importalignmentsmenu",

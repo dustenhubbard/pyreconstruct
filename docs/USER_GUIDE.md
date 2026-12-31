@@ -2065,6 +2065,56 @@ initial section.
 Large PNG and JPG files are the slowest to read. If you click **Cancel**, the
 window keeps the rows that it read.
 
+### Aligning around an object
+
+Use **Alignments ▸ Align around object…** if an object is aligned in most
+sections but steps to the side at some of them. PyReconstruct makes a new
+alignment for that object. In it, runs of sections move until the steps are
+gone. The images and the traces move together, so each trace stays on its
+structure. The initial alignment does not change.
+
+1. Go to a section in a run that is in the correct position.
+2. Select the trace of the object.
+3. Select **Alignments ▸ Align around object…**.
+4. Enter a name for the new alignment. The initial name is the name of the
+   object. If an alignment has that name, PyReconstruct adds a number.
+5. Examine **Steps to remove**.
+6. If the object really bends at a step, clear that step.
+7. Make sure that **Stay in place** shows the run that must not move.
+8. Click **OK**.
+
+![The Align around object dialog: a name, the alignment to copy, the smallest step, a list of three steps with check marks, and the run of sections that stays in place.](assets/images/user-guide/10-align-object.png)
+
+PyReconstruct changes to the new alignment and gives it to the object. The side
+view opens and shows the new alignment adjacent to the initial one. To remove
+the new alignment, use **Undo** (`Cmd+Z`).
+
+- **Copy of** sets the alignment that the new one starts from.
+- **Smallest step** sets how large a step must be before PyReconstruct lists
+  it. The initial value is 0.2 µm. It is larger if the object is not smooth from
+  section to section.
+- Some steps can be bends, so PyReconstruct does not select them. **After a gap**
+  shows that the object has no trace on the sections before the step. **Outline
+  changes** shows that the outline of the object is different there, for example
+  at a branch. Select such a step only if the images show that sections are out
+  of position.
+- Each run moves as one piece, so the bends of the object in a run do not
+  change. PyReconstruct compares each step with the path of the object in the
+  sections near it.
+- **Also even out single sections** is for an object that is out of position in
+  many sections. Each section can then move a small distance, also in the run
+  that stays in place. Steps that you clear keep their size.
+- When you even out single sections, short bends of the object become smaller. A
+  bend that repeats every 20 sections loses approximately one tenth. A bend that
+  repeats every 11 sections loses half.
+- A section without the object moves with the run before it, or with the first
+  run.
+- The new alignment is correct near the object. Farther away it can be incorrect.
+
+To move one section more, press `Cmd+D` and use the arrow keys
+([Adjusting a section's transform](#adjusting-a-sections-transform)). If the
+section is locked, unlock it first.
+
 ### Adjusting a section's transform
 
 **The Preserve Profile message**
