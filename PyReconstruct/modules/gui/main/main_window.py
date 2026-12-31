@@ -4857,21 +4857,22 @@ class MainWindow(QMainWindow):
             [("radio", ("All touched traces", t=="inc"), ("Only completed encircled traces", t=="exc"))],
             [("check", ("Display closest field item", shown["display_closest"]))]
         ]
-        groups = self.series.object_groups.getGroupList()
+        series, groups = self.series, self.series.object_groups.groups.copy()
         if groups:
             structure += [
                 ["Shift+drag selects outside the area, from these object groups:"],
-                [("multicombo", groups, [g for g in self.series.outside_groups if g in groups])]
+                [("multicombo", list(groups), list(self.field.chosenOutsideGroups()))]
             ]
         response, confirmed = QuickDialog.get(self, structure, "Pointer Settings")
-        if not confirmed:
+        # another series can open while the window is up
+        if not confirmed or self.series is not series:
             return
         
         s = "rect" if response[0][0][1] else "lasso"
         t = "inc" if response[1][0][1] else "exc"
         chosen.store({"pointer": [s, t], "display_closest": response[2][0][1]})
         if groups:
-            self.series.outside_groups = response[3]
+            self.field.outside_groups = {g: groups[g] for g in response[3]}
         self.seriesModified()
     
     def modifyGrid(self, event=None):

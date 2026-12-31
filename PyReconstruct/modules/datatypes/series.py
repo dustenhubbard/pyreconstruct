@@ -1257,8 +1257,6 @@ class Series():
         # group -> the visibility it had when an undo or redo last emptied
         # it; not saved (see dropEmptiedGroups in state_manager)
         self.emptied_group_viz = {}
-        # the object groups a Shift+drag of the Pointer selects from; not saved
-        self.outside_groups : list = []
 
         self.ztrace_groups = ObjGroupDict(self, "ztraces", series_data["ztrace_groups"])
 

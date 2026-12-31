@@ -267,14 +267,12 @@ class FieldWidgetMouse(FieldWidgetData):
             )
             # Shift makes the drag select what is outside its area. It never
             # moves the selection, so a second area can start on a trace the
-            # first one selected. Focus mode keeps its own drag.
-            self.selecting_outside = (
-                not self.focus_mode
-                and bool(event.modifiers() & Qt.ShiftModifier)
-            )
-            if self.selecting_outside:
+            # first one selected. Focus mode keeps its own drag. The drag
+            # belongs to this section, and endPendingEvents clears the mark.
+            self.outside_drag = None
+            if event.modifiers() & Qt.ShiftModifier and not self.focus_mode:
                 self.press_hit_selection = False
-                self.outside_section = self.section
+                self.outside_drag = self.section
             self.pointer_press_recorded = True
 
     def pointerMove(self, event):
@@ -287,10 +285,9 @@ class FieldWidgetMouse(FieldWidgetData):
         if not self.pointer_press_recorded:
             return
         
-        # a Shift+drag belongs to the section it started on (its release gets
-        # here first)
-        if self.selecting_outside and self.section is not self.outside_section:
-            self.cancelLasso() or self.dropPointerPress()
+        # the section changed under a Shift+drag (its release gets here first)
+        if self.outside_drag and self.outside_drag is not self.section:
+            self.endPendingEvents()
             return
 
         # keep track of possible lasso if insufficient time has passed
@@ -693,7 +690,7 @@ class FieldWidgetMouse(FieldWidgetData):
             
             self.is_selecting_traces = False
             self.deactivateMouseBoundaryTimer()
-            if self.selecting_outside:
+            if self.outside_drag:
                 self.selectTracesOutside(self.current_trace)
             else:
                 selected_traces = self.section_layer.getTraces(self.current_trace)

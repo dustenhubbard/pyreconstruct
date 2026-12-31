@@ -169,9 +169,9 @@ class FieldWidgetBase:
         self.selected_type                  = None
         self.pointer_press_recorded : bool  = False
         self.press_hit_selection : bool     = False  # see pointerPress
-        self.selecting_outside : bool       = False  # see pointerPress
-        self.outside_section                = None  # where that drag started
+        self.outside_drag                   = None  # see pointerPress
         self.outside_areas                  = None  # see selectTracesOutside
+        self.outside_groups : dict          = {}  # see chosenOutsideGroups
 
         self.lclick : bool                  = False
         self.rclick : bool                  = False
@@ -316,9 +316,9 @@ class FieldWidgetBase:
         self.selected_type        = None
         self.pointer_press_recorded = False
         self.press_hit_selection  = False
-        self.selecting_outside    = False
-        self.outside_section      = None
+        self.outside_drag         = None
         self.outside_areas        = None
+        self.outside_groups       = {}
         self.lclick               = False
         self.rclick               = False
         self.mclick               = False

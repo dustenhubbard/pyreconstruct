@@ -1190,10 +1190,6 @@ class ObjectTableWidget(DataTable):
             # a hidden group stays hidden under its new name
             viz = self.series.groups_visibility
             viz[new_group] = viz.pop(group, True)
-            # and stays chosen for a Shift+drag of the Pointer
-            self.series.outside_groups = [
-                new_group if g == group else g for g in self.series.outside_groups
-            ]
             self.mainwindow.createMenuBar()
             self.manager.updateObjects(objs_to_update)
 

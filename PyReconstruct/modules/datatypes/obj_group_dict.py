@@ -41,10 +41,6 @@ class ObjGroupDict():
         """
         if group not in self.groups:
             self.groups[group] = set()
-            # a new group is not the one that was chosen under the same name
-            chosen = getattr(self.series, "outside_groups", [])
-            if group in chosen and self is self.series.object_groups:
-                chosen.remove(group)
         self.groups[group].add(obj)
         if obj not in self.objects:
             self.objects[obj] = set()

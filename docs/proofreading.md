@@ -279,12 +279,12 @@ object groups.
 2. Zoom until the bouton and the vesicles to remove show in the field.
 3. Press `P` to select the Pointer tool.
 4. Hold `Shift` and drag a loop around the bouton.
-5. If the **Select Outside** window opens, select the groups that contain the
+5. If the **Select Outside** window opens, choose the groups that contain the
    vesicles.
-6. Click **OK** in that window.
+6. If the window is open, click **OK**.
 7. If there is a second bouton, hold `Shift` and drag a loop around it.
-8. Make sure that only the incorrect vesicles are selected.
-9. If a correct vesicle is selected, click it to deselect it.
+8. Check that PyReconstruct selected only incorrect vesicles.
+9. Click each correct vesicle in the selection to deselect it.
 
     **CAUTION: `Delete` removes all selected traces, also those that you moved
     out of the field.**
@@ -294,11 +294,12 @@ object groups.
 To get the vesicles back, press `Cmd+Z`.
 
 The loop is green. PyReconstruct selects a vesicle if its center is outside all
-your loops and a part of it shows in the field. You can pan or zoom between two
-loops. Each new loop selects again from the vesicles that show at that time.
+your loops and at least one of its points shows in the field. You can pan or
+zoom between two loops. Each new loop selects again from the vesicles that show
+at that time.
 
-If a loop is not correct, press `Cmd+D` and draw it again. If you change the
-selection, or if a loop leaves nothing selected, the next loop starts again.
+If a loop is not correct, press `Cmd+D`. Then draw around each bouton again. If
+you change the selection, the next loop also starts again.
 
 ## If something goes wrong
 
