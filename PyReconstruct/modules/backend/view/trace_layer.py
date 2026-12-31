@@ -82,10 +82,6 @@ class TraceLayer():
         self._temp_hide_set = set()
         self._group_hide_set = set()
         self._group_hidden_names = set()
-        # the names a group hid at the last draw, or None when that draw
-        # stopped with an error (or there was none): traces_in_view is then
-        # not the list of what is in view, and the next draw reads every trace
-        self._drawn_hidden_names = None
         # the field's ROI box (center x, center y, width, height in field
         # units), or None. View-only: set by every draw, never saved
         self.roi_box = None
@@ -213,6 +209,9 @@ class TraceLayer():
             Returns:
                 (Trace): the closest trace
         """
+        if self.series.picture_out_of_date:
+            return None, None
+
         field_x, field_y = pixmapPointToField(pix_x, pix_y, self.pixmap_dim, self.series.window, self.section.mag)
 
         # calculate radius based on window size (5% of window size)
@@ -256,7 +255,7 @@ class TraceLayer():
             Returns:
                 (list[Trace]): the list of traces within the polygon
         """
-        if len(pix_poly) < 3:
+        if len(pix_poly) < 3 or self.series.picture_out_of_date:
             return
         
         # convert the pix_poly into its exterior
@@ -926,10 +925,6 @@ class TraceLayer():
             Returns:
                 (QPixmap): the pixmap with traces drawn in
         """
-        # until this draw is done there is no list of what is in view
-        last_in_view, self.traces_in_view = self.traces_in_view, []
-        last_hidden_names, self._drawn_hidden_names = self._drawn_hidden_names, None
-
         self.series.window = window
         self.pixmap_dim = pixmap_dim
         self.show_all_traces = show_all_traces
@@ -946,6 +941,7 @@ class TraceLayer():
         self._temp_hide_set = set(self.section.temp_hide)
         self._group_hide_set = set(self.section.traces_group_hide)
         # by name too, for traces drawn or restored since the section loaded
+        hidden_before = self._group_hidden_names
         self._group_hidden_names = self.section.groupHiddenNames()
 
         # hoist settings-backed options out of the render loops: each getOption
@@ -957,12 +953,12 @@ class TraceLayer():
         flag_size = self.series.getOption("flag_size")
         self._selected_pens = self._selectedPens()
 
-        # the last draw's list lacks what a group hid then
-        if window_moved or self._group_hidden_names != last_hidden_names:
+        # traces_in_view lacks what a group hid at the last draw that worked
+        if window_moved or self._group_hidden_names != hidden_before:
             trace_list = self.section.tracesAsList()
             
         else:
-            trace_list = last_in_view
+            trace_list = self.traces_in_view.copy()
 
             # recently removed traces should be taken out of the view
             for trace in self.section.removed_traces:
@@ -999,6 +995,8 @@ class TraceLayer():
                 if remaining:
                     trace_list = self.section.tracesAsList()
                     break
+
+        self.traces_in_view = []
 
         tform = self.section.tform
 
@@ -1077,7 +1075,6 @@ class TraceLayer():
                 if flag not in self.section.temp_hide:
                     self._drawFlag(trace_layer, flag, flag_size)
 
-        self._drawn_hidden_names = self._group_hidden_names
         return trace_layer
 
     def _drawTraceLabel(self, arr : np.ndarray, trace : Trace, label : int, tform : Transform = None):
