@@ -526,6 +526,15 @@ class FieldWidgetMouse(FieldWidgetData):
 
         return True
 
+    def endLasso(self):
+        """End a lasso whose section is about to change under it.
+
+        A press that is not a lasso yet keeps only its click: the points it
+        kept in case it becomes one are of the section it leaves.
+        """
+        if not self.cancelLasso() and self.pointer_press_recorded:
+            self.current_trace = []
+
     def dropPress(self):
         """Drop the press under way, so no tool acts on it again.
 
