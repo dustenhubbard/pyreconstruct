@@ -359,7 +359,7 @@ def test_labels_give_each_worker_one_whole_block_in_order(series, tmp_path, monk
     monkeypatch.setattr(conversions, "ThreadPoolProgBar", _Pool)
     assert conversions.seriesToLabels(series, fp, group=GROUP, img_mag=MAG)
 
-    zs = [[job[5] for job in args[0]] for _, args in jobs]
+    zs = [[job[4] for job in args[0]] for _, args in jobs]
     assert zs == [list(range(0, 8)), list(range(8, 13))]
 
 

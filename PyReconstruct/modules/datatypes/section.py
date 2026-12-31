@@ -240,12 +240,10 @@ def seriesMag(mags) -> float:
 ## `resyncColumnarStore()` is the public repair for that last case, and it is not
 ## hypothetical. Always-on turned every out-of-class mutation in the tree into a
 ## `ColumnarDualWriteMismatch` raised at the user, on paths a user reaches
-## constantly. The one call outside this module, at this writing:
+## constantly. No call outside this module is left, at this writing.
 ##
-##     backend/autoseg/conversions.py   exportTraces, group delete  (rebind)
-##
-## Undo and redo (`SectionStates`) were on this list and no longer need the
-## repair: they put their contours back through `replaceContours`. Nor do
+## Undo and redo (`SectionStates`) no longer need the repair: they put their
+## contours back through `replaceContours`. Nor do
 ## `Series.deleteObjects` and `Series.deleteTracesFromSections`, which delete
 ## whole contours through `removeContour`. Nor do
 ## `Series.hideObjects`, `hideAllTraces`, `restoreObjectVisibility` and
@@ -253,7 +251,7 @@ def seriesMag(mags) -> float:
 ## `Series.combineDuplicateTraces` and `cutTrace`, which merge tags through it,
 ## nor `Series.smoothObject` and `smoothTraces`, which write points through
 ## `setTraceGeometry`.
-## Read the list as a snapshot. The current one is what a search for
+## Read that as a snapshot. The current list is what a search for
 ## `resyncColumnarStore(` outside this module finds, and the tests that hold
 ## the rule are
 ## `test_no_module_outside_section_py_edits_a_store_backed_trace_column` and
@@ -337,9 +335,8 @@ def seriesMag(mags) -> float:
 ## window BETWEEN the out-of-class edit and the next save, and that window is
 ## where most of the sites actually bit, and where drawing and hover read:
 ##
-##   * a REBIND (autoseg's group delete in `exportTraces`, and undo and redo
-##     before they went through `replaceContours`) leaves
-##     `_column_rows` keyed on discarded `Trace` objects, so the next hooked
+##   * a REBIND (undo and redo, before they went through `replaceContours`)
+##     leaves `_column_rows` keyed on discarded `Trace` objects, so the next hooked
 ##     mutation touching a surviving trace goes through `_rowFor` and raises
 ##     "holds no row for" -- before any save runs.
 ##   * an IN-PLACE write (which the `hidden`, `smooth`, `mergeTags` and
@@ -2209,8 +2206,8 @@ class Section():
     # `_assertRowMatchesTrace`, which raises on the drifted column. Both still
     # happen, both before any save.
     #
-    # So the repair calls are still load-bearing and the scan that finds sites
-    # needing them is still worth running.
+    # So an edit from outside still owes the repair call, though none is left,
+    # and the scan that finds sites needing it is still worth running.
     # `tests/test_section_columnar_dual_write.py` scans the source for the edit
     # shape so that such a site is a red test rather than a user's crash -- but
     # see the header of this module before trusting that: the scan was added
@@ -2236,9 +2233,8 @@ class Section():
         """Build (or rebuild) the parallel store from the object model.
 
         The public repair for a section whose traces or contours were edited
-        from outside this class. `__init__` calls it once per section, and the
-        out-of-class edit sites (listed in the module header) call it after they
-        are done.
+        from outside this class. `__init__` calls it once per section, and an
+        out-of-class edit site would call it once it is done.
 
         The work itself is `_rebuildColumnarStore`, which this delegates to and
         which `save()` reaches independently through its own rebuild. The split
@@ -2328,10 +2324,9 @@ class Section():
         ## to move the counter past the value a cache may already hold. A resync
         ## that produces ZERO rows does not advance at all -- and a section
         ## whose every contour key was deleted outside this class reaches
-        ## exactly that shape when the repair runs (autoseg's group delete in
-        ## `exportTraces` can). A cache holding
-        ## the old generation would conclude it was current against a store that
-        ## had just been emptied, which is the stale-render bug the counter
+        ## exactly that shape when the repair runs. A cache holding the old
+        ## generation would conclude it was current against a store that had
+        ## just been emptied, which is the stale-render bug the counter
         ## exists to prevent. Seeding one above the outgoing count makes the
         ## rebuild itself the advance, whatever it rebuilds into.
         outgoing = self._columns

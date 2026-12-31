@@ -787,9 +787,8 @@ class SectionColumns():
         ---------------------------------------------------------
         It used to append every row with no id at all, so the issuer minted
         a fresh one for each -- and since `Section.resyncColumnarStore` reaches
-        this from fourteen call sites and `save()` rebuilds the store on every
-        save, an id was re-minted for every trace on a section several
-        times a second. An id is a birth certificate: re-minting one turns "the
+        this and `save()` rebuilds the store on every save, an id was
+        re-minted for every trace on a section several times a second. An id is a birth certificate: re-minting one turns "the
         same trace, edited" into "a different trace" to anything that later
         merges, which is the one property `trace_id.py` says a merge cannot
         lose. It also leaked the outgoing id into the issuer's taken-set, so a
@@ -1109,7 +1108,7 @@ class SectionColumns():
             contours[name] = Contour(name, traces)
         return contours
 
-    # --- the six mutation entry points --------------------------------------
+    # --- the mutation entry points ------------------------------------------
 
     def appendRow(self, name: str, points, color, closed=True, negative=False,
                   hidden=False, fill_mode=("none", "none"), tags=(),
