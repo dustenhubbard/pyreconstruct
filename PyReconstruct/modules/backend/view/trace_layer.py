@@ -319,8 +319,9 @@ class TraceLayer():
         """Find the traces that show in the field and are outside every area.
 
         A trace on an outline goes with its center. One shows if at least one
-        of its points is in the field. traces_in_view goes by the bounds of a
-        trace, and those can reach the field where nothing of it is drawn.
+        of its points is two pixels or more inside the field and its points are
+        not all on one pixel. traces_in_view goes by the bounds of a trace, and
+        those can reach the field where nothing of it is drawn.
 
             Params:
                 areas (list): the areas, from areaOnSection

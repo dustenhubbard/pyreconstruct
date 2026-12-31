@@ -16,6 +16,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPointingDevice
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from tests.test_find_shown_traces import _list
 from tests.test_focus_entry_hidden_trace import _key
@@ -247,8 +248,10 @@ def test_an_area_of_no_size_keeps_the_selection(field):
 
     field.selectTracesOutside([])
     field.selectTracesOutside([(5, 5), (6, 6)])
+    field.selectTracesOutside([(5, 5), (6, 6), (7, 7), (8, 8)])
 
     assert field.section.selected_traces == [membrane]
+    assert field.outside_areas is None
 
 
 def test_a_drag_with_all_traces_hidden_keeps_the_selection(field):
@@ -593,8 +596,9 @@ def test_an_undo_ends_the_drag(field, main_window):
     assert _selected(field) == []
 
 
+@pytest.mark.parametrize("change", ["window", "field"])
 def test_a_section_change_while_the_groups_are_asked_selects_nothing(
-    field, main_window, group_dialog, monkeypatch
+    field, main_window, group_dialog, monkeypatch, change
 ):
     _choose(field)
     first, n = field.section, sorted(field.series.sections)[1]
@@ -603,7 +607,7 @@ def test_a_section_change_while_the_groups_are_asked_selects_nothing(
     main_window.changeSection(first.n)
 
     def get(parent, structure, title):
-        main_window.changeSection(n)
+        (main_window if change == "window" else field).changeSection(n)
         return group_dialog.answer
 
     monkeypatch.setattr(group_dialog, "get", get)
@@ -688,7 +692,7 @@ def test_the_groups_that_still_exist_are_offered_again(field, main_window, monke
     _drag(field, AREA)
     _drag(field, (230, 230, 260, 260))
 
-    assert rows == [(True, "multicombo", [GROUP], [GROUP])]
+    assert rows == [(True, "multicombo", ["", GROUP], [GROUP])]
     assert _selected(field) == ["ves_edge_out", "ves_out"]
 
 
@@ -752,10 +756,96 @@ def test_a_group_chosen_twice_counts_once(
         field.addToGroup()
     assert field.series.object_groups.getGroupObjects(GROUP) == {"membrane"}
     cancel()
-    _drag(field, AREA)
+    away = (30, 30, 72, 72)  # the list made the field narrow and moved the membrane
+    _drag(field, away)
 
     assert _selected(field) == []
+    _choose(field, GROUP)
+    _drag(field, away)
+    assert _selected(field) == ["membrane"]
+    field.deselectAllTraces()
     assert left_in_file() == set(SQUARES)
+
+
+@pytest.mark.parametrize("window", ["Select Outside", "Pointer Settings"])
+@pytest.mark.parametrize(
+    "step", ["untouched", "Return", "-", "cleared", "Cancel", "typed", "+"]
+)
+def test_only_a_group_that_was_picked_is_chosen(
+    field, main_window, left_in_file, monkeypatch, window, step
+):
+    """An empty row once turned into the first group when a click on OK took
+    the focus from it."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialogButtonBox, QPushButton
+    from PyReconstruct.modules.gui.dialog import quick_dialog
+
+    refused, errors = [], []
+    monkeypatch.setattr(quick_dialog, "notify", refused.append)
+    field.series.object_groups.add("a first group", "membrane")
+    asks = window == "Select Outside"
+    before = [GROUP] if not asks and step in ("-", "cleared", "Cancel") else []
+    _choose(field, *before)
+
+    def answer(dialog):
+        dialog.activateWindow()
+        QApplication.processEvents()
+        box = dialog.inputs[-1].widget
+        (row,) = box.inputs
+        press = {b.text(): b for b in box.findChildren(QPushButton)}
+        buttons = dialog.findChild(QDialogButtonBox)
+        assert row.currentText() == "".join(before)
+        if step != "untouched":
+            QTest.mouseClick(row.lineEdit(), HELD)
+        if step not in ("untouched", "Return", "-"):
+            row.lineEdit().selectAll()
+            QTest.keyClicks(row, GROUP)
+        if step == "cleared":
+            row.lineEdit().selectAll()
+            QTest.keyClick(row, Qt.Key_Backspace)
+        elif step in press:
+            QTest.mouseClick(press[step], HELD)
+        assert row.hasFocus() or (step == "untouched" and not asks)
+        if step == "Return":
+            QTest.keyClick(row, Qt.Key_Return)
+        else:
+            name = "Cancel" if step == "Cancel" else "Ok"
+            QTest.mouseClick(buttons.button(getattr(QDialogButtonBox, name)), HELD)
+
+    def get(parent, structure, title):
+        dialog = quick_dialog.QuickDialog(parent, structure, title)
+
+        def act():
+            try:
+                answer(dialog)
+            except Exception as error:  # raised here, it would open an error window
+                errors.append(error)
+            finally:
+                if dialog.isVisible():  # a refused OK, or an error
+                    dialog.reject()
+
+        QTimer.singleShot(0, act)
+        return dialog.exec()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(quick_dialog.QuickDialog, "get", staticmethod(get))
+        if asks:
+            _drag(field, AREA)
+        else:
+            main_window.modifyPointer()
+
+    assert not errors
+    empty = step in ("untouched", "Return", "-", "cleared")
+    chosen = [GROUP] if step in ("typed", "+") else before if step == "Cancel" else []
+    assert _chosen(field) == chosen
+    assert refused == (["Please enter a response."] if asks and empty else [])
+    if not asks:
+        monkeypatch.setattr(
+            quick_dialog.QuickDialog, "get", staticmethod(lambda *a: (None, False))
+        )
+        _drag(field, AREA)
+    assert _selected(field) == (OUTSIDE if chosen else [])
+    assert left_in_file() == set(SQUARES) - set(OUTSIDE if chosen else [])
 
 
 @pytest.mark.parametrize("window", ["Select Outside", "Pointer Settings"])
@@ -819,6 +909,22 @@ def test_a_change_while_the_groups_are_asked_ends_the_drag(
     assert left_in_file() == set(SQUARES)
 
 
+def test_an_answer_does_not_count_for_a_later_drag(field, real_dialog, left_in_file):
+    """The later drag is on the same section."""
+    _choose(field)
+
+    def act():
+        field.endPendingEvents()
+        _start_drag(field, (230, 230, 260, 260))
+
+    real_dialog[0]([GROUP], act)
+    _drag(field, AREA)
+    field.endPendingEvents()
+
+    assert _selected(field) == [] and _chosen(field) == []
+    assert left_in_file() == set(SQUARES)
+
+
 def test_a_first_area_that_selects_nothing_still_keeps_its_traces(field, left_in_file):
     field.series.object_groups.add("inside", "ves_in")
     field.series.object_groups.add("inside", "ves_edge_in")
@@ -852,6 +958,31 @@ def test_nothing_is_selected_after_a_redraw_that_failed(
     _drag(field, AREA)
     assert _selected(field) == ["ves_edge_out", "ves_out"]
     assert left_in_file() == set(SQUARES) - {"ves_edge_out", "ves_out"}
+
+
+@pytest.mark.parametrize("redraw", ["works", "fails"])
+def test_a_group_hidden_while_the_groups_are_asked(
+    field, main_window, real_dialog, left_in_file, monkeypatch, redraw
+):
+    field.series.object_groups.add("masked", "ves_far")
+    field.series.groups_visibility["masked"] = True
+    main_window.createMenuBar()
+    _choose(field)
+
+    def act():
+        if redraw == "works":
+            main_window.masked_viz_act.trigger()
+        else:
+            with _failing(main_window, monkeypatch, "generateImageLayer"):
+                main_window.masked_viz_act.trigger()
+
+    real_dialog[0]([GROUP], act)
+    _drag(field, AREA)
+
+    gone = ["ves_edge_out", "ves_out"] if redraw == "works" else []
+    assert _selected(field) == gone
+    assert _chosen(field) == ([GROUP] if gone else [])
+    assert left_in_file() == set(SQUARES) - set(gone)
 
 
 def test_an_area_does_not_count_on_another_section(field, main_window):
@@ -961,7 +1092,7 @@ def test_any_order_of_steps_selects_by_the_rule(field, main_window, monkeypatch,
     def get(parent, structure, title):
         _, _, offered, checked = structure[1][0]
         assert set(checked) == valid
-        asked.append(rng.sample(sorted(offered), rng.randrange(1, len(offered) + 1)))
+        asked.append(rng.sample(sorted(filter(None, offered)), rng.randrange(1, len(offered))))
         return [asked[-1]], True
 
     monkeypatch.setattr(field_widget_2_trace.QuickDialog, "get", get)

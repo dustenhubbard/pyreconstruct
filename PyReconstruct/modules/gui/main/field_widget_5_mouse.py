@@ -268,11 +268,12 @@ class FieldWidgetMouse(FieldWidgetData):
             # Shift makes the drag select what is outside its area. It never
             # moves the selection, so a second area can start on a trace the
             # first one selected. Focus mode keeps its own drag. The drag
-            # belongs to this section, and endPendingEvents clears the mark.
+            # belongs to this section, and endPendingEvents clears the mark. Each
+            # press makes a new list, so a later drag is never taken for this one.
             self.outside_drag = None
             if event.modifiers() & Qt.ShiftModifier and not self.focus_mode:
                 self.press_hit_selection = False
-                self.outside_drag = self.section
+                self.outside_drag = [self.section]
             self.pointer_press_recorded = True
 
     def pointerMove(self, event):
@@ -286,7 +287,7 @@ class FieldWidgetMouse(FieldWidgetData):
             return
         
         # the section changed under a Shift+drag (its release gets here first)
-        if self.outside_drag and self.outside_drag is not self.section:
+        if self.outside_drag and self.outside_drag[0] is not self.section:
             self.endPendingEvents()
             return
 

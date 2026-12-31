@@ -294,9 +294,9 @@ object groups.
 To get the vesicles back, press `Cmd+Z`.
 
 The loop is green. PyReconstruct selects a vesicle if its center is outside all
-your loops and at least one of its points shows in the field. You can pan or
-zoom between two loops. Each new loop selects again from the vesicles that show
-at that time.
+your loops and at least one of its points shows in the field. At least one point
+must be 2 pixels or more from the edge. You can pan or zoom between two loops.
+Each new loop selects again from the vesicles that show at that time.
 
 If a loop is not correct, press `Cmd+D`. Then draw around each bouton again. If
 you change the selection, the next loop also starts again.

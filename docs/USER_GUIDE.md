@@ -962,13 +962,16 @@ choice while the series is open. It asks again after you rename or delete a
 chosen group, or undo such a change.
 
 A `Shift+drag` selects a trace if its center is outside the area and at least
-one of its points shows in the field. The result replaces the selection. In
+one of its points shows in the field. At least one point must be 2 pixels or
+more from the edge of the field. If all the points are on one pixel,
+PyReconstruct does not select the trace. The result replaces the selection. In
 focus mode, `Shift` does not change the drag.
 
 To keep a second area, hold `Shift` and drag again. You can pan or zoom between
 two drags. Each drag selects again from the traces that show at that time and
 are outside all the areas. To start again, press `Cmd+D` first. If you change
-the selection, the next drag also starts again.
+the selection, the next drag also starts again. After you reload the section or
+change the alignment, draw the loops again.
 
 To change the groups, right-click the Pointer button.
 

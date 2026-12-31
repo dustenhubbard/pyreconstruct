@@ -4862,7 +4862,7 @@ class MainWindow(QMainWindow):
         if groups:
             structure += [
                 ["Shift+drag selects outside the area, from these object groups:"],
-                [("multicombo", list(groups), list(self.field.chosenOutsideGroups()))]
+                [("multicombo", ["", *groups], list(self.field.chosenOutsideGroups()))]
             ]
         response, confirmed = QuickDialog.get(self, structure, "Pointer Settings")
         # another series can open while the window is up

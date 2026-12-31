@@ -478,8 +478,9 @@ class FieldWidgetTrace(FieldWidgetBase):
         """The object groups chosen for a Shift+drag that still exist.
 
         A group keeps its set of members in memory for as long as it lives. A
-        rename, a delete or an undo makes another set, so a group that only
-        has the name of a chosen one does not count.
+        group made by a rename or after a delete has another set, and so has
+        each group after an undo that puts the groups back. A group that only
+        has the name of a chosen one therefore does not count.
 
             Returns:
                 (dict): group name -> its set of members
@@ -501,14 +502,18 @@ class FieldWidgetTrace(FieldWidgetBase):
 
         chosen = self.chosenOutsideGroups()
         if not chosen or len(chosen) < len(self.outside_groups):
+            drag = self.outside_drag
+            # an empty row stays empty only if that is one of its options
             response, confirmed = QuickDialog.get(
                 self,
                 [["Select traces outside the area from these object groups:"],
-                 [(True, "multicombo", list(groups), list(chosen))]],
+                 [(True, "multicombo", ["", *groups], list(chosen))]],
                 "Select Outside",
             )
-            # the drag can end while the question is open
-            if not confirmed or self.outside_drag is not self.section:
+            # the drag can end, or a redraw fail, while the question is open
+            if not confirmed or self.series.picture_out_of_date:
+                return set()
+            if self.outside_drag is not drag or drag[0] is not self.section:
                 return set()
             chosen = self.outside_groups = {g: groups[g] for g in response[0]}
 
