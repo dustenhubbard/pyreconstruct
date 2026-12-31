@@ -263,3 +263,51 @@ def test_the_roi_box_shows_the_same_traces_at_the_pickup_and_after(
     assert drawn() == shown
     field.cancelScissors()
     assert drawn() == 3
+
+
+def test_an_interrupt_while_the_object_is_marked_leaves_the_trace_shown(
+    window, monkeypatch, before  # noqa: F811
+):
+    """The pickup's redraw needs two marks, the hidden trace and the edited
+    object. An interrupt at the second one takes the first one back."""
+    class Marks(set):
+        def stop(self, *args):
+            raise KeyboardInterrupt
+        add = __or__ = stop
+
+    field, section = window.field, window.field.section
+    picked = section.contours["prior"][1]
+    window.mouse_palette.activateModeButton("Scissors")
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "excepthook", lambda *error: None)
+        patch.setattr(section, "modified_contours", Marks())
+        try:
+            _click(window, 4)
+        except KeyboardInterrupt:  # as in _pickup_fails
+            pass
+        assert not field.is_scissoring
+        assert section.temp_hide == [] and not section.modified_contours
+
+    field.generateView()
+    assert picked in field.section_layer.traces_in_view
+    _click(window, 4)
+    assert field.is_scissoring and field.tracing_trace is picked
+
+
+def test_the_removal_is_the_last_step_before_the_cut_is_open(
+    window, monkeypatch, before  # noqa: F811
+):
+    """What the redraw needed is cleared before the trace leaves the section.
+    An interrupt during the clearing then can't cost the trace."""
+    section = window.field.section
+    marks, seen, real = set(section.modified_contours), [], section.deleteTraces
+
+    def remove(*args, **kwargs):
+        seen.append((list(section.temp_hide), set(section.modified_contours)))
+        return real(*args, **kwargs)
+
+    window.mouse_palette.activateModeButton("Scissors")
+    monkeypatch.setattr(section, "deleteTraces", remove)
+    _click(window, 4)
+    assert window.field.is_scissoring
+    assert seen == [([], marks)]

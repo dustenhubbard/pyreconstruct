@@ -1320,15 +1320,19 @@ class FieldWidgetMouse(FieldWidgetData):
 
                 # Draw the section without the trace, and take the trace out
                 # only once that has worked: a redraw that fails leaves it in
-                # its place in the section.
-                self.section.temp_hide.append(trace)
-                # Its object counts as edited in this redraw too, so the ROI
-                # box shows the same traces now and while the cut is open.
-                edited = self.section.modified_contours
-                unmarked = trace.name not in edited
-                edited.add(trace.name)
+                # its place in the section. Its object counts as edited in this
+                # redraw, so the ROI box shows the same traces now and while
+                # the cut is open.
+                hidden, edited = self.section.temp_hide, self.section.modified_contours
                 try:
-                    self.generateView(generate_image=False)
+                    try:
+                        self.section.temp_hide = hidden + [trace]
+                        self.section.modified_contours = edited | {trace.name}
+                        self.generateView(generate_image=False)
+                    finally:
+                        # before the removal: an error here must not cost the trace
+                        self.section.temp_hide = hidden
+                        self.section.modified_contours = edited
                     # remember where the trace sits in its contour, so a cancel can
                     # put it back in the same place (Trace List rows are indexes)
                     index = self.section.contours[trace.name].index(trace)
@@ -1337,10 +1341,6 @@ class FieldWidgetMouse(FieldWidgetData):
                     # the picture may lack the trace: read all in the next redraw
                     self.series.picture_out_of_date = True
                     raise
-                finally:
-                    self.section.temp_hide.remove(trace)
-                    if unmarked:
-                        edited.discard(trace.name)
 
                 # From here on the cut is open, and a save, Undo or Backspace
                 # puts the trace back or finishes the cut.
