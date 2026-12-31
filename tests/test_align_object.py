@@ -636,6 +636,32 @@ def test_an_edit_that_the_field_refuses_names_the_alignment(window, answer, main
     assert "after it undid a new alignment" in told and "import" not in told
 
 
+def test_a_save_that_leaves_out_an_untouched_section_claims_no_edit(
+    window, answer, main_window_dialogs, monkeypatch,
+):
+    file = Path(window.series.getwdir()) / window.series.sections[15]
+    before, held = file.read_bytes(), window.field.section
+    replace = os.replace
+
+    def locked(source, target):
+        if str(target) == str(file):
+            deny(monkeypatch, file)
+            raise PermissionError(errno.EACCES, "busy")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", locked)
+    answer(ok)
+    with pytest.raises(PermissionError):
+        window.alignAroundObject()
+    window.series.modified = True
+    with pytest.raises(ChangedAfterFailedImport) as refusal:
+        window.saveAllData()
+    said = str(refusal.value)
+    assert window.field.section is held and file.read_text() == before.decode()
+    assert "undid a new alignment" in said and "If you changed this section" in said
+    assert "was changed" not in said and "newer" not in said
+
+
 def test_an_edit_after_an_undo_that_a_full_disk_stopped_is_saved(
     window, answer, main_window_dialogs, monkeypatch, tmp_path,
 ):

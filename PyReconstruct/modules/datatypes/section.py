@@ -1973,14 +1973,16 @@ class Section():
         if digest != written and digest != getattr(self, "_refused_digest", None):
             self._refused_digest = digest
             if putBackJob(self.series, self.n) != "import":
+                # also for a copy that nobody edited: what was written may
+                # never have reached the file, so the two digests can differ
                 raise ChangedAfterFailedImport(
-                    f"Section {self.n} was not saved. Its copy in the window "
-                    "was read before PyReconstruct undid a new alignment, and "
-                    "it was changed after that. The section's file is newer "
-                    "and can hold changes of another program, so the copy was "
-                    "not saved over it. Save again to save the series without "
-                    "the changes made to this copy, or note them and open the "
-                    "series again."
+                    f"Section {self.n} was not saved. PyReconstruct did not "
+                    "read its file again after it undid a new alignment, so "
+                    "the file can have changes of another program that the "
+                    "copy in the window does not have. Saving the copy could "
+                    "remove them. If you changed this section after that, "
+                    "note your changes. Then save again to save the series "
+                    "without this copy, and open the series again."
                 )
             raise ChangedAfterFailedImport(
                 f"Section {self.n} was not saved. Its copy in the window was "
