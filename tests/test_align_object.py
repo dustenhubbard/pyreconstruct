@@ -316,6 +316,17 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     assert files[8].read_bytes() != outside
 
 
+def drawn(window, monkeypatch) -> list:
+    """Draw a trace in the field, and give what it says if it refuses."""
+    from PyReconstruct.modules.gui.main import field_widget_2_trace
+    told = []
+    monkeypatch.setattr(field_widget_2_trace, "notify", told.append)
+    trace = window.field.tracing_trace
+    made = window.field.newTrace([(10, 10), (40, 10), (40, 40)], trace, closed=True)
+    assert bool(made) == (not told)
+    return told
+
+
 def deny(monkeypatch, file, times=99):
     """The next tries to read a file find it locked."""
     opening, left = builtins.open, [times]
@@ -488,18 +499,18 @@ def test_the_copy_is_named_when_the_changed_file_does_not_read(
     window, answer, main_window_dialogs, monkeypatch, undo_reads_it,
 ):
     series = window.series
-    file = Path(series.getwdir()) / series.sections[8]
+    file = Path(series.getwdir()) / series.sections[15]
     outside = json.dumps(json.loads(file.read_bytes())).encode()
     write, load = Section._writeFile, series.loadSection
 
     def writing(section, data):
-        if "d1" in section.tforms and section.n == 8:
+        if "d1" in section.tforms and section.n == 15:
             file.write_bytes(outside)
         write(section, data)
 
     def loading(n):
         # the undo reads it, and then the command
-        if n == 8 and series.sectionPutBack(8)[0] and not (undo_reads_it and series.sectionPassRunning()):
+        if n == 15 and series.sectionPutBack(15)[0] and not (undo_reads_it and series.sectionPassRunning()):
             raise PermissionError(errno.EACCES, "busy")
         return load(n)
 
@@ -509,11 +520,53 @@ def test_the_copy_is_named_when_the_changed_file_does_not_read(
     with pytest.raises(PermissionError) as error:
         window.alignAroundObject()
     (folder, copies), = keptCopies(series).items()
-    assert sorted(copies) == [8]
+    assert sorted(copies) == [15]
     said = error.value.report_summary
-    assert "Another program changed section 8, so no alignment was made" in said and folder in said
+    assert "Another program changed section 15, so no alignment was made" in said and folder in said
     notes = "".join(error.value.__notes__)
     assert error.value.report_each_time and folder in notes
+    assert "back as they were" not in notes
+    monkeypatch.undo()
+    if undo_reads_it:
+        assert drawn(window, monkeypatch) == []
+    else:
+        # the field still has the section from before the undo
+        told, = drawn(window, monkeypatch)
+        assert "after it undid a new alignment" in told and "import" not in told
+
+
+def test_a_section_changed_before_its_copy_is_not_called_back(window, answer, main_window_dialogs, monkeypatch):
+    """The copy is then the file of the other program, so the two are equal."""
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[8]
+    outside = json.dumps(json.loads(file.read_bytes())).encode()
+    copy, load, write = trace_import_rollback.shutil.copyfile, series.loadSection, Section._writeFile
+
+    def copying(source, target):
+        if str(source) == str(file) and ".import-copies-" in str(target):
+            file.write_bytes(outside)
+        copy(source, target)
+
+    def loading(n):
+        if n == 8 and series.sectionPutBack(8)[0]:
+            raise PermissionError(errno.EACCES, "busy")
+        return load(n)
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 8:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(section, data)
+
+    monkeypatch.setattr(trace_import_rollback.shutil, "copyfile", copying)
+    monkeypatch.setattr(series, "loadSection", loading)
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(ok)
+    with pytest.raises(OSError) as error:
+        window.alignAroundObject()
+    notes = "\n".join(error.value.__notes__)
+    assert file.read_bytes() == outside
+    assert "Another program changed section 8" in notes and "could not read section 8 again" in notes
     assert "back as they were" not in notes
 
 
@@ -565,9 +618,8 @@ def test_a_trace_not_in_the_file_of_another_program_is_kept_in_a_copy(
 
 
 def test_an_edit_that_the_field_refuses_names_the_alignment(window, answer, main_window_dialogs, monkeypatch):
-    from PyReconstruct.modules.gui.main import field_widget_2_trace
     file = Path(window.series.getwdir()) / window.series.sections[15]
-    write, told = Section._writeFile, []
+    write = Section._writeFile
 
     def writing(section, data):
         if "d1" in section.tforms and section.n == 23:
@@ -580,11 +632,8 @@ def test_an_edit_that_the_field_refuses_names_the_alignment(window, answer, main
     with pytest.raises(OSError):
         window.alignAroundObject()
     monkeypatch.undo()
-    monkeypatch.setattr(field_widget_2_trace, "notify", told.append)
-    trace = window.field.tracing_trace
-    made = window.field.newTrace([(10, 10), (40, 10), (40, 40)], trace, closed=True)
-    assert not made and len(told) == 1
-    assert "after it undid a new alignment" in told[0] and "import" not in told[0]
+    told, = drawn(window, monkeypatch)
+    assert "after it undid a new alignment" in told and "import" not in told
 
 
 def test_an_edit_after_an_undo_that_a_full_disk_stopped_is_saved(

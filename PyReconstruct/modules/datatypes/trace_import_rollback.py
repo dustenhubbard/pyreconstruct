@@ -559,6 +559,7 @@ class TraceImportRollback():
         data = getattr(series, "data", None)
         waiting = sorted(self.sections, reverse=True)
         again = set()
+        others = set()  # whose files another program changed
         while waiting:
             snum = waiting.pop()
             # what the import wrote, which a copy read since it holds: a save
@@ -578,6 +579,7 @@ class TraceImportRollback():
                     unknown = error
             left = written is not None and self.notOurs(snum, written)
             if left:
+                others.add(snum)
                 exc.add_note(
                     f"Another program changed section {snum} during the {self.job}. "
                     "Its file stays as that program left it."
@@ -725,7 +727,7 @@ class TraceImportRollback():
             ) and snum in self.named:
                 series.data.read_from[snum] = series.data.sameFile(snum, self.states[snum])
         # one that another program changed is not as it was, and has its own note
-        not_shown = sorted(self.back - shown - self.theirs)
+        not_shown = sorted(self.back - shown - others)
         if not_shown:
             exc.add_note(
                 f"These sections are back as they were before the {self.job}, but "
