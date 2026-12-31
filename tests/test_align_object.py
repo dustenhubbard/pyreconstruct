@@ -425,7 +425,7 @@ def test_a_file_changed_while_it_is_put_back_is_not_replaced(
         if n == 15:
             # the copy in the field is older than that file: an edit on it is
             # refused, not saved over it
-            with pytest.raises(ChangedAfterFailedImport, match="undoing a new alignment") as refusal:
+            with pytest.raises(ChangedAfterFailedImport, match="tried to undo a new alignment") as refusal:
                 editAndReopen(window, n, tmp_path / "refused.jser")
             assert "import" not in str(refusal.value)
             assert file.read_bytes() == outside
@@ -658,7 +658,7 @@ def test_a_save_that_leaves_out_an_untouched_section_claims_no_edit(
         window.saveAllData()
     said = str(refusal.value)
     assert window.field.section is held and file.read_text() == before.decode()
-    assert "could not confirm that this copy matches the file" in said
+    assert "tried to undo a new alignment and could not confirm that this copy matches the file" in said
     assert "If you changed this section" in said
     # it cannot tell which is newer, or if either was changed or read since
     assert not any(claim in said for claim in ("was changed", "newer", "read", "before"))

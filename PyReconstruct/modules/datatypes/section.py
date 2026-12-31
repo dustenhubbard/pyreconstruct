@@ -1976,8 +1976,8 @@ class Section():
                 # also for a copy that nobody edited: what was written may
                 # never have reached the file, so the two digests can differ
                 raise ChangedAfterFailedImport(
-                    f"Section {self.n} was not saved. After undoing a new "
-                    "alignment, PyReconstruct could not confirm that this "
+                    f"Section {self.n} was not saved. PyReconstruct tried to "
+                    "undo a new alignment and could not confirm that this "
                     "copy matches the file. The file may have changes from "
                     "another program, and saving the copy could remove them. "
                     "If you changed this section, note your changes. Then "
