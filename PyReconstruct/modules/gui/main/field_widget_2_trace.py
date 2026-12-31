@@ -1021,14 +1021,15 @@ class FieldWidgetTrace(FieldWidgetBase):
     def redrawGroups(self):
         """Redraw after a group is shown or hidden from the Groups menu.
 
-        An open scissors cut is backed out first, so the trace being cut is
-        hidden or shown with its group. A trace no longer drawn is deselected;
-        Show all draws every one, and deselects the hidden ones when it ends.
+        An open scissors cut is backed out, so the trace being cut is hidden
+        or shown with its group. A trace no longer drawn is deselected; Show
+        all draws every one, and deselects the hidden ones when it ends. Both
+        come before backing out of the cut, whose redraw can fail.
         """
-        self.cancelOpenScissorsCut()
         self.applyGroupVisibility()
         if not self.show_all_traces:
             self.deselectUnshownTraces()
+        self.cancelOpenScissorsCut()
         self.generateView()
 
     def syncTracingDefaults(self):

@@ -67,36 +67,42 @@ class SectionLayer(ImageLayer, TraceLayer):
         """
         self.setGeometry(pixmap_dim, window)
 
-        ## Generate image
-        if hide_image:
-            self.image_layer = QPixmap(*pixmap_dim)
-            self.image_layer.fill(Qt.black)
-        elif generate_image:
-            self.image_layer = self.generateImageLayer(pixmap_dim, window)
-        
-        ## Kept even when the traces are hidden, so picking never sees a stale box
-        self.roi_box = roi_box
-        self.roi_keep = roi_keep
-        self.traces_hidden = hide_traces
+        ## Generate image. One that can't be read still leaves the traces
+        ## drawn as they are now, so none can be picked that isn't shown
+        try:
+            if hide_image:
+                self.image_layer = QPixmap(*pixmap_dim)
+                self.image_layer.fill(Qt.black)
+            elif generate_image:
+                self.image_layer = self.generateImageLayer(pixmap_dim, window)
 
-        ## Hide all traces if requested. Nothing is drawn, so nothing is in
-        ## view: a list left from an earlier draw would let a click pick a
-        ## trace that is not on the screen (or not inside a moved ROI box)
+        finally:
+            ## Kept even when the traces are hidden, so picking never sees a stale box
+            self.roi_box = roi_box
+            self.roi_keep = roi_keep
+            self.traces_hidden = hide_traces
+
+            ## Hide all traces if requested. Nothing is drawn, so nothing is in
+            ## view: a list left from an earlier draw would let a click pick a
+            ## trace that is not on the screen (or not inside a moved ROI box)
+            if hide_traces:
+                self.traces_in_view = []
+
+            ## a trace layer that failed at the last draw is drawn whatever was asked
+            elif generate_traces or self._drawn_hidden_names is None:
+                self.trace_layer = self.generateTraceLayer(
+                    pixmap_dim,
+                    window,
+                    show_all_traces,
+                    window_moved=generate_image,
+                    focus_on=focus_on,
+                    roi_box=roi_box,
+                    roi_keep=roi_keep,
+                )
+
         if hide_traces:
-            self.traces_in_view = []
-            return self.image_layer.copy()        
+            return self.image_layer.copy()
 
-        if generate_traces:
-            self.trace_layer = self.generateTraceLayer(
-                pixmap_dim,
-                window,
-                show_all_traces,
-                window_moved=generate_image,
-                focus_on=focus_on,
-                roi_box=roi_box,
-                roi_keep=roi_keep,
-            )
-        
         ## Combine pixmaps
         view = self.image_layer.copy()
         painter = QPainter(view)

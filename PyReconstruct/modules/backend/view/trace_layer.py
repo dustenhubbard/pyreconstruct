@@ -82,6 +82,10 @@ class TraceLayer():
         self._temp_hide_set = set()
         self._group_hide_set = set()
         self._group_hidden_names = set()
+        # the names a group hid at the last draw, or None when that draw
+        # stopped with an error (or there was none): traces_in_view is then
+        # not the list of what is in view, and the next draw reads every trace
+        self._drawn_hidden_names = None
         # the field's ROI box (center x, center y, width, height in field
         # units), or None. View-only: set by every draw, never saved
         self.roi_box = None
@@ -922,6 +926,10 @@ class TraceLayer():
             Returns:
                 (QPixmap): the pixmap with traces drawn in
         """
+        # until this draw is done there is no list of what is in view
+        last_in_view, self.traces_in_view = self.traces_in_view, []
+        last_hidden_names, self._drawn_hidden_names = self._drawn_hidden_names, None
+
         self.series.window = window
         self.pixmap_dim = pixmap_dim
         self.show_all_traces = show_all_traces
@@ -938,7 +946,6 @@ class TraceLayer():
         self._temp_hide_set = set(self.section.temp_hide)
         self._group_hide_set = set(self.section.traces_group_hide)
         # by name too, for traces drawn or restored since the section loaded
-        hidden_before = self._group_hidden_names
         self._group_hidden_names = self.section.groupHiddenNames()
 
         # hoist settings-backed options out of the render loops: each getOption
@@ -950,12 +957,12 @@ class TraceLayer():
         flag_size = self.series.getOption("flag_size")
         self._selected_pens = self._selectedPens()
 
-        # traces_in_view lacks what a group hid at the last draw that worked
-        if window_moved or self._group_hidden_names != hidden_before:
+        # the last draw's list lacks what a group hid then
+        if window_moved or self._group_hidden_names != last_hidden_names:
             trace_list = self.section.tracesAsList()
             
         else:
-            trace_list = self.traces_in_view.copy()
+            trace_list = last_in_view
 
             # recently removed traces should be taken out of the view
             for trace in self.section.removed_traces:
@@ -993,12 +1000,7 @@ class TraceLayer():
                     trace_list = self.section.tracesAsList()
                     break
 
-        self.traces_in_view = []
-
-        # hoist the transform lookup and a single painter out of the per-trace
-        # loop (previously one QPainter was constructed per visible trace)
         tform = self.section.tform
-        painter = QPainter(trace_layer)
 
         # skip traces whose bounds miss the window before any per-point work
         in_window = self._cullMask(trace_list, tform)
@@ -1018,34 +1020,39 @@ class TraceLayer():
         if polygons is None:
             polygons = [None] * len(to_draw)
 
-        for trace, qpoints in zip(to_draw, polygons):
+        # one painter for all of them; ended after an error too, since Qt can
+        # crash on a pixmap deleted while it is being painted
+        painter = QPainter(trace_layer)
+        try:
+            for trace, qpoints in zip(to_draw, polygons):
 
-            if qpoints is False:
-                continue
+                if qpoints is False:
+                    continue
 
-            color = None  # default to assigned color
+                color = None  # default to assigned color
 
-            if focus_on:
+                if focus_on:
 
-                if trace.name == focus_on:
-                    color = (246, 249, 72)
-                else:
-                    color = (42, 255, 128)
+                    if trace.name == focus_on:
+                        color = (246, 249, 72)
+                    else:
+                        color = (42, 255, 128)
 
-            trace_in_view = self._drawTrace(
-                painter,
-                trace,
-                tform,
-                fill_opacity,
-                color,
-                qpoints=qpoints
-            )
+                trace_in_view = self._drawTrace(
+                    painter,
+                    trace,
+                    tform,
+                    fill_opacity,
+                    color,
+                    qpoints=qpoints
+                )
 
-            if trace_in_view:
+                if trace_in_view:
 
-                self.traces_in_view.append(trace)
+                    self.traces_in_view.append(trace)
 
-        painter.end()
+        finally:
+            painter.end()
 
         ## Draw ztraces
         self.zsegments_in_view = []
@@ -1070,6 +1077,7 @@ class TraceLayer():
                 if flag not in self.section.temp_hide:
                     self._drawFlag(trace_layer, flag, flag_size)
 
+        self._drawn_hidden_names = self._group_hidden_names
         return trace_layer
 
     def _drawTraceLabel(self, arr : np.ndarray, trace : Trace, label : int, tform : Transform = None):
