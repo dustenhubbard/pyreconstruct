@@ -19,6 +19,7 @@ from PySide6.QtTest import QTest
 
 from tests.test_find_shown_traces import _list
 from tests.test_focus_entry_hidden_trace import _key
+from tests.test_redraw_after_failed_draw import _failing
 
 pytestmark = pytest.mark.gui
 
@@ -830,6 +831,27 @@ def test_a_first_area_that_selects_nothing_still_keeps_its_traces(field, left_in
 
     assert _selected(field) == []
     assert left_in_file() == set(SQUARES)
+
+
+def test_nothing_is_selected_after_a_redraw_that_failed(
+    field, main_window, left_in_file, monkeypatch
+):
+    """The old picture still shows a trace whose group was just hidden."""
+    field.series.object_groups.add("masked", "ves_far")
+    field.series.groups_visibility["masked"] = True
+    main_window.createMenuBar()
+    with _failing(main_window, monkeypatch, "generateImageLayer"):
+        main_window.masked_viz_act.trigger()
+
+    _drag(field, AREA)
+    assert _selected(field) == []
+    _key(main_window, Qt.Key_Backspace)
+    assert all(len(field.section.contours[name]) == 1 for name in SQUARES)
+
+    field.generateView()
+    _drag(field, AREA)
+    assert _selected(field) == ["ves_edge_out", "ves_out"]
+    assert left_in_file() == set(SQUARES) - {"ves_edge_out", "ves_out"}
 
 
 def test_an_area_does_not_count_on_another_section(field, main_window):

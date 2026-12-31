@@ -525,6 +525,9 @@ class FieldWidgetTrace(FieldWidgetBase):
             Params:
                 pix_poly (list): the area, as screen points
         """
+        if self.series.picture_out_of_date:
+            return
+
         section = self.section
         area = [] if self.hide_trace_layer else self.section_layer.areaOnSection(pix_poly)
         names = area and self.outsideGroupObjects()
