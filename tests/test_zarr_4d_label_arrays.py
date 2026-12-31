@@ -198,6 +198,7 @@ def _layer(tmp_path, name, data, label_attrs=None):
     series = types.SimpleNamespace(
         zarr_overlay_fp=fp, zarr_overlay_group="labels",
         sections={}, data={"sections": {}}, getOption=lambda name: None,
+        picture_out_of_date=False,
     )
     return ZarrLayer(series)
 
