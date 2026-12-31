@@ -4,7 +4,8 @@
 changes from process to process, and the last object drawn keeps an overlap.
 ``ng-create-zarr --groups cells cells other`` stopped at the second ``cells``,
 with ``other`` not written. One name without brackets in a config file,
-``groups = "aa"``, was read letter by letter. These run the real script, each time in its own
+``groups = "aa"``, was read letter by letter. A group the series does not have
+stopped the export only after an older Zarr was replaced. These run the real script, each time in its own
 process.
 """
 
@@ -54,8 +55,8 @@ def jser(tmp_path, qapp):
     return tmp_path / "overlap.jser"
 
 
-def _export(jser, seed, *args):
-    """Run the script in a new process; its Zarr and what it printed."""
+def _run(jser, seed, *args):
+    """Run the script in a new process; the finished process and its Zarr's path."""
     out = jser.with_name(f"seed{seed}.zarr")
     env = {
         **os.environ,
@@ -65,11 +66,16 @@ def _export(jser, seed, *args):
         "PYRECON_SETTINGS_DIR": str(jser.with_name("settings")),
         "PYRECON_HYBRID_STORE_DIR": str(jser.with_name("stores")),
     }
-    run = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-m", "PyReconstruct.assets.scripts.create_ng_zarr.create_ng_zarr",
          str(jser), "-o", str(out), *args],
         env=env, cwd=jser.parent, capture_output=True, text=True, timeout=300,
-    )
+    ), out
+
+
+def _export(jser, seed, *args):
+    """A run that must end without an error; its Zarr and what it printed."""
+    run, out = _run(jser, seed, *args)
     assert run.returncode == 0, run.stdout + run.stderr
     return zarr.open(str(out), "r"), run.stdout
 
@@ -106,3 +112,20 @@ def test_a_config_file_names_its_groups_whole(jser, groups, lookups):
     zg, _ = _export(jser, 0, "--config", str(config))
 
     assert {name: zg[name].attrs["gt_lookup"] for name in zg if name != "raw"} == lookups
+
+
+@pytest.mark.parametrize("args, missing", [
+    (["--config", "number.toml"], "123"),
+    (["--groups", "other", "cell"], "'cell'"),
+])
+def test_a_group_the_series_does_not_have_leaves_the_old_zarr(jser, args, missing):
+    jser.with_name("number.toml").write_text("groups = 123\n")
+    old = _export(jser, 0, "--groups", "cells")[0]["labels_cells"][:]
+
+    run, out = _run(jser, 0, "--max_tissue", *args)
+
+    assert run.returncode == 1
+    assert f"Conversion failed: the series has no group {missing}." in run.stderr
+    zg = zarr.open(str(out), "r")
+    assert sorted(zg) == ["labels_cells", "raw"]
+    np.testing.assert_array_equal(zg["labels_cells"][:], old)

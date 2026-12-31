@@ -60,6 +60,12 @@ print_flush("Gathering args...")
 ## A config file can give one name as plain text, which is one group.
 groups = list(dict.fromkeys(flatten_list([args.groups]))) if args.groups else None
 
+## found here, before an older zarr at the output path is replaced
+for group in groups or []:
+    if group not in series.object_groups.getGroupList():
+        series.close()
+        sys.exit(f"Conversion failed: the series has no group {group!r}.")
+
 ## --bc_profile draws the images as the field shows them in that profile
 bc_profile = args.bc_profile
 if bc_profile is not None:
