@@ -233,6 +233,14 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
         assert not series.sectionsWithoutAlignment(series.alignment)
 
 
+def keptCopies(series) -> dict:
+    """Folder name: {section number: what its file was before the command}."""
+    return {
+        folder.name: {int(fp.name): fp.read_bytes() for fp in folder.iterdir()}
+        for folder in Path(series.getwdir()).parent.glob(".import-copies-*")
+    }
+
+
 def lockOnce(monkeypatch, meanwhile):
     """The next replace of a file finds it locked, and meanwhile() runs before
     it is tried again."""
@@ -251,7 +259,7 @@ def lockOnce(monkeypatch, meanwhile):
     monkeypatch.setattr(os, "replace", locked)
 
 
-@pytest.mark.parametrize("when", ["copied", "written", "tried again"])
+@pytest.mark.parametrize("when", ["before the copy", "copied", "written", "tried again"])
 def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     window, answer, main_window_dialogs, monkeypatch, when,
 ):
@@ -271,9 +279,12 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
         files[8].write_bytes(outside)
 
     def copying(source, target):
-        copy(source, target)
         # the copy to put back, not the one for undo
-        if when == "copied" and str(source) == str(files[8]) and ".import-copies-" in str(target):
+        this = str(source) == str(files[8]) and ".import-copies-" in str(target)
+        if when == "before the copy" and this:
+            change()
+        copy(source, target)
+        if when == "copied" and this:
             change()
 
     def writing(section, data):
@@ -289,6 +300,11 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     window.alignAroundObject()
     assert changes == [8]
     assert "section 8" in str(main_window_dialogs.notices)
+    kept = keptCopies(series)
+    # a copy of the file of that program is of no use
+    assert list(kept.values()) == ([] if when == "before the copy" else [{8: before[8]}])
+    assert all(folder in str(main_window_dialogs.notices) for folder in kept)
+    assert ("Section 8 stays" in str(main_window_dialogs.notices)) == bool(kept)
     assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 8: outside}
     assert window.series.alignment == "default"
     assert not list(Path(series.getwdir()).glob("*.tmp"))
@@ -388,29 +404,99 @@ def test_a_file_changed_while_it_is_put_back_is_not_replaced(
     assert len(changes) == (2 if when == "changed twice" else 1)
     assert file.read_bytes() == outside
     notes = "\n".join(error.value.__notes__)
-    kept = list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+    # what the section was is kept, and the message says where
+    (folder, copies), = keptCopies(series).items()
+    assert copies == {n: before}
+    assert f"ection {n} " in error.value.report_summary and folder in error.value.report_summary
     if when in ("not readable", "changed twice"):
-        # it cannot tell whose file it is: what the section was is kept, and
-        # the message says where
+        # it cannot tell whose file it is
         assert f"Putting back section {n} failed" in notes
-        assert [[fp.read_bytes() for fp in folder.iterdir()] for folder in kept] == [[before]]
-        assert f"section {n}" in error.value.report_summary
-        assert kept[0].name in error.value.report_summary
         if n == 15:
             # the copy in the field is older than that file: an edit on it is
             # refused, not saved over it
-            with pytest.raises(ChangedAfterFailedImport, match="cannot tell whose file") as refusal:
+            with pytest.raises(ChangedAfterFailedImport, match="undid a new alignment") as refusal:
                 editAndReopen(window, n, tmp_path / "refused.jser")
             assert "import" not in str(refusal.value)
             assert file.read_bytes() == outside
         return
     assert f"Another program changed section {n} during the realignment" in notes
-    assert not kept
+    assert "stays as another program left it" in error.value.report_summary
+    assert "why the realignment stopped" in error.value.report_summary
     # and the change is still there after an edit and a save
     section = editAndReopen(window, n, tmp_path / "after.jser")
     assert section.contours["d1"][0].points[0][0] == pytest.approx(was + 0.125)
     assert ("later" in section.contours) == (n == 15)
     assert "d1" not in section.tforms
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_trace_not_in_the_file_of_another_program_is_kept_in_a_copy(
+    window, answer, main_window_dialogs, monkeypatch, tmp_path, late,
+):
+    """That program changes sections 15 and 23. Only 23 stops the command."""
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    series, field = window.series, window.field
+    files = {n: Path(series.getwdir()) / series.sections[n] for n in (15, 23)}
+    outside = {}
+    for n, file in files.items():
+        data = json.loads(file.read_bytes())
+        data["contours"]["d1"][0][0][0] += 0.125
+        outside[n] = json.dumps(data).encode()
+    mine = field.section.contours["other"][0].copy()
+    mine.name = "mine"
+    field.section.addTrace(mine, log_event=False)
+    field.saveState()
+    write, copy = Section._writeFile, trace_import_rollback._atomicCopy
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 23:
+            files[23].write_bytes(outside[23])
+            if not late:
+                files[15].write_bytes(outside[15])
+        write(section, data)
+
+    def putting(source, target, *how):
+        if late and str(target) == str(files[15]):
+            files[15].write_bytes(outside[15])
+        return copy(source, target, *how)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(trace_import_rollback, "_atomicCopy", putting)
+    answer(ok)
+    window.alignAroundObject()
+    monkeypatch.undo()
+    assert {n: file.read_bytes() for n, file in files.items()} == outside
+    (folder, copies), = keptCopies(series).items()
+    assert sorted(copies) == [15, 23] and "mine" in json.loads(copies[15])["contours"]
+    notice = main_window_dialogs.notices[-1]
+    assert "changed section 23, so no alignment was made" in notice
+    assert "Sections 15 and 23 stay as another program left them" in notice and folder in notice
+    # the field shows the file of that program, and takes an edit
+    section = editAndReopen(window, 15, tmp_path / "after.jser")
+    assert "later" in section.contours and "mine" not in section.contours
+
+
+def test_an_edit_that_the_field_refuses_names_the_alignment(window, answer, main_window_dialogs, monkeypatch):
+    from PyReconstruct.modules.gui.main import field_widget_2_trace
+    file = Path(window.series.getwdir()) / window.series.sections[15]
+    write, told = Section._writeFile, []
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 23:
+            deny(monkeypatch, file)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(section, data)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(ok)
+    with pytest.raises(OSError):
+        window.alignAroundObject()
+    monkeypatch.undo()
+    monkeypatch.setattr(field_widget_2_trace, "notify", told.append)
+    trace = window.field.tracing_trace
+    made = window.field.newTrace([(10, 10), (40, 10), (40, 40)], trace, closed=True)
+    assert not made and len(told) == 1
+    assert "after it undid a new alignment" in told[0] and "import" not in told[0]
 
 
 def test_an_edit_after_an_undo_that_a_full_disk_stopped_is_saved(
@@ -470,8 +556,8 @@ def test_a_file_that_is_locked_for_a_moment_is_still_told_apart(
     assert file.read_bytes() == (outside if whose == "another's" else before)
     told = "Another program changed section 5" in str(getattr(error.value, "__notes__", ""))
     assert told == (whose == "another's")
-    # nothing is left to put back
-    assert not list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+    # only what that program replaced is worth a copy
+    assert list(keptCopies(series).values()) == ([{5: before}] if whose == "another's" else [])
 
 
 def test_it_tells_of_an_alignment_left_in_the_file_of_another_program(
@@ -537,7 +623,11 @@ def test_a_file_replaced_after_it_was_written_is_left_alone(
     assert not [n for n, data in series.data["sections"].items() if "d1" in data["tforms"]]
     assert (series.alignment, series.getAttr("d1", "alignment")) == ("default", own)
     assert len(series.log_set.all_logs) == log and not window.field.series_states.undos
-    assert not list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+    # a file that is as it was leaves nothing to keep
+    said = str(error.value.report_summary if how == "then a full disk" else main_window_dialogs.notices)
+    kept = keptCopies(series)
+    assert list(kept.values()) == ([] if how == "older" else [{5: before[5]}])
+    assert all(folder in said for folder in kept)
     # what the series has of the section is what the file has
     left = series.loadSection(5)
     middle = left.tforms["default"].map(*left.contours["d1"][0].getCentroid())

@@ -184,6 +184,8 @@ class TraceImportRollback():
         self.stopped = None
         # the folder of copies _keepCopies kept, to name in that error
         self.kept = None
+        # the sections left as another program has them, whose copies are kept
+        self.theirs = set()
 
     def __enter__(self):
         return self
@@ -224,12 +226,11 @@ class TraceImportRollback():
         history takes deletions too), to nothing at all (the error came
         after its file was back, or its copy would not read to compare). An
         error does not say which, so the text claims none of them."""
-        left = sorted(self.sections.keys() - self.back)
-        if not left:
+        if not self.notBack() and not self.theirs:
             ended = f"The sections it had {self.changed_these} are back as they were."
             exc.args = (f"{exc.args[0]} {ended}",)
             return
-        ended = self._notConfirmed(left)
+        ended = self.whatIsLeft()
         # each failed import says this in its own window: the error hook
         # takes a second error from the same line for a repeat, and logs
         # it without one (gui/utils/errors.customExcepthook). A marker
@@ -250,7 +251,31 @@ class TraceImportRollback():
         _sayHowItEnded sets. The window shows report_summary in its place
         (gui/utils/errors.customExcepthook), as its own window each time."""
         setattr(exc, "report_each_time", True)
-        setattr(exc, "report_summary", self._notConfirmed(sorted(self.sections.keys() - self.back)))
+        why = "" if self.notBack() else f" The report below says why the {self.job} stopped."
+        setattr(exc, "report_summary", self.whatIsLeft() + why)
+
+    def notBack(self) -> list:
+        """The sections whose files did not go back."""
+        return sorted(self.sections.keys() - self.back)
+
+    def whatIsLeft(self) -> str:
+        """What the window says of the sections not back as they were."""
+        said = [self._notConfirmed(self.notBack())] if self.notBack() else []
+        if self.theirs:
+            words = [str(snum) for snum in sorted(self.theirs)]
+            one = len(words) == 1
+            if len(words) > NAMED_SECTIONS:
+                words[NAMED_SECTIONS:] = [f"{len(words) - NAMED_SECTIONS} more"]
+            named = f"Section {words[0]} stays" if one else (
+                f"Sections {', '.join(words[:-1])} and {words[-1]} stay"
+            )
+            said.append(
+                f"{named} as another program left {'it' if one else 'them'}. "
+                f"{'Its file' if one else 'Their files'} from before the {self.job} "
+                f"{'is' if one else 'are'} in the folder "
+                f"{os.path.basename(self.kept)}{self._besideTheSeriesFile()}."
+            )
+        return " ".join(said)
 
     def _notConfirmed(self, left : list) -> str:
         """What the window says of the sections PyReconstruct could not
@@ -521,7 +546,6 @@ class TraceImportRollback():
         if not self.sections or getattr(series, "closed", False) is True:
             return
 
-        from .section import markSectionUnknown
         from .section_read_ahead import READ_AHEAD
         from .trace_id import sectionFileDigest
 
@@ -569,11 +593,12 @@ class TraceImportRollback():
                     # a file the import left as it was is back already, and
                     # needs no write, which a full volume would refuse (the
                     # import copies every section it reads, changed or not)
-                    if not left and (
-                        held is None
-                        or os.fstat(src.fileno()).st_size != len(held)
-                        or src.read() != held
-                    ):
+                    same = (
+                        held is not None
+                        and os.fstat(src.fileno()).st_size == len(held)
+                        and src.read() == held
+                    )
+                    if not left and not same:
                         src.seek(0)
                         state = _atomicCopy(
                             src, self.paths[snum],
@@ -583,7 +608,7 @@ class TraceImportRollback():
                 # judged once more, by what that program put there
                 if snum in again:
                     failed = failed or (snum, error)
-                    markSectionUnknown(series, snum, self.ours(snum))
+                    series.markSectionPutBack(snum, self.ours(snum), self.job)
                 else:
                     again.add(snum)
                     waiting.append(snum)
@@ -591,16 +616,20 @@ class TraceImportRollback():
             except BaseException as error:
                 failed = failed or (snum, error)
                 if unknown is not None:
-                    markSectionUnknown(series, snum, self.ours(snum))
+                    series.markSectionPutBack(snum, self.ours(snum), self.job)
                 continue
             # before anything else: a copy of the section read before now
             # holds the import, and is not written again (Section.save)
-            series.markSectionPutBack(snum, written)
+            series.markSectionPutBack(snum, written, self.job)
             self.back.add(snum)
             self.states[snum] = state
-            # if this fails, the copy goes with the folder, unlisted
-            with contextlib.suppress(OSError):
-                os.remove(self._copy(snum))
+            if left and not same:
+                # it can have edits that the file of the other program has not
+                self.theirs.add(snum)
+            else:
+                # if this fails, the copy goes with the folder, unlisted
+                with contextlib.suppress(OSError):
+                    os.remove(self._copy(snum))
             # the bytes are the ones the issuer knew before the import: its
             # record for them gives the traces their ids back, and a load
             # does not take the file for one changed outside this session
@@ -611,6 +640,7 @@ class TraceImportRollback():
                 )
         if failed is not None:
             exc.add_note(f"Putting back section {failed[0]} failed: {failed[1]!r}")
+        if failed is not None or self.theirs:
             self._keepCopies(exc)
 
         registry = self._objectIds()
@@ -742,20 +772,23 @@ class TraceImportRollback():
                 del objects[name]
 
     def _keepCopies(self, exc : BaseException):
-        """Keep the copies of the sections whose files are not back, and say
-        where they are."""
-        if self.folder is None or len(self.back) == len(self.sections):
+        """Keep the copies of the sections whose files are not back or are
+        another program's, and say where they are."""
+        if self.folder is None or not (self.notBack() or self.theirs):
             return
         # keep() recorded only complete copies. A failed lookup can make
         # one look absent. Protect the folder before building the note.
         folder, self.folder = self.folder, None
         self.kept = folder
-        left = sorted(self.sections.keys() - self.back)
-        exc.add_note(
-            f"The {self.job} could not put back these sections; their files "
-            f"from before the {self.job} are in {folder}: "
-            + ", ".join(str(snum) for snum in left)
-        )
+        for snums, why in (
+            (self.notBack(), f"The {self.job} could not put back these sections"),
+            (sorted(self.theirs), "Another program changed these sections"),
+        ):
+            if snums:
+                exc.add_note(
+                    f"{why}; their files from before the {self.job} are in {folder}: "
+                    + ", ".join(str(snum) for snum in snums)
+                )
 
     def close(self):
         """Remove the copies, unless restore kept them."""

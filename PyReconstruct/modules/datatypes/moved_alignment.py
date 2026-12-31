@@ -125,6 +125,7 @@ class RealignRollback(TraceImportRollback):
 class _Changed(Exception):
     """A section's file is not what the shifts were made for."""
     n: int
+    left: str = ""  # which other sections stay as that program has them
 
 
 def addMovedAlignment(series, read : ReadSections, name : str, source : str, shifts : dict, series_states=None):
@@ -139,23 +140,23 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
             shifts (dict): section number : (x, y), microns
             series_states (SeriesStates): the series undo states from the GUI
         Returns:
-            (int): a section whose file was changed by another program since
-                it was read, and then nothing is changed here; or None
+            (_Changed): a section whose file was changed by another program
+                since it was read, and then nothing is changed here; or None
     """
     with series.seriesStep("in the middle of adding an alignment"):
-        changed = next((n for n in sorted(series.sections) if read.changed(n)), None)
+        changed = next((_Changed(n) for n in sorted(series.sections) if read.changed(n)), None)
         if changed is None:
             rollback = RealignRollback(series, read, series_states)
             try:
                 with rollback:
                     _write(series, read, rollback, name, source, shifts, series_states)
             except _Changed as error:
-                if rollback.kept is not None:
+                if rollback.notBack():
                     raise  # with the note of what is not back
-                changed = error.n
+                changed = _Changed(error.n, rollback.whatIsLeft())
         if changed is not None:
             # the next one is made from what the file has now
-            series.data["sections"][changed]["tforms"] = series.loadSection(changed).tforms.copy()
+            series.data["sections"][changed.n]["tforms"] = series.loadSection(changed.n).tforms.copy()
         return changed
 
 

@@ -4349,13 +4349,14 @@ class MainWindow(QMainWindow):
             series, read, name, source, dialog.shifts(), field.series_states,
         )
         if changed is not None:
-            left = (
+            has_it = (
                 f'The file from that program has an alignment named "{name}". '
-                if name in series.data["sections"][changed]["tforms"] else ""
+                if name in series.data["sections"][changed.n]["tforms"] else ""
             )
             notify(
-                f"Another program changed section {changed}, so no alignment was made. "
-                f"{left}Try again to use the changed section."
+                f"Another program changed section {changed.n}, so no alignment was made. "
+                f"{has_it}Try again to use the changed section."
+                + (f"\n\n{changed.left}" if changed.left else "")
             )
             field.reload()
             field.table_manager.updateSections(series.sections.keys())
