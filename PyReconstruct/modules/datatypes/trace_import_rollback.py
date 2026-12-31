@@ -93,23 +93,48 @@ KEPT_ATTRIBUTES = {
 }
 
 
-def _atomicCopy(src, fp : str) -> tuple:
-    """Write what an open file has to fp in one step (series._atomicWrite),
-    and give the state of the file written (store_open.fileIdentity)."""
-    from .series import _atomicWrite
-    from .store_open import fileIdentity
-    states = []
+class _ChangedMeanwhile(OSError):
+    """Another program put a file where one was to be put back."""
 
-    def write(dst):
-        shutil.copyfileobj(src, dst)
+
+class _AtomicCopy:
+    """What an open file has, for series._atomicWrite. If given, check is
+    called just before each try to replace the file, which stays if it raises."""
+
+    def __init__(self, src, check=None):
+        self.src, self.check = src, check
+        self.state = None  # of the file written (store_open.fileIdentity)
+
+    def __call__(self, dst):
+        from .store_open import fileIdentity
+        shutil.copyfileobj(self.src, dst)
         dst.flush()
-        states.append(fileIdentity(os.fstat(dst.fileno())))
+        self.state = fileIdentity(os.fstat(dst.fileno()))
 
-    _atomicWrite(fp, write)
-    return states[0]
+    def replaceDestination(self, tmp, fp):
+        from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
+        replace_with_retry(tmp, fp, before_replace=self.check)
+
+
+def _atomicCopy(src, fp : str, check=None) -> tuple:
+    """Write what an open file has to fp in one step (_AtomicCopy), and give
+    the state of the file written."""
+    from .series import _atomicWrite
+    copy = _AtomicCopy(src, check)
+    _atomicWrite(fp, copy)
+    return copy.state
 
 
 class TraceImportRollback():
+
+    # what its messages call the change (RealignRollback has its own)
+    job = "import"
+    changing = "importing into it"
+    changed_these = "imported into"
+    may_hold = "changes the import made, including traces it removed"
+    # True if it can tell its own files from those of another program (notOurs),
+    # and then it replaces no file that it could not read
+    knows_its_files = False
 
     def __init__(self, series, series_states=None):
         """Keep what a trace import into the series can change.
@@ -171,7 +196,7 @@ class TraceImportRollback():
                 try:
                     self.restore(exc)
                 except BaseException as stopped:
-                    exc.add_note(f"Undoing the import stopped: {stopped!r}")
+                    exc.add_note(f"Undoing the {self.job} stopped: {stopped!r}")
                     self._keepCopies(exc)
                 if exc is self.stopped:
                     self._sayHowItEnded(exc)
@@ -201,7 +226,7 @@ class TraceImportRollback():
         error does not say which, so the text claims none of them."""
         left = sorted(self.sections.keys() - self.back)
         if not left:
-            ended = "The sections it had imported into are back as they were."
+            ended = f"The sections it had {self.changed_these} are back as they were."
             exc.args = (f"{exc.args[0]} {ended}",)
             return
         ended = self._notConfirmed(left)
@@ -246,20 +271,20 @@ class TraceImportRollback():
             )
         ended = (
             f"PyReconstruct could not confirm that {what}. "
-            f"{'It' if one else 'They'} may still hold changes the import "
-            f"made, including traces it removed, and saving now may keep them."
+            f"{'It' if one else 'They'} may still hold {self.may_hold}, "
+            f"and saving now may keep them."
         )
         if self.kept is not None:
             # the folder by its own name, which is short whatever its path
             ended += (
                 f" {'Its file' if one else 'Their files'} from before the "
-                f"import {'is' if one else 'are'} in the folder "
+                f"{self.job} {'is' if one else 'are'} in the folder "
                 f"{os.path.basename(self.kept)}{self._besideTheSeriesFile()}. "
                 f"The report below gives that folder's full path and why the "
-                f"import stopped."
+                f"{self.job} stopped."
             )
         else:
-            ended += " The report below says why the import stopped."
+            ended += f" The report below says why the {self.job} stopped."
         return ended
 
     def _besideTheSeriesFile(self) -> str:
@@ -353,13 +378,13 @@ class TraceImportRollback():
         """
         # how putting back ends is not known yet: __exit__ adds it
         if self.sections:
-            done = f"The import stopped before section {snum}"
+            done = f"The {self.job} stopped before section {snum}"
         else:
-            done = "The import changed nothing"
+            done = f"The {self.job} changed nothing"
         reason = error.strerror or str(error)
         stopped = OSError(
             f"{done}: PyReconstruct {what} ({reason}). It copies each section "
-            f"there before importing into it, so that a failed import can be "
+            f"there before {self.changing}, so that a failed {self.job} can be "
             f"undone."
         )
         stopped.errno = error.errno
@@ -371,6 +396,31 @@ class TraceImportRollback():
         """Note the names the import changed on a section it was given."""
         if section.n in self.sections:
             self.sections[section.n] |= section.getAllModifiedNames()
+
+    def notOurs(self, snum : int, digest : bytes) -> bool:
+        """True if another program wrote what a section's file has now, so
+        that the file is left as it is. An import does not tell."""
+        return False
+
+    def ours(self, snum : int):
+        """The digest of what was written to a file that notOurs() left."""
+        return None
+
+    def _readFile(self, snum : int) -> bytes:
+        """What a section's file has now."""
+        def read():
+            with open(self.paths[snum], "rb") as f:
+                return f.read()
+
+        if not self.knows_its_files:
+            return read()
+        from PyReconstruct.modules.backend.func.atomic_io import call_with_retry
+        return call_with_retry(read)
+
+    def _stillThere(self, snum : int, state):
+        """Raise if a section's file is no longer the one that had this state."""
+        if self.series.data.fileState(snum) != state:
+            raise _ChangedMeanwhile("another program changed the file meanwhile")
 
     def _copy(self, snum : int) -> str:
         return os.path.join(self.folder, str(snum))
@@ -403,14 +453,13 @@ class TraceImportRollback():
         finally:
             self._restoreAttributes(exc)
 
-    @staticmethod
-    def _step(exc : BaseException, what : str, step, *args) -> bool:
+    def _step(self, exc : BaseException, what : str, step, *args) -> bool:
         """Run one step of putting the series back. If it fails, the
         import's error gets a note, and False is returned."""
         try:
             step(*args)
         except BaseException as failed:
-            exc.add_note(f"Undoing the import could not put back {what}: {failed!r}")
+            exc.add_note(f"Undoing the {self.job} could not put back {what}: {failed!r}")
             return False
         return True
 
@@ -472,6 +521,7 @@ class TraceImportRollback():
         if not self.sections or getattr(series, "closed", False) is True:
             return
 
+        from .section import markSectionUnknown
         from .section_read_ahead import READ_AHEAD
         from .trace_id import sectionFileDigest
 
@@ -481,35 +531,67 @@ class TraceImportRollback():
 
         # the bytes first, each file on its own, whatever measuring does
         # after: once a file is back, its copy is no longer needed
-        failed = None
+        failed : tuple[int, BaseException] | None = None
         data = getattr(series, "data", None)
-        for snum in sorted(self.sections):
+        waiting = sorted(self.sections, reverse=True)
+        again = set()
+        while waiting:
+            snum = waiting.pop()
             # what the import wrote, which a copy read since it holds: a save
             # of that copy, unchanged, then writes nothing and loses nothing
             # (Section._readBeforePutBack). Unknown if the file will not read
             held : bytes | None = None
             state = None if data is None else data.fileState(snum)
             written : bytes | None = None
+            unknown = None
             try:
-                with open(self.paths[snum], "rb") as f:
-                    held = f.read()
+                held = self._readFile(snum)
                 written = sectionFileDigest(held)
-            except BaseException:
+            except BaseException as error:
                 held = written = None
+                # nothing is lost where there is no file
+                if self.knows_its_files and not isinstance(error, FileNotFoundError):
+                    unknown = error
+            left = written is not None and self.notOurs(snum, written)
+            if left:
+                exc.add_note(
+                    f"Another program changed section {snum} during the {self.job}. "
+                    "Its file stays as that program left it."
+                )
+                # a copy of the section read before now holds what was written here
+                written = self.ours(snum)
+                # the row kept is that of the file before it
+                self.named.discard(snum)
             try:
+                if unknown is not None:
+                    raise OSError(f"its file could not be read: {unknown!r}")
                 with open(self._copy(snum), "rb") as src:
                     # a file the import left as it was is back already, and
                     # needs no write, which a full volume would refuse (the
                     # import copies every section it reads, changed or not)
-                    if (
+                    if not left and (
                         held is None
                         or os.fstat(src.fileno()).st_size != len(held)
                         or src.read() != held
                     ):
                         src.seek(0)
-                        state = _atomicCopy(src, self.paths[snum])
+                        state = _atomicCopy(
+                            src, self.paths[snum],
+                            functools.partial(self._stillThere, snum, state) if self.knows_its_files else None,
+                        )
+            except _ChangedMeanwhile as error:
+                # judged once more, by what that program put there
+                if snum in again:
+                    failed = failed or (snum, error)
+                    markSectionUnknown(series, snum, self.ours(snum))
+                else:
+                    again.add(snum)
+                    waiting.append(snum)
+                continue
             except BaseException as error:
                 failed = failed or (snum, error)
+                if unknown is not None:
+                    markSectionUnknown(series, snum, self.ours(snum))
                 continue
             # before anything else: a copy of the section read before now
             # holds the import, and is not written again (Section.save)
@@ -562,13 +644,13 @@ class TraceImportRollback():
         # after it
         try:
             for snum, section in series.enumerateSections(
-                message="Undoing the import...",
+                message=f"Undoing the {self.job}...",
                 section_numbers=sorted(self.back),
                 load=load,
             ):
                 if section is None:
                     exc.add_note(
-                        f"Undoing the import could not read section {snum} "
+                        f"Undoing the {self.job} could not read section {snum} "
                         f"again: {unread[snum]!r}"
                     )
                     continue
@@ -603,14 +685,14 @@ class TraceImportRollback():
         # file it was measured from holds again
         for snum in sorted(self.back - measured):
             if snum in self.measured and self._step(
-                exc, f"the series data of section {snum} from before the import",
+                exc, f"the series data of section {snum} from before the {self.job}",
                 self._putBackData, snum,
             ) and snum in self.named:
                 series.data.read_from[snum] = series.data.sameFile(snum, self.states[snum])
         not_shown = sorted(self.back - shown)
         if not_shown:
             exc.add_note(
-                "These sections are back as they were before the import, but "
+                f"These sections are back as they were before the {self.job}, but "
                 "the copies of them held during it were not read again: "
                 + ", ".join(str(snum) for snum in not_shown)
             )
@@ -670,8 +752,8 @@ class TraceImportRollback():
         self.kept = folder
         left = sorted(self.sections.keys() - self.back)
         exc.add_note(
-            "The import could not put back these sections; their files "
-            f"from before the import are in {folder}: "
+            f"The {self.job} could not put back these sections; their files "
+            f"from before the {self.job} are in {folder}: "
             + ", ".join(str(snum) for snum in left)
         )
 

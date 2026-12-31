@@ -3631,6 +3631,10 @@ class MainWindow(QMainWindow):
                 or getattr(series, "closed", False)):
             return
         field.generateView()
+        # an image that could not be read stops the click that made this draw
+        for layer in (field.section_layer, field.b_section_layer):
+            if layer is not None:
+                layer.raiseLoadError()
 
     def isSectionStepKey(self, event) -> bool:
         """True for a key event that is a Next or Previous section shortcut."""
@@ -4310,13 +4314,76 @@ class MainWindow(QMainWindow):
         else:
             self.changeAlignment(self.series.alignment, overwrite=True)
 
-    def openSideView(self):
+    def alignAroundObject(self):
+        """Make an alignment in which the selected object runs on without
+        jumps: whole runs of sections move, images and traces together. The
+        alignment it starts from stays as it is."""
+        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
+        from PyReconstruct.modules.gui.dialog.align_object import AlignObjectDialog
+        field, series = self.field, self.series
+        if series.isWelcomeSeries():
+            notify("Open or create a series first.")
+            return
+        if refuseWhileHeld(field):
+            return
+        selected = field.section.selected_traces
+        if len({trace.name for trace in selected}) != 1 or len(selected[0].points) < 2:
+            notify("Select a trace of the object to align around.")
+            return
+        obj_name = selected[0].name
+        which = next(
+            i for i, trace in enumerate(field.section.contours[obj_name]) if trace is selected[0]
+        )
+        self.saveAllData()
+
+        read = ReadSections(series, obj_name)
+        if field.section.n not in read.outlines:
+            notify(f"The file of section {field.section.n} has no trace of {obj_name}.")
+            return
+        dialog = AlignObjectDialog(self, read, field.section.n)
+        # a modal can process a request to open another series
+        if not dialog.exec() or self.series is not series:
+            return
+        name, source = dialog.name(), dialog.source()
+        changed = addMovedAlignment(
+            series, read, name, source, dialog.shifts(), field.series_states,
+        )
+        if changed is not None:
+            left = (
+                f'The file from that program has an alignment named "{name}". '
+                if name in series.data["sections"][changed]["tforms"] else ""
+            )
+            notify(
+                f"Another program changed section {changed}, so no alignment was made. "
+                f"{left}Try again to use the changed section."
+            )
+            field.reload()
+            field.table_manager.updateSections(series.sections.keys())
+            return
+        # new here, so its first adjustment by hand has nothing to preserve
+        field.profile_adjustments["alignment", name] = source
+        self.createContextMenus()
+        self.changeAlignment(name, overwrite=True)
+
+        # the trace is named and not selected: with a trace selected, shown or
+        # hidden, the arrow keys would move the trace and not the section
+        self.openSideView(compare=source, trace=field.section.contours[obj_name][which])
+        # the progress dialogs leave no window active, and the keys go nowhere
+        self.activateWindow()
+        field.setFocus()
+
+    def openSideView(self, *_, compare=None, trace=None):
         """Show a cut down through the stack at the selected trace, or at the
-        middle of the view. Reads only (gui/popup/side_view.py)."""
+        middle of the view. Reads only (gui/popup/side_view.py).
+
+            Params:
+                compare (str): the alignment to show beside the object's own
+                trace (Trace): the trace in the field to cut through instead
+        """
         from PyReconstruct.modules.gui.popup.side_view import SideViewWindow
         if self.side_view is None:
             self.side_view = SideViewWindow(self)
-        self.side_view.showSelection()
+        self.side_view.showSelection(compare, trace)
 
     def changeAlignment(self, new_alignment : str, overwrite=False):
         """Change the current series alignment.
