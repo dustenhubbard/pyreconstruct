@@ -296,6 +296,11 @@ def objectOutlines(series, n : int, name : str, live=()) -> list:
         with open(os.path.join(series.getwdir(), series.sections[n]), "rb") as f:
             data = fast_loads(f.read())
     Section.updateJSON(data, n)
+    return outlinesIn(data, name)
+
+
+def outlinesIn(data : dict, name : str) -> list:
+    """An object's traces in a section's JSON data (see objectOutlines)."""
     outlines = []
     for key, rows in data["contours"].items():
         if normalizeObjectName(key) != name:

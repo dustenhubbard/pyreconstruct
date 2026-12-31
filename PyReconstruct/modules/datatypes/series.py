@@ -4625,7 +4625,7 @@ class Series():
         """Delete object(s) from the series.
 
         An object with traces is deleted by the save of its last section
-        (SeriesData.updateSection). One with no traces that the series still
+        (SeriesData.finishDeletes). One with no traces that the series still
         keeps (its sections were deleted, an import emptied it) has no
         section to save, so it is deleted here: its attributes, groups and
         host links go, and the name's next traces are a new object.
@@ -4639,7 +4639,7 @@ class Series():
         """
         traceless = [
             name for name in obj_names
-            if name not in self.data["objects"] and self._keepsObject(name)
+            if not self.data.object_ids.live(name) and self._keepsObject(name)
         ]
         groups_before = set(self.object_groups.getGroupList())
 
@@ -4985,14 +4985,14 @@ class Series():
 
         ## An object renamed off its last trace loses its old name's
         ## attributes and groups when that section is saved
-        ## (SeriesData.updateSection). One with no traces has no section to
+        ## (SeriesData.finishDeletes). One with no traces has no section to
         ## save, so the full rename clears the old name after the move.
         traceless = []
         if name:
             traceless = [
                 obj_name for obj_name in obj_names
                 if obj_name != name and obj_name not in kept
-                and obj_name not in self.data["objects"]
+                and not self.data.object_ids.live(obj_name)
             ]
 
         ## Modify object on every section
@@ -7603,6 +7603,7 @@ class Series():
             for name, points in ztrace_points.items():
                 self.ztraces[name].points = points
             ids(object_ids)
+            self.data.unwritten = {}  # by the old numbers
             self._stub_left = self._stub_left or len(lazy) < len(self._lazy)
             self.sections, self._lazy = sections, lazy
             self.current_section = current
@@ -7829,8 +7830,8 @@ class Series():
         # The invariant that made the del safe is still an invariant, and
         # tests/test_remove_obj_attrs_guard.py pins it rather than leaving it to
         # an incidental KeyError. The caller for an object with traces,
-        # SeriesData.updateSection, calls addLog(obj_name, None, "Delete
-        # object") on the line above, and
+        # SeriesData.finishDeletes, calls addLog(obj_name, None, "Delete
+        # object") just before it, and
         # addLog writes setAttr(obj_name, "last_user", self.user), which creates
         # obj_attrs[obj_name]. That holds only while obj_name is truthy and
         # series.user is not None; neither is checked at the call site.
@@ -9319,8 +9320,8 @@ class Series():
         # Drop the source's obj_attrs entry if the split emptied the object.
         #
         # The split leaves no traces under the source name, so the last
-        # section.save() above reaches SeriesData.updateSection, which drops the
-        # object from data["objects"] and calls removeObjAttrs(name) to clear its
+        # section.save() above drops the object from data["objects"] and, in
+        # SeriesData.finishDeletes, calls removeObjAttrs(name) to clear its
         # group membership, its obj_attrs entry and its host_tree entry. addLog
         # then writes setAttr(name, "last_user", user), which re-creates
         # obj_attrs[name] *after* that cleanup, keyed on an object that no longer
@@ -9328,16 +9329,16 @@ class Series():
         # the session, accumulates one key per split, and re-attaches stale
         # provenance to any object later given this name.
         #
-        # The log cannot simply be moved above the loop instead: updateSection
+        # The log cannot simply be moved above the loop instead: finishDeletes
         # emits a "Delete object" log for the emptied source, and LogSet.addLog
         # drops every earlier log for that object name, so logging first would
         # lose the split event itself.
         #
         # deleteAllTraces and deleteObjects both end with a clean obj_attrs (the
-        # same "Delete object" log is written by updateSection immediately before
+        # same "Delete object" log is written by finishDeletes immediately before
         # removeObjAttrs, so their stamp is the one that gets cleared). A split
         # empties an object the same way and should leave the same nothing.
-        if name not in self.data["objects"]:
+        if not self.data.object_ids.live(name):
             self.obj_attrs.pop(name, None)
 
         return new_names
