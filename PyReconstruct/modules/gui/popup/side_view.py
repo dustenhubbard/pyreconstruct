@@ -516,6 +516,24 @@ class SectionNumbers(SectionClicks):
         self.hovered.emit(f"Section {n}" if n is not None else "")
 
 
+class HeldButton(QPushButton):
+    """A button that is pressed once, until it is let go. Qt presses one again
+    when the pointer leaves it and comes back, or for the space bar while the
+    mouse holds it: what it is for can have changed by then."""
+
+    def event(self, event):
+        kind = event.type()
+        if kind == QEvent.Hide:
+            self.setDown(False)
+        again = self.isDown() and (
+            kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
+            or kind == QEvent.KeyPress and event.key() == Qt.Key_Space
+        )
+        if again or kind == QEvent.MouseMove:
+            return True
+        return super().event(event)
+
+
 class Disclosure(QAbstractButton):
     """A line of text with a triangle, that shows and hides what is below it.
     Closed at first."""
@@ -584,6 +602,7 @@ class SideViewWindow(QDockWidget):
                                   # None if it is to be read, or CANCELED
         self.columns = None       # the alignments of the two columns
         self.on = set()           # the sections to look for the object on
+        self.uncertain = set()    # those with a file written by something else
         self.problems = []        # what cannot be drawn
         self.canceled = ""        # what the last Cancel left out
         self.result = ""          # what the last read had to say
@@ -777,9 +796,9 @@ class SideViewWindow(QDockWidget):
         # what the arrow keys do, while they can move what is shown
         self.keys_label = QLabel()
         self.keys_label.setWordWrap(True)
-        self.unlock_button = QPushButton("Unlock section")
+        self.unlock_button = HeldButton("Unlock section")
         self.unlock_button.clicked.connect(self._unlock)
-        self.deselect_button = QPushButton("Deselect traces")
+        self.deselect_button = HeldButton("Deselect traces")
         self.deselect_button.clicked.connect(self._deselect)
         self.keys_row = QWidget()
         keys = QHBoxLayout(self.keys_row)
@@ -1046,7 +1065,6 @@ class SideViewWindow(QDockWidget):
         if not self._ready() or not self.stopped.is_set():
             self.update_timer.start()
             return
-        self._sayKeys()  # the object can have another alignment now
         self._follow()
 
     def _follow(self, again=False):
@@ -1060,9 +1078,10 @@ class SideViewWindow(QDockWidget):
         """
         series, live = self.series, self._heldSections()
         resumed, self.paused = self.paused, False
-        self.on = set()
+        self.on, self.uncertain = set(), set()
         if self.name is not None:
-            self.on = series.sectionsToRead([self.name]) | {s.n for s in live}
+            self.uncertain = series.data.uncertainSections()
+            self.on = series.getObjectSections([self.name]) | self.uncertain | {s.n for s in live}
         self._pinCuts()
         self._fillAlignments()
         self._followRange()
@@ -1092,6 +1111,7 @@ class SideViewWindow(QDockWidget):
         if new or columns != self.columns:
             self.columns = columns
             self._arrange()
+        self._sayKeys()  # of these columns, before the rows are read
         self.drawn_with = self._controls()
 
         jobs = {}
@@ -1139,7 +1159,8 @@ class SideViewWindow(QDockWidget):
         field puts the place chosen on it, when the place is chosen or, for an
         alignment that comes later, when it comes. From then on the cut stays
         there in the field, whatever moves, so one section moved by hand does
-        not take the others along. In pixels, for a new pixel size."""
+        not take the others along. In pixels, for a new pixel size. Each redraw
+        of the field comes here, so a transform is read only when it is new."""
         series = self.series
         if self.near_file is None or self._busy():
             return
@@ -1150,14 +1171,13 @@ class SideViewWindow(QDockWidget):
         tforms = held.tforms if held is not None else data["tforms"]
         mag = self._magNow(near)
         for alignment, tform in tforms.items():
-            now = tform.getList()
             pin = self.pins.get(alignment)
             # one that an undo brings back has the cut it had
-            if pin is None or alignment in self.unpinned and not np.allclose(pin[1], now):
+            if pin is None or alignment in self.unpinned and not np.allclose(pin[1].getList(), tform.getList()):
                 x, y = tform.map(*(v * mag for v in self.place))
-                self.pins[alignment] = (x / mag, y / mag), now
+                self.pins[alignment] = (x / mag, y / mag), tform
             else:
-                self.pins[alignment] = pin[0], now
+                self.pins[alignment] = pin[0], tform
         self.unpinned = self.pins.keys() - tforms.keys()
 
     def _showThicknesses(self, thicknesses : list):
@@ -1219,6 +1239,12 @@ class SideViewWindow(QDockWidget):
         edit makes them anew, so the same ones mean the same traces."""
         return list(self.series.data.getTraceData(self.name, n) or ()) if self.name else []
 
+    def _measuredAs(self, section, measured : list):
+        """The items that stand for what a held section has now, or None if
+        they do not: its file has something else, or a tool has taken a trace
+        out for a while and can put it back with the items as they were."""
+        return None if section.predatesPutBack() or self.mainwindow.field.heldTraces() else measured
+
     def _readOutlines(self, n : int) -> DrawnOutlines:
         """The object's outlines on a section now, with what they are read
         from. Not while the series is busy, which writes the files."""
@@ -1230,7 +1256,7 @@ class SideViewWindow(QDockWidget):
             # Save leaves a held copy out, and its file holds something else
             return DrawnOutlines(
                 objectOutlines(self.series, n, self.name, [section]),
-                None if section.predatesPutBack() else measured,
+                self._measuredAs(section, measured),
             )
         file = self.series.data.fileState(n)  # before the read
         try:
@@ -1248,12 +1274,14 @@ class SideViewWindow(QDockWidget):
             now = objectOutlines(self.series, n, self.name, [section])
             if drawn.problem or not sameOutlines(now, drawn.outlines):
                 return True
-            drawn.measured = None if section.predatesPutBack() else measured
+            drawn.measured = self._measuredAs(section, measured)
         elif not sameItems(drawn.measured, measured):
             # a refresh of the lists measures them all again, and writes no file
             if drawn.file is None or self.series.data.fileState(n) != drawn.file:
                 return True
             drawn.measured = measured
+        elif n in self.uncertain and self.series.data.fileState(n) != drawn.file:
+            return True
         return False
 
     def _startReading(self, jobs : dict, quiet : bool, resumed=False):

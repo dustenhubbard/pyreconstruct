@@ -2052,7 +2052,9 @@ pointer on its title.
   object. To see only one alignment, select **No comparison** on the right.
 - An alignment that fits one object can be correct there and incorrect a small
   number of micrometers away. The picture shows how far the alignment is correct.
-- The colored lines show where the trace of the object crosses the cut.
+- The colored lines show where the trace of the object crosses the cut. While
+  you draw part of that trace again with the Scissors, its lines are not in the
+  picture.
 - To see the section number of a row, put the pointer on it. To go to that
   section, click the row or its number.
 - If many rows are thin, the panel does not print all the numbers. A printed
@@ -2075,7 +2077,8 @@ Click **View options** to show these controls:
   panel scrolls. The number after **Fit panel** is the height multiplier. **To
   scale** uses the section thickness and does not stretch the picture.
 - **Show the object's trace** shows or hides the colored lines.
-- **Redraw** reads all the data again.
+- **Redraw** reads all the data again. Click it if a different program changed an
+  image file.
 
 **Move the panel**
 

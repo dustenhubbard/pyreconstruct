@@ -8,6 +8,7 @@ section, so a transform alone decides where a square's edges land in a cut.
 
 import gc
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -2447,7 +2448,120 @@ def test_sections_are_given_in_any_iterable(series):
     assert listed == once and [once[n].mag for n in (2, 3, 5)] == [0.5, MAG, 0.5]
 
 
-@pytest.mark.parametrize("seed", range(8))
+def pickUp(main_window):
+    """Take the object's trace up with the Scissors. On a side of the square,
+    where no other trace is as near."""
+    field = main_window.field
+    trace = field.section.contours["d1"][0]
+    main_window.mouse_palette.activateModeButton("Scissors")
+    field.repaint()  # a click finds only what is painted
+    x, y = (round(v) for v in np.mean(field.section_layer.traceToPix(trace)[:2], axis=0))
+    QTest.mouseClick(field, Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
+    assert field.heldTraces() == [trace] and trace not in list(field.section.contours["d1"])
+    field.deactivateMouseBoundaryTimer()  # near an edge the view would move on and on
+    return trace
+
+
+def putBack(main_window):
+    """Back out of the cut with Backspace."""
+    field = main_window.field
+    main_window.activateWindow()
+    field.setFocus()
+    QTest.qWait(1)
+    while field.is_scissoring:
+        QTest.keyClick(field, Qt.Key_Backspace)
+
+
+def cutDone(main_window):
+    main_window.field.lineRelease(override=True)  # as a right-click does
+
+
+def cutDoneUnseen(main_window):
+    """With the traces hidden, where the trace goes back as it was."""
+    main_window.field.toggleHideAllTraces()
+    if main_window.field.is_scissoring:
+        cutDone(main_window)
+    main_window.field.toggleHideAllTraces()
+
+
+@pytest.mark.parametrize("pause", [0, 400])
+@pytest.mark.parametrize("end", [
+    putBack, cutDone, cutDoneUnseen, lambda window: window.saveAllData(), lambda window: window.undo(),
+    lambda window: None,  # the page ends it
+], ids=["Backspace", "done", "done unseen", "a save", "Undo", "a page"])
+def test_a_trace_is_back_in_its_row_however_its_cut_ends(followed, main_window, end, pause):
+    field = main_window.field
+    trace = pickUp(main_window)
+    settle(followed)
+    assert not any(picture.marks[3] for picture in followed.pictures.values())
+    end(main_window)
+    if end is putBack:
+        assert field.section.contours["d1"][0] is trace
+    QTest.qWait(pause)
+    for _ in range(2):
+        main_window.activateWindow()
+        field.setFocus()
+        QTest.keyClick(field, Qt.Key_PageUp)
+    assert 3 not in (field.section.n, field.b_section.n)
+    settle(followed)
+    assert all(picture.marks[3] for picture in followed.pictures.values())
+    assertAsRedrawn(followed)
+
+
+def test_a_trace_that_is_dragged_stays_in_its_row(followed, main_window):
+    """The field hides it for as long, and the section keeps it."""
+    field = main_window.field
+    trace = field.section.contours["d1"][0]
+    main_window.mouse_palette.activateModeButton("Pointer")
+    field.section.selected_traces = [trace]
+    field.generateView()
+    settle(followed)
+    before = [picture.marks[3] for picture in followed.pictures.values()]
+    x, y = (round(v) for v in np.mean(field.section_layer.traceToPix(trace)[:2], axis=0))
+    QTest.mousePress(field, Qt.LeftButton, Qt.NoModifier, QPoint(x, y))
+    QTest.mouseMove(field, QPoint(x + 30, y))
+    assert field.is_moving_trace and trace in field.section.temp_hide
+    followed.redraw()
+    settle(followed)
+    assert [picture.marks[3] for picture in followed.pictures.values()] == before
+    QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, QPoint(x + 30, y))
+    assert not field.is_moving_trace
+    settle(followed)
+    assert [picture.marks[3] for picture in followed.pictures.values()] != before
+    assertAsRedrawn(followed)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_file_that_something_else_wrote_is_read_again(followed, main_window, known):
+    """Also where the series had no trace of the object."""
+    main_window.saveAllData()
+    series = main_window.series
+    before = followed.pictures[0, sv.ALONG_X].marks[6]
+    with open(os.path.join(series.getwdir(), series.sections[6])) as f:
+        rows = json.load(f)["contours"]["d1"]
+    if not known:
+        main_window.changeSection(6)
+        main_window.field.section.selected_traces = [main_window.field.section.contours["d1"][0]]
+        main_window.field.deleteTraces()
+        main_window.changeSection(3)
+        main_window.changeSection(2)
+        settle(followed)
+        assert followed.pictures[0, sv.ALONG_X].marks[6] == []
+    path = os.path.join(series.getwdir(), series.sections[6])
+    with open(path) as f:
+        data = json.load(f)
+    rows[0][0] = [x + 0.5 for x in rows[0][0]]
+    data["contours"]["d1"] = rows
+    with open(path + ".tmp", "w") as f:
+        json.dump(data, f)
+    os.replace(path + ".tmp", path)
+    main_window.field.generateView()
+    settle(followed)
+    assert followed.pictures[0, sv.ALONG_X].marks[6] == pytest.approx([x + 0.5 for x in before])
+    assertAsRedrawn(followed)
+
+
+@pytest.mark.parametrize("seed", range(12))
 def test_any_edits_leave_what_a_redraw_draws(followed, main_window, seed):
     """In any order and at any speed, with Undo and Redo between them. The
     cuts stay where they were chosen."""
@@ -2475,6 +2589,15 @@ def test_any_edits_leave_what_a_redraw_draws(followed, main_window, seed):
             field.section.selected_traces = traces[:1]
             field.translate(draw.choice((-0.2, 0.2)), 0)
             field.deselectAllTraces()
+
+    def cutTrace():
+        if "d1" in field.section.contours and len(field.section.contours["d1"]) and not field.is_scissoring:
+            pickUp(main_window)
+            if draw.random() < 0.7:
+                settle(followed)
+            draw.choice((putBack, putBack, cutDone, cutDoneUnseen, lambda window: None))(main_window)
+            for _ in range(draw.choice((0, 2))):
+                turnPage()
 
     def brighten():
         field.setBrightness(draw.choice((-20, 0, 30)))
@@ -2536,8 +2659,8 @@ def test_any_edits_leave_what_a_redraw_draws(followed, main_window, seed):
         followed.last.setValue(draw.randrange(3, SECTIONS))
 
     steps = [
-        turnPage, turnPage, moveSection, moveSection, moveTrace, brighten, undo, undo, changeAlignment,
-        addAlignment, undoSeries, dropTransform, resizeSection, thicken, addSection, save, choose, chooseRange,
+        turnPage, turnPage, moveSection, moveSection, moveTrace, cutTrace, cutTrace, brighten,
+        undo, undo, changeAlignment, addAlignment, undoSeries, dropTransform, resizeSection, thicken, addSection, save, choose, chooseRange,
     ]
     done = []
     for _ in range(2):
@@ -2548,6 +2671,8 @@ def test_any_edits_leave_what_a_redraw_draws(followed, main_window, seed):
             step()
             done.append(step.__name__)
             QTest.qWait(draw.choice((0, 0, 0, 1, 20, 300)))
+        if draw.random() < 0.7:  # or a trace can still be held
+            field.endPendingEvents()
         settle(followed)
         mag = followed.sources[followed.near].mag
         for cut in followed.cuts.values():
@@ -2770,6 +2895,88 @@ def test_a_button_does_nothing_if_its_line_changed_while_it_was_held(aligned, ma
         assert not (held.align_locked if which == "unlock" else held.selected_traces)
 
 
+@pytest.mark.parametrize("which", ["unlock", "deselect"])
+@pytest.mark.parametrize("how", ["pointer", "Space too", "mouse too", "hidden"])
+@pytest.mark.parametrize("change", [False, True])
+def test_a_press_stays_dead_until_it_is_let_go(aligned, main_window, which, how, change):
+    """Also when the pointer leaves and comes back, and with another press on
+    top of it."""
+    field = main_window.field
+    main_window.changeSection(5)
+    button = {"unlock": aligned.unlock_button, "deselect": aligned.deselect_button}[which]
+
+    other = Trace("other", (0, 0, 0))
+    other.points, other.closed = [(1, 1), (2, 1), (2, 2)], True
+    field.section.addTrace(other)
+
+    def select(*traces):
+        field.section.selected_traces = list(traces)
+        field.generateView()
+
+    if which == "deselect":
+        select(other)
+    button.setFocus()
+    middle, outside = button.rect().center(), QPoint(-4, 5)
+    if how == "mouse too":
+        QTest.keyPress(button, Qt.Key_Space)
+    else:
+        QTest.mousePress(button, Qt.LeftButton, pos=middle)
+    if change and which == "deselect":
+        select(other, field.section.contours["d1"][0])
+    elif change:
+        main_window.changeSection(6)
+    if how == "pointer":
+        QTest.mouseMove(button, outside)
+        QTest.mouseMove(button, middle)
+        QTest.mouseRelease(button, Qt.LeftButton, pos=middle)
+    elif how == "Space too":
+        QTest.keyClick(button, Qt.Key_Space)
+        QTest.mouseRelease(button, Qt.LeftButton, pos=middle)
+    elif how == "mouse too":
+        QTest.mouseClick(button, Qt.LeftButton, pos=middle)
+        QTest.keyRelease(button, Qt.Key_Space)
+    else:
+        button.hide()
+        button.show()
+        QTest.mouseMove(button, outside)
+        QTest.mouseMove(button, middle)
+        QTest.mouseRelease(button, Qt.LeftButton, pos=middle)
+
+    def acted():
+        section = field.section
+        return not (section.align_locked if which == "unlock" else section.selected_traces)
+
+    assert acted() == (not change and how != "hidden")
+    if not acted():
+        QTest.mousePress(button, Qt.LeftButton, pos=middle)
+        QTest.mouseRelease(button, Qt.LeftButton, pos=outside)
+        assert not acted()
+        QTest.mouseClick(button, Qt.LeftButton, pos=middle)
+        assert acted()
+
+
+@pytest.mark.parametrize("paged", [False, True])
+def test_the_line_follows_the_columns_before_they_are_read(aligned, main_window, monkeypatch, paged):
+    if paged:
+        main_window.changeSection(5)
+    line = said(aligned)
+    own = aligned.right.currentIndex()
+    gate = holdReads(monkeypatch)
+    try:
+        for index, shown in ((0, False), (own, True)):
+            aligned.right.setCurrentIndex(index)
+            end = time.monotonic() + 5
+            while (aligned.columns[1] is not None) != shown:
+                assert time.monotonic() < end
+                QTest.qWait(5)
+            assert len(aligned.waiting) or not shown
+            assert aligned.keys_row.isVisible() == shown
+        assert said(aligned) == line
+    finally:
+        gate.set()
+    settle(aligned)
+
+
 def test_it_does_not_promise_what_the_field_refuses(aligned, main_window, monkeypatch):
     from PyReconstruct.modules.gui.main import field_widget_2_trace as traces
     field, series, refused = main_window.field, main_window.series, []
@@ -2808,6 +3015,28 @@ def test_it_does_not_promise_what_the_field_refuses(aligned, main_window, monkey
 
 
 ## ------------------------------------------------------------ what it costs
+
+@pytest.mark.parametrize("behind", [False, True])
+def test_a_redraw_of_the_field_reads_no_transform(followed, main_window, covered, monkeypatch, behind):
+    """But for a new alignment, which is cut where it is when it comes."""
+    if behind:
+        covered()
+    section, asked = main_window.field.section, []
+    for name in section.tforms:
+        monkeypatch.setattr(section.tforms[name], "getList", lambda: asked.append(1))
+        monkeypatch.setattr(section.tforms[name], "map", lambda *a, **k: asked.append(1))
+    for _ in range(3):
+        main_window.field.tellSideView()
+    assert asked == []
+    monkeypatch.undo()
+    section.tforms["new"] = Transform([1, 0, 0.5, 0, 1, 0])
+    main_window.field.tellSideView()
+    section.tforms["new"] = Transform([1, 0, 3, 0, 1, 0])
+    main_window.field.tellSideView()
+    place = [v / MAG for v in OBJECT]
+    assert followed.pins["new"][0] == pytest.approx((place[0] + 0.5 / MAG, place[1]))
+    del section.tforms["new"]
+
 
 def test_the_numbers_work_out_the_height_of_the_rows_once(drawn, monkeypatch):
     asked = []
