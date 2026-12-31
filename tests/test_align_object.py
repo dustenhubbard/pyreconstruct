@@ -1,8 +1,10 @@
 """Alignments ▸ Align around object: a new alignment in which whole runs of
 sections move until the object runs on (gui/dialog/align_object.py)."""
 
+import builtins
 import errno
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +13,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
+from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
 
 pytestmark = pytest.mark.gui
 
@@ -229,7 +233,25 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
         assert not series.sectionsWithoutAlignment(series.alignment)
 
 
-@pytest.mark.parametrize("when", ["copied", "written"])
+def lockOnce(monkeypatch, meanwhile):
+    """The next replace of a file finds it locked, and meanwhile() runs before
+    it is tried again."""
+    replace = os.replace
+
+    def locked(source, target):
+        monkeypatch.setattr(os, "replace", replace)
+        raise PermissionError(errno.EACCES, "busy")
+
+    def waiting(src, dst, **how):
+        monkeypatch.setattr(atomic_io, "replace_with_retry", again)
+        return again(src, dst, _sleep=lambda delay: meanwhile(), **how)
+
+    again = atomic_io.replace_with_retry
+    monkeypatch.setattr(atomic_io, "replace_with_retry", waiting)
+    monkeypatch.setattr(os, "replace", locked)
+
+
+@pytest.mark.parametrize("when", ["copied", "written", "tried again"])
 def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     window, answer, main_window_dialogs, monkeypatch, when,
 ):
@@ -242,21 +264,30 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     data["contours"]["d1"][0][0][0] += 0.1
     outside = json.dumps(data).encode()
     copy, write = trace_import_rollback.shutil.copyfile, Section._writeFile
+    changes = []
+
+    def change():
+        changes.append(8)
+        files[8].write_bytes(outside)
 
     def copying(source, target):
         copy(source, target)
-        if when == "copied" and str(source) == str(files[8]):
-            files[8].write_bytes(outside)
+        # the copy to put back, not the one for undo
+        if when == "copied" and str(source) == str(files[8]) and ".import-copies-" in str(target):
+            change()
 
     def writing(section, data):
         if when == "written" and section.n == 8 and "d1" in section.tforms:
-            files[8].write_bytes(outside)
+            change()
+        elif when == "tried again" and section.n == 8 and "d1" in section.tforms:
+            lockOnce(monkeypatch, change)
         write(section, data)
 
     monkeypatch.setattr(trace_import_rollback.shutil, "copyfile", copying)
     monkeypatch.setattr(Section, "_writeFile", writing)
     answer(ok)
     window.alignAroundObject()
+    assert changes == [8]
     assert "section 8" in str(main_window_dialogs.notices)
     assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 8: outside}
     assert window.series.alignment == "default"
@@ -269,14 +300,125 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     assert files[8].read_bytes() != outside
 
 
+def deny(monkeypatch, file, times=99):
+    """The next tries to read a file find it locked."""
+    opening, left = builtins.open, [times]
+
+    def opened(path, mode="r", *args, **how):
+        if str(path) == str(file) and mode == "rb" and left[0]:
+            left[0] -= 1
+            raise PermissionError(errno.EACCES, "busy")
+        return opening(path, mode, *args, **how)
+
+    monkeypatch.setattr(builtins, "open", opened)
+    monkeypatch.setattr(atomic_io.time, "sleep", lambda delay: None)
+
+
+def editAndReopen(window, n, path):
+    """Edit a section if the field shows it, save, and give the section as the
+    series has it when it is opened again."""
+    field, series = window.field, window.series
+    if field.section.n == n:
+        later = field.section.contours["other"][0].copy()
+        later.name = "later"
+        field.section.addTrace(later, log_event=False)
+        field.saveState()
+    window.saveAllData()
+    series.saveJser(str(path))
+    with Series.openJser(str(path)) as reopened:
+        return reopened.loadSection(n)
+
+
+@pytest.mark.parametrize("n", [5, 15])  # the field shows section 15
+@pytest.mark.parametrize("when", ["copied", "synced", "tried again", "not readable", "changed twice"])
 def test_a_file_changed_while_it_is_put_back_is_not_replaced(
-    window, answer, main_window_dialogs, monkeypatch,
+    window, answer, main_window_dialogs, monkeypatch, tmp_path, when, n,
 ):
     from PyReconstruct.modules.datatypes import trace_import_rollback
     series = window.series
-    file = Path(series.getwdir()) / series.sections[5]
+    file = Path(series.getwdir()) / series.sections[n]
     before = file.read_bytes()
-    outside = json.dumps(json.loads(before)).encode()
+    data = json.loads(before)
+    was = data["contours"]["d1"][0][0][0]
+    data["contours"]["d1"][0][0][0] += 0.125
+    outside = json.dumps(data).encode()
+    write, copy, sync = Section._writeFile, trace_import_rollback._atomicCopy, os.fsync
+    changes, tries = [], []
+
+    def change(put=outside):
+        changes.append(n)
+        # a new file in its place, as a sync program puts it
+        new = file.with_suffix(".sync")
+        new.write_bytes(put)
+        new.replace(file)
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 23:
+            if when == "not readable":
+                change()
+                deny(monkeypatch, file)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(section, data)
+
+    def syncing(number):
+        monkeypatch.setattr(os, "fsync", sync)
+        change()
+        sync(number)
+
+    def putting(source, target, *how):
+        if str(target) == str(file):
+            tries.append(when)
+            if when == "copied":
+                change()
+            elif when == "synced":
+                monkeypatch.setattr(os, "fsync", syncing)
+            elif when == "tried again":
+                lockOnce(monkeypatch, change)
+            elif when == "changed twice":
+                # first with what it had, so that it is still to be put back
+                change(file.read_bytes() if len(tries) == 1 else outside)
+        return copy(source, target, *how)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(trace_import_rollback, "_atomicCopy", putting)
+    answer(ok)
+    with pytest.raises(OSError) as error:
+        window.alignAroundObject()
+    monkeypatch.undo()
+    assert len(changes) == (2 if when == "changed twice" else 1)
+    assert file.read_bytes() == outside
+    notes = "\n".join(error.value.__notes__)
+    kept = list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+    if when in ("not readable", "changed twice"):
+        # it cannot tell whose file it is: what the section was is kept, and
+        # the message says where
+        assert f"Putting back section {n} failed" in notes
+        assert [[fp.read_bytes() for fp in folder.iterdir()] for folder in kept] == [[before]]
+        assert f"section {n}" in error.value.report_summary
+        assert kept[0].name in error.value.report_summary
+        if n == 15:
+            # the copy in the field is older than that file: an edit on it is
+            # refused, not saved over it
+            with pytest.raises(ChangedAfterFailedImport, match="cannot tell whose file") as refusal:
+                editAndReopen(window, n, tmp_path / "refused.jser")
+            assert "import" not in str(refusal.value)
+            assert file.read_bytes() == outside
+        return
+    assert f"Another program changed section {n} during the realignment" in notes
+    assert not kept
+    # and the change is still there after an edit and a save
+    section = editAndReopen(window, n, tmp_path / "after.jser")
+    assert section.contours["d1"][0].points[0][0] == pytest.approx(was + 0.125)
+    assert ("later" in section.contours) == (n == 15)
+    assert "d1" not in section.tforms
+
+
+def test_an_edit_after_an_undo_that_a_full_disk_stopped_is_saved(
+    window, answer, main_window_dialogs, monkeypatch, tmp_path,
+):
+    """The file still has the new alignment, and nobody else changed it."""
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    file = Path(window.series.getwdir()) / window.series.sections[15]
     write, copy = Section._writeFile, trace_import_rollback._atomicCopy
 
     def writing(section, data):
@@ -284,22 +426,52 @@ def test_a_file_changed_while_it_is_put_back_is_not_replaced(
             raise OSError(errno.ENOSPC, "No space left on device")
         write(section, data)
 
-    def putting(source, target, replaces=None):
+    def putting(source, target, *how):
         if str(target) == str(file):
-            file.write_bytes(outside)
-        return copy(source, target, replaces)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return copy(source, target, *how)
 
     monkeypatch.setattr(Section, "_writeFile", writing)
     monkeypatch.setattr(trace_import_rollback, "_atomicCopy", putting)
     answer(ok)
     with pytest.raises(OSError) as error:
         window.alignAroundObject()
-    assert file.read_bytes() == outside
-    assert "another program changed the file" in str(error.value.__notes__)
-    # what the section was is kept, and the message says where
-    kept, = Path(series.getwdir()).parent.glob(".import-copies-*")
-    assert [fp.read_bytes() for fp in kept.iterdir()] == [before]
-    assert kept.name in error.value.report_summary
+    monkeypatch.undo()
+    assert "section 15" in error.value.report_summary
+    assert "later" in editAndReopen(window, 15, tmp_path / "after.jser").contours
+
+
+@pytest.mark.parametrize("whose", ["ours", "another's", "missing"])
+def test_a_file_that_is_locked_for_a_moment_is_still_told_apart(
+    window, answer, main_window_dialogs, monkeypatch, whose,
+):
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[5]
+    before = file.read_bytes()
+    outside = json.dumps(json.loads(before)).encode()
+    write = Section._writeFile
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 23:
+            if whose == "another's":
+                file.write_bytes(outside)
+            if whose == "missing":
+                file.unlink()
+            else:
+                deny(monkeypatch, file, times=2)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(section, data)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    answer(ok)
+    with pytest.raises(OSError) as error:
+        window.alignAroundObject()
+    monkeypatch.undo()
+    assert file.read_bytes() == (outside if whose == "another's" else before)
+    told = "Another program changed section 5" in str(getattr(error.value, "__notes__", ""))
+    assert told == (whose == "another's")
+    # nothing is left to put back
+    assert not list(Path(series.getwdir()).parent.glob(".import-copies-*"))
 
 
 def test_it_tells_of_an_alignment_left_in_the_file_of_another_program(

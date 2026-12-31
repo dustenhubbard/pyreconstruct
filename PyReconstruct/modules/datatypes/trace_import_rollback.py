@@ -93,23 +93,36 @@ KEPT_ATTRIBUTES = {
 }
 
 
-def _atomicCopy(src, fp : str, replaces=None) -> tuple:
-    """Write what an open file has to fp in one step (series._atomicWrite),
-    and give the state of the file written (store_open.fileIdentity). If
-    given the state of the file it replaces, it replaces no other."""
-    from .series import _atomicWrite
-    from .store_open import fileIdentity
-    states = []
+class _ChangedMeanwhile(OSError):
+    """Another program put a file where one was to be put back."""
 
-    def write(dst):
-        shutil.copyfileobj(src, dst)
+
+class _AtomicCopy:
+    """What an open file has, for series._atomicWrite. If given, check is
+    called just before each try to replace the file, which stays if it raises."""
+
+    def __init__(self, src, check=None):
+        self.src, self.check = src, check
+        self.state = None  # of the file written (store_open.fileIdentity)
+
+    def __call__(self, dst):
+        from .store_open import fileIdentity
+        shutil.copyfileobj(self.src, dst)
         dst.flush()
-        states.append(fileIdentity(os.fstat(dst.fileno())))
-        if replaces is not None and fileIdentity(os.stat(fp)) != replaces:
-            raise OSError("another program changed the file meanwhile")
+        self.state = fileIdentity(os.fstat(dst.fileno()))
 
-    _atomicWrite(fp, write)
-    return states[0]
+    def replaceDestination(self, tmp, fp):
+        from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
+        replace_with_retry(tmp, fp, before_replace=self.check)
+
+
+def _atomicCopy(src, fp : str, check=None) -> tuple:
+    """Write what an open file has to fp in one step (_AtomicCopy), and give
+    the state of the file written."""
+    from .series import _atomicWrite
+    copy = _AtomicCopy(src, check)
+    _atomicWrite(fp, copy)
+    return copy.state
 
 
 class TraceImportRollback():
@@ -119,7 +132,8 @@ class TraceImportRollback():
     changing = "importing into it"
     changed_these = "imported into"
     may_hold = "changes the import made, including traces it removed"
-    # True if it can tell its own files from those of another program (notOurs)
+    # True if it can tell its own files from those of another program (notOurs),
+    # and then it replaces no file that it could not read
     knows_its_files = False
 
     def __init__(self, series, series_states=None):
@@ -392,6 +406,22 @@ class TraceImportRollback():
         """The digest of what was written to a file that notOurs() left."""
         return None
 
+    def _readFile(self, snum : int) -> bytes:
+        """What a section's file has now."""
+        def read():
+            with open(self.paths[snum], "rb") as f:
+                return f.read()
+
+        if not self.knows_its_files:
+            return read()
+        from PyReconstruct.modules.backend.func.atomic_io import call_with_retry
+        return call_with_retry(read)
+
+    def _stillThere(self, snum : int, state):
+        """Raise if a section's file is no longer the one that had this state."""
+        if self.series.data.fileState(snum) != state:
+            raise _ChangedMeanwhile("another program changed the file meanwhile")
+
     def _copy(self, snum : int) -> str:
         return os.path.join(self.folder, str(snum))
 
@@ -491,6 +521,7 @@ class TraceImportRollback():
         if not self.sections or getattr(series, "closed", False) is True:
             return
 
+        from .section import markSectionUnknown
         from .section_read_ahead import READ_AHEAD
         from .trace_id import sectionFileDigest
 
@@ -500,21 +531,27 @@ class TraceImportRollback():
 
         # the bytes first, each file on its own, whatever measuring does
         # after: once a file is back, its copy is no longer needed
-        failed = None
+        failed : tuple[int, BaseException] | None = None
         data = getattr(series, "data", None)
-        for snum in sorted(self.sections):
+        waiting = sorted(self.sections, reverse=True)
+        again = set()
+        while waiting:
+            snum = waiting.pop()
             # what the import wrote, which a copy read since it holds: a save
             # of that copy, unchanged, then writes nothing and loses nothing
             # (Section._readBeforePutBack). Unknown if the file will not read
             held : bytes | None = None
             state = None if data is None else data.fileState(snum)
             written : bytes | None = None
+            unknown = None
             try:
-                with open(self.paths[snum], "rb") as f:
-                    held = f.read()
+                held = self._readFile(snum)
                 written = sectionFileDigest(held)
-            except BaseException:
+            except BaseException as error:
                 held = written = None
+                # nothing is lost where there is no file
+                if self.knows_its_files and not isinstance(error, FileNotFoundError):
+                    unknown = error
             left = written is not None and self.notOurs(snum, written)
             if left:
                 exc.add_note(
@@ -526,6 +563,8 @@ class TraceImportRollback():
                 # the row kept is that of the file before it
                 self.named.discard(snum)
             try:
+                if unknown is not None:
+                    raise OSError(f"its file could not be read: {unknown!r}")
                 with open(self._copy(snum), "rb") as src:
                     # a file the import left as it was is back already, and
                     # needs no write, which a full volume would refuse (the
@@ -537,10 +576,22 @@ class TraceImportRollback():
                     ):
                         src.seek(0)
                         state = _atomicCopy(
-                            src, self.paths[snum], state if self.knows_its_files else None,
+                            src, self.paths[snum],
+                            functools.partial(self._stillThere, snum, state) if self.knows_its_files else None,
                         )
+            except _ChangedMeanwhile as error:
+                # judged once more, by what that program put there
+                if snum in again:
+                    failed = failed or (snum, error)
+                    markSectionUnknown(series, snum, self.ours(snum))
+                else:
+                    again.add(snum)
+                    waiting.append(snum)
+                continue
             except BaseException as error:
                 failed = failed or (snum, error)
+                if unknown is not None:
+                    markSectionUnknown(series, snum, self.ours(snum))
                 continue
             # before anything else: a copy of the section read before now
             # holds the import, and is not written again (Section.save)
