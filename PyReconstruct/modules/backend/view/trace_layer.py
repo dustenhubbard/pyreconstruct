@@ -2,6 +2,7 @@ import math
 from collections import defaultdict
 from itertools import chain, starmap
 
+import cv2
 import numpy as np
 
 from PySide6.QtWidgets import QLabel
@@ -23,6 +24,7 @@ from PyReconstruct.modules.datatypes import (
     Flag
 )
 from PyReconstruct.modules.calc import (
+    centroid,
     pointInPoly,
     pixmapPointToField,
     fieldPointToPixmap,
@@ -291,6 +293,71 @@ class TraceLayer():
         #                     ztraces_in_poly.append((ztrace, i))
 
         return traces_in_poly
+
+    def areaOnSection(self, pix_poly : list) -> list:
+        """Convert an area drawn on the screen to the section's own points.
+
+        Traces are stored in the same coordinates, so the area stays where it
+        was drawn after a pan or a zoom.
+
+            Params:
+                pix_poly (list): a list of screen points
+            Returns:
+                (list): the outline of the area, or an empty list when the
+                    points enclose no area
+        """
+        exterior = getExterior(pix_poly) if len(pix_poly) > 2 else []
+        if len(exterior) < 3:
+            return []
+        window, mag, tform = self.series.window, self.section.mag, self.section.tform
+        return [
+            tform.map(*pixmapPointToField(x, y, self.pixmap_dim, window, mag), inverted=True)
+            for x, y in exterior
+        ]
+
+    def tracesOutsideAreas(self, areas : list, names : set) -> list[Trace]:
+        """Find the traces that show in the field and are outside every area.
+
+        A trace on an outline goes with its center. One shows if at least one
+        of its points is two pixels or more inside the field and its points are
+        not all on one pixel. traces_in_view goes by the bounds of a trace, and
+        those can reach the field where nothing of it is drawn.
+
+            Params:
+                areas (list): the areas, from areaOnSection
+                names (set): the names of the objects to look at
+            Returns:
+                (list[Trace]): the traces, each one once
+        """
+        # in image pixels from a point nearby, small enough for float32
+        origin, mag = areas[0][0], self.section.mag
+        outlines = [
+            ((np.array(area) - origin) / mag).astype(np.float32) for area in areas
+        ]
+        # Qt can leave out a line that ends in the two outermost rows or columns
+        edge = np.array(tuple(self.pixmap_dim)) - 2
+
+        traces = []
+        # the view can list a just-added trace twice
+        for trace in dict.fromkeys(self.traces_in_view):
+            if trace.name not in names:
+                continue
+            points = (np.array(trace.points) - origin) / mag
+            center = centroid(points.tolist())
+            # the lobes of a trace that crosses itself can cancel out and put
+            # the centroid far away from the trace
+            low, high = points.min(axis=0), points.max(axis=0)
+            if (center < low).any() or (center > high).any():
+                center = tuple(((low + high) / 2).tolist())
+            if any(cv2.pointPolygonTest(o, center, False) >= 0 for o in outlines):
+                continue
+            pix = self.traceToPixArray(trace)
+            shows = ((pix >= 2) & (pix < edge)).all(axis=1).any()
+            # Qt draws nothing for points that are all on one pixel
+            if shows and (pix != pix[0]).any():
+                traces.append(trace)
+
+        return traces
 
     def getZsegment(self, pix_x : float, pix_y : float, radius = 10):
         """Find the closest ztrace segment (does not have a point on the section).

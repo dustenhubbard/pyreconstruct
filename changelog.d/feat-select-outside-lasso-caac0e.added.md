@@ -1,0 +1,1 @@
+- **`Shift+drag` with the Pointer selects traces outside the area you draw.** Choose the object groups to select from.

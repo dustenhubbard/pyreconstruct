@@ -474,6 +474,85 @@ class FieldWidgetTrace(FieldWidgetBase):
             
         self.generateView(generate_image=False)
     
+    def chosenOutsideGroups(self) -> dict:
+        """The object groups chosen for a Shift+drag that still exist.
+
+        A group keeps its set of members in memory for as long as it lives. A
+        group made by a rename or after a delete has another set, and so has
+        each group after an undo that puts the groups back. A group that only
+        has the name of a chosen one therefore does not count.
+
+            Returns:
+                (dict): group name -> its set of members
+        """
+        groups = self.series.object_groups.groups
+        return {g: m for g, m in self.outside_groups.items() if groups.get(g) is m}
+
+    def outsideGroupObjects(self) -> set:
+        """The objects a Shift+drag selects from. Asks for their groups if none
+        is chosen or a chosen one no longer exists.
+
+            Returns:
+                (set): the object names, empty if there is no answer
+        """
+        groups = self.series.object_groups.groups.copy()
+        if not groups:
+            notify("Shift+drag selects from object groups. This series has none.")
+            return set()
+
+        chosen = self.chosenOutsideGroups()
+        if not chosen or len(chosen) < len(self.outside_groups):
+            drag = self.outside_drag
+            # an empty row stays empty only if that is one of its options
+            response, confirmed = QuickDialog.get(
+                self,
+                [["Select traces outside the area from these object groups:"],
+                 [(True, "multicombo", ["", *groups], list(chosen))]],
+                "Select Outside",
+            )
+            # the drag can end, or a redraw fail, while the question is open
+            if not confirmed or self.series.picture_out_of_date:
+                return set()
+            if self.outside_drag is not drag or drag[0] is not self.section:
+                return set()
+            chosen = self.outside_groups = {g: groups[g] for g in response[0]}
+
+        return set().union(*chosen.values())
+
+    def selectTracesOutside(self, pix_poly : list):
+        """Select the traces that show in the field outside an area.
+
+        Only the traces of the chosen object groups are considered. The result
+        replaces the selection. While that selection is unchanged, a further
+        area is added to the ones before it, and the result is worked out
+        again: the traces that show now, outside every area.
+
+            Params:
+                pix_poly (list): the area, as screen points
+        """
+        if self.series.picture_out_of_date:
+            return
+
+        section = self.section
+        area = [] if self.hide_trace_layer else self.section_layer.areaOnSection(pix_poly)
+        names = area and self.outsideGroupObjects()
+        if not names:
+            return
+
+        areas = [area]
+        selection = (section.selected_traces, section.selected_ztraces, section.selected_flags)
+        if self.outside_areas:
+            before, left, earlier = self.outside_areas
+            if before is section and left == selection:
+                areas = earlier + areas
+        outside = self.section_layer.tracesOutsideAreas(areas, names)
+
+        section.deselectAllTraces()
+        for trace in outside:
+            section.addSelectedTrace(trace)
+        self.outside_areas = (section, (section.selected_traces.copy(), [], []), areas)
+        self.generateView(generate_image=False)
+
     def selectZtrace(self, ztrace_i : tuple):
         """Select/deselect a single ztrace point.
         
@@ -680,6 +759,7 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.generateView(generate_traces=False)
 
     def deselectAllTraces(self):
+        self.outside_areas = None  # the next Shift+drag starts over
         # disable if trace layer is hidden
         if self.zarr_layer:
             self.zarr_layer.deselectAll()
