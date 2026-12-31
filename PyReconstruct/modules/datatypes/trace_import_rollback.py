@@ -614,10 +614,15 @@ class TraceImportRollback():
                     waiting.append(snum)
                 continue
             except BaseException as error:
-                failed = failed or (snum, error)
-                if unknown is not None:
-                    series.markSectionPutBack(snum, self.ours(snum), self.job)
-                continue
+                if not left:
+                    failed = failed or (snum, error)
+                    if unknown is not None:
+                        series.markSectionPutBack(snum, self.ours(snum), self.job)
+                    continue
+                # only the copy did not read: the file is that program's all
+                # the same, and the copy stays
+                same = False
+                exc.add_note(f"The copy of section {snum} could not be compared with it: {error!r}")
             # before anything else: a copy of the section read before now
             # holds the import, and is not written again (Section.save)
             series.markSectionPutBack(snum, written, self.job)
@@ -719,7 +724,8 @@ class TraceImportRollback():
                 self._putBackData, snum,
             ) and snum in self.named:
                 series.data.read_from[snum] = series.data.sameFile(snum, self.states[snum])
-        not_shown = sorted(self.back - shown)
+        # one that another program changed is not as it was, and has its own note
+        not_shown = sorted(self.back - shown - self.theirs)
         if not_shown:
             exc.add_note(
                 f"These sections are back as they were before the {self.job}, but "

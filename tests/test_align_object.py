@@ -429,6 +429,94 @@ def test_a_file_changed_while_it_is_put_back_is_not_replaced(
     assert "d1" not in section.tforms
 
 
+@pytest.mark.parametrize("fault", ["size", "read"])
+def test_a_copy_that_does_not_read_leaves_the_file_of_another_program(
+    window, answer, main_window_dialogs, monkeypatch, tmp_path, fault,
+):
+    """The next save does not put the alignment over that file."""
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[15]
+    data = json.loads(file.read_bytes())
+    data["contours"]["outside"] = data["contours"].pop("other")
+    before, outside = file.read_bytes(), json.dumps(data).encode()
+    write, opening, stat = Section._writeFile, builtins.open, os.fstat
+    copies, faults = [], []
+
+    def failing(*args):
+        faults.append(fault)
+        raise OSError(errno.EIO, "Input/output error")
+
+    def opened(path, mode="r", *args, **how):
+        f = opening(path, mode, *args, **how)
+        if mode == "rb" and ".import-copies-" in str(path) and Path(path).name == "15":
+            copies.append(f)
+            if fault == "read":
+                f.read = failing
+        return f
+
+    def size(number):
+        if fault == "size" and any(not f.closed and f.fileno() == number for f in copies):
+            failing()
+        return stat(number)
+
+    def writing(section, data):
+        write(section, data)
+        if "d1" in section.tforms and section.n == 23:
+            # as many bytes as the copy has, so that it is read
+            file.write_bytes(outside if fault == "size" else before.replace(b'"other"', b'"extra"'))
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(builtins, "open", opened)
+    monkeypatch.setattr(os, "fstat", size)
+    answer(ok)
+    window.alignAroundObject()
+    monkeypatch.undo()
+    assert faults == [fault]
+    (folder, kept), = keptCopies(series).items()
+    assert kept == {15: before} and folder in main_window_dialogs.notices[-1]
+    # saved with no edit in between
+    window.saveAllData()
+    series.saveJser(str(tmp_path / "after.jser"))
+    with Series.openJser(str(tmp_path / "after.jser")) as reopened:
+        section = reopened.loadSection(15)
+    assert ("outside" if fault == "size" else "extra") in section.contours
+    assert "other" not in section.contours and "d1" not in section.tforms
+
+
+@pytest.mark.parametrize("undo_reads_it", [True, False])
+def test_the_copy_is_named_when_the_changed_file_does_not_read(
+    window, answer, main_window_dialogs, monkeypatch, undo_reads_it,
+):
+    series = window.series
+    file = Path(series.getwdir()) / series.sections[8]
+    outside = json.dumps(json.loads(file.read_bytes())).encode()
+    write, load = Section._writeFile, series.loadSection
+
+    def writing(section, data):
+        if "d1" in section.tforms and section.n == 8:
+            file.write_bytes(outside)
+        write(section, data)
+
+    def loading(n):
+        # the undo reads it, and then the command
+        if n == 8 and series.sectionPutBack(8)[0] and not (undo_reads_it and series.sectionPassRunning()):
+            raise PermissionError(errno.EACCES, "busy")
+        return load(n)
+
+    monkeypatch.setattr(Section, "_writeFile", writing)
+    monkeypatch.setattr(series, "loadSection", loading)
+    answer(ok)
+    with pytest.raises(PermissionError) as error:
+        window.alignAroundObject()
+    (folder, copies), = keptCopies(series).items()
+    assert sorted(copies) == [8]
+    said = error.value.report_summary
+    assert "Another program changed section 8, so no alignment was made" in said and folder in said
+    notes = "".join(error.value.__notes__)
+    assert error.value.report_each_time and folder in notes
+    assert "back as they were" not in notes
+
+
 @pytest.mark.parametrize("late", [False, True])
 def test_a_trace_not_in_the_file_of_another_program_is_kept_in_a_copy(
     window, answer, main_window_dialogs, monkeypatch, tmp_path, late,

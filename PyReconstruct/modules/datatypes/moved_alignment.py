@@ -153,11 +153,30 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
             except _Changed as error:
                 if rollback.notBack():
                     raise  # with the note of what is not back
-                changed = _Changed(error.n, rollback.whatIsLeft())
+                changed = error.with_traceback(None)
+                changed.left = rollback.whatIsLeft()
         if changed is not None:
-            # the next one is made from what the file has now
-            series.data["sections"][changed.n]["tforms"] = series.loadSection(changed.n).tforms.copy()
+            try:
+                # the next one is made from what the file has now
+                series.data["sections"][changed.n]["tforms"] = series.loadSection(changed.n).tforms.copy()
+            except Exception as error:
+                if changed.left:
+                    _sayWhatIsLeft(error, changed)
+                raise
         return changed
+
+
+def _sayWhatIsLeft(error : Exception, changed : _Changed):
+    """Have the window name the copies that were kept, when the section that
+    another program changed does not read (TraceImportRollback._sayWhatMayBeLeft)."""
+    setattr(error, "report_each_time", True)
+    setattr(error, "report_summary", (
+        f"Another program changed section {changed.n}, so no alignment was made. "
+        f"{changed.left} The report below says why PyReconstruct could not "
+        f"read section {changed.n} again."
+    ))
+    for note in getattr(changed, "__notes__", ()):
+        error.add_note(note)
 
 
 def _write(series, read, rollback, name, source, shifts, series_states):
