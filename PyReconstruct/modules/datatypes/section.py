@@ -2211,8 +2211,8 @@ class Section():
     # `_assertRowMatchesTrace`, which raises on the drifted column. Both still
     # happen, both before any save.
     #
-    # So the repair calls are still load-bearing and the scan that finds sites
-    # needing them is still worth running.
+    # So an edit from outside still owes the repair call, though none is left,
+    # and the scan that finds sites needing it is still worth running.
     # `tests/test_section_columnar_dual_write.py` scans the source for the edit
     # shape so that such a site is a red test rather than a user's crash -- but
     # see the header of this module before trusting that: the scan was added
@@ -2239,7 +2239,7 @@ class Section():
 
         The public repair for a section whose traces or contours were edited
         from outside this class. `__init__` calls it once per section, and an
-        out-of-class edit site calls it after it is done.
+        out-of-class edit site would call it once it is done.
 
         The work itself is `_rebuildColumnarStore`, which this delegates to and
         which `save()` reaches independently through its own rebuild. The split

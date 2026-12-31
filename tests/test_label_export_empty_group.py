@@ -2,11 +2,16 @@
 
 ``seriesToLabels`` took the empty name for "no group given". It exported the
 traces tagged ``<newest seg_ group>_keep`` instead, then deleted the rest of
-that group from the open series.
+that group from the open series. The ``ng-create-zarr`` command dropped the empty
+name before the script saw it, and cut a name with a space in two.
 """
 
+import os
 import runpy
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -24,7 +29,7 @@ SECTIONS = [1, 2, 3]
 OBJECTS = {  # name: (x of its box in um, tags, groups)
     "axon": (0.2, set(), ["", "named"]),
     "autoseg_1": (0.8, {f"{SEG}_keep"}, [SEG]),
-    "autoseg_2": (1.4, set(), [SEG]),
+    "autoseg_2": (1.4, set(), [SEG, "two words"]),
 }
 
 
@@ -63,7 +68,7 @@ def _content(series):
     return traces, series.object_groups.getGroupDict(), comments
 
 
-def test_the_command_exports_the_group_with_an_empty_name(series, tmp_path, monkeypatch):
+def test_the_script_exports_the_group_with_an_empty_name(series, tmp_path, monkeypatch):
     jser = tmp_path / "empty.jser"
     series.saveJser(str(jser))
     out = tmp_path / "out.zarr"
@@ -86,6 +91,39 @@ def test_the_command_exports_the_group_with_an_empty_name(series, tmp_path, monk
     ## the two groups hold the same object
     np.testing.assert_array_equal(empty[:], named[:])
     assert dict(empty.attrs) == dict(named.attrs)
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bash") is None, reason="the command needs bash"
+)
+@pytest.mark.parametrize("groups", [{"": "axon"}, {"": "axon", "two words": "autoseg_2"}])
+def test_the_command_passes_each_group_name_whole(series, tmp_path, groups):
+    jser = tmp_path / "empty.jser"
+    series.saveJser(str(jser))
+    out = tmp_path / "out.zarr"
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ["PATH"]]),
+        "PYTHONPATH": str(root),
+        "QT_QPA_PLATFORM": "offscreen",
+        "PYRECON_SETTINGS_DIR": str(tmp_path / "settings"),
+        "PYRECON_HYBRID_STORE_DIR": str(tmp_path / "stores"),
+    }
+
+    run = subprocess.run(
+        ["bash", str(root / "dev/scripts/ng-create-zarr"), str(jser),
+         "-o", str(out), "--groups", *groups],
+        env=env, cwd=tmp_path, capture_output=True, text=True, timeout=300,
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    zg = zarr.open(str(out), "r")
+    assert sorted(zg) == sorted(["raw", *(f"labels_{group}" for group in groups)])
+    for group, name in groups.items():
+        labels = zg[f"labels_{group}"]
+        assert labels.attrs["gt_lookup"] == {name: 1}
+        assert all((labels[z] == 1).any() for z in range(len(SECTIONS)))
 
 
 def test_the_open_series_keeps_everything(series, tmp_path):
