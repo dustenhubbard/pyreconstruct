@@ -1976,13 +1976,13 @@ class Section():
                 # also for a copy that nobody edited: what was written may
                 # never have reached the file, so the two digests can differ
                 raise ChangedAfterFailedImport(
-                    f"Section {self.n} was not saved. PyReconstruct did not "
-                    "read its file again after it undid a new alignment, so "
-                    "the file can have changes of another program that the "
-                    "copy in the window does not have. Saving the copy could "
-                    "remove them. If you changed this section after that, "
-                    "note your changes. Then save again to save the series "
-                    "without this copy, and open the series again."
+                    f"Section {self.n} was not saved. The copy of it in the "
+                    "window is from before PyReconstruct undid a new "
+                    "alignment, so the file can have changes of another "
+                    "program that the copy does not have. Saving the copy "
+                    "could remove them. If you changed this section after "
+                    "that, note your changes. Then save again to save the "
+                    "series without this copy, and open the series again."
                 )
             raise ChangedAfterFailedImport(
                 f"Section {self.n} was not saved. Its copy in the window was "

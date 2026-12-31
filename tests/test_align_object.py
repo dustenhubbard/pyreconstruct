@@ -658,8 +658,10 @@ def test_a_save_that_leaves_out_an_untouched_section_claims_no_edit(
         window.saveAllData()
     said = str(refusal.value)
     assert window.field.section is held and file.read_text() == before.decode()
-    assert "undid a new alignment" in said and "If you changed this section" in said
-    assert "was changed" not in said and "newer" not in said
+    assert "is from before PyReconstruct undid a new alignment" in said
+    assert "If you changed this section" in said
+    # it may have read the file since, and cannot tell whose is newer
+    assert not any(claim in said for claim in ("was changed", "newer", "read"))
 
 
 def test_an_edit_after_an_undo_that_a_full_disk_stopped_is_saved(
