@@ -50,7 +50,7 @@ Everything else still resolves: that last run reached failure 3 through
 **Where the maintained equivalent lives.**
 ``PyReconstruct/modules/backend/autoseg/conversions.py`` has ``seriesToZarr``
 (raw) and ``seriesToLabels`` (labels), driven from the GUI, threaded, with a
-progress bar and group or tag selection, and covered by the test suite.
+progress bar and group selection, and covered by the test suite.
 ``exportTraces`` in that file is the call pattern this script is missing: it
 gathers real ``Trace`` objects out of ``section.contours``, then unpacks the
 2-tuple into the array and a ``gt_lookup`` attribute.
@@ -63,7 +63,7 @@ one the in-app exporter produces:
     ------------------------   --------------------------------
     ``resolution``             ``voxel_size``
     ``srange`` (a 2-tuple)     ``sections`` (an explicit list)
-    dataset ``labels``         dataset ``labels_<group_or_tag>``
+    dataset ``labels``         dataset ``labels_<group>``
     (nothing)                  ``axis_names``, ``units``
     labels dtype ``uint32``    labels dtype ``uint64``
 

@@ -1149,6 +1149,9 @@ class Series():
     ## so an import writes no trace that this scan would then remove.
     PIXEL_DUST_DEFAULT_PX = 10.0
 
+    ## True from the start of a redraw of the field until its picture is in place
+    picture_out_of_date = False
+
     ## The section numbers whose working file is still a stub (lazy_sections.py)
     _lazy : "set | frozenset" = frozenset()
     ## True once Delete took a stubbed section out: its stub stays in the
@@ -3395,7 +3398,7 @@ class Series():
         """True while enumerateSections is going through this series."""
         return bool(self._running_passes)
 
-    def markSectionPutBack(self, snum : int, written):
+    def markSectionPutBack(self, snum : int, written, job="import"):
         """Note that a failed trace import put a section's file back.
 
         The import's pass wrote the section, and the field read its copies
@@ -3410,17 +3413,26 @@ class Series():
                 snum (int): the section whose file was put back
                 written (bytes): sectionFileDigest of what the import had
                     written to the file, or None if it could not be read
+                job (str): what was undone, if not an import
+                    (TraceImportRollback.job). A realignment also notes the
+                    files it left, as another program's may be there
         """
         # this series' own record, made on first use and changed in place
         put_back = self.__dict__.setdefault("_put_back", {})
         count = put_back[snum][0] if snum in put_back else 0
         put_back[snum] = (count + 1, written)
+        self.__dict__.setdefault("_put_back_job", {})[snum] = job
 
     def sectionPutBack(self, snum : int) -> tuple:
         """(how many times a failed trace import put section snum's file back,
         sectionFileDigest of what that import had written to it, or None)
         (markSectionPutBack)."""
         return self.__dict__.get("_put_back", {}).get(snum, (0, None))
+
+    def putBackJob(self, snum : int) -> str:
+        """What was undone when section snum was last put back
+        (markSectionPutBack)."""
+        return self.__dict__.get("_put_back_job", {}).get(snum, "import")
 
     ## What the series step running on this series is doing, in the user's
     ## terms, or None (see seriesStep); saveJser refuses meanwhile
@@ -7401,20 +7413,6 @@ class Series():
             for _ in range(2)
             for l in default_traces
         ]
-    
-    def getRecentSegGroup(self) -> str:
-        """Return the most recent segmentation group name.
-        
-            Returns:
-                (str): the name of the most recent segmentation group
-        """
-        g = None
-        for group in self.object_groups.getGroupList():
-            if group.startswith("seg_") and (
-                g is None or group > g
-            ):
-                g = group
-        return g
     
     def logTransformChange(self, snum : int, alignment : Optional[str] = None):
         """Log a change to one section's transform, naming the alignment.

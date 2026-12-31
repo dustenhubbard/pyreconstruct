@@ -119,6 +119,7 @@ class SectionLayer(ImageLayer, TraceLayer):
         focus_on=False,
         roi_box=None,
         roi_keep=None,
+        read_all=False,
         ):
         """Generate pixmap view for a section.
         
@@ -131,6 +132,7 @@ class SectionLayer(ImageLayer, TraceLayer):
                 roi_box (tuple): the ROI box (center x, center y, width,
                     height in field units), or None
                 roi_keep (frozenset): the objects the box keeps whole, or None
+                read_all (bool): draw every trace again, whatever was asked
         """
         self.setGeometry(pixmap_dim, window)
 
@@ -153,12 +155,12 @@ class SectionLayer(ImageLayer, TraceLayer):
             self.traces_in_view = []
             return self.image_layer.copy()        
 
-        if generate_traces:
+        if generate_traces or read_all:
             self.trace_layer = self.generateTraceLayer(
                 pixmap_dim,
                 window,
                 show_all_traces,
-                window_moved=generate_image,
+                window_moved=generate_image or read_all,
                 focus_on=focus_on,
                 roi_box=roi_box,
                 roi_keep=roi_keep,

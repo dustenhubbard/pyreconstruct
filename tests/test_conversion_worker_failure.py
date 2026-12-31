@@ -2,9 +2,8 @@
 
 ``ThreadPoolProgBar.startAll`` shows its Task Error window and returns False
 when any worker raises. The conversions dropped that value, so a failed
-export still returned its path (a Zarr of zeros), the retrain branch of
-``seriesToLabels`` removed its source group, and the zarr label import said
-"Labels imported successfully."
+export still returned its path (a Zarr of zeros), ``seriesToLabels`` reported
+success, and the zarr label import said "Labels imported successfully."
 
 The pool here runs each worker inline and returns what the real one does:
 False if any worker raised.
@@ -84,11 +83,11 @@ def test_series_to_labels_keeps_the_group_when_a_worker_fails(
     _labels_ready_zarr(out, sections)
     real_series.object_groups.add("seg_20260101", "obj")
 
-    ok = conversions.seriesToLabels(real_series, str(out))  # retrain branch
+    ok = conversions.seriesToLabels(real_series, str(out), "seg_20260101")
 
     assert ok is False
     assert "seg_20260101" in real_series.object_groups.getGroupList()
-    assert "labels_seg_20260101_keep" not in zarr.open(str(out))
+    assert list(zarr.open(str(out))) == ["raw"], "the partial labels were left"
 
 
 def test_series_to_labels_reports_success(
@@ -100,8 +99,9 @@ def test_series_to_labels_reports_success(
     _labels_ready_zarr(out, sections)
     real_series.object_groups.add("seg_20260101", "obj")
 
-    assert conversions.seriesToLabels(real_series, str(out)) is True
-    assert "seg_20260101" not in real_series.object_groups.getGroupList()
+    assert conversions.seriesToLabels(real_series, str(out), "seg_20260101") is True
+    assert "seg_20260101" in real_series.object_groups.getGroupList()
+    assert "labels_seg_20260101" in zarr.open(str(out))
 
 
 @pytest.mark.parametrize("worker, expected", [(_boom, False), (lambda *a: None, True)])

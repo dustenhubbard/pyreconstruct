@@ -406,6 +406,11 @@ class FieldWidgetBase:
                 generate_traces (bool): True if traces should be regenerated
                 update (bool): True if view widget should be updated
         """
+        ## Set until the new picture is in place. After a redraw that failed,
+        ## nothing is picked from the old one, and the next reads every trace
+        read_all = self.series.picture_out_of_date
+        self.series.picture_out_of_date = True
+
         ## A section change that left the drawing out (defer_view) has a
         ## layer that was never drawn: draw all of it, whatever was asked.
         ## view_stale stays set until the new picture is in place, so a draw
@@ -432,6 +437,7 @@ class FieldWidgetBase:
             focus_on=self.focus_mode,
             roi_box=self.roiBox(),
             roi_keep=self.roiKeep(),
+            read_all=read_all,
         )
 
         # blend b section if requested
@@ -448,6 +454,7 @@ class FieldWidgetBase:
                 focus_on=self.focus_mode,
                 roi_box=self.roiBox(),
                 roi_keep=self.roiKeep(),
+                read_all=read_all,
             )
             # overlay a and b sections
             painter = QPainter(view)
@@ -471,6 +478,7 @@ class FieldWidgetBase:
         
         self.field_pixmap = view
         self.view_stale = False
+        self.series.picture_out_of_date = False
 
         self.syncViewState()
 

@@ -223,7 +223,7 @@ def refuseWhileHeld(field) -> bool:
     predates = getattr(other, "predatesPutBack", None)
     if predates is None or predates() is not True:
         return False
-    notify(heldSectionNotice(other.n))
+    notify(heldSectionNotice(field.series, other.n))
     return True
 
 
@@ -254,7 +254,7 @@ def refuseMeshesWhileHeld(field, obj_names) -> bool:
     to_read = field.series.sectionsToRead(obj_names)
     unreadable = [snum for snum in held if snum in to_read]
     if unreadable:
-        notify(heldSectionNotice(unreadable[0]))
+        notify(heldSectionNotice(field.series, unreadable[0]))
     return bool(unreadable)
 
 

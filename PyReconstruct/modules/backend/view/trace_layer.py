@@ -211,6 +211,9 @@ class TraceLayer():
             Returns:
                 (Trace): the closest trace
         """
+        if self.series.picture_out_of_date:
+            return None, None
+
         field_x, field_y = pixmapPointToField(pix_x, pix_y, self.pixmap_dim, self.series.window, self.section.mag)
 
         # calculate radius based on window size (5% of window size)
@@ -254,7 +257,7 @@ class TraceLayer():
             Returns:
                 (list[Trace]): the list of traces within the polygon
         """
-        if len(pix_poly) < 3:
+        if len(pix_poly) < 3 or self.series.picture_out_of_date:
             return
         
         # convert the pix_poly into its exterior
@@ -1061,10 +1064,7 @@ class TraceLayer():
 
         self.traces_in_view = []
 
-        # hoist the transform lookup and a single painter out of the per-trace
-        # loop (previously one QPainter was constructed per visible trace)
         tform = self.section.tform
-        painter = QPainter(trace_layer)
 
         # skip traces whose bounds miss the window before any per-point work
         in_window = self._cullMask(trace_list, tform)
@@ -1084,34 +1084,39 @@ class TraceLayer():
         if polygons is None:
             polygons = [None] * len(to_draw)
 
-        for trace, qpoints in zip(to_draw, polygons):
+        # one painter for all of them; ended after an error too, since Qt can
+        # crash on a pixmap deleted while it is being painted
+        painter = QPainter(trace_layer)
+        try:
+            for trace, qpoints in zip(to_draw, polygons):
 
-            if qpoints is False:
-                continue
+                if qpoints is False:
+                    continue
 
-            color = None  # default to assigned color
+                color = None  # default to assigned color
 
-            if focus_on:
+                if focus_on:
 
-                if trace.name == focus_on:
-                    color = (246, 249, 72)
-                else:
-                    color = (42, 255, 128)
+                    if trace.name == focus_on:
+                        color = (246, 249, 72)
+                    else:
+                        color = (42, 255, 128)
 
-            trace_in_view = self._drawTrace(
-                painter,
-                trace,
-                tform,
-                fill_opacity,
-                color,
-                qpoints=qpoints
-            )
+                trace_in_view = self._drawTrace(
+                    painter,
+                    trace,
+                    tform,
+                    fill_opacity,
+                    color,
+                    qpoints=qpoints
+                )
 
-            if trace_in_view:
+                if trace_in_view:
 
-                self.traces_in_view.append(trace)
+                    self.traces_in_view.append(trace)
 
-        painter.end()
+        finally:
+            painter.end()
 
         ## Draw ztraces
         self.zsegments_in_view = []
