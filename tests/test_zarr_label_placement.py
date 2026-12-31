@@ -140,6 +140,7 @@ def _overlay(fp):
     series = types.SimpleNamespace(
         zarr_overlay_fp=fp, zarr_overlay_group="labels_x",
         sections={}, data={"sections": {}}, getOption=lambda name: None,
+        picture_out_of_date=False,
     )
     return ZarrLayer(series)
 

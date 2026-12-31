@@ -1149,6 +1149,9 @@ class Series():
     ## so an import writes no trace that this scan would then remove.
     PIXEL_DUST_DEFAULT_PX = 10.0
 
+    ## True from the start of a redraw of the field until its picture is in place
+    picture_out_of_date = False
+
     ## The section numbers whose working file is still a stub (lazy_sections.py)
     _lazy : "set | frozenset" = frozenset()
     ## True once Delete took a stubbed section out: its stub stays in the

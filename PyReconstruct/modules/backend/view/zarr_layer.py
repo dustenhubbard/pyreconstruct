@@ -125,7 +125,7 @@ class ZarrLayer():
                 pix_x (int): the x coord in screen pixels
                 pix_y (int): the y coord in screen pixels
         """
-        if not self.is_labels or self.zarr is None:
+        if not self.is_labels or self.zarr is None or self.series.picture_out_of_date:
             return None
         
         # check if the section is within the range
