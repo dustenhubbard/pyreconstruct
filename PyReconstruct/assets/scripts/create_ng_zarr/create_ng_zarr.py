@@ -56,8 +56,9 @@ print_flush("Series open...")
 
 print_flush("Gathering args...")
 
-## each group once, in the order given: its labels array can be made only once
-groups = list(dict.fromkeys(flatten_list(args.groups))) if args.groups else None
+## each group once, in the order given: its labels array can be made only once.
+## A config file can give one name as plain text, which is one group.
+groups = list(dict.fromkeys(flatten_list([args.groups]))) if args.groups else None
 
 ## --bc_profile draws the images as the field shows them in that profile
 bc_profile = args.bc_profile

@@ -3,7 +3,8 @@
 ``exportTraces`` drew a group's objects in the order of a set of names, which
 changes from process to process, and the last object drawn keeps an overlap.
 ``ng-create-zarr --groups cells cells other`` stopped at the second ``cells``,
-with ``other`` not written. These run the real script, each time in its own
+with ``other`` not written. One name without brackets in a config file,
+``groups = "aa"``, was read letter by letter. These run the real script, each time in its own
 process.
 """
 
@@ -20,7 +21,12 @@ zarr = pytest.importorskip("zarr")
 
 from PyReconstruct.modules.datatypes import Series, Trace  # noqa: E402
 
-GROUPS = {"cells": ["axon", "dendrite", "glia", "spine"], "other": ["glia"]}
+GROUPS = {
+    "cells": ["axon", "dendrite", "glia", "spine"],
+    "other": ["glia"],
+    "a": ["axon"],
+    "aa": ["spine"],
+}
 
 
 @pytest.fixture
@@ -48,7 +54,7 @@ def jser(tmp_path, qapp):
     return tmp_path / "overlap.jser"
 
 
-def _export(jser, seed, *groups):
+def _export(jser, seed, *args):
     """Run the script in a new process; its Zarr and what it printed."""
     out = jser.with_name(f"seed{seed}.zarr")
     env = {
@@ -61,7 +67,7 @@ def _export(jser, seed, *groups):
     }
     run = subprocess.run(
         [sys.executable, "-m", "PyReconstruct.assets.scripts.create_ng_zarr.create_ng_zarr",
-         str(jser), "-o", str(out), "--groups", *groups],
+         str(jser), "-o", str(out), *args],
         env=env, cwd=jser.parent, capture_output=True, text=True, timeout=300,
     )
     assert run.returncode == 0, run.stdout + run.stderr
@@ -71,7 +77,7 @@ def _export(jser, seed, *groups):
 def test_overlapping_objects_export_the_same_every_time(jser):
     ## with these seeds a set of the four names comes out in three orders,
     ## each with another object last
-    first, second, third = (_export(jser, seed, "cells")[0]["labels_cells"] for seed in (0, 1, 4))
+    first, second, third = (_export(jser, seed, "--groups", "cells")[0]["labels_cells"] for seed in (0, 1, 4))
 
     assert sorted(np.unique(first)) == [0, 1, 2, 3, 4]
     np.testing.assert_array_equal(second[:], first[:])
@@ -80,10 +86,23 @@ def test_overlapping_objects_export_the_same_every_time(jser):
 
 
 def test_a_group_named_twice_exports_once(jser):
-    zg, printed = _export(jser, 0, "cells", "cells", "other")
+    zg, printed = _export(jser, 0, "--groups", "cells", "cells", "other")
 
     assert sorted(zg) == ["labels_cells", "labels_other", "raw"]
     assert printed.count("Converting group") == 2
     assert zg["labels_cells"].attrs["gt_lookup"] == {"axon": 1, "dendrite": 2, "glia": 3, "spine": 4}
     assert zg["labels_other"].attrs["gt_lookup"] == {"glia": 1}
     assert all((zg["labels_other"][z] == 1).any() for z in (0, 1))
+
+
+@pytest.mark.parametrize("groups, lookups", [
+    ('"aa"', {"labels_aa": {"spine": 1}}),
+    ('["aa", "a", "aa"]', {"labels_a": {"axon": 1}, "labels_aa": {"spine": 1}}),
+])
+def test_a_config_file_names_its_groups_whole(jser, groups, lookups):
+    config = jser.with_name("export.toml")
+    config.write_text(f"groups = {groups}\n")
+
+    zg, _ = _export(jser, 0, "--config", str(config))
+
+    assert {name: zg[name].attrs["gt_lookup"] for name in zg if name != "raw"} == lookups
