@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from PySide6.QtCore import Qt
+
 from PyReconstruct.modules.gui.main.field_widget_1_base import FieldWidgetBase
 from PyReconstruct.modules.gui.main.field_widget_5_mouse import FieldWidgetMouse
 
@@ -14,6 +16,9 @@ class _Event:
 
     def y(self):
         return 40
+
+    def modifiers(self):
+        return Qt.NoModifier
 
 
 class _Field:

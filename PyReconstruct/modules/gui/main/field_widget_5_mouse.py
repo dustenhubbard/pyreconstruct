@@ -265,6 +265,15 @@ class FieldWidgetMouse(FieldWidgetData):
             self.press_hit_selection = hitsSelection(
                 self.selected_trace, self.section
             )
+            # Shift makes the drag select what is outside its area. It never
+            # moves the selection, so a second area can start on a trace the
+            # first one selected. Focus mode keeps its own drag. The drag
+            # belongs to this section, and endPendingEvents clears the mark. Each
+            # press makes a new list, so a later drag is never taken for this one.
+            self.outside_drag = None
+            if event.modifiers() & Qt.ShiftModifier and not self.focus_mode:
+                self.press_hit_selection = False
+                self.outside_drag = [self.section]
             self.pointer_press_recorded = True
 
     def pointerMove(self, event):
@@ -277,6 +286,11 @@ class FieldWidgetMouse(FieldWidgetData):
         if not self.pointer_press_recorded:
             return
         
+        # the section changed under a Shift+drag (its release gets here first)
+        if self.outside_drag and self.outside_drag[0] is not self.section:
+            self.endPendingEvents()
+            return
+
         # keep track of possible lasso if insufficient time has passed
         if self.isSingleClicking():
             self.current_trace.append((event.x(), event.y()))
@@ -677,9 +691,12 @@ class FieldWidgetMouse(FieldWidgetData):
             
             self.is_selecting_traces = False
             self.deactivateMouseBoundaryTimer()
-            selected_traces = self.section_layer.getTraces(self.current_trace)
-            if selected_traces:
-                self.selectTraces(selected_traces, [])
+            if self.outside_drag:
+                self.selectTracesOutside(self.current_trace)
+            else:
+                selected_traces = self.section_layer.getTraces(self.current_trace)
+                if selected_traces:
+                    self.selectTraces(selected_traces, [])
         
         # clear any traces made
         self.current_trace = []

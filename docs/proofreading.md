@@ -269,6 +269,38 @@ traces of the object can be selected.**
 2. Drag a loop around the traces.
 3. Press `Delete`.
 
+## Remove the traces outside a bouton
+
+Autosegmentation can find vesicles outside the bouton. You can draw around the
+bouton and remove the vesicles outside it. The vesicles must be in one or more
+object groups.
+
+1. If focus mode is on, press `X` to stop it.
+2. Zoom until the bouton and the vesicles to remove show in the field.
+3. Press `P` to select the Pointer tool.
+4. Hold `Shift` and drag a loop around the bouton.
+5. If the **Select Outside** window opens, choose the groups that contain the
+   vesicles.
+6. If the window is open, click **OK**.
+7. If there is a second bouton, hold `Shift` and drag a loop around it.
+8. Check that PyReconstruct selected only incorrect vesicles.
+9. Click each correct vesicle in the selection to deselect it.
+
+    **CAUTION: `Delete` removes all selected traces, also those that you moved
+    out of the field.**
+
+10. Press `Delete`.
+
+To get the vesicles back, press `Cmd+Z`.
+
+The loop is green. PyReconstruct selects a vesicle if its center is outside all
+your loops and at least one of its points shows in the field. At least one point
+must be 2 pixels or more from the edge. You can pan or zoom between two loops.
+Each new loop selects again from the vesicles that show at that time.
+
+If a loop is not correct, press `Cmd+D`. Then draw around each bouton again. If
+you change the selection, the next loop also starts again.
+
 ## If something goes wrong
 
 Press `Cmd+Z` to undo a `Cmd+click`, a cut, a merge or a paste. PyReconstruct

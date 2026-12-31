@@ -953,6 +953,27 @@ The Pointer selects and moves traces, z-trace points and flags.
 - To select an area, click an empty space and drag. The default area is a
   freehand lasso that selects only the traces that are fully in it.
 - To move all selected items together, click a selected trace and drag.
+- To select the traces outside an area, hold `Shift` and drag. The outline is
+  green.
+
+A `Shift+drag` selects only from the object groups that you choose. If you have
+not chosen a group yet, PyReconstruct asks you to choose one. It keeps your
+choice while the series is open. It asks again after you rename or delete a
+chosen group, or undo such a change.
+
+A `Shift+drag` selects a trace if its center is outside the area and at least
+one of its points shows in the field. At least one point must be 2 pixels or
+more from the edge of the field. If all the points are on one pixel,
+PyReconstruct does not select the trace. The result replaces the selection. In
+focus mode, `Shift` does not change the drag.
+
+To keep a second area, hold `Shift` and drag again. You can pan or zoom between
+two drags. Each drag selects again from the traces that show at that time and
+are outside all the areas. To start again, press `Cmd+D` first. If you change
+the selection, the next drag also starts again. After you reload the section or
+change the alignment, draw the loops again.
+
+To change the groups, right-click the Pointer button.
 
 To change the selection area, right-click the Pointer button. You can select
 **Rectangle** or **Lasso**. You can also select all traces that the area
