@@ -3395,7 +3395,7 @@ class Series():
         """True while enumerateSections is going through this series."""
         return bool(self._running_passes)
 
-    def markSectionPutBack(self, snum : int, written):
+    def markSectionPutBack(self, snum : int, written, job="import"):
         """Note that a failed trace import put a section's file back.
 
         The import's pass wrote the section, and the field read its copies
@@ -3410,17 +3410,26 @@ class Series():
                 snum (int): the section whose file was put back
                 written (bytes): sectionFileDigest of what the import had
                     written to the file, or None if it could not be read
+                job (str): what was undone, if not an import
+                    (TraceImportRollback.job). A realignment also notes the
+                    files it left, as another program's may be there
         """
         # this series' own record, made on first use and changed in place
         put_back = self.__dict__.setdefault("_put_back", {})
         count = put_back[snum][0] if snum in put_back else 0
         put_back[snum] = (count + 1, written)
+        self.__dict__.setdefault("_put_back_job", {})[snum] = job
 
     def sectionPutBack(self, snum : int) -> tuple:
         """(how many times a failed trace import put section snum's file back,
         sectionFileDigest of what that import had written to it, or None)
         (markSectionPutBack)."""
         return self.__dict__.get("_put_back", {}).get(snum, (0, None))
+
+    def putBackJob(self, snum : int) -> str:
+        """What was undone when section snum was last put back
+        (markSectionPutBack)."""
+        return self.__dict__.get("_put_back_job", {}).get(snum, "import")
 
     ## What the series step running on this series is doing, in the user's
     ## terms, or None (see seriesStep); saveJser refuses meanwhile

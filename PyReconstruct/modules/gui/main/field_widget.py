@@ -542,7 +542,7 @@ class FieldWidget(QWidget, FieldWidgetView):
         if refused is not None:
             self.held_notice_section = None
             field_widget_2_trace.notify(
-                field_widget_2_trace.heldSectionNotice(refused))
+                field_widget_2_trace.heldSectionNotice(self.series, refused))
             self.single_click = False
             return
 

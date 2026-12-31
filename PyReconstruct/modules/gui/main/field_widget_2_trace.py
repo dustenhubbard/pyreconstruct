@@ -7,6 +7,7 @@ from .context_menu_list import get_context_menu_list_trace
 from PySide6.QtWidgets import QInputDialog
 
 from PyReconstruct.modules.datatypes import Trace, Flag, Points, Ztrace
+from PyReconstruct.modules.datatypes.section import putBackJob
 from PyReconstruct.modules.datatypes.trace import copyObjDefaults
 from PyReconstruct.modules.gui.dialog import (
     QuickDialog,
@@ -43,12 +44,13 @@ FOCUS_NOTHING_SHOWN = (
 )
 
 
-def heldSectionNotice(n : int) -> str:
+def heldSectionNotice(series, n : int) -> str:
     """What an edit refused on a held copy of section n says
     (refuseHeldSection)."""
+    after = "the failed import" if putBackJob(series, n) == "import" else "it tried to undo a new alignment"
     return (
         f"Section {n} cannot be edited. PyReconstruct could not read it again "
-        "after the failed import.\n\n"
+        f"after {after}.\n\n"
         f"To read it again, go to two other sections and then back to section {n}."
     )
 
@@ -100,7 +102,7 @@ def refuseHeldSection(field) -> bool:
         return False
     inner = getattr(field, "interaction_depth", 0) > 0
     if not (inner and getattr(field, "held_notice_shown", False)):
-        notify(heldSectionNotice(section.n))
+        notify(heldSectionNotice(field.series, section.n))
     field.held_notice_shown = inner
     return True
 

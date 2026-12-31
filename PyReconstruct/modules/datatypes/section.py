@@ -64,16 +64,10 @@ def sectionPutBack(series, n : int) -> tuple:
     return (0, None) if get is None else get(n)
 
 
-def markSectionUnknown(series, n : int, written):
-    """Note that a section's file may be another program's: undoing a
-    realignment could not read it, or found it changed again. Save then
-    refuses the copies read before now (Section._readBeforePutBack).
-
-        Params:
-            written (bytes): sectionFileDigest of what the realignment wrote
-    """
-    series.markSectionPutBack(n, written)
-    series.__dict__.setdefault("_unknown_files", {})[n] = sectionPutBack(series, n)[0]
+def putBackJob(series, n : int) -> str:
+    """Series.putBackJob, or "import" for a stand-in series."""
+    get = getattr(series, "putBackJob", None)
+    return "import" if get is None else get(n)
 
 
 def markBCProfilesUnconfirmed(series, n : int):
@@ -85,7 +79,7 @@ def markBCProfilesUnconfirmed(series, n : int):
 
 class ChangedAfterFailedImport(RuntimeError):
     """A copy of a section read before a failed trace import put its file
-    back (or a realignment could not, markSectionUnknown) was changed, and
+    back, or a realignment was undone, was changed, and
     Section.save did not write it."""
 
 
@@ -1978,16 +1972,17 @@ class Section():
         digest = sectionFileDigest(data)
         if digest != written and digest != getattr(self, "_refused_digest", None):
             self._refused_digest = digest
-            if self.series.__dict__.get("_unknown_files", {}).get(self.n) == count:
+            if putBackJob(self.series, self.n) != "import":
+                # also for a copy that nobody edited: what was written may
+                # never have reached the file, so the two digests can differ
                 raise ChangedAfterFailedImport(
-                    f"Section {self.n} was not saved. Its file was locked, or "
-                    "another program changed it, while PyReconstruct undid a "
-                    "new alignment. PyReconstruct cannot tell whose file it "
-                    "is now. The copy in the window is older and was changed "
-                    "after that, so saving it could remove the changes of the "
-                    "other program. Save again to save the series without the "
-                    "changes made to this copy, or note them and open the "
-                    "series again."
+                    f"Section {self.n} was not saved. PyReconstruct tried to "
+                    "undo a new alignment and could not confirm that this "
+                    "copy matches the file. The file may have changes from "
+                    "another program, and saving the copy could remove them. "
+                    "If you changed this section, note your changes. Then "
+                    "save again to save the series without this copy, and "
+                    "open the series again."
                 )
             raise ChangedAfterFailedImport(
                 f"Section {self.n} was not saved. Its copy in the window was "

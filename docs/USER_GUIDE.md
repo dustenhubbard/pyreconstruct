@@ -2073,6 +2073,9 @@ alignment for that object. In it, runs of sections move until the steps are
 gone. The images and the traces move together, so each trace stays on its
 structure. The initial alignment does not change.
 
+**CAUTION: Save the series before you use this command. If another program changes
+a section file before PyReconstruct makes a copy of it, you can lose unsaved work.**
+
 1. Go to a section in a run that is in the correct position.
 2. Select the trace of the object.
 3. Select **Alignments ▸ Align around object…**.
@@ -2110,6 +2113,10 @@ the new alignment, use **Undo** (`Cmd+Z`).
 - A section without the object moves with the run before it, or with the first
   run.
 - The new alignment is correct near the object. Farther away it can be incorrect.
+- If another program changes a section file during this command, PyReconstruct stops
+  and tries to undo its changes. It keeps the changed file. Some sections can still
+  have the new alignment. If PyReconstruct has a different copy from before the
+  change, the message gives the folder that contains the copy.
 
 To move one section more, press `Cmd+D` and use the arrow keys
 ([Adjusting a section's transform](#adjusting-a-sections-transform)). If the
