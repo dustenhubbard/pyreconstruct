@@ -7402,20 +7402,6 @@ class Series():
             for l in default_traces
         ]
     
-    def getRecentSegGroup(self) -> str:
-        """Return the most recent segmentation group name.
-        
-            Returns:
-                (str): the name of the most recent segmentation group
-        """
-        g = None
-        for group in self.object_groups.getGroupList():
-            if group.startswith("seg_") and (
-                g is None or group > g
-            ):
-                g = group
-        return g
-    
     def logTransformChange(self, snum : int, alignment : Optional[str] = None):
         """Log a change to one section's transform, naming the alignment.
 
