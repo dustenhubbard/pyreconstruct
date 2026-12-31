@@ -1,2 +1,2 @@
-- **Changing sections after an edit is faster in a large series.** Commands on
-  traces that save first are faster too.
+- **Changing sections after an edit can be faster in a large series.** So can
+  commands on traces that save the section first.

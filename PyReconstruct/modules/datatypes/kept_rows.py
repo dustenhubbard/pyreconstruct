@@ -1,17 +1,18 @@
 """What a section keeps from its last save, so that the next one does the slow
 work only for the traces that changed.
 
-Once a series has an edit, every section change saves the section it leaves
-and the B section, and most commands on traces save both first. Most of their
-traces are the same as at the save before. A save still looks at every trace,
-so a change made by a script counts like any other. It writes a trace's row
-again, and checks its row in the columnar store, only when the trace is not
-made of the very same objects as before (`Trace.keptRow`).
+Once a series has an edit, every section change saves the section it leaves,
+and the B section if one is open, and most commands on traces save them first.
+Most of their traces are the same as at the save before. A save still looks at
+every trace, so a change made by a script counts like any other. It writes a
+trace's row again, and checks its row in the columnar store, only when the
+trace is not made of the very same objects as before (`Trace.keptRow`).
 
-A `KeptRows` is filled by one save and takes the place of the last one only
-once that save has written the file and checked the store
-(`Section._rebuildColumnarStoreForSave`). A save that fails or is stopped
-before then leaves the old one, so the next save sees every change since.
+This is only for speed, so when in doubt nothing is kept. A save takes the last
+one's `KeptRows` out as it starts, and puts its own in the section as the last
+thing it does (`Section._afterWrite`). After a save that failed or was stopped,
+whatever the reason, or one during which other code could change the section
+(`Section.before_replace`), the next save does all the work again.
 """
 
 from operator import is_
@@ -20,10 +21,6 @@ from typing import Optional
 from PyReconstruct.modules.constants.fast_json import orjson_dumps
 
 from .columnar_store import CheckedColumns, SectionColumns
-
-
-class RowRefused(Exception):
-    """orjson refused a trace's row, so the section is written by the stdlib."""
 
 
 class KeptRows():
@@ -52,19 +49,13 @@ class KeptRows():
             Params:
                 name (str): the contour's name
                 traces (iterable): its traces
-            Raises:
-                RowRefused: orjson cannot write one of them
         """
         before = {} if self.last is None else self.last.rows
         written, contour = [], []
         for trace in traces:
-            try:
-                kept = trace.keptRow(before.get(trace))
-            except Exception as error:
-                raise RowRefused from error
-            self.rows[trace] = kept
-            contour.append(kept)
-            written.append(trace.getList(include_name=False) if kept is None else kept[3])
+            row, self.rows[trace] = trace.keptRow(before.get(trace))
+            contour.append(self.rows[trace])
+            written.append(row)
         self.contours.append((name, contour))
         return written
 
@@ -102,7 +93,7 @@ class KeptRows():
         ]
 
     def finish(self, checked : CheckedColumns):
-        """The save is done: note the store as checked, and let go of the last."""
+        """Note the store as checked, and let go of the last save's rows."""
         self.checked = checked
         self.last = None
 

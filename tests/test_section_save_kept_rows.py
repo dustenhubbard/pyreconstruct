@@ -3,10 +3,12 @@ the slow work again only for the traces that changed.
 
 Every save still looks at every trace. The file it writes, the store it leaves
 and the ids it records must be the ones a save that starts from nothing gives,
-however a trace was changed, and after a save that failed or was stopped.
+however a trace was changed. A save that failed or was stopped keeps nothing,
+and once its file is written the deletes and the field's copies follow it.
 """
 import copy
 import random
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -20,8 +22,10 @@ from PyReconstruct.modules.datatypes.columnar_store import SectionColumns
 from PyReconstruct.modules.datatypes.contour import Contour
 from PyReconstruct.modules.datatypes.flag import Flag
 from PyReconstruct.modules.datatypes.section import Section, _storeDrift
+from PyReconstruct.modules.datatypes.series_data import SeriesData
 from PyReconstruct.modules.datatypes.trace import Trace
 from PyReconstruct.modules.datatypes.trace_id import sectionFileDigest
+from PyReconstruct.modules.gui.main.field_widget_1_base import FieldWidgetBase
 
 TRACES = 40
 
@@ -56,8 +60,12 @@ def _file(section):
         return f.read()
 
 
-def _checkSaved(section):
-    """The file, the store and the ids are what a save from nothing gives."""
+def _checkSaved(section, ids_known=True):
+    """The file, the store and the ids are what a save from nothing gives.
+
+    With `ids_known` False no ids are recorded for the file: they are derived
+    at each load, as for a file changed by something else.
+    """
     data = _file(section)
     assert data == fast_dumps(section.getDict())
     fresh = SectionColumns.fromSection(section)
@@ -66,7 +74,12 @@ def _checkSaved(section):
         for trace, row in zip(section.contours[name], fresh.rowsForContour(name))
     }
     assert _storeDrift(section._columns, section._column_rows, fresh, fresh_rows) == []
-    digest, ids = section.series.trace_id_issuer.sectionRecord(section.n)[0][1]
+    known, saved, _ = section.series.trace_id_issuer.sectionRecord(section.n)[0]
+    assert known == sectionFileDigest(data)
+    if not ids_known:
+        assert not isinstance(saved, tuple)
+        return
+    digest, ids = saved
     assert digest == sectionFileDigest(data)
     assert ids == {
         name: [section.traceID(trace) for trace in section.contours[name]]
@@ -305,13 +318,13 @@ def test_every_value_a_row_holds_counts():
                "points": [(5.0, 5.0)], "tags": {"t"}, "fill_mode": ["solid", "none"]}
     trace = _trace("obj", 1)
     assert set(vars(trace)) - {"obj_defaults"} == set(changes)
-    kept = trace.keptRow()
-    assert trace.keptRow(kept) is kept
+    row, kept = trace.keptRow()
+    assert trace.keptRow(kept) == (row, kept)
     for attribute, value in changes.items():
         changed = trace.copy()
-        assert changed.keptRow(kept) is kept
+        assert changed.keptRow(kept)[1] is kept
         setattr(changed, attribute, value)
-        assert changed.keptRow(kept) is not kept, attribute
+        assert changed.keptRow(kept)[1] is not kept, attribute
 
 
 class Shown(list):
@@ -334,17 +347,37 @@ class Shown(list):
 def test_the_same_values_held_another_way_count(values):
     trace = _trace("obj", 1)
     trace.fill_mode = list("ab")
-    kept = trace.keptRow()
+    _, kept = trace.keptRow()
     for attribute, value in values.items():
         setattr(trace, attribute, value)
-    assert trace.keptRow(kept) is not kept
+    assert trace.keptRow(kept)[1] is not kept
 
 
 def test_points_of_another_class_are_not_kept():
     trace = _trace("obj", 1)
-    kept = trace.keptRow()
+    _, kept = trace.keptRow()
     trace.points = Shown(trace.points)
-    assert trace.keptRow(kept) is None
+    assert trace.keptRow(kept) == (trace.getList(include_name=False), None)
+
+
+@pytest.mark.parametrize("points", [[(1, 2), (3, 4)], [[1.0, 2.0], [3.0, 4.0]]], ids=["whole numbers", "lists"])
+def test_a_row_that_cannot_be_kept_is_made_once_a_save(section, work, points):
+    section.contours["obj05"][0].points = points
+    for _ in range(2):
+        work.clear()
+        _save(section)
+        assert _did(work, "row") == {"row": 1}
+        _checkSaved(section)
+
+
+def test_a_section_with_no_row_to_keep_keeps_nothing(section):
+    for trace in section.tracesAsList():
+        trace.points = [(int(x), int(y)) for x, y in trace.points]
+    section.resyncColumnarStore()
+    for _ in range(2):
+        _save(section)
+        assert section._kept is None
+        _checkSaved(section)
 
 
 # --- the store changed, by its writers or around them -----------------------
@@ -356,6 +389,8 @@ STORE_CHANGES = {
     "the color view": lambda s, t, row: s._columns.colorColumn.__setitem__((row, 1), 99),
     "the fill mode view": lambda s, t, row: s._columns.fillModeColumn.__setitem__(row, 4),
     "a coordinate array": lambda s, t, row: s._columns.getCoordinates(row).__setitem__((0, 0), 99.0),
+    "the same bytes as whole numbers": lambda s, t, row: setattr(s._columns.getCoordinates(row), "dtype", np.int64),
+    "the same bytes in another order": lambda s, t, row: setattr(s._columns.getCoordinates(row), "dtype", ">f8"),
     "coordinates": lambda s, t, row: s._columns.setCoordinates(row, [(0.0, 0.0)]),
     "tags": lambda s, t, row: s._columns.setTags(row, {"store"}),
     "a name": lambda s, t, row: s._columns.setAttribute(row, "name", "elsewhere"),
@@ -375,6 +410,14 @@ def test_a_store_that_moved_away_from_its_traces_is_put_right(section, change, c
     assert "had drifted" in capsys.readouterr().err
     assert _file(section) == before
     _checkSaved(section)
+
+
+def test_the_same_bytes_in_another_shape_are_other_points(section):
+    checked, columns = section._kept.checked, section._columns
+    row = section._column_rows[section.contours["obj05"][0]]
+    assert row not in checked.changedRows(columns, [row])
+    columns.getCoordinates(row).shape = (2, 3)
+    assert row in checked.changedRows(columns, [row])
 
 
 def test_a_fill_mode_the_store_keeps_outside_its_column_is_put_right(section, capsys):
@@ -477,11 +520,11 @@ def test_a_refused_value_beside_kept_rows_writes_the_whole_section_as_before(
 
 
 def test_a_value_no_writer_takes_still_raises_and_keeps_the_file(section):
-    before, kept = _file(section), section._kept
+    before = _file(section)
     section.comment = object()
     with pytest.raises(TypeError):
         _save(section)
-    assert _file(section) == before and section._kept is kept
+    assert _file(section) == before and section._kept is None
 
 
 def test_rows_written_with_ids_are_not_kept(section, monkeypatch):
@@ -531,6 +574,7 @@ STOPS = {
     "stopped at the few rows": _stopAt("_checkFewRows", "before"),
     "stopped in the rebuild": _stopAt("_rebuildColumnarStore", "after"),
     "stopped at the ids": _stopAt("_recordSavedTraceIDs", "before"),
+    "stopped at the deletes": _stopAt("_noteWritten", "before"),
 }
 
 
@@ -540,19 +584,13 @@ def test_the_save_after_a_stopped_one_sees_every_change_since(section, monkeypat
     # each trace is left hidden in the store and shown again on the trace, or
     # the other way round, so that only the store can tell
     traces = section.tracesAsList()
-    kept, rows, entries = section._kept, dict(section._kept.rows), list(section._kept.contours)
     for trace in traces[:changed]:
         section.setTraceAttribute(trace, "hidden", True)
     traces[-1].points[0] = (55.0, 55.0)
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, pytest.raises((OSError, KeyboardInterrupt)):
         stop(patch)
-        try:
-            _save(section)
-        except (OSError, KeyboardInterrupt):
-            pass
-    # what was kept is not touched, whether or not it was replaced
-    assert kept.rows == rows and kept.contours == entries
-    assert section._finishing is None
+        _save(section)
+    assert section._kept is None and section._finishing is None
     for trace in traces[:changed]:
         trace.hidden = False
     _save(section)
@@ -562,23 +600,22 @@ def test_the_save_after_a_stopped_one_sees_every_change_since(section, monkeypat
 
 
 @pytest.mark.parametrize("error", [OSError(28, "No space left"), KeyboardInterrupt()], ids=["refused", "stopped"])
-def test_a_write_that_did_not_reach_the_file_leaves_what_was_kept(section, monkeypatch, error, work):
-    before, kept, checked = _file(section), section._kept, section._kept.checked
+def test_a_write_that_did_not_reach_the_file_keeps_nothing(section, monkeypatch, error, work):
+    before = _file(section)
     trace = section.contours["obj05"][0]
     trace.points[0] = (55.0, 55.0)
     with monkeypatch.context() as patch, pytest.raises(type(error)):
         _stopReplace(patch, "before", error)
         _save(section)
-    assert _file(section) == before
-    assert section._kept is kept and kept.checked is checked
+    assert _file(section) == before and section._kept is None
     work.clear()
     _save(section)
-    assert _did(work, "row", "build") == {"row": 1, "build": 1}  # its row is stale
+    assert _did(work, "row", "build") == {"row": TRACES, "build": 1}
     _checkSaved(section)
 
 
 @pytest.mark.parametrize("error", [OSError(5, "I/O error"), KeyboardInterrupt()], ids=["error", "stopped"])
-def test_a_write_that_reached_the_file_is_finished_and_kept(section, monkeypatch, error, work):
+def test_a_write_that_reached_the_file_is_finished_and_keeps_nothing(section, monkeypatch, error, work):
     trace = section.contours["obj05"][0]
     section.setTraceGeometry(trace, [(55.0, 55.0), (56.0, 57.0)])
     with monkeypatch.context() as patch, pytest.raises(type(error)):
@@ -587,7 +624,127 @@ def test_a_write_that_reached_the_file_is_finished_and_kept(section, monkeypatch
     _checkSaved(section)
     work.clear()
     _save(section)
-    assert _did(work) == {"row": 0, "check": 0, "build": 0, "hash": 0}
+    assert _did(work) == {"row": TRACES, "check": 0, "build": 1, "hash": 1}
+    _checkSaved(section)
+
+
+@pytest.mark.parametrize("changed", [1, 30])
+def test_a_save_with_no_memory_for_what_it_keeps_goes_on_without(section, monkeypatch, changed, work):
+    section.hideTraces(section.tracesAsList()[:changed], log_event=False)
+    with monkeypatch.context() as patch:
+        failed = _failSnapshot(patch, MemoryError())
+        _save(section)
+    assert failed
+    assert section._kept is None
+    _checkSaved(section)
+    work.clear()
+    _save(section)
+    assert _did(work, "row", "build") == {"row": TRACES, "build": 1}
+    _checkSaved(section)
+
+
+def _failSnapshot(patch, error):
+    """The copy of the store's columns cannot be made. Gives the times it was tried."""
+    failed = []
+
+    def fail(*args):
+        failed.append(args)
+        raise error
+    patch.setattr(columnar_store.CheckedColumns, "__init__", fail)
+    return failed
+
+
+# --- the section changed while its file is put in place ---------------------
+
+@pytest.mark.parametrize("change, back", [
+    (lambda s, t: s.setTraceGeometry(t, [(9.0, 9.0), (8.0, 8.0), (7.0, 7.0)]),
+     lambda t, was: setattr(t, "points", was)),
+    (lambda s, t: s.setTraceAttribute(t, "hidden", True), lambda t, was: setattr(t, "hidden", False)),
+], ids=["points", "hidden"])
+def test_an_edit_while_the_file_is_put_in_place_is_not_taken_for_the_row_written(
+        section, change, back, capsys):
+    trace = section.contours["obj05"][0]
+    was = trace.points
+    section.comment = "a new file"
+    section.before_replace = lambda: change(section, trace)
+    _save(section)
+    del section.before_replace
+    # taken back on the trace alone: the store still has the edit
+    back(trace, was)
+    _save(section)
+    assert "had drifted" in capsys.readouterr().err
+    _checkSaved(section)
+
+
+# --- a pass over the sections that is stopped once its file is written ------
+
+def _fieldHolding(series, n):
+    """The parts of a field that holds a copy of a section and hears of a pass."""
+    class Field:
+        holdPassCopy = FieldWidgetBase.holdPassCopy
+        refreshPassWrite = FieldWidgetBase.refreshPassWrite
+
+        def roiDataChanged(self):
+            pass
+
+    field = Field()
+    field.series, field.section, field.b_section = series, series.loadSection(n), None
+    field.section_layer = SimpleNamespace(section=field.section)
+    field.table_manager = SimpleNamespace(changeSection=lambda section: None)
+    series.setPassWriteHook(field.refreshPassWrite)
+    return field
+
+
+def _failStep(name, owner=Section):
+    def fail(patch, error):
+        failed = []
+
+        def stopped(self, *args):
+            failed.append(name)
+            raise error
+        patch.setattr(owner, name, stopped)
+        return failed
+    return fail
+
+
+@pytest.mark.parametrize("error", [MemoryError(), KeyboardInterrupt()], ids=["no memory", "stopped"])
+@pytest.mark.parametrize("fail", [
+    _failStep("fileHolds", SeriesData), _failStep("_rebuildColumnarStore"), _failSnapshot,
+    _failStep("_recordSavedTraceIDs"),
+], ids=["the note of the file", "the store", "what is kept", "the ids"])
+@pytest.mark.parametrize("few", [False, True], ids=["all rows", "few rows"])
+def test_an_object_a_pass_deleted_does_not_come_back_with_the_fields_copy(
+        section, real_series, monkeypatch, few, fail, error, capsys):
+    n = section.n
+    section.save()
+    field = _fieldHolding(real_series, n)
+    raised = None
+    try:
+        for _, passed in real_series.enumerateSections(show_progress=False, section_numbers=[n]):
+            if few:
+                passed.save()
+                assert passed._kept is not None
+            passed.removeContour("obj05")
+            # and one row for the save to check
+            passed.hideTraces([passed.contours["obj06"][0]])
+            if few and fail is not _failSnapshot:
+                # a store the few rows do not settle, so the rebuild is reached
+                passed.contours["obj07"][0].hidden = True
+            with monkeypatch.context() as patch:
+                failed = fail(patch, error)
+                passed.save()
+    except (MemoryError, KeyboardInterrupt) as stopped:
+        raised = stopped
+    assert failed
+    # an error of what is only kept for speed is none of the save's
+    assert raised is (None if fail is _failSnapshot and type(error) is MemoryError else error)
+    assert field.section is not section and "obj05" not in field.section.contours
+    assert (n, "obj05") not in real_series.data.unwritten
+    assert "obj05" not in real_series.data["objects"]
+    field.section.save()
+    assert b'"obj05"' not in _file(field.section)
+    # a save stopped before it recorded the ids is one the issuer never heard of
+    _checkSaved(field.section, ids_known=raised is None)
 
 
 # --- many edits in a row ----------------------------------------------------

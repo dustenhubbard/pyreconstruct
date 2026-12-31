@@ -20,7 +20,7 @@ from .transform import Transform
 from .log import LogSetPair
 from .trace_id import sectionFileDigest
 from .columnar_store import CheckedColumns
-from .kept_rows import KeptRows, RowRefused, rowsToCheck
+from .kept_rows import KeptRows, rowsToCheck
 
 from PyReconstruct.modules.calc import (
     getDistanceFromTrace,
@@ -311,11 +311,12 @@ def seriesMag(mags) -> float:
 ## REBUILD AT SAVE, NOT COMPARE, AND EXACTLY WHAT IT BUYS
 ## ------------------------------------------------------
 ## Because the count kept being wrong, `save()` stopped asking whether the store
-## already agrees with the object model and now simply REBUILDS it from the
-## object model instead (`_rebuildColumnarStoreForSave`, called where the
-## comparison used to run). The object model is authoritative; the store is
-## derived from it; so there is nothing left to compare, and the store cannot be
-## stale at `save()` time whenever a store can be built from the section at all.
+## already agrees with the object model and now REBUILDS it from the object
+## model instead (`_rebuildColumnarStoreForSave`, called where the comparison
+## used to run), unless few rows can differ and those match (below). The object
+## model is authoritative; the store is derived from it; so there is nothing
+## left to compare, and the store cannot be stale at `save()` time whenever a
+## store can be built from the section at all.
 ##
 ## **What that removes, precisely:** an out-of-class edit can no longer leave a
 ## section unsaveable, and can no longer abort a multi-section operation partway
@@ -390,7 +391,8 @@ def seriesMag(mags) -> float:
 ## at the next save compares both with what is there now. Up to a tenth of the
 ## rows are then checked one by one (`_checkFewRows`). This trusts no report of
 ## an edit, so an out-of-class edit is still found, and one that left the store
-## wrong still goes through the rebuild and its warning.
+## wrong still goes through the rebuild and its warning. A save that did not go
+## the ordinary way keeps nothing, and the next one rebuilds.
 ##
 ## One thing that has NOT changed: the rebuild runs AFTER the write, for the
 ## same reason the comparison did. A fault in the derived copy must never cost a
@@ -819,8 +821,8 @@ class Section():
     ## Why an autosegmentation skipped this section, as the pipeline that
     ## made the series wrote it; "" when it did not. The app only reads it.
     autoseg_skipped = ""
-    ## What the last finished save wrote and checked, for the next one, and
-    ## what the save now finishing wrote (kept_rows.py)
+    ## What the last save wrote and checked, if all of it went well, and what
+    ## the save now finishing wrote (kept_rows.py)
     _kept : Optional[KeptRows] = None
     _finishing : Optional[KeptRows] = None
 
@@ -1768,27 +1770,33 @@ class Section():
                 section_file.flush()
                 os.fsync(section_file.fileno())
    
-    def _bytesToSave(self) -> tuple:
+    def _bytesToSave(self, last : Optional[KeptRows]) -> tuple:
         """The bytes of the section file, and the rows to keep for the next save.
 
         Compact, to cut the cost of writing them and of reading them back on
         every saveJser. A row the last save wrote is copied, not written
-        again. If orjson refuses any part, the whole document comes from the
-        stdlib, which cannot copy a row, so everything is written again.
+        again. If that fails anywhere, the section is written whole and
+        nothing is kept: orjson can refuse a value, and the stdlib, which then
+        writes the document, cannot copy a row. With `before_replace` set,
+        other code runs before the store is checked and may change a trace
+        whose row is made here, so nothing is kept either.
 
+            Params:
+                last (KeptRows): what the last save kept, or None
             Returns:
                 (tuple): the bytes, and the KeptRows or None
         """
-        if have_orjson() and not keyed_rows_default():
-            kept = KeptRows(self._kept)
+        if have_orjson() and self.before_replace is None:
+            kept = KeptRows(last)
             try:
                 d = self.getDict(kept=kept)
                 data = fast_dumps(d)
-            except (RowRefused, TypeError):
+                if any(kept.rows.values()):
+                    kept.noteRest(d)
+                    return data, kept
+                return data, None  # no row that can be kept, or rows with ids
+            except Exception:
                 pass
-            else:
-                kept.noteRest(d)
-                return data, kept
         return fast_dumps(self.getDict()), None
 
     def save(self, update_series_data=True):
@@ -1835,9 +1843,10 @@ class Section():
         # fails puts back the profiles the series data had.
         cached = self.series.data["sections"].get(self.n) if update_series_data else None
         profiles = None if cached is None else cached["bc_profiles"]
-        # the bytes of the write started below, if one is, and their rows
+        # the bytes of the write started below, if one is
         writing = None
-        kept = None
+        # taken out until this save is done: one that fails leaves nothing
+        kept, self._kept = self._kept, None
         # the state of the file written (_writeFile)
         self._written_state = None
         try:
@@ -1845,7 +1854,7 @@ class Section():
             if update_series_data:
                 self.series.data.updateSection(self, update_traces=True, hold_deletes=True)
 
-            data, kept = self._bytesToSave()
+            data, kept = self._bytesToSave(kept)
             # Every section change saves the section left and the B section, and
             # once anything in the series is edited it does so on every step. A
             # section whose file already holds these bytes is not written again:
@@ -1873,7 +1882,7 @@ class Section():
                         markBCProfilesUnconfirmed(self.series, self.n)
                 raise
             try:
-                self._afterWrite(writing, self._written_state, kept)
+                self._afterWrite(writing, self._written_state)
             except BaseException:
                 # the write's error is the one raised
                 raise error
@@ -1892,8 +1901,9 @@ class Section():
         # existed to police was wrong four times running, so the
         # question is no longer asked: the store is rebuilt from the object
         # model, which owns every value, and cannot then be stale whenever a
-        # store can be built from the section at all. The module header sets
-        # out what that removes, what it does not, and the one shape (an
+        # store can be built from the section at all. (When only few rows can
+        # differ, those are compared instead: see EVERY SAVE below.) The module
+        # header sets out what that removes, what it does not, and the one shape (an
         # out-of-class rename) where no store can be built and the section
         # keeps the one it had with a warning in the log instead.
         #
@@ -1946,17 +1956,34 @@ class Section():
                 state (tuple): the state of that file (SeriesData.fileState)
                 kept (KeptRows): the rows in those bytes, for the next save
         """
-        self.series.data.fileHolds(self, state)
-
         self._finishing = kept
         try:
+            self.series.data.fileHolds(self, state)
             self._rebuildColumnarStoreForSave()
 
-            # before the hook below: a field copy it reloads gets these same ids
+            # before _noteWritten: a field copy it reloads gets these same ids
             self._recordSavedTraceIDs(data)
+        except BaseException as error:
+            # The file has these bytes all the same. Left out, the next save
+            # of a copy the field holds would bring back what a pass deleted.
+            try:
+                self._noteWritten()
+            except BaseException:
+                raise error  # the first one
+            raise
         finally:
             self._finishing = None
 
+        self._noteWritten()
+        # last, so only a save that went well leaves anything
+        if kept is not None and kept.checked is not None:
+            self._kept = kept
+
+    def _noteWritten(self):
+        """Finish what waited for the section file to be written: the deletes,
+        and the copies of the section the field holds. The deletes go by the
+        traces and the field reads the file again, so both are right even when
+        the store could not be checked."""
         try:
             self.series.data.finishDeletes(self)
         finally:
@@ -2342,7 +2369,7 @@ class Section():
 
         The work behind `resyncColumnarStore` (the public repair), behind
         `replaceContours` (undo, redo and import) and behind
-        `_rebuildColumnarStoreForSave` (the rebuild every `save()` runs). Read
+        `_rebuildColumnarStoreForSave` (the rebuild a `save()` runs). Read
         `resyncColumnarStore`'s docstring for the generation-counter and
         identity-map reasoning, which belongs to this method and is documented
         there because that is the name callers use.
@@ -2687,17 +2714,19 @@ class Section():
         except Exception:
             return False
         kept.finish(checked)
-        self._kept = kept
         return True
 
     def _keepChecked(self):
-        """Keep this save's rows for the next one, now that a rebuild has made
-        sure that every row of the store matches its trace."""
+        """Note the store for the next save, now that a rebuild has made sure
+        that every row of it matches its trace. If that fails, for want of
+        memory say, this save keeps nothing and goes on."""
         kept = self._finishing
         if kept is not None:
             columns : Any = self._columns
-            kept.finish(CheckedColumns.ofTraces(columns, self._column_rows))
-            self._kept = kept
+            try:
+                kept.finish(CheckedColumns.ofTraces(columns, self._column_rows))
+            except Exception:
+                pass
 
     def _warnAboutTheStore(self, message : str):
         """Report a save-time store problem where a user can retrieve it.

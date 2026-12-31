@@ -116,7 +116,7 @@ this small:
 The one path that did **not** keep them in step was `fromSection`, which walked
 `sorted(section.contours, key=str)` and therefore built every rebuilt store's
 index in sorted key order regardless of what the section's own order was. That
-mattered more than it sounds: every `save()` rebuilds the store, so a session's
+mattered more than it sounds: every `save()` rebuilt the store, so a session's
 insertion order was erased several times a second. `fromSection` now seeds the
 index's keys from `section.contours` before it appends anything -- see the
 method -- which fixes the key ORDER without moving a single row NUMBER.
@@ -508,13 +508,14 @@ def _traceCoordinates(trace, carried=None) -> "np.ndarray | list":
     """A trace's points as an `(n, 2)` float64 array, reused while they are
     the same point objects.
 
-    Every save rebuilds the section's store from its traces, and once a series
-    has an edit every section change saves two sections, most of whose traces
-    have not changed since the store was last built; converting their points
-    is most of a rebuild. The array is kept beside the point objects it came
-    from and used again only when the trace's points list holds the very same
-    objects in the same order, and every one is a tuple whose values are
-    floats or ints: such a tuple cannot change, so the same objects give the
+    A save can rebuild the section's store from its traces, and once a series
+    has an edit every section change saves the section it leaves, and the B
+    section if one is open. Most of their traces have not changed since the
+    store was last built; converting their points is most of a rebuild. The
+    array is kept beside the point objects it came from and used again only
+    when the trace's points list holds the very same objects in the same
+    order, and every one is a tuple whose values are floats or ints: such a
+    tuple cannot change, so the same objects give the
     same array. A list with any other object, a moved or replaced point
     included, is converted again. The types are checked at the first reuse
     rather than when the array is kept, which a section load does for every
@@ -782,7 +783,7 @@ class SectionColumns():
         What does need to change is the index's KEY order, which is the only
         place between-contour order lives (module docstring). Sorting the
         append walk sorted the keys with it, so every rebuild -- and that
-        includes every `save()` -- threw away the section's own contour order
+        included every `save()` -- threw away the section's own contour order
         and replaced it with the file's. Seeding the keys from
         `section.contours` first, in the section's order, and then appending in
         sorted order gives both: `setdefault` in `appendRow` finds every key
@@ -806,7 +807,9 @@ class SectionColumns():
         same trace, edited" into "a different trace" to anything that later
         merges, which is the one property `trace_id.py` says a merge cannot
         lose. It also leaked the outgoing id into the issuer's taken-set, so a
-        long session's index filled with ids no row held.
+        long session's index filled with ids no row held. (A save now leaves
+        the rebuild out when it can tell that the store is right without one,
+        `Section._checkFewRows`.)
 
         `carried_ids` is how a caller says which traces already have one. It is
         keyed on the `Trace` OBJECT, not on a name or a row number, because
@@ -1615,7 +1618,8 @@ class CheckedColumns():
     the read-only array its trace's points were read into (`heldCoordinates`).
 
     A drag retires a row for each trace at every step, so a store can hold far
-    more removed rows than live ones. Only the live ones are gone through.
+    more removed rows than live ones. The numeric columns are compared whole,
+    the tags and the coordinates only for the live rows.
     """
 
     def __init__(self, columns: SectionColumns, held: dict):
@@ -1686,9 +1690,12 @@ class CheckedColumns():
             if differs.any():
                 rows.update(np.nonzero(differs)[0].tolist())
         for row in live:
-            tags, coordinates = self._held.get(row, (None, None))
-            if (coordinates is None or tags is not columns._tags[row]
-                    or coordinates.tobytes() != columns.getCoordinates(row).tobytes()):
+            tags, held = self._held.get(row, (None, None))
+            now = columns.getCoordinates(row)
+            # the same bytes read as another type or shape are other points
+            if (held is None or tags is not columns._tags[row]
+                    or held.dtype != now.dtype or held.shape != now.shape
+                    or held.tobytes() != now.tobytes()):
                 rows.add(row)
         return rows
 

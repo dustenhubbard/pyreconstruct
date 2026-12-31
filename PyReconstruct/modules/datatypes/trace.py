@@ -544,9 +544,9 @@ class Trace():
         _ROUNDED[self] = (tuple(points), array("d", x), array("d", y))
         return x, y
 
-    def keptRow(self, kept : Optional[tuple] = None) -> Optional[tuple]:
-        """getList(include_name=False) as JSON, reused while the trace is made
-        of the same objects.
+    def keptRow(self, kept : Optional[tuple] = None) -> tuple:
+        """The trace's row to write, reused while the trace is made of the
+        same objects.
 
         A row is kept only when nothing it was made from can change in place:
         the points are tuples of two floats, and the name, the flags, the tags
@@ -557,15 +557,41 @@ class Trace():
         value of another class, whose own code would answer.
 
             Params:
-                kept (tuple): what this gave for the trace before, or None
+                kept (tuple): what this gave to keep for the trace before, or
+                    None
             Returns:
-                (tuple): `kept` itself if it still holds, or else the points,
-                    the other values, the tags and the row's JSON, ready to
-                    place in a document (orjson_fragment). None for a trace
-                    whose row cannot be kept
+                (tuple): the row, and what to keep for the next save. That is
+                    `kept` itself if it still holds, or else the points, the
+                    other values, the tags and the row's JSON, ready to place
+                    in a document (orjson_fragment). For a trace whose row
+                    cannot be kept: getList(include_name=False), and None
             Raises:
                 Exception: whatever orjson raises for a value it refuses
         """
+        if kept is not None:
+            values = self._rowValues()
+            was_points, was_values, was_tags, written = kept
+            if (values is not None
+                    and len(was_points) == len(self.points)
+                    and len(was_values) == len(values)
+                    and all(map(is_, was_values, values))
+                    and was_tags == self.tags
+                    and all(map(is_, was_points, self.points))):
+                return written, kept
+        row = self.getList(include_name=False)
+        # held only when every point is a tuple of two floats
+        rounded = _ROUNDED.get(self)
+        if rounded is None:
+            return row, None
+        values = self._rowValues()
+        if values is None or not _FIXED_TYPES.issuperset(map(type, values)):
+            return row, None
+        written = orjson_fragment(orjson_dumps(row))
+        return written, (rounded[0], values, frozenset(self.tags), written)
+
+    def _rowValues(self) -> Optional[tuple]:
+        """The values of the trace's row but its points and its tags, or None
+        if the trace or what holds its values is of a class of its own."""
         points, color, fill_mode, tags = self.points, self.color, self.fill_mode, self.tags
         if not (type(self) is Trace
                 and (type(points) is list or type(points) is LazyPoints)
@@ -574,24 +600,8 @@ class Trace():
                 and type(tags) is set
                 and all([type(tag) is str for tag in tags])):
             return None
-        values = (self._name, self.closed, self.negative, self.hidden,
-                  len(color), *color, *fill_mode)
-        if kept is not None:
-            was_points, was_values, was_tags, _ = kept
-            if (len(was_points) == len(points)
-                    and len(was_values) == len(values)
-                    and all(map(is_, was_values, values))
-                    and was_tags == tags
-                    and all(map(is_, was_points, points))):
-                return kept
-        if not _FIXED_TYPES.issuperset(map(type, values)):
-            return None
-        row = self.getList(include_name=False)
-        # held only when every point is a tuple of two floats
-        rounded = _ROUNDED.get(self)
-        if rounded is None:
-            return None
-        return rounded[0], values, frozenset(tags), orjson_fragment(orjson_dumps(row))
+        return (self._name, self.closed, self.negative, self.hidden,
+                len(color), *color, *fill_mode)
 
     def getXMLObj(self, xml_image_tform : XMLTransform = None, legacy_format : bool = False):
         """Returns the trace data as an XML object.
