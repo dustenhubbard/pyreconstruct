@@ -20,28 +20,35 @@ class CompleterBox(QComboBox):
         completer.setCaseSensitivity(Qt.CaseSensitive)
         self.check_text = not allow_new
         self.current_text = self.currentText()
+        self.edited = False  # True if the user typed current_text
         self.currentTextChanged.connect(self.checkText)
     
     def checkText(self, new_text : str):
-        """Ensure that text matches one of the options, or is being deleted."""
+        """Put back the last text if the new one starts no option and isn't a
+        shorter start of the last one. A row can open with any text."""
         if not self.check_text:
             return
         
+        line = self.lineEdit()
         if (
-            self.completer().currentCompletion() or self.findText(new_text) != -1
+            not (line.isModified() or self.current_text)  # what the row opens with
+            or self.completer().currentCompletion() or self.findText(new_text) != -1
             or self.current_text.startswith(new_text)
         ):
             self.current_text = new_text
+            self.edited = line.isModified()
         else:
             self.check_text = False
             self.setCurrentText(self.current_text)
+            line.setModified(self.edited)
             self.check_text = True
     
     def focusOutEvent(self, event):
-        """Complete the text if exactly one option starts with it. An empty or
-        ambiguous text stays as it is, for the window to check."""
+        """Complete a text the user typed if exactly one option starts with it.
+        Any other text stays as it is, for the window to check."""
         text = self.currentText()
-        if self.check_text and text and self.findText(text) == -1:
+        typed = self.check_text and self.lineEdit().isModified()
+        if typed and text and self.findText(text) == -1:
             options = [self.itemText(i) for i in range(self.count())]
             fits = [option for option in options if option.startswith(text)]
             if len(fits) == 1:

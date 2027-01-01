@@ -116,7 +116,7 @@ def test_added_row_still_restricts_when_the_field_restricts(parent):
 
     assert added.check_text is True
 
-    added.setCurrentText("bet")
+    added.lineEdit().insert("bet")  # as typed
     _blur(added)
 
     assert added.currentText() == "beta"

@@ -1,2 +1,2 @@
-- **Group and object pickers no longer choose a name that you did not.** An empty
-  row stays empty, and half a name that fits several is refused.
+- **Clearing the last group filter no longer filters by the first group.** In a
+  group or object picker, half a name that fits several is no longer completed.

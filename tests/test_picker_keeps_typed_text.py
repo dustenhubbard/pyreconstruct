@@ -210,7 +210,7 @@ def test_the_only_group_is_not_chosen_for_an_empty_row(
     for name in set(groups.getGroupList()) - {"zebra"}:
         groups.removeGroup(name)
 
-    assert answer(command, lambda p: (p.type(""), p.ok())) is None
+    assert answer(command, lambda p: (p.type("z"), p.type(""), p.ok())) is None
     assert chosen() == [] and not notices
 
 
@@ -308,11 +308,12 @@ def _pick_suggestion(picker):
     "steps, expected",
     [
         (lambda p: p.type("z"), "zebra"),
+        (lambda p: p.type("zq"), "zebra"),  # no name starts with zq
         (lambda p: p.type("vesicle"), "vesicle"),  # also the start of vesicles
         (_pick_from_list, "a_first_one"),
         (_pick_suggestion, "vesicles"),
     ],
-    ids=["one fits", "in full", "from the list", "a suggestion"],
+    ids=["one fits", "after a wrong key", "in full", "from the list", "a suggestion"],
 )
 def test_a_name_that_was_chosen_is_taken(windows, answer, notices, steps, expected):
     command, chosen = windows["Group Filters"]
@@ -381,3 +382,52 @@ def test_a_filter_whose_group_is_gone_is_not_replaced(
         assert chosen() == ["gone"]
     else:
         assert left is None and chosen() == [] and not notices
+
+
+@pytest.mark.parametrize(
+    "groups_left, then",
+    [
+        ("vesicles", "-"),
+        ("vesicles", "zebra"),
+        ("vesicles", "wrong key"),
+        (None, "-"),
+        (None, "wrong key"),
+    ],
+)
+def test_a_filter_outlives_its_group(
+    main_window, windows, answer, notices, groups_left, then
+):
+    """One longer name is left, or no group at all. Neither may replace or
+    clear the filter when OK is clicked."""
+    command, chosen = windows["Group Filters"]
+    table = main_window.field.table_manager.tables["object"][-1]
+    groups = main_window.series.object_groups
+
+    def choose(picker):
+        picker.type("vesicle")
+        picker.ok()
+
+    assert answer(command, choose) is None and chosen() == ["vesicle"]
+    assert answer(table.deleteGroup, choose) is None
+    assert "vesicle" not in groups.getGroupList()
+    if groups_left is None:
+        for name in groups.getGroupList():
+            groups.removeGroup(name)
+
+    def steps(picker):
+        if then == "wrong key":
+            QTest.keyClick(picker.rows[0].lineEdit(), Qt.Key_Q)
+            picker.front()
+        picker.ok()
+        assert picker.dialog.responses == []  # refused, so nothing was taken
+        assert notices == [NOT_AN_OPTION] and chosen() == ["vesicle"]
+        if then == "-":
+            picker.press("-")
+        elif then == "zebra":
+            picker.type("zebra")
+        if then != "wrong key":
+            picker.ok()
+
+    left = answer(command, steps)
+    expected = {"-": (None, []), "zebra": (None, ["zebra"])}
+    assert (left, chosen()) == expected.get(then, (["vesicle"], ["vesicle"]))
