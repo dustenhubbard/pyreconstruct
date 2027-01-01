@@ -2078,7 +2078,8 @@ Click **View options** to show these controls:
   scale** uses the section thickness and does not stretch the picture.
 - **Show the object's trace** shows or hides the colored lines.
 - **Redraw** reads the images and the traces again. Click it if a different
-  program changed an image, or the traces of a section that is not in the field.
+  program changed an image or the traces of a section. For the section in the
+  field and the section shown before it, **Redraw** uses the traces in memory.
 
 **Move the panel**
 

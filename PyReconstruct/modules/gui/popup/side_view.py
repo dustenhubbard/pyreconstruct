@@ -55,6 +55,7 @@ from PyReconstruct.modules.backend.view.side_view import (
     sectionSources,
 )
 from PyReconstruct.modules.datatypes import section_map
+from PyReconstruct.modules.gui.popup.armed_button import ArmedButton
 
 NO_ALIGNMENT = "No comparison"
 # a new cut shows this many sections on each side of the current one at most
@@ -601,7 +602,6 @@ class SideViewWindow(QDockWidget):
         self.cuts = {}
         self.drawn_with = None    # what the controls said then (_controls)
         self.told = None          # what the line on the arrow keys is about
-        self.pressed = False      # True while a button is held and that stays
         self.exposed = False      # False behind another panel's tab too
         self.redraw_waits = False  # for the panel to be seen again
 
@@ -777,9 +777,9 @@ class SideViewWindow(QDockWidget):
         # what the arrow keys do, while they can move what is shown
         self.keys_label = QLabel()
         self.keys_label.setWordWrap(True)
-        self.unlock_button = QPushButton("Unlock section")
+        self.unlock_button = ArmedButton("Unlock section", self.mainwindow.field)
         self.unlock_button.clicked.connect(self._unlock)
-        self.deselect_button = QPushButton("Deselect traces")
+        self.deselect_button = ArmedButton("Deselect traces", self.mainwindow.field)
         self.deselect_button.clicked.connect(self._deselect)
         self.keys_row = QWidget()
         keys = QHBoxLayout(self.keys_row)
@@ -788,9 +788,6 @@ class SideViewWindow(QDockWidget):
         keys.addWidget(self.unlock_button)
         keys.addWidget(self.deselect_button)
         for button in (self.unlock_button, self.deselect_button):
-            # Space and Enter stay with the field
-            button.setFocusPolicy(Qt.NoFocus)
-            button.installEventFilter(self)
             # without the space that a style adds around it
             button.setAttribute(Qt.WA_LayoutUsesWidgetRect)
         # as high with a button or two lines of text as without: paging must
@@ -835,9 +832,6 @@ class SideViewWindow(QDockWidget):
     def eventFilter(self, watched, event):
         if watched is self.scroll.viewport() and event.type() == QEvent.Resize:
             self._shareHeight()
-        elif watched in (self.unlock_button, self.deselect_button) and event.type() == QEvent.MouseButtonPress:
-            # not the button's own signal, which comes again with the pointer
-            self.pressed = event.button() == Qt.LeftButton
         return super().eventFilter(watched, event)
 
     def _shareHeight(self):
@@ -1486,17 +1480,21 @@ class SideViewWindow(QDockWidget):
             for gutter in self.gutters.values():
                 gutter.update()
 
-    def _sayKeys(self):
+    def _sayKeys(self) -> bool:
         """Say what the arrow keys do to the section in the field, while it
-        shows the object's own alignment and so do the pictures."""
+        shows the object's own alignment and so do the pictures.
+
+            Returns:
+                (bool): True if the line is about the same as before
+        """
         series, field = self.series, self.mainwindow.field
         section = field.section
         own = self.objectAlignment()
         about = own == series.alignment != "no-alignment" and own in {cut.alignment for cut in self.cuts.values()}
         self.keys_row.setVisible(about)
         if not about:
-            self.told, self.pressed = None, False
-            return
+            self.told = None
+            return False
         selected = [*section.selected_traces, *section.selected_ztraces]
         deselect = unlock = False
         # the same as the field refuses, in the same order (translate)
@@ -1518,12 +1516,15 @@ class SideViewWindow(QDockWidget):
         else:
             text = f"Arrow keys move section {section.n}, image and traces together."
         told = [section, *selected]
-        if text != self.keys_label.text() or not sameItems(told, self.told):
-            self.pressed = False  # that was about something else
+        same = text == self.keys_label.text() and sameItems(told, self.told)
+        if not same:
+            self.unlock_button.drop()
+            self.deselect_button.drop()
         self.told = told
         self.keys_label.setText(text)
         self.deselect_button.setVisible(deselect)
         self.unlock_button.setVisible(unlock)
+        return same
 
     def _unlock(self):
         self._act(self.unlock_button, self.mainwindow.field.unlockSection)
@@ -1532,11 +1533,10 @@ class SideViewWindow(QDockWidget):
         self._act(self.deselect_button, self.mainwindow.field.deselectAllTraces)
 
     def _act(self, button, command):
-        """Do what a button beside the line says, if the line has named the
-        same section and selection ever since the button went down, and the
-        field still has them. If not, nothing happens."""
-        self._sayKeys()
-        if self.pressed and not button.isHidden():
+        """Do what a button beside the line says, if the field still has the
+        section and the selection that the line names. If not, nothing
+        happens."""
+        if self._sayKeys() and not button.isHidden():
             command()
             self._sayKeys()
         self.mainwindow.field.setFocus()

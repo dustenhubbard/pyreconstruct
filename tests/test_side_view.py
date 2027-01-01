@@ -15,12 +15,13 @@ import sys
 import threading
 import time
 import weakref
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import zarr
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent
+from PySide6.QtGui import QAccessible, QColor, QFont, QImage, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTabBar
 from shiboken6 import getCppPointer
@@ -28,6 +29,7 @@ from shiboken6 import getCppPointer
 from PyReconstruct.modules.backend.view import side_view as sv
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
 from PyReconstruct.modules.datatypes.trace_id import sectionFileDigest
+from PyReconstruct.modules.gui.main import field_widget_4_data
 from PyReconstruct.modules.gui.popup import side_view as gui
 
 pytestmark = pytest.mark.gui
@@ -289,11 +291,16 @@ def test_no_image_takes_more_memory_than_is_kept_for_it(series, tmp_path, monkey
 
 ## ------------------------------------------------------------------ the data
 
-def contents(folder):
+def contents(folder, field=None):
+    """Every file under a folder. With a field: but for the file that says its
+    series is in use, which it replaces every few seconds (markTime)."""
     found = {}
+    mark = field and os.path.join(field.series.getwdir(), field.time)
     for root, _, files in os.walk(folder):
         for name in files:
             path = os.path.join(root, name)
+            if path == mark:
+                continue
             with open(path, "rb") as f:
                 found[path] = hashlib.sha256(f.read()).hexdigest()
     return found
@@ -1031,7 +1038,8 @@ def test_a_read_stops_when_the_sections_are_renumbered(opened, main_window):
     assert all(row.inside.any() for row in picture.rows)
 
 
-def test_the_window_changes_nothing(main_window):
+@pytest.mark.parametrize("mark_due", [False, True])
+def test_the_window_changes_nothing(main_window, monkeypatch, mark_due):
     main_window.changeSection(3)
     section = main_window.field.section
     section.selected_traces = [section.contours["d1"][0]]
@@ -1042,16 +1050,23 @@ def test_the_window_changes_nothing(main_window):
         return x + w / 2, y + h / 2
     shown = middle()
     state = (series.alignment, series.modified, section.isModified())
-    before = contents(folder)
+    before = contents(folder, main_window.field)
     main_window.openSideView()
     window = main_window.side_view
+    if mark_due:
+        # the field says again that the series is in use, a few seconds later
+        later, was = str(round(time.time()) + 5), main_window.field.time
+        monkeypatch.setattr(field_widget_4_data, "time", SimpleNamespace(time=lambda: int(later)))
+        main_window.field.markTime()
+        there = os.listdir(series.getwdir())
+        assert window.waiting and later in there and was not in there
     wait(window)
     window.width_um.setValue(4)
     window.right.setCurrentIndex(window.right.findData("no-alignment"))
     window.stretch.setCurrentIndex(3)
     window.redraw()
     wait(window)
-    assert contents(folder) == before
+    assert contents(folder, main_window.field) == before
     assert (series.alignment, series.modified, section.isModified()) == state
     # the field is narrower beside the panel, as beside a list
     assert middle() == pytest.approx(shown)
@@ -1699,11 +1714,11 @@ def test_an_object_past_the_rows_is_found_without_its_file(followed, main_window
 
 def test_a_page_turned_beside_the_panel_leaves_every_file_alone(followed, main_window):
     main_window.saveAllData()
-    before = contents(os.path.dirname(main_window.series.filepath))
+    before = contents(os.path.dirname(main_window.series.filepath), main_window.field)
     for n in (4, 5, 4, 3, 2):
         followed.goToSection(n)
         settle(followed)
-    after = contents(os.path.dirname(main_window.series.filepath))
+    after = contents(os.path.dirname(main_window.series.filepath), main_window.field)
     changed = {os.path.basename(p) for p in before if p in after and before[p] != after[p]}
     assert not {name for name in changed if name.rsplit(".", 1)[-1].isdigit()}
     assert followed.read == []
@@ -1724,7 +1739,7 @@ def test_what_the_panel_does_by_itself_writes_nothing(followed, main_window, mon
     held = [s for s in (field.section, field.b_section) if s is not None]
     state = [(s.n, s.isModified(), s.align_locked, s.getDict()) for s in held]
     folder = os.path.dirname(series.jser_fp)
-    before = contents(folder)
+    before = contents(folder, field)
     followed.fieldChanged()
     settle(followed)
     followed.redraw()
@@ -1737,7 +1752,7 @@ def test_what_the_panel_does_by_itself_writes_nothing(followed, main_window, mon
     assert (series.modified, series.unsaved_series_data) == (False, False)
     assert [(s.n, s.isModified(), s.align_locked, s.getDict()) for s in held] == state
     assert [s for s in (field.section, field.b_section) if s is not None] == held
-    assert contents(folder) == before and written == []
+    assert contents(folder, field) == before and written == []
 
 
 def rectangle(main_window, wide, high):
@@ -2993,6 +3008,163 @@ def test_a_double_click_is_one_click(aligned, main_window, which):
         assert said(aligned) == ("Section 5 is locked.", "Unlock section")
         QTest.mouseClick(aligned.unlock_button, Qt.LeftButton)
         assert not field.section.align_locked
+
+
+@pytest.fixture(params=["Unlock section", "Deselect traces"])
+def armed(aligned, main_window, request):
+    """(the side view, a button there that acts on what it names, True if it
+    has acted), with the focus in the field."""
+    main_window.changeSection(5)
+    section = main_window.field.section
+    if request.param == "Deselect traces":
+        section.selected_traces = [section.contours["d1"][0]]
+        main_window.field.generateView()
+    button, acted = {
+        "Unlock section": (aligned.unlock_button, lambda: not section.align_locked),
+        "Deselect traces": (aligned.deselect_button, lambda: not section.selected_traces),
+    }[request.param]
+    assert button.text() == request.param and not acted()
+    main_window.activateWindow()
+    main_window.field.setFocus()
+    QTest.qWait(10)
+    return aligned, button, acted
+
+
+@pytest.mark.parametrize("hidden", ["the button", "what is around it", "the side view"])
+@pytest.mark.parametrize("shown_again", [False, True])
+def test_a_press_ends_when_its_button_is_hidden(armed, main_window, hidden, shown_again):
+    panel, button, acted = armed
+    window = main_window.windowHandle()
+    at = button.mapTo(main_window, button.rect().center())
+    assert main_window.childAt(at) is button
+    part = {"the button": button, "what is around it": button.parentWidget(), "the side view": panel}[hidden]
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, at)
+    assert button.isDown()
+    part.hide()
+    if shown_again:
+        part.show()
+        QTest.qWait(1)
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, at)
+    assert not acted() and not button.isDown()
+    part.show()
+    settle(panel)
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert acted()
+
+
+@pytest.mark.parametrize("end", ["what it is for changes", "the button is hidden", "the side view is hidden"])
+def test_a_press_that_ended_stays_ended_when_the_pointer_comes_back(armed, end):
+    panel, button, acted = armed
+    QTest.mousePress(button, Qt.LeftButton)
+    if end == "what it is for changes":
+        button.drop()
+    else:
+        part = button if end == "the button is hidden" else panel
+        part.hide()
+        part.show()
+    QTest.mouseMove(button, OUTSIDE)
+    QTest.mouseMove(button, button.rect().center())
+    assert not button.isDown()
+    QTest.mouseRelease(button, Qt.LeftButton)
+    assert not acted()
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert acted()
+
+
+@pytest.mark.parametrize("before", ["nothing", "taken back", "ended", "ended and never let go"])
+@pytest.mark.parametrize("by", ["click()", "a screen reader"])
+def test_a_click_without_a_press_acts(armed, before, by):
+    """Whatever became of the last press."""
+    panel, button, acted = armed
+    if before != "nothing":
+        QTest.mousePress(button, Qt.LeftButton)
+        if before != "taken back":
+            button.drop()
+        if before != "ended and never let go":
+            QTest.mouseRelease(button, Qt.LeftButton, pos=OUTSIDE)
+    assert not acted()
+    if by == "click()":
+        button.click()
+    else:
+        reader = QAccessible.queryAccessibleInterface(button).actionInterface()
+        reader.doAction(reader.pressAction())
+        end = time.monotonic() + 5
+        while not acted():  # it lets go by itself
+            assert time.monotonic() < end
+            QTest.qWait(5)
+    assert acted()
+    if before == "ended and never let go":
+        QTest.mouseRelease(panel, Qt.LeftButton)  # for the tests after this one
+
+
+def test_a_button_that_the_line_does_not_offer_does_nothing(aligned, main_window):
+    """A screen reader lets go of a button a moment after it pressed it."""
+    section = main_window.field.section
+    section.align_locked, section.selected_traces = True, [section.contours["d1"][0]]
+    main_window.field.generateView()
+    assert said(aligned) == ("Arrow keys move the selected traces.", "Deselect traces")
+    aligned.unlock_button.click()
+    assert section.align_locked
+
+
+def test_the_tab_key_passes_by_the_buttons_of_the_line(armed, main_window):
+    panel, button, _ = armed
+    panel.options_button.setFocus()
+    reached = []
+    while QApplication.focusWidget() not in reached:
+        reached.append(QApplication.focusWidget())
+        QTest.keyClick(reached[-1], Qt.Key_Tab)
+    assert panel.left in reached and button not in reached
+
+
+@pytest.fixture
+def counted(main_window):
+    """(a button by itself, a list that gets an item with each click)."""
+    from PyReconstruct.modules.gui.popup.armed_button import ArmedButton
+    button, clicks = ArmedButton("Do it", main_window.field), []
+    button.clicked.connect(lambda: clicks.append(1))
+    return button, clicks
+
+
+def test_the_second_press_of_a_double_click_does_nothing(counted):
+    button, clicks = counted
+    QTest.mouseClick(button, Qt.LeftButton)
+    QTest.mouseDClick(button, Qt.LeftButton)  # only the second press, as Qt tells of it
+    QTest.mouseRelease(button, Qt.LeftButton)
+    assert clicks == [1]
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert clicks == [1, 1]
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_another_mouse_button_changes_nothing_for_a_press(counted, ended):
+    button, clicks = counted
+    QTest.mousePress(button, Qt.LeftButton)
+    if ended:
+        button.drop()
+    QTest.mousePress(button, Qt.RightButton)
+    QTest.mouseMove(button, OUTSIDE)
+    QTest.mouseMove(button, button.rect().center())
+    QTest.mouseRelease(button, Qt.RightButton)
+    QTest.mouseRelease(button, Qt.LeftButton)
+    assert clicks == ([] if ended else [1])
+
+
+def test_a_press_gives_the_keyboard_back_to_the_field(armed, main_window):
+    """A box for a section number had it."""
+    panel, button, acted = armed
+    panel.options_button.click()
+    QTest.qWait(10)
+    QTest.mouseClick(panel.first, Qt.LeftButton, pos=QPoint(8, panel.first.height() // 2))
+    assert panel.first.hasFocus()
+    blended = []
+    main_window.blend_act.triggered.connect(lambda: blended.append(1))
+    QTest.mousePress(button, Qt.LeftButton)
+    QTest.mouseMove(button, OUTSIDE)
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Space)
+    assert blended == [1]
+    QTest.mouseRelease(button, Qt.LeftButton, pos=OUTSIDE)
+    assert not acted()
 
 
 @pytest.mark.parametrize("paged", [False, True])
