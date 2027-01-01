@@ -1,5 +1,6 @@
 """Alignments ▸ Align around object: a new alignment in which whole runs of
-sections move until the object runs on (gui/dialog/align_object.py)."""
+sections move until the object runs on. It is planned in the side view
+(gui/popup/align_panel.py)."""
 
 import builtins
 import errno
@@ -10,12 +11,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
 from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
+from PyReconstruct.modules.gui.main import MainWindow
 
 pytestmark = pytest.mark.gui
 
@@ -61,15 +63,39 @@ def series_jser(qapp, tmp_path):
 
 @pytest.fixture
 def answer(monkeypatch):
-    """Answers the dialog: a function that changes it and gives OK or not."""
-    from PyReconstruct.modules.gui.dialog.align_object import AlignObjectDialog
-    answers = []
-    monkeypatch.setattr(AlignObjectDialog, "exec", lambda dialog: answers.pop(0)(dialog))
+    """Answers the panel that the command opens: a function that changes what
+    is planned, and makes it or not."""
+    answers, command = [], MainWindow.alignAroundObject
+
+    def asking(window, *args, **how):
+        command(window, *args, **how)
+        plan = window.side_view and window.side_view.align
+        if plan is not None and answers:
+            answers.pop(0)(plan)
+
+    monkeypatch.setattr(MainWindow, "alignAroundObject", asking)
     return answers.append
 
 
 @pytest.fixture
-def window(main_window):
+def meanwhile(monkeypatch):
+    """Has another program act after the plan was checked against the files,
+    and before the first of them is written."""
+    from PyReconstruct.modules.datatypes import moved_alignment
+    add = moved_alignment.addMovedAlignment
+    acts = []
+
+    def adding(*args, **how):
+        if acts:
+            acts.pop(0)()
+        return add(*args, **how)
+
+    monkeypatch.setattr(moved_alignment, "addMovedAlignment", adding)
+    return acts.append
+
+
+@pytest.fixture
+def window(answer, main_window):
     main_window.changeSection(15)
     pick(main_window)
     yield main_window
@@ -82,9 +108,35 @@ def pick(window, *names):
     section.selected_traces = [section.contours[name][0] for name in names or ("d1",)]
 
 
-def ok(dialog):
-    dialog.accept()
-    return dialog.result()
+def ok(plan):
+    """Click Make alignment, which has to be on. An error comes out here."""
+    assert plan.make_button.isEnabled()
+    plan.window().makeAlignment()
+
+
+def jumps(plan):
+    """(the sections, the size, the words, checked) of each jump in the list."""
+    items = [plan.jump_list.topLevelItem(i) for i in range(plan.jump_list.topLevelItemCount())]
+    return [(*(item.text(c) for c in range(3)), item.checkState(0) == Qt.Checked) for item in items]
+
+
+def check(plan, i, on):
+    plan.jump_list.topLevelItem(i).setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+
+
+def groups(plan):
+    return [plan.stay_box.itemText(i) for i in range(plan.stay_box.count())]
+
+
+def keep(plan, i):
+    plan.stay_box.setCurrentIndex(i)
+    plan.stay_box.activated.emit(i)
+
+
+def copyOf(plan, name):
+    """Choose the alignment to copy."""
+    box = plan.window().side_view.left
+    box.setCurrentIndex(box.findData(name))
 
 
 def middles(series, alignment, sections=ON):
@@ -165,7 +217,7 @@ WRONG = {"disk": False, "disk, once written": False, "named": True, "moved": Tru
 
 
 @pytest.mark.parametrize("wrong", WRONG)
-def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs, monkeypatch, wrong):
+def test_it_goes_on_every_section_or_on_none(window, answer, meanwhile, main_window_dialogs, monkeypatch, wrong):
     series, states = window.series, window.field.series_states
     series.addAlignment("base", "default")
     pick(window)
@@ -195,13 +247,13 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
             raise OSError(errno.ENOSPC, "No space left on device")
         return write(section, data)
 
-    def choose(dialog):
+    def choose(plan):
         before.update({n: fp.read_bytes() for n, fp in files.items()})
-        dialog.source_box.setCurrentText("base")
+        copyOf(plan, "base")
         if WRONG[wrong] and wrong != "named late":
-            edit()
-        wrote.clear()
-        return ok(dialog)
+            meanwhile(edit)
+        meanwhile(wrote.clear)
+        ok(plan)
 
     before, wrote = {}, []
     monkeypatch.setattr(Section, "_writeFile", writing)
@@ -226,9 +278,20 @@ def test_it_goes_on_every_section_or_on_none(window, answer, main_window_dialogs
     # and then it works
     monkeypatch.setattr(Section, "_writeFile", write)
     if wrong != "lost":
-        pick(window)
-        answer(ok)
-        window.alignAroundObject()
+        plan = window.side_view.align
+        assert plan.source() == "base"  # what was chosen is still there
+        if wrong == "named late":
+            ok(plan)
+            assert plan.name_note.text() == 'An alignment named "d1" is in the series.'
+            assert series.alignment == "default"
+        if wrong.startswith("named"):
+            plan.name_box.setText("d1 (2)")
+        ok(plan)
+        if window.side_view.align is plan:
+            # the section is another one now, so the plan has to be looked at
+            assert window.side_view.message.startswith("The series changed. Check the preview")
+            assert series.alignment == "default"
+            ok(plan)
         assert series.alignment.startswith("d1")
         assert not series.sectionsWithoutAlignment(series.alignment)
 
@@ -900,20 +963,31 @@ def test_a_step_that_can_be_a_bend_starts_clear(window, answer, main_window_dial
         section.save()
     seen = []
 
-    def look(dialog):
-        items = [dialog.step_list.item(i) for i in range(dialog.step_list.count())]
-        seen.extend((item.text().split(" at ")[1], item.checkState() == Qt.Checked) for item in items)
-        return ok(dialog)
+    def look(plan):
+        seen.extend((sections, words, on) for sections, _, words, on in jumps(plan))
+        ok(plan)
 
     answer(look)
     window.alignobject_act.trigger()
-    assert seen == [("section 12 (after a gap)", False), ("section 22", True)]
+    assert seen == [
+        ("Sections 7 → 12", "may be a bend: no traces between", False), ("Sections 21 → 22", "up–down", True),
+    ]
     after = tforms(series)
     assert all(after[n]["d1"] == after[n]["default"] for n in range(22))
     assert after[22]["d1"] != after[22]["default"]
 
 
-def test_the_reason_a_step_starts_clear_is_all_visible(window, answer, main_window_dialogs):
+@pytest.fixture
+def larger_font(qapp):
+    font = qapp.font()
+    larger = QFont(font)
+    larger.setPointSizeF(font.pointSizeF() * 1.5)
+    qapp.setFont(larger)
+    yield
+    qapp.setFont(font)
+
+
+def test_the_reason_a_step_starts_clear_is_all_visible(larger_font, window, answer, main_window_dialogs):
     """The object has a second outline from its second jump on."""
     series = window.series
     for n in range(22, 30):
@@ -923,18 +997,13 @@ def test_the_reason_a_step_starts_clear_is_all_visible(window, answer, main_wind
             other.points = [(x + 3, y) for x, y in other.points]
             section.addTrace(other, log_event=False)
             section.save()
-    seen = []
-
-    def look(dialog):
-        dialog.show()
-        QApplication.processEvents()
-        seen.append(dialog.step_list.item(1).text().split(" at ")[1])
-        seen.append(dialog.step_list.horizontalScrollBar().maximum())
-        return 0
-
-    answer(look)
+    window.resize(1100, 700)
     window.alignobject_act.trigger()
-    assert seen == ["section 22 (outline changes)", 0]
+    QTest.qWait(50)
+    shown = window.side_view.align.jump_list
+    assert jumps(window.side_view.align)[1][2:] == ("may be a bend: the outline changes", False)
+    assert shown.sizeHintForColumn(2) <= shown.columnWidth(2)
+    assert shown.columnViewportPosition(2) + shown.sizeHintForColumn(2) <= shown.viewport().width()
 
 
 def test_a_choice_stays_when_the_smallest_step_changes(window, answer, main_window_dialogs):
@@ -942,37 +1011,36 @@ def test_a_choice_stays_when_the_smallest_step_changes(window, answer, main_wind
     pick(window)
     seen = []
 
-    def checked(dialog):
-        return [dialog.step_list.item(i).checkState() == Qt.Checked for i in range(dialog.step_list.count())]
+    def checked(plan):
+        return [on for *_, on in jumps(plan)]
 
-    def look(dialog):
-        dialog.step_list.item(0).setCheckState(Qt.Unchecked)
-        dialog.least_box.stepUp()
-        seen.append(checked(dialog))
-        dialog.least_box.setValue(2)
-        dialog.least_box.setValue(0.2)
-        seen.append(checked(dialog))
-        # the choice is for this alignment and this step
-        dialog.source_box.setCurrentText("older")
-        seen.append(checked(dialog))
-        dialog.source_box.setCurrentText("default")
-        dialog.step_list.item(0).setCheckState(Qt.Checked)
-        dialog.least_box.stepUp()
-        seen.append(checked(dialog))
-        return 0
+    def look(plan):
+        check(plan, 0, False)
+        plan.least_box.stepUp()
+        seen.append(checked(plan))
+        plan.least_box.setValue(2)
+        plan.least_box.setValue(0.2)
+        seen.append(checked(plan))
+        # the choice is for this alignment and this jump
+        copyOf(plan, "older")
+        seen.append(checked(plan))
+        copyOf(plan, "default")
+        check(plan, 0, True)
+        plan.least_box.stepUp()
+        seen.append(checked(plan))
 
     answer(look)
     window.alignobject_act.trigger()
     assert seen == [[False, True], [False, True], [True, True], [True, True]]
 
 
-def test_a_file_that_was_only_touched_is_not_a_change(window, answer, main_window_dialogs):
-    def touch(dialog):
+def test_a_file_that_was_only_touched_is_not_a_change(window, answer, meanwhile, main_window_dialogs):
+    def touch():
         file = Path(window.series.getwdir()) / window.series.sections[10]
         file.write_bytes(file.read_bytes())
-        return ok(dialog)
 
-    answer(touch)
+    meanwhile(touch)
+    answer(ok)
     window.alignAroundObject()
     assert window.series.alignment == "d1"
 
@@ -1009,9 +1077,9 @@ def test_the_side_view_compares_with_the_one_it_was_copied_from(window, answer, 
     window.series.addAlignment("older", "default")
     pick(window)  # the pass read the section in the field again
 
-    def from_older(dialog):
-        dialog.source_box.setCurrentText("older")
-        return ok(dialog)
+    def from_older(plan):
+        copyOf(plan, "older")
+        ok(plan)
 
     answer(from_older)
     window.alignobject_act.trigger()
@@ -1033,42 +1101,41 @@ def test_undo_takes_the_alignment_away_and_redo_brings_it_back(window, answer, m
     assert made == {n: t["d1"] for n, t in tforms(series).items()}
 
 
-def test_the_dialog_lists_the_steps_and_the_runs_between_them(window, answer, main_window_dialogs):
-    seen = {}
-
-    def look(dialog):
-        items = [dialog.step_list.item(i) for i in range(dialog.step_list.count())]
-        seen["steps"] = [item.text() for item in items]
-        seen["runs"] = [dialog.stay_box.itemText(i) for i in range(dialog.stay_box.count())]
-        seen["stays"] = dialog.stay_box.currentText()
-        items[0].setCheckState(Qt.Unchecked)
-        seen["kept"] = [dialog.stay_box.itemText(i) for i in range(dialog.stay_box.count())]
-        seen["then"] = dialog.stay_box.currentText()
-        dialog.least_box.setValue(0.45)
-        seen["fewer"] = dialog.step_list.count()
-        dialog.least_box.setValue(2)
-        seen["none"] = dialog.step_list.count(), dialog.stay_box.currentText(), dialog.note.text()
-        return 0
-
-    answer(look)
+def test_it_lists_the_jumps_and_the_groups_between_them(window, main_window_dialogs):
     window.alignobject_act.trigger()
-    assert [text.split(" at ")[1] for text in seen["steps"]] == ["section 12", "section 22"]
-    assert [float(text.split()[0]) for text in seen["steps"]] == pytest.approx([0.5, 0.41], abs=0.06)
-    assert seen["runs"] == ["Sections 3 to 11", "Sections 12 to 21", "Sections 22 to 27"]
-    assert seen["stays"] == "Sections 12 to 21"
-    assert seen["kept"] == ["Sections 3 to 21", "Sections 22 to 27"]
-    assert seen["then"] == "Sections 3 to 21"
-    assert seen["fewer"] == 1
-    assert seen["none"][:2] == (0, "Sections 3 to 27") and "copy" in seen["none"][2]
+    plan = window.side_view.align
+    found = jumps(plan)
+    assert [(sections, words, on) for sections, _, words, on in found] == [
+        ("Sections 11 → 12", "left–right", True), ("Sections 21 → 22", "up–down", True),
+    ]
+    assert [float(size.split()[0]) for _, size, *_ in found] == pytest.approx([0.5, 0.41], abs=0.06)
+    # a section without the object goes with the group beside it
+    assert groups(plan) == ["Sections 0 to 11", "Sections 12 to 21", "Sections 22 to 29"]
+    assert plan.stay_box.currentText() == "Sections 12 to 21"
+    assert plan.what.text() == (
+        '20 of 30 sections will move, images and traces together. "default" does not change.'
+    )
+    check(plan, 0, False)
+    assert groups(plan) == ["Sections 0 to 21", "Sections 22 to 29"]
+    assert plan.stay_box.currentText() == "Sections 0 to 21"
+    assert plan.what.text().startswith("8 of 30 sections will move")
+    check(plan, 1, False)
+    assert plan.what.text() == "Nothing would move. Check a jump to remove it."
+    assert not plan.make_button.isEnabled()
+    plan.least_box.setValue(0.45)
+    assert len(jumps(plan)) == 1
+    plan.least_box.setValue(2)
+    assert jumps(plan) == [] and groups(plan) == ["Sections 0 to 29"]
+    assert plan.what.text().startswith('No jumps of 2.00 µm or more in "default".')
+    assert not plan.make_button.isEnabled()
 
 
 def test_another_run_stays_and_a_real_bend_is_kept(window, answer, main_window_dialogs):
-    def choose(dialog):
-        dialog.name_box.setText(" fit ")
-        dialog.step_list.item(1).setCheckState(Qt.Unchecked)
-        dialog.stay_box.setCurrentIndex(0)
-        dialog.stay_box.activated.emit(0)
-        return ok(dialog)
+    def choose(plan):
+        plan.name_box.setText(" fit ")
+        check(plan, 1, False)
+        keep(plan, 0)
+        ok(plan)
 
     answer(choose)
     window.alignobject_act.trigger()
@@ -1090,9 +1157,9 @@ def test_evening_out_single_sections(window, answer, main_window_dialogs):
         section.tforms["default"] = Transform([a, b, c + dx, d, e, f + dy])
         section.save()
 
-    def even(dialog):
-        dialog.even_box.setChecked(True)
-        return ok(dialog)
+    def even(plan):
+        plan.even_box.setChecked(True)
+        ok(plan)
 
     answer(even)
     window.alignobject_act.trigger()
@@ -1106,42 +1173,38 @@ def test_evening_out_single_sections(window, answer, main_window_dialogs):
 def test_evening_out_keeps_a_step_that_is_cleared(window, answer, main_window_dialogs):
     notes = []
 
-    def choose(dialog):
-        dialog.step_list.item(0).setCheckState(Qt.Unchecked)
-        dialog.even_box.setChecked(True)
-        notes.append(dialog.note.text())
-        return ok(dialog)
+    def choose(plan):
+        assert plan.stay_label.text() == "Keep in place"
+        check(plan, 0, False)
+        plan.even_box.setChecked(True)
+        notes.append((plan.stay_label.text(), plan.moving() > 20))
+        ok(plan)
 
     answer(choose)
     window.alignobject_act.trigger()
-    assert notes == [
-        "1 run of sections will move. "
-        "Every section can move a little, also in the run that stays in place."
-    ]
+    assert notes == [("Keep in place on average", True)]
     after = middles(window.series, "d1", (11, 12))
     before = middles(window.series, "default", (11, 12))
     assert after[1] - after[0] == pytest.approx(before[1] - before[0], abs=0.03)
 
 
-def test_the_name_starts_free_and_a_taken_one_is_refused(window, answer, main_window_dialogs, monkeypatch):
-    from PyReconstruct.modules.gui.dialog import align_object
-    told, names = [], []
-    monkeypatch.setattr(align_object, "notify", told.append)
+def test_the_name_starts_free_and_a_taken_one_is_refused(window, answer, main_window_dialogs):
     answer(ok)
     window.alignobject_act.trigger()
-
-    def refused(dialog):
-        names.append(dialog.name())
-        for name in ("d1", " "):
-            dialog.name_box.setText(name)
-            assert ok(dialog) == 0
-        return 0
-
     pick(window)
-    answer(refused)
+    copied = len(window.series.alignmentNames())
     window.alignobject_act.trigger()
-    assert names == ["d1 (2)"] and len(told) == 2
-    assert window.series.alignmentNames() == {"default", "no-alignment", "d1"}
+    plan = window.side_view.align
+    copyOf(plan, "default")
+    assert plan.name() == "d1 (2)" and plan.name_note.isHidden() and plan.make_button.isEnabled()
+    for name, words in (("d1", 'An alignment named "d1" is in the series.'), (" ", "Enter a name.")):
+        plan.name_box.setText(name)
+        assert plan.name_note.text() == words and plan.name_note.isVisible()
+        assert not plan.make_button.isEnabled()
+    plan.name_box.setText("d1 (3)")
+    assert plan.name_note.isHidden() and plan.make_button.isEnabled()
+    QTest.keyClick(plan.name_box, Qt.Key_Return)
+    assert window.side_view.align is plan and len(window.series.alignmentNames()) == copied
 
 
 @pytest.mark.parametrize("names", [(), ("d1", "other")])
@@ -1155,25 +1218,23 @@ def test_it_asks_for_one_object(window, main_window_dialogs, names):
     assert window.series.alignmentNames() == {"default", "no-alignment"}
 
 
-def test_cancel_changes_nothing(window, answer, main_window_dialogs):
+def test_cancel_changes_nothing(window, main_window_dialogs):
     before = tforms(window.series)
     undos = window.field.series_states.canUndo()
-    answer(lambda dialog: 0)
     window.alignobject_act.trigger()
+    check(window.side_view.align, 0, False)
+    window.side_view.align.cancel_button.click()
     assert tforms(window.series) == before
     assert window.field.series_states.canUndo() == undos
-    assert window.field.section.selected_traces and window.side_view is None
+    assert window.side_view.align is None and window.series.alignment == "default"
 
 
-def test_an_alignment_some_section_lacks_is_not_offered(window, answer, main_window_dialogs):
-    section = window.series.loadSection(5)
+def test_an_alignment_some_section_lacks_is_not_offered(window, main_window_dialogs):
     for n in range(SECTIONS):
         section = window.series.loadSection(n)
         if n != 5 and n != 15:
             section.tforms["part"] = section.tforms["default"].copy()
             section.save()
-    offered = []
-    answer(lambda dialog: offered.extend(
-        dialog.source_box.itemText(i) for i in range(dialog.source_box.count())) or 0)
     window.alignobject_act.trigger()
-    assert offered == ["default", "no-alignment"]
+    box = window.side_view.left
+    assert [box.itemData(i) for i in range(box.count())] == ["default", "no-alignment"]

@@ -15,7 +15,7 @@ on the series it is given, which for the open series is the user's view.
 import os
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from PySide6.QtGui import QImage, QImageReader
@@ -163,6 +163,39 @@ def placeKey(source : SectionSource, alignments) -> tuple:
     """Where these alignments put a section (see imageKey)."""
     tforms = (source.tforms.get(a) for a in alignments)
     return tuple(None if t is None else tuple(t.getList()) for t in tforms)
+
+
+def movedSource(source : SectionSource, alignment : str, name : str, shift : tuple) -> SectionSource:
+    """The section with one alignment more, copied from another and moved: what
+    addMovedAlignment would write, without writing it.
+
+        Params:
+            source (SectionSource): the section
+            alignment (str): the alignment to copy, which it has
+            name (str): what to call the new one
+            shift (tuple): x and y, microns
+    """
+    a, b, c, d, e, f = source.tforms[alignment].getList()
+    moved = Transform([a, b, c + shift[0], d, e, f + shift[1]])
+    return replace(source, tforms={**source.tforms, name: moved})
+
+
+def slidRow(row : Row, by : float, width : float) -> Row:
+    """A row moved along its cut by some microns, to show until the moved
+    section is read. It cannot show what a move across the cut brings in.
+
+        Params:
+            row (Row): the row as it was read
+            by (float): how far, in microns
+            width (float): how much of the cut a row shows, in microns
+    """
+    columns = round(by / width * COLUMNS)
+    slid = Row(problem=row.problem)
+    if abs(columns) < COLUMNS:
+        to = slice(max(0, columns), COLUMNS + min(0, columns))
+        at = slice(max(0, -columns), COLUMNS + min(0, -columns))
+        slid.values[to], slid.inside[to] = row.values[at], row.inside[at]
+    return slid
 
 
 def _shownBC(series, profiles : dict):

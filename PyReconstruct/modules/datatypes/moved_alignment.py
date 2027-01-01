@@ -63,6 +63,10 @@ class ReadSections:
         """True if a section's file is no longer what was read."""
         return _differs(self.series, n, *self._files[n])
 
+    def state(self, n : int) -> tuple:
+        """The state of the file that was read (SeriesData.fileState)."""
+        return self._files[n][0]
+
     def digest(self, n : int) -> bytes:
         """The digest of what was read."""
         return self._files[n][1]

@@ -2889,6 +2889,8 @@ class MainWindow(QMainWindow):
         else:
             self.setWindowTitle(self.series.name)
         self.series.modified = modified
+        if self.side_view is not None and self.side_view.align is not None:
+            self.side_view.align.setUnsaved(modified)
 
         if self.field:
             self.checkActions()
@@ -4138,6 +4140,9 @@ class MainWindow(QMainWindow):
     
     def _seriesMovedTo(self, old_jser_fp : str):
         """Update the 3D scene and the undo states for a series that moved."""
+        # what is planned was read from the files it had
+        if self.side_view is not None:
+            self.side_view.endAlign()
         # the 3D scene tells the open series' objects apart by path
         if self.viewer and not self.viewer.is_closed:
             self.viewer.seriesMoved(old_jser_fp, self.series.jser_fp)
@@ -4314,40 +4319,92 @@ class MainWindow(QMainWindow):
         else:
             self.changeAlignment(self.series.alignment, overwrite=True)
 
-    def alignAroundObject(self):
-        """Make an alignment in which the selected object runs on without
-        jumps: whole runs of sections move, images and traces together. The
-        alignment it starts from stays as it is."""
-        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
-        from PyReconstruct.modules.gui.dialog.align_object import AlignObjectDialog
-        field, series = self.field, self.series
+    def seriesBusy(self) -> bool:
+        """True while the series is half way through something: its progress
+        bar lets timers and clicks in, with the section index, the pixel sizes
+        or the files half done."""
+        series = self.series
+        return (
+            series.sectionPassRunning() or series.seriesStepRunning()
+            or series.jserSaveRunning() or self.seriesTransitionRunning()
+        )
+
+    def _refuseWhileBusy(self) -> bool:
+        busy = self.seriesBusy()
+        if busy:
+            notify("PyReconstruct is still busy with the series. Try again when it is done.")
+        return busy
+
+    def alignAroundObject(self, *_, shown=False):
+        """Plan an alignment in which an object runs on without jumps: whole
+        groups of sections move, images and traces together. The side view
+        shows the plan, and makeAlignment makes it.
+
+            Params:
+                shown (bool): True for the object the side view shows, whatever
+                    is selected
+        """
+        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections
+        field, series, view = self.field, self.series, self.side_view
         if series.isWelcomeSeries():
             notify("Open or create a series first.")
             return
-        if refuseWhileHeld(field):
+        if self._refuseWhileBusy() or refuseWhileHeld(field):
             return
         selected = field.section.selected_traces
-        if len({trace.name for trace in selected}) != 1 or len(selected[0].points) < 2:
+        # paging to look at a jump clears the selection
+        if not selected and view is not None and view.isVisible():
+            shown = True
+        if shown:
+            obj_name = view.name if view.near is not None else None
+        else:
+            obj_name = selected[0].name if len({trace.name for trace in selected}) == 1 else None
+            if obj_name is not None and len(selected[0].points) < 2:
+                obj_name = None
+        if obj_name is None:
             notify("Select a trace of the object to align around.")
             return
-        obj_name = selected[0].name
-        which = next(
+        if view is not None and view.align is not None and view.align.obj_name == obj_name:
+            view.show()
+            view.raise_()
+            return  # what is chosen there stays
+        which = None if shown else next(
             i for i, trace in enumerate(field.section.contours[obj_name]) if trace is selected[0]
         )
         self.saveAllData()
 
         read = ReadSections(series, obj_name)
+        # its progress bar can let in a request to open another series
+        if self.series is not series:
+            return
+        if shown:
+            view.startAlign(read)
+            return
         if field.section.n not in read.outlines:
             notify(f"The file of section {field.section.n} has no trace of {obj_name}.")
             return
-        dialog = AlignObjectDialog(self, read, field.section.n)
-        # a modal can process a request to open another series
-        if not dialog.exec() or self.series is not series:
+        self.openSideView(trace=field.section.contours[obj_name][which], read=read)
+
+    def makeAlignment(self):
+        """Make the alignment that is planned in the side view, and show it."""
+        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
+        field, series, view = self.field, self.series, self.side_view
+        plan = view.align
+        if plan.working or self._refuseWhileBusy() or refuseWhileHeld(field):
             return
-        name, source = dialog.name(), dialog.source()
-        changed = addMovedAlignment(
-            series, read, name, source, dialog.shifts(), field.series_states,
-        )
+        name, source = plan.name(), plan.source()
+        plan.setWorking(True)
+        try:
+            self.saveAllData()
+            read = ReadSections(series, plan.obj_name)
+            if self.series is not series or view.align is not plan:
+                return
+            if not view.planFits(read) or name in plan.takenNames():
+                return  # the panel says which
+            changed = addMovedAlignment(series, read, name, source, plan.shifts(), field.series_states)
+        finally:
+            if view.align is plan:
+                plan.setWorking(False)
         if changed is not None:
             has_it = (
                 f'The file from that program has an alignment named "{name}". '
@@ -4364,27 +4421,28 @@ class MainWindow(QMainWindow):
         # new here, so its first adjustment by hand has nothing to preserve
         field.profile_adjustments["alignment", name] = source
         self.createContextMenus()
+        # this reads the section again, with no trace selected: with one
+        # selected, shown or hidden, the arrow keys would move the trace and
+        # not the section
         self.changeAlignment(name, overwrite=True)
-
-        # the trace is named and not selected: with a trace selected, shown or
-        # hidden, the arrow keys would move the trace and not the section
-        self.openSideView(compare=source, trace=field.section.contours[obj_name][which])
+        view.alignmentMade(source, name)
         # the progress dialogs leave no window active, and the keys go nowhere
         self.activateWindow()
         field.setFocus()
 
-    def openSideView(self, *_, compare=None, trace=None):
+    def openSideView(self, *_, compare=None, trace=None, read=None):
         """Show a cut down through the stack at the selected trace, or at the
         middle of the view. Reads only (gui/popup/side_view.py).
 
             Params:
                 compare (str): the alignment to show on the left, beside the object's own
                 trace (Trace): the trace in the field to cut through instead
+                read (ReadSections): the object, to plan an alignment around it
         """
         from PyReconstruct.modules.gui.popup.side_view import SideViewWindow
         if self.side_view is None:
             self.side_view = SideViewWindow(self)
-        self.side_view.showSelection(compare, trace)
+        self.side_view.showSelection(compare, trace, read)
 
     def changeAlignment(self, new_alignment : str, overwrite=False):
         """Change the current series alignment.
