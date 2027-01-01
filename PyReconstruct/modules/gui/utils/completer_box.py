@@ -24,8 +24,9 @@ class CompleterBox(QComboBox):
         self.currentTextChanged.connect(self.checkText)
     
     def checkText(self, new_text : str):
-        """Put back the last text if the new one starts no option and isn't a
-        shorter start of the last one. A row can open with any text."""
+        """Put back the last text if the user types one that starts no option and
+        isn't a shorter start of the last one. A row can open with any text, and
+        one that the program sets can stay: the window checks it on OK."""
         if not self.check_text:
             return
         

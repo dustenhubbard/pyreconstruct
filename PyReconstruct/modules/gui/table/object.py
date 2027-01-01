@@ -1300,9 +1300,11 @@ class ObjectTableWidget(DataTable):
     
     def setHostFilter(self):
         """Set the host filter."""
+        # a deleted host that is filtered by can stay when something else changes
+        hosts = self.series.data["objects"].keys() | self.host_filters
         structure = [
             ["Filter by objects with the following host(s):"],
-            [("multicombo", list(self.series.data["objects"].keys()), self.host_filters)],
+            [("multicombo", list(hosts), self.host_filters)],
             [("check", ("limit to direct hosts", self.direct_hosts_only))],
         ]
         response, confirmed = QuickDialog.get(self, structure, "Object Host")

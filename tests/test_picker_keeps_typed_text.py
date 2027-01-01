@@ -12,7 +12,7 @@ import pytest
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialogButtonBox, QPushButton, QStyle,
+    QApplication, QCheckBox, QComboBox, QDialogButtonBox, QPushButton, QStyle,
     QStyleOptionComboBox, QWidget,
 )
 
@@ -431,3 +431,48 @@ def test_a_filter_outlives_its_group(
     left = answer(command, steps)
     expected = {"-": (None, []), "zebra": (None, ["zebra"])}
     assert (left, chosen()) == expected.get(then, (["vesicle"], ["vesicle"]))
+
+
+def test_a_deleted_host_stays_when_only_the_check_box_changes(
+    main_window, windows, answer, notices, monkeypatch
+):
+    """The window has a second setting. Changing it may neither drop nor replace
+    a host filter whose object is gone."""
+    command, chosen = windows["Host filter"]
+    field = main_window.field
+    table = field.table_manager.tables["object"][-1]
+
+    def choose(picker):
+        picker.type("vesicle")
+        picker.press("+")
+        picker.type("zebra", row=1)
+        picker.ok()
+
+    assert answer(command, choose) is None and chosen() == ["vesicle", "zebra"]
+    with monkeypatch.context() as patch:
+        patch.setattr(field.table_manager, "hasFocus", lambda: table)
+        patch.setattr(table, "getSelected", lambda: ["vesicle"])
+        field.deleteObjects()
+    assert "vesicle" not in main_window.series.data["objects"]
+    assert chosen() == ["vesicle", "zebra"] and not table.direct_hosts_only
+
+    def gone(picker):
+        return [row.currentText() for row in picker.rows].index("vesicle")
+
+    def toggle(picker):
+        picker.rows[gone(picker)].lineEdit().setFocus()
+        QTest.mouseClick(picker.dialog.findChild(QCheckBox), LEFT)
+        picker.ok()
+
+    assert answer(command, toggle) is None and not notices
+    assert chosen() == ["vesicle", "zebra"] and table.direct_hosts_only
+
+    # a name that is no object and no filter is still refused
+    left = answer(command, lambda p: (p.type("ves", row=gone(p)), p.ok()))
+    assert sorted(left) == ["ves", "zebra"] and notices == [NOT_AN_OPTION]
+    assert chosen() == ["vesicle", "zebra"]
+
+    notices.clear()
+    replace = lambda p: (p.type("a_first_one", row=gone(p)), p.ok())
+    assert answer(command, replace) is None and not notices
+    assert chosen() == ["a_first_one", "zebra"] and table.direct_hosts_only
