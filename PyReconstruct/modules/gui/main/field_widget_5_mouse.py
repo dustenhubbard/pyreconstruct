@@ -18,6 +18,7 @@ from PyReconstruct.modules.gui.dialog import QuickDialog
 from PyReconstruct.modules.gui.utils import notify
 from PyReconstruct.modules.constants import locations as loc
 
+from .field_widget_2_trace import traceOnSection
 from .field_widget_4_data import FieldWidgetData
 
 from .focus_mode import focus_edit_p, focus_comparison
@@ -252,7 +253,11 @@ class FieldWidgetMouse(FieldWidgetData):
         if self.lclick:
 
             self.is_moving_trace = False
-            self.is_selecting_traces = False
+            # a lasso whose release never came leaves nothing to this press
+            if self.is_selecting_traces:
+                self.is_selecting_traces = False
+                self.deactivateMouseBoundaryTimer()
+            self.current_trace = []
             self.clicked_x, self.clicked_y = event.x(), event.y()
             
             self.selected_trace, self.selected_type = self.section_layer.getTrace(
@@ -552,10 +557,11 @@ class FieldWidgetMouse(FieldWidgetData):
           the tools read them, not the buttons.
         * A secondary press comes while the owning press is held: a second
           mouse button, or a tablet's barrel button with the tip down.
-          ``mousePressEvent`` decides what it does. A middle press made with
-          another button is ignored, the knife ignores one mid-cut, and a
-          right press takes over from the left one. Where that opens the
-          context menu, the menu takes the press and ends a lasso under way.
+          ``mousePressEvent`` decides what it does. A middle or side press
+          made with another button is ignored, a drag of the selection and the
+          knife mid-cut ignore a right one, and else a right press takes over
+          from the left one. Where that opens the context menu, the menu takes
+          the press and ends a lasso under way.
         * A press made during a pinch is dropped as it arrives. Every mouse
           event is ignored while gesturing, so no tool sees it, and its click
           flags used to outlast the pinch: the moves after it acted on a
@@ -609,6 +615,7 @@ class FieldWidgetMouse(FieldWidgetData):
                     # the reason a click on a locked object's trace did nothing.
                     if (
                         self.focus_mode and focus_edit_p(event, self.series) and
+                        traceOnSection(self.selected_trace, self.section) and
                         not self.refuseLockedTraces([self.selected_trace])
                     ):
 
@@ -867,9 +874,7 @@ class FieldWidgetMouse(FieldWidgetData):
             self.last_x = event.x()
             self.last_y = event.y()
             self.current_trace = [(self.last_x, self.last_y)]
-            # only a left press made with no other button held can be a
-            # click; a side button pressed during a left press lands here
-            # too, since the held buttons still read as a left press
+            # only a left press made with no other button held can be a click
             self.trace_click_pending = (
                 event.button() == Qt.LeftButton
                 and event.buttons() == Qt.LeftButton

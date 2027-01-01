@@ -252,10 +252,9 @@ def test_slow_press_joined_by_another_button_is_released_as_before(
 def test_slow_press_joined_by_a_side_button_scribbles(
     main_window, mode, side, travel
 ):
-    """A side button reads as one more left press; it is no new trace click.
+    """A side button is no press of its own, but the press it joins is no click.
 
-    The press starts the trace again from where it was made, and the slow
-    release scribbles from there.
+    The trace goes on from where it was, and the slow release scribbles it.
     """
     field = _field(main_window, mode, "combo")
     left = Qt.MouseButton.LeftButton

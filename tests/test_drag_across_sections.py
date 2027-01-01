@@ -554,6 +554,214 @@ def test_a_lasso_on_one_section_still_selects(two_sections, shape, meanwhile):
     assert field.mouse_boundary_timer is None
 
 
+def _alone_on_52(window):
+    """A trace on section 52 whose object has none on the next ones."""
+    _add_square(window.field, "alone", 240, 140, 260, 160)
+    window.field.saveState()
+    return window.field.section.contours["alone"][0]
+
+
+@pytest.mark.parametrize("name", ["ringed", "alone"])
+@pytest.mark.parametrize("change", [c for c in CHANGES if c not in ("undo", "redo")])
+def test_a_click_held_over_a_change_selects_nothing_unseen(
+    two_sections, monkeypatch, change, name
+):
+    window, field = two_sections, two_sections.field
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    first, trace = field.section, _alone_on_52(window)
+    if name == "ringed":
+        trace = first.contours["ringed"][0]
+    at = tuple(field.section_layer.traceToPix(trace)[0])
+    _press(field, at)
+    assert field.selected_trace is trace
+    CHANGES[change](window)
+    _release(field, at)
+
+    assert first.selected_traces == field.section.selected_traces == []
+    before = len(first.tracesAsList()), len(field.section.tracesAsList())
+    _key(window, Qt.Key_Delete)
+    assert (len(first.tracesAsList()), len(field.section.tracesAsList())) == before
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("click", ["split", "add"])
+def test_a_focus_edit_held_over_a_change(two_sections, monkeypatch, back, click):
+    """It edits the trace on its own section, and nothing on another."""
+    window, field = two_sections, two_sections.field
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    first, alone = field.section, _alone_on_52(window)
+    field.selectTrace(alone if click == "split" else first.contours["ringed"][0])
+    _key(window, Qt.Key_X)
+    assert field.focus_mode
+    at = tuple(field.section_layer.traceToPix(alone)[0])
+    _press(field, at)
+    _key(window, Qt.Key_PageUp)
+    if back:
+        _key(window, Qt.Key_PageDown)
+    other = field.b_section if back else field.section
+    before = {name: len(c) for name, c in other.contours.items() if len(c)}
+    _mouse(field, QEvent.MouseButtonRelease, at, held=False, modifiers=Qt.ControlModifier)
+
+    after = {name: len(c) for name, c in other.contours.items() if len(c)}
+    assert after == before
+    renamed = not first.contours["alone"].getTraces()
+    assert renamed == back
+    if back:
+        assert len(first.contours["alone_split" if click == "split" else "ringed"]) == (
+            1 if click == "split" else 2
+        )
+
+
+def test_a_drag_whose_change_is_refused_goes_on(two_sections, monkeypatch):
+    """It follows the mouse, and the release drops the trace there."""
+    window, field = two_sections, two_sections.field
+    trace = field.section.contours["ringed"][0]
+    points = list(trace.points)
+    field.selectTrace(trace)
+    _press(field, (140, 140), (150, 150))
+    with monkeypatch.context() as patch:
+        patch.setattr(window, "_series_transition", True)
+        field.changeSection(NEXT_SECTION)
+    assert field.section.n == 52 and field.is_moving_trace
+
+    drawn = []
+    with monkeypatch.context() as patch:
+        patch.setattr(field, "update", lambda *a: drawn.append(a))
+        _mouse(field, QEvent.MouseMove, (170, 165))
+    assert drawn
+    _release(field, (170, 165))
+    assert trace.points != points and not field.section.temp_hide
+
+
+SIDE = Qt.MouseButton.XButton1
+
+
+def _side(field, kind, xy, left=True):
+    """Press or let go of a side button, with the left one down or up."""
+    buttons = Qt.LeftButton if left else Qt.NoButton
+    if kind == QEvent.MouseButtonPress:
+        buttons |= SIDE
+    pos = QPointF(*xy)
+    QApplication.sendEvent(field, QMouseEvent(
+        kind, pos, QPointF(field.mapToGlobal(pos)), SIDE, buttons, Qt.NoModifier,
+    ))
+
+
+@pytest.mark.parametrize("first_up", ["left", "side"])
+@pytest.mark.parametrize("order", ["side, wheel", "wheel, side", "side, wheel, wheel"])
+def test_a_side_button_leaves_no_pan_at_the_edge(two_sections, order, first_up):
+    window, field = two_sections, two_sections.field
+    _press(field, CORNERS[0], *CORNERS)
+    timer = field.mouse_boundary_timer
+    for step in order.split(", "):
+        if step == "side":
+            _side(field, QEvent.MouseButtonPress, CORNERS[-1])
+        else:
+            _wheel(window)
+    if first_up == "side":
+        _side(field, QEvent.MouseButtonRelease, CORNERS[-1])
+        _release(field, CORNERS[-1])
+    else:
+        pos = QPointF(*CORNERS[-1])
+        QApplication.sendEvent(field, QMouseEvent(
+            QEvent.MouseButtonRelease, pos, QPointF(field.mapToGlobal(pos)),
+            Qt.LeftButton, SIDE, Qt.NoModifier,
+        ))
+        _side(field, QEvent.MouseButtonRelease, CORNERS[-1], left=False)
+    assert not timer.isActive()
+    _nothing_happened(window)
+
+
+@pytest.mark.parametrize("tool", [
+    "lasso", "drag", "Closed Trace", "Open Trace", "Knife", "Stamp", "ROI mode",
+])
+def test_a_side_button_does_not_touch_a_drag(two_sections, field_notices, tool):
+    """What the left button draws or carries goes on from where it was."""
+    window, field = two_sections, two_sections.field
+    window.series.setOption("trace_mode", "scribble")
+    if tool not in ("lasso", "drag"):
+        window.mouse_palette.activateModeButton(tool)
+    start = CORNERS[0]
+    if tool == "drag":
+        field.selectTrace(field.section.contours["ringed"][0])
+        start = (140, 140)
+    _press(field, start, *CORNERS)
+
+    def state():
+        return (
+            list(field.current_trace), field.clicked_x, field.clicked_y,
+            field.is_selecting_traces, field.is_moving_trace, field.is_drawing_rad,
+            field.roi_box_drag_start, field.roi_box_drag_end,
+            len(field.section.temp_hide), field.isSingleClicking(),
+        )
+
+    before = state()
+    _side(field, QEvent.MouseButtonPress, (180, 190))
+    _side(field, QEvent.MouseButtonRelease, (180, 190))
+    assert state() == before
+    _release(field, CORNERS[-1])
+    if tool == "lasso":
+        assert [t.name for t in field.section.selected_traces] == ["ringed"]
+    assert field.section.temp_hide == [] and field.mouse_boundary_timer is None
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["both held", "right alone"])
+def test_a_right_press_does_not_end_a_trace_drag(two_sections, monkeypatch, held):
+    """A tablet can report its barrel button alone. No menu opens, and the
+    release drops the trace where it is."""
+    window, field = two_sections, two_sections.field
+    menus = []
+    monkeypatch.setattr(window.field_menu, "exec", lambda *a: menus.append(a))
+    trace = field.section.contours["ringed"][0]
+    points = list(trace.points)
+    field.selectTrace(trace)
+    _press(field, (140, 140), (160, 155))
+    pos = QPointF(160, 155)
+    for kind, down in (
+        (QEvent.MouseButtonPress, Qt.RightButton), (QEvent.MouseButtonRelease, Qt.NoButton),
+    ):
+        QApplication.sendEvent(field, QMouseEvent(
+            kind, pos, QPointF(field.mapToGlobal(pos)), Qt.RightButton,
+            down | Qt.LeftButton if held or not down else down, Qt.NoModifier,
+        ))
+    _mouse(field, QEvent.MouseMove, (170, 165))
+    _release(field, (170, 165))
+    assert menus == [] and field.section.temp_hide == [] and not field.is_moving_trace
+    assert trace.points != points
+
+
+@pytest.mark.parametrize("then", ["a click", "a lasso"])
+def test_a_press_after_a_lost_release_starts_clean(two_sections, then):
+    """A dialog opened with the button down can take the release with it."""
+    window, field = two_sections, two_sections.field
+    _press(field, CORNERS[0], *CORNERS)
+    _mouse(field, QEvent.MouseMove, (300, 300), held=False)
+    if then == "a lasso":
+        _next_lasso_works(window)
+    else:
+        _press(field, CORNERS[0])
+        _release(field, CORNERS[0])
+        assert field.section.selected_traces == [] == field.current_trace
+    assert field.mouse_boundary_timer is None
+
+
+@pytest.mark.parametrize("tool", ["Closed Trace", "Open Trace", "Ztool"])
+def test_a_series_opened_in_a_line_stops_the_pan_at_the_edge(two_sections, tool):
+    """And leaves none of its points."""
+    window, field = two_sections, two_sections.field
+    window.series.setOption("trace_mode", "poly")
+    window.mouse_palette.activateModeButton(tool)
+    for xy in CORNERS[:2]:
+        _press(field, xy)
+        _release(field, xy)
+    timer = field.mouse_boundary_timer
+    assert field.is_line_tracing and timer.isActive() and len(field.current_trace) == 2
+
+    window.openSeries(jser_fp=window.series.jser_fp, query_prev=False)
+    assert not timer.isActive() and field.mouse_boundary_timer is None
+    assert field.current_trace == []
+
+
 def test_a_series_opened_in_a_lasso_stops_the_pan_at_the_edge(two_sections):
     window, field = two_sections, two_sections.field
     _press(field, CORNERS[0], *CORNERS)

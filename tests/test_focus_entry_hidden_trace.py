@@ -949,8 +949,8 @@ def test_x_refused_inside_a_field_operation_keeps_the_box_rule(
 def test_x_refused_after_a_drawing_drops_a_deleted_trace(
     main_window, local_series_settings, field_notices, monkeypatch
 ):
-    # Backspace while the Pointer button is down deletes the pressed trace,
-    # and the release selects it again although it is off the section
+    # Backspace while the Pointer button is down deletes the pressed trace, and
+    # the release no longer selects it. X still drops one that is selected
     window = main_window
     field = window.field
     series = local_series_settings(window)
@@ -973,6 +973,8 @@ def test_x_refused_after_a_drawing_drops_a_deleted_trace(
     assert not on_section(gone) and section.selected_traces == []
     QTest.mouseRelease(field, Qt.LeftButton, Qt.NoModifier, pos)
     QApplication.processEvents()
+    assert section.selected_traces == []
+    section.addSelectedTrace(gone)
     _click(window, 8)
 
     # left being drawn, as a hidden trace: X then finds nothing to show

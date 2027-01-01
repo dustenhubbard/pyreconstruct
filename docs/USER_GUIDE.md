@@ -923,6 +923,7 @@ conditions:
 
 - While you draw a line with clicks, a right-click completes the line.
 - While you make a host link, a right-click cancels the link.
+- While you drag selected traces, a right-click has no effect.
 - On a flag, a right-click opens the flag.
 
 ![The tool palette column, each button labeled with its tool and default shortcut, as in the table below.](assets/images/user-guide/06-tool-palette-labeled.png)

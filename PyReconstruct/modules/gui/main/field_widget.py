@@ -260,6 +260,17 @@ class FieldWidget(QWidget, FieldWidgetView):
             if len(event.buttons()) > 1:
                 return
             self.press_dropped = False
+
+        # A side button pressed with another one held is no press of its own:
+        # it read as a second left press, which started the drag again. A drag
+        # of the selection takes no right press either: the menu left what the
+        # drag carried hidden.
+        if (
+            len(event.buttons()) > sum(get_clicked(event)) > 0
+            and event.button() not in (Qt.LeftButton, Qt.MiddleButton, Qt.RightButton)
+        ) or (self.is_moving_trace and self.lclick and event.button() != Qt.LeftButton):
+            return
+
         # a fresh press: a refused right press whose release never came owes
         # no notice any more
         self.held_notice_section = None
