@@ -486,6 +486,47 @@ def test_with_many_jumps_only_the_selected_one_goes_across(drawn):
     assert dark(drawn, 6, slice(290, 300))[0] == 1  # a short one at the edge
 
 
+@pytest.mark.parametrize("jumps, selected", [
+    (count, i) for count in (7, 8) for i in (None, 0, count // 2, count - 1)
+])
+@pytest.mark.parametrize("wide", [116, 300])
+def test_the_sizes_of_jumps_in_a_row_stay_in_the_picture(drawn, monkeypatch, wide, jumps, selected):
+    """Sections next to each other, in a panel as narrow as it gets."""
+    from PySide6.QtGui import QPainter
+
+    from PyReconstruct.modules.gui.popup.align_panel import Jump
+    drawn.setCut(sv.Cut("default", (0, 0), sv.ALONG_X, 10.0), list(range(60)), [0.05] * 60)
+    drawn.setRoom(240)
+    drawn.resize(wide, drawn.height())
+    words, draw = {}, QPainter.drawText
+
+    def drawing(painter, where, *args):
+        if str(args[-1]).startswith("0.") and len(args) == 2:
+            words[args[-1]] = where.toRect()
+        return draw(painter, where, *args)
+
+    steps = [Jump(20 + i, 0.31 + i / 100, True, i == selected) for i in range(jumps)]
+    monkeypatch.setattr(QPainter, "drawText", drawing)
+    drawn.setJumps(steps)
+    picture = grabbed(drawn)
+    assert drawn.width() == wide and words
+    boxes = list(words.values())
+    assert all(drawn.rect().contains(box) for box in boxes)
+    assert not any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[:i])
+    assert len(words) == jumps if wide == 300 else 3 <= len(words) < jumps
+    if selected is not None:
+        size = f"{steps[selected].size:.2f}"
+        # it is the one at the right, and it is seen: without it the picture differs there
+        box = words[size]
+        assert box.right() > wide - 6
+        monkeypatch.setattr(
+            QPainter, "drawText", lambda p, where, *args: None if args[-1] == size else draw(p, where, *args),
+        )
+        changed = (grabbed(drawn) != picture).any(axis=2)
+        assert changed[box.top():box.bottom() + 1, box.left():box.right() + 1].sum() > 20
+        assert changed.sum() == changed[box.top():box.bottom() + 1, box.left():box.right() + 1].sum()
+
+
 def test_the_lines_are_on_the_pictures_before_and_follow_the_list(view):
     def lines(column):
         return [(j.section, j.removed, j.selected) for j in view.pictures[column, sv.ALONG_Y].jumps]
@@ -1637,6 +1678,192 @@ def test_who_does_what_the_notice_says_loses_no_change(
         assert not os.path.exists(folder) and Path(series.jser_fp).read_bytes() == jser
 
 
+def corner(section, name="d2"):
+    return section.contours[name][0].points[0][0]
+
+
+def moveOther(window):
+    """Move a trace of "d2", which the plan does not use, in memory alone."""
+    pick(window, "d2")
+    window.field.translate(0.2, 0)
+    window.field.deselectAllTraces()
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["it stays changed", "it is put back"])
+@pytest.mark.parametrize("changed", ["13", "12", "series"])
+@pytest.mark.parametrize("save", ["first", "last"])
+def test_a_file_that_a_save_left_out_counts_whatever_it_has_later(
+    view, window, main_window_dialogs, monkeypatch, save, changed, back,
+):
+    """Another program changes a file as the save begins, and can put back
+    what was there when it ends."""
+    series, field = window.series, window.field
+    window.changeSection(13)
+    window.flickerSections()
+    moveOther(window)
+    window.flickerSections()
+    moveOther(window)
+    settle(view)
+    edited = {section.n: corner(section) for section in (field.section, field.b_section)}
+    assert edited == pytest.approx({13: 6.2, 12: 6.2})
+    path = series.filepath if changed == "series" else series.presentSection(int(changed))
+    saving, theirs = window.saveAllData, []
+
+    def meanwhile():
+        # the first save of the click, or the last, with the alignment shown
+        if theirs or (series.alignment == "d1") != (save == "last"):
+            return saving()
+        had = Path(path).read_bytes()
+        theirs.append(leaveMark(path))
+        saving()
+        assert [Path(path).read_bytes()] == theirs
+        if back:
+            theirs[0] = had
+            Path(path).write_bytes(had)
+
+    monkeypatch.setattr(window, "saveAllData", meanwhile)
+    press(view.align.make_button)
+    settle(view)
+    assert [Path(path).read_bytes()] == theirs and series.modified
+    said, = main_window_dialogs.notices
+    assert f"({os.path.basename(path)})\n" in said and "Your edits are still in this window." in said
+    assert {section.n: corner(section) for section in (field.section, field.b_section)} == edited
+    if save == "first":
+        assert "did not make the alignment" in said and "d1" not in series.alignmentNames()
+        window.saveToJser()
+        settle(view)
+        press(view.align.make_button)
+        settle(view)
+    else:
+        assert 'made the alignment "d1"' in said
+    assert series.alignment == "d1" and len(main_window_dialogs.notices) == 1
+    jser = series.jser_fp
+    window.saveToJser(close=True)
+    with Series.openJser(jser) as opened:
+        assert opened.alignment == "d1" and opened.getAttr("d1", "alignment") == "d1"
+        assert {n: corner(opened.loadSection(n)) for n in edited} == edited
+        assert all("d1" in opened.loadSection(n).tforms for n in opened.sections)
+
+
+@pytest.mark.parametrize("n", [12, 13])
+def test_a_file_changed_between_the_save_and_the_read_keeps_the_edits(
+    view, window, main_window_dialogs, monkeypatch, n,
+):
+    """What Make alignment reads has the change then, and not the edit."""
+    from PyReconstruct.modules.datatypes.moved_alignment import ReadSections
+    window.changeSection(13)
+    moveOther(window)
+    settle(view)
+    series, read, path = window.series, ReadSections.__init__, window.series.presentSection(n)
+    theirs = []
+
+    def reading(self, *args):
+        theirs.append(leaveMark(path))
+        read(self, *args)
+
+    monkeypatch.setattr(ReadSections, "__init__", reading)
+    press(view.align.make_button)
+    assert [Path(path).read_bytes()] == theirs and "d1" not in series.alignmentNames()
+    assert corner(window.field.section) == pytest.approx(6.2)
+    said, = main_window_dialogs.notices
+    assert f"Changed: section {n} (" in said and "Your edits are still in this window." in said
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["it stays changed", "it is put back"])
+@pytest.mark.parametrize("stopped_by", ["series", 20])
+@pytest.mark.parametrize("n", [8, SHOWN])
+def test_the_notice_says_where_an_edit_is_that_the_window_dropped(
+    view, window, main_window_dialogs, monkeypatch, n, stopped_by, back,
+):
+    """One file changes while the alignment is written, and that of a section
+    with an edit while it is taken back."""
+    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
+    series, field = window.series, window.field
+    path = Path(series.presentSection(n))
+    before = path.read_bytes()
+    window.changeSection(n)
+    moveOther(window)
+    window.changeSection(SHOWN)
+    settle(view)
+    stop = Path(series.filepath if stopped_by == "series" else series.presentSection(stopped_by))
+    had, write, restore = [], RealignRollback.write, RealignRollback.restore
+
+    def writing(self, section):
+        write(self, section)
+        if section.n == 15:
+            had.append(stop.read_bytes())
+            leaveMark(stop)
+
+    def restoring(self, error):
+        path.write_bytes(before)
+        leaveMark(path)
+        restore(self, error)
+        if back:
+            stop.write_bytes(had[0])
+
+    monkeypatch.setattr(RealignRollback, "write", writing)
+    monkeypatch.setattr(RealignRollback, "restore", restoring)
+    press(view.align.make_button)
+    settle(view)
+    assert series.alignment == "default" and "d1" not in series.alignmentNames()
+    said, = main_window_dialogs.notices
+    what = "the series file" if stopped_by == "series" else f"section {stopped_by}"
+    assert what in said and f"Section {n} stays as another program left it." in said
+    # the window has what that program left, and the notice says no other thing
+    window.changeSection(n)
+    assert "outside" in field.section.contours and corner(field.section) == 6
+    assert "PyReconstruct now shows what that program left." in said and "Your edits are" not in said
+    # and with the file in the folder that it names, the edit is there again
+    folder = Path(said.split("only in that folder:\n")[1].split("\n")[0])
+    path.write_bytes((folder / str(n)).read_bytes())
+    field.reload()
+    assert corner(field.section) == pytest.approx(6.2) and "outside" not in field.section.contours
+    monkeypatch.setattr(RealignRollback, "write", write)
+    monkeypatch.setattr(RealignRollback, "restore", restore)
+    window.saveToJser()
+    settle(view)
+    press(view.align.make_button)
+    assert series.alignment == "d1" and corner(series.loadSection(n)) == pytest.approx(6.2)
+
+
+@pytest.mark.parametrize("back", [False, True], ids=["it stays changed", "it is put back"])
+@pytest.mark.parametrize("n", [12, 13])
+def test_a_held_section_changed_before_its_turn_keeps_its_edit(
+    view, window, main_window_dialogs, monkeypatch, n, back,
+):
+    """The edit was saved, and that program replaced the file before the
+    alignment came to it. Nobody has a copy then but this window."""
+    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
+    window.changeSection(13)
+    if n == 12:
+        window.flickerSections()
+    moveOther(window)
+    if n == 12:
+        window.flickerSections()
+    settle(view)
+    series, field, write, path = window.series, window.field, RealignRollback.write, window.series.presentSection(n)
+
+    def writing(self, section):
+        write(self, section)
+        if section.n == 5:
+            leaveMark(path)
+
+    monkeypatch.setattr(RealignRollback, "write", writing)
+    press(view.align.make_button)
+    settle(view)
+    held = {section.n: section for section in (field.section, field.b_section)}
+    said, = main_window_dialogs.notices
+    assert f"Changed: section {n} (" in said and "Your edits are still in this window." in said
+    assert corner(held[n]) == pytest.approx(6.2) and "d1" not in series.alignmentNames()
+    monkeypatch.setattr(RealignRollback, "write", write)
+    if back:
+        changeFile(path, lambda data: data["contours"].pop("outside"))
+    window.saveToJser()
+    settle(view)
+    press(view.align.make_button)
+    assert series.alignment == "d1" and corner(series.loadSection(n)) == pytest.approx(6.2)
+
+
 @pytest.mark.parametrize("n", [12, 13])
 def test_a_held_section_with_nothing_unsaved_is_read_again(view, window, main_window_dialogs, n):
     window.changeSection(13)
@@ -1648,6 +1875,43 @@ def test_a_held_section_with_nothing_unsaved_is_read_again(view, window, main_wi
     settle(view)
     assert window.series.alignment == "d1" and main_window_dialogs.notices == []
     assert "outside" in window.series.loadSection(n).contours
+
+
+@pytest.mark.parametrize("n", [3, SHOWN])
+def test_a_change_put_back_right_after_a_section_was_read_is_not_written(
+    view, window, main_window_dialogs, monkeypatch, n,
+):
+    """The file is as it was when the alignment comes to it. What was read
+    from it for the new one is not."""
+    from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, RealignRollback
+    series, write, changed = window.series, RealignRollback.write, ReadSections.changed
+    moveOther(window)
+    settle(view)
+    path, had = Path(series.presentSection(n)), []
+
+    def writing(self, section):
+        write(self, section)
+        if section.n == n - 1 and not had:
+            had.append(path.read_bytes())
+            leaveMark(path)
+
+    def putBack(self, m):
+        if m == n and len(had) == 1:
+            path.write_bytes(had[0])
+            had.append(None)
+        return changed(self, m)
+
+    monkeypatch.setattr(RealignRollback, "write", writing)
+    monkeypatch.setattr(ReadSections, "changed", putBack)
+    press(view.align.make_button)
+    settle(view)
+    assert len(had) == 2 and path.read_bytes() == had[0] and "d1" not in series.alignmentNames()
+    assert f"Another program changed section {n}" in str(main_window_dialogs.notices)
+    assert corner(window.field.section) == pytest.approx(6.2)
+    press(view.align.make_button)
+    settle(view)
+    assert series.alignment == "d1" and "outside" not in series.loadSection(n).contours
+    assert corner(series.loadSection(SHOWN)) == pytest.approx(6.2)
 
 
 IMAGE_EDITS = {
@@ -1941,6 +2205,101 @@ def test_samples_half_a_digit_off_fall_alike_in_preview_and_result(window, axis,
     now = shown(view)
     assert series.alignment == "d1" and same(now, planned)
     assert np.array_equal(now[0], planned[0]) and np.array_equal(now[1], planned[1])
+
+
+def marks(view):
+    return [mark for axis in (sv.ALONG_X, sv.ALONG_Y) for mark in view.pictures[1, axis].marks]
+
+
+@pytest.mark.parametrize("axis", [0, 1], ids=["x", "y"])
+@pytest.mark.parametrize("off", [0, 4e-7, -4e-7, 2e-16])
+@pytest.mark.parametrize("stays", [0, 1])
+def test_an_edge_that_grazes_the_cut_is_marked_alike_in_preview_and_result(window, axis, off, stays):
+    """The cuts go through (4.5, 6) in "default", and an edge of "d1" lies
+    there on section 11, or next to it by less than the samples can show."""
+    series = window.series
+    data = json.loads(Path(series.presentSection(11)).read_bytes())
+    trace = json.loads(json.dumps(data["contours"]["d1"][0]))
+    there = (4.5, 6.0)[1 - axis]
+    along, across = [3.1, 3.9, 3.7, 3.3], [there - 0.4, there - 0.4, there, there]
+    trace[0], trace[1] = (along, across) if axis == 0 else (across, along)
+    data["contours"]["d1"].append(trace)
+    x, y = data["tforms"]["default"][2::3]
+    trace[axis] = [v - (x, y)[axis] for v in trace[axis]]
+    trace[1 - axis] = [v - (x, y)[1 - axis] for v in trace[1 - axis]]
+    data["tforms"]["default"][5 - 3 * axis] += off
+    Path(series.presentSection(11)).write_text(json.dumps(data))
+    series.data.refresh()
+    window.field.reload()
+    pick(window)
+    window.alignobject_act.trigger()
+    view = window.side_view
+    settle(view)
+    assert view.cuts[0, axis].center == pytest.approx((4.5, 6.0))
+    for i in (1 - stays, stays):  # each choice moves all sections, or none of these
+        keep(view.align, i)
+        at_once = marks(view)
+        settle(view)
+        assert marks(view) == at_once
+    planned, drawn = shown(view), marks(view)
+    press(view.align.make_button)
+    settle(view)
+    assert series.alignment == "d1" and same(shown(view), planned)
+    assert marks(view) == drawn
+    view.redraw()
+    settle(view)
+    assert marks(view) == drawn
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.parametrize("place", range(6))
+def test_an_alignment_with_true_or_false_for_a_number_cannot_be_copied(window, value, place):
+    from PyReconstruct.modules.datatypes.moved_alignment import ReadSections
+    series = window.series
+    for name in ("other", "valid"):
+        series.addAlignment(name, "default")
+    changeFile(series.presentSection(19), lambda data: data["tforms"]["other"].__setitem__(place, value))
+    changeFile(series.presentSection(19), lambda data: data["tforms"]["valid"].__setitem__(place, int(value)))
+    series.data.refresh()
+    window.field.reload()
+    pick(window)
+    assert ReadSections(series, "d1").everywhere() == {"no-alignment", "default", "valid"}
+    window.alignobject_act.trigger()
+    view = window.side_view
+    settle(view)
+    assert view.left.findData("other") < 0 and view.left.findData("valid") >= 0
+    if place not in (2, 5):  # the others can turn the image to nothing
+        return
+    copyOf(view.align, "valid")
+    settle(view)
+    press(view.align.make_button)
+    settle(view)
+    assert series.alignment == "d1"
+    made = json.loads(Path(series.presentSection(19)).read_bytes())["tforms"]["d1"]
+    assert not any(isinstance(number, bool) for number in made)
+
+
+@pytest.mark.parametrize("bad", [[1, 0, 0, 0, 1], [1, 0, 0, 0, 1, 0, 0]], ids=["five numbers", "seven"])
+def test_a_bad_transform_of_the_selected_section_stops_no_other_plan(window, bad):
+    """Of an alignment that is not in use. The cuts are placed on this section
+    in each alignment that it has."""
+    series = window.series
+    series.addAlignment("other", "default")
+    changeFile(series.presentSection(SHOWN), lambda data: data["tforms"].update(other=bad))
+    series.data.refresh()
+    window.field.reload()
+    pick(window)
+    window.alignobject_act.trigger()
+    view = window.side_view
+    settle(view)
+    assert view.align.source() == "default" and view.left.findData("other") < 0 and not view.problems
+    press(view.align.make_button)
+    settle(view)
+    assert series.alignment == "d1"
+    # and to look at, it is named as what it is
+    view.right.setCurrentIndex(view.right.findData("other"))
+    settle(view)
+    assert view.message == f'"other" has no usable transform on section {SHOWN}.'
 
 
 @pytest.mark.parametrize("n", [0, 16], ids=["not traced there", "traced there"])

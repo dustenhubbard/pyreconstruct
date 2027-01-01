@@ -863,10 +863,11 @@ def _atomicWrite(fp : str, data, before_replace=None):
         # background save doesn't fail spuriously; real errors still propagate
         from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
         # A streaming writer can check the destination before replacing it.
-        if hasattr(data, "replaceDestination"):
-            data.replaceDestination(tmp_fp, fp)
+        replace = getattr(data, "replaceDestination", replace_with_retry)
+        if before_replace is None:
+            replace(tmp_fp, fp)
         else:
-            replace_with_retry(tmp_fp, fp, before_replace=before_replace)
+            replace(tmp_fp, fp, before_replace=before_replace)
     except BaseException:
         # best-effort cleanup of the temp file; the destination is untouched.
         # Not only on OSError: a streaming writer can stop for any reason (a

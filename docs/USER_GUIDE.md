@@ -2187,7 +2187,8 @@ complete. To complete it, click **Redraw** in **View options**.
 
 - A line across the pictures on the left shows each jump and its size in
   micrometers. A solid line shows a jump that PyReconstruct will remove. A dashed
-  line shows a jump that it will keep.
+  line shows a jump that it will keep. If there is no space for a size, only the
+  list gives it.
 - If the pictures show more than eight jumps, only the selected jump has a full
   line. The other jumps have a short line at the right edge, also if you cleared
   them.
@@ -2263,7 +2264,8 @@ complete. To complete it, click **Redraw** in **View options**.
   makes the alignment, PyReconstruct stops and tries to undo its changes. It keeps
   the changed file. Some sections can still have the new alignment. If
   PyReconstruct has a different copy from before the change, the message gives the
-  folder that contains the copy.
+  folder that contains the copy. The field then shows what the other program left,
+  and your edits are in that copy.
 
 To move one section more, press `Cmd+D` and use the arrow keys
 ([Adjusting a section's transform](#adjusting-a-sections-transform)). If the

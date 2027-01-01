@@ -452,7 +452,7 @@ class CutPicture(SectionClicks):
         font.setBold(True)
         painter.setFont(font)
         wide, high = painter.fontMetrics().horizontalAdvance("0.00") + 10, 14
-        above = -math.inf, self.width()  # the last label: its height, and its left end
+        labels = []
         for jump in shown:
             y = round(self.AXIS + self.edges[self.numbers.index(jump.section)] * self.rowScale())
             across = few or jump.selected
@@ -463,13 +463,18 @@ class CutPicture(SectionClicks):
             painter.drawLine(QPointF(left, y), QPointF(self.width(), y))
             painter.setPen(QPen(QColor(15, 15, 15), thick, style, Qt.FlatCap))
             painter.drawLine(QPointF(left, y), QPointF(self.width(), y))
-            if not across:
+            if across:
+                labels.append((jump, min(max(y, self.AXIS + high / 2), self.height() - high / 2)))
+        # over the lines, each beside those too close to it. With no room left
+        # it is only in the list, but never the one that is selected
+        boxes = []
+        for jump, at in sorted(labels, key=lambda label: not label[0].selected):
+            box = QRectF(self.width() - wide - 2, at - high / 2, wide, high)
+            while any(box.intersects(other) for other in boxes):
+                box.translate(-wide - 2, 0)
+            if boxes and box.left() < 0:
                 continue
-            at = min(max(y, self.AXIS + high / 2), self.height() - high / 2)
-            # beside the label above it, where that is too close
-            right = above[1] if at - above[0] < high else self.width()
-            box = QRectF(right - wide - 2, at - high / 2, wide, high)
-            above = at, box.left()
+            boxes.append(box)
             dark, light = QColor(15, 15, 15), QColor(255, 255, 255)
             painter.setPen(QPen(light if jump.removed else dark, 1))
             painter.setBrush(dark if jump.removed else light)
@@ -679,6 +684,7 @@ class SideViewWindow(QDockWidget):
         self.near = None          # on this section, or None once it is deleted
         self.near_file = None     # and its file, which it keeps when renumbered
         self.pins = {}            # alignment -> where it is cut (_pinCuts)
+        self.marked = None        # the plan that the preview's marks are of
         self.unpinned = set()     # those that section had, and has no more
         self.wanted = [None, None]  # the alignments chosen, there or not
         self.names = None         # the alignments that the boxes list
@@ -1250,6 +1256,20 @@ class SideViewWindow(QDockWidget):
             self.pictures[0, axis].setJumps(jumps)
             gutter.setKept(kept)
 
+    def _markPreview(self):
+        """Mark the object on the rows of the preview for the plan as it is
+        now. All sections can move alike, which changes no row but the last
+        digits of where its edges are."""
+        shown = {key: cut for key, cut in self.cuts.items() if cut.alignment == PREVIEW}
+        plan = (self.align.source(), dict(self.align.shifts()), self._previewPin()) if shown else None
+        if plan == self.marked:
+            return
+        self.marked = plan
+        for key, cut in shown.items():
+            for i, got in enumerate(self.got[key]):
+                if got not in (None, CANCELED):
+                    self.pictures[key].setMarks(i, self._marksOf(self.sources[self.numbers[i]], cut))
+
     def _withPreview(self, source):
         """A section's source with the planned alignment: as far from the cuts
         of the one it copies as it will be from its own, so that those can stay
@@ -1259,13 +1279,32 @@ class SideViewWindow(QDockWidget):
         copied = self.align.source() if self.align is not None else None
         if copied not in source.tforms or copied not in self.pins or self.near is None:
             return source
-        made = movedSource(source, copied, PREVIEW, self.align.shifts().get(source.n, (0, 0)))
+        made, there = self._asMade(source)
         mag = self._magNow(self.near)
-        here, there = (tuple(v * mag for v in pin) for pin in (self.pins[copied][0], self._previewPin()))
+        here = (v * mag for v in self.pins[copied][0])
         a, b, c, d, e, f = made.tforms[PREVIEW].getList()
         x, y = (at + away for at, away in zip(here, fromCenter((c, f), there)))
         made.tforms[PREVIEW] = Transform([a, b, x, d, e, y])
         return made
+
+    def _asMade(self, source) -> tuple:
+        """A section's source with the planned alignment as it will be written,
+        and the center of the cuts of that one."""
+        made = movedSource(source, self.align.source(), PREVIEW, self.align.shifts().get(source.n, (0, 0)))
+        mag = self._magNow(self.near)
+        return made, tuple(v * mag for v in self._previewPin())
+
+    def _marksOf(self, source, cut) -> list:
+        """Where the object's edges cross a cut on a section. For the preview
+        from the numbers that the new alignment will have, to the last digit:
+        an edge can just touch the cut."""
+        try:
+            if cut.alignment == PREVIEW:
+                source, center = self._asMade(source)
+                cut = replace(cut, center=center)
+            return crossings(self.drawn[source.n].outlines, source.tforms[cut.alignment], cut)
+        except (KeyError, TypeError, ValueError):
+            return []  # for no transform or a bad one, of which the row tells
 
     def _planChanged(self):
         """Show another plan: at once with the rows there are moved along the
@@ -1282,6 +1321,7 @@ class SideViewWindow(QDockWidget):
             if placeKey(new, [PREVIEW]) != placeKey(old, [PREVIEW]):
                 self.sources[n] = new
                 self._slide(i)
+        self._markPreview()
         self.update_timer.start()
         self._tellSeen()
 
@@ -1315,8 +1355,7 @@ class SideViewWindow(QDockWidget):
     def _slide(self, index : int):
         """Show a row of the preview as the one before it, moved."""
         source = self.sources[self.numbers[index]]
-        drawn = self.drawn.get(source.n)
-        if drawn is None:
+        if source.n not in self.drawn:
             return  # nothing is there to move yet
         now, was = (source.tforms[a].getList() for a in (PREVIEW, self.align.source()))
         for axis in (ALONG_X, ALONG_Y):
@@ -1324,9 +1363,7 @@ class SideViewWindow(QDockWidget):
             if before is not None and self.got[1, axis][index] is not CANCELED:
                 cut = self.cuts[1, axis]
                 by = now[2 + 3 * axis] - was[2 + 3 * axis]
-                self.pictures[1, axis].setRow(
-                    index, slidRow(before, by, cut.width), crossings(drawn.outlines, source.tforms[PREVIEW], cut),
-                )
+                self.pictures[1, axis].setRow(index, slidRow(before, by, cut.width), self._marksOf(source, cut))
                 self.got[1, axis][index] = None  # it is still to be read as it is
 
     def _followNumbers(self) -> bool:
@@ -1620,6 +1657,7 @@ class SideViewWindow(QDockWidget):
         if new or columns != self.columns:
             self.columns = columns
             self._arrange()
+        self._markPreview()
         self._sayKeys()  # of these columns, before the rows are read
         self.drawn_with = self._controls()
 
@@ -1658,8 +1696,9 @@ class SideViewWindow(QDockWidget):
                 continue
             # the preview is cut where the alignment it copies is
             placed = self.align.source() if alignment == PREVIEW else alignment
-            if placed not in source.tforms:
-                self.problems.append(f'"{alignment}" has no transform on section {self.near}.')
+            if placed not in source.tforms or placed not in self.pins:
+                what = "usable transform" if placed in source.tforms else "transform"
+                self.problems.append(f'"{alignment}" has no {what} on section {self.near}.')
                 continue
             center = tuple(v * source.mag for v in self.pins[placed][0])
             for axis in (ALONG_X, ALONG_Y):
@@ -1685,11 +1724,14 @@ class SideViewWindow(QDockWidget):
         for alignment, tform in tforms.items():
             pin = self.pins.get(alignment)
             # one that an undo brings back has the cut it had
-            if pin is None or alignment in self.unpinned and not np.allclose(pin[1].getList(), tform.getList()):
-                x, y = tform.map(*(v * mag for v in self.place))
-                self.pins[alignment] = (x / mag, y / mag), tform
-            else:
-                self.pins[alignment] = pin[0], tform
+            try:
+                if pin is None or alignment in self.unpinned and not np.allclose(pin[1].getList(), tform.getList()):
+                    x, y = tform.map(*(v * mag for v in self.place))
+                    self.pins[alignment] = (x / mag, y / mag), tform
+                else:
+                    self.pins[alignment] = pin[0], tform
+            except (TypeError, ValueError):
+                continue  # a bad one places nothing, and the others do
         self.unpinned = self.pins.keys() - tforms.keys()
 
     def _showThicknesses(self, thicknesses : list):
@@ -1864,18 +1906,13 @@ class SideViewWindow(QDockWidget):
             self._pause()
             return
         self.drawn[n] = self._outlinesNow(n)
-        outlines = self.drawn[n].outlines
         read = dict(zip(keys, rows))
         for key, cut in self.cuts.items():
             if key in read:
                 self.got[key][index] = rowKey(source, cut)
             elif self.got[key][index] in (None, CANCELED):
                 continue
-            tform = source.tforms.get(cut.alignment)
-            try:
-                marks = crossings(outlines, tform, cut) if tform is not None else []
-            except (TypeError, ValueError):
-                marks = []  # for a bad transform, of which the row tells
+            marks = self._marksOf(source, cut)
             if key in read:
                 self.pictures[key].setRow(index, read[key], marks)
             else:

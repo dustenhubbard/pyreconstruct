@@ -30,7 +30,9 @@ def onEverySection(transforms : dict) -> set:
     """
     def places(tform):
         numbers = tform.getList()
-        return len(numbers) == 6 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in numbers)
+        return len(numbers) == 6 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in numbers
+        )
 
     return set.intersection(*({a for a, t in tforms.items() if places(t)} for tforms in transforms.values()))
 
@@ -154,6 +156,7 @@ class _Changed(Exception):
     """A section's file is not what the shifts were made for."""
     n: int  # None for the series file
     left: str = ""  # which other sections stay as that program has them
+    folder: str = ""  # and where their files from before are
 
 
 def addMovedAlignment(series, read : ReadSections, name : str, source : str, shifts : dict, series_states=None):
@@ -183,7 +186,7 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
                 if rollback.notBack():
                     raise  # with the note of what is not back
                 changed = error.with_traceback(None)
-                changed.left = rollback.whatIsLeft()
+                changed.left, changed.folder = rollback.whatIsLeft(), rollback.kept or ""
         if changed is not None and changed.n is not None:
             try:
                 # the next one is made from what the file has now
@@ -215,7 +218,8 @@ def _write(series, read, rollback, name, source, shifts, series_states):
         breakable=False,
         writes_after=True,
     ):
-        if read.changed(n):
+        # what was loaded counts too: that program can put back what was there
+        if read.changed(n) or section._file_digest != read.digest(n):
             raise _Changed(n)
         rollback.keep(section)
         a, b, c, d, e, f = section.tforms[source].getList()

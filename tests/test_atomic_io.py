@@ -7,6 +7,7 @@ those, must NOT retry genuine failures (e.g. a missing directory -> ENOENT), and
 must re-raise the real error after exhausting its attempts.
 """
 import errno
+import os
 
 import pytest
 
@@ -85,3 +86,25 @@ def test_does_not_retry_non_transient(monkeypatch):
     with pytest.raises(OSError):
         replace_with_retry("a.tmp", "a", _sleep=NO_SLEEP)
     assert calls["n"] == 1           # ENOENT is not masked by retries
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["bytes", "stream"])
+def test_a_save_passes_a_check_on_only_when_it_has_one(tmp_path, monkeypatch, streaming):
+    """Without one it is a plain replace, which ``os.replace`` can stand in for."""
+    from PyReconstruct.modules.datatypes.series import _atomicWrite
+    path, calls = tmp_path / "saved", []
+
+    def replacing(src, dst, **how):
+        calls.append(how)
+        os.replace(src, dst)
+
+    def check():
+        raise AssertionError("not called by the stand-in")
+
+    monkeypatch.setattr(atomic_io, "replace_with_retry", replacing)
+    data = (lambda f: f.write(b"new")) if streaming else b"new"
+    for how in ({}, {"before_replace": check}):
+        path.write_bytes(b"old")
+        _atomicWrite(str(path), data, **how)
+        assert path.read_bytes() == b"new"
+    assert calls == [{}, {"before_replace": check}]
