@@ -4,7 +4,9 @@ A model's vesicle signal sits in a zarr beside a place file. View > Vesicle map
 > Choose map... opens one, and M shows and hides it. It is read away from the
 GUI thread, block by block, and the label says what the map cannot show.
 """
+import io
 import json
+import os
 import shutil
 import sys
 import threading
@@ -50,7 +52,8 @@ class Maps:
     def make(self, name="ves", change=lambda prob: None, place=None, zipped=True, meta=None):
         """A map with the signal 200 on each section, and its place file.
 
-        `place` and `meta` replace facts of the place file and of the zarr.
+        `place` and `meta` replace facts of the place file and of the zarr; a
+        None in `place` takes the fact out.
         """
         sections = self.numbers
         fp = self.folder / f"{name}.zarr"
@@ -67,7 +70,9 @@ class Maps:
             "alignment": {str(n): self.tform(n) for n in sections},
             **(place or {}),
         }
-        (self.folder / f"{name}.zarr.place.json").write_text(json.dumps(facts))
+        (self.folder / f"{name}.zarr.place.json").write_text(
+            json.dumps({k: v for k, v in facts.items() if v is not None})
+        )
         if meta:
             zarray = fp / "prob" / ".zarray"
             zarray.write_text(json.dumps({**json.loads(zarray.read_text()), **meta}))
@@ -174,6 +179,8 @@ def test_the_label_names_the_key_the_map_has_now(maps, qtbot, local_series_setti
     ({"hideimage_act": "M"}, ""),
     ({"usepointer_act": "M"}, ""),
     ({"hideimage_act": "M, K"}, ""),
+    ({"hideimage_act": " m "}, ""),  # Qt takes it as M
+    ({"hideimage_act": "m, k"}, ""),
     ({"mergetraces_act": "Shift+M"}, None),
     ({"hideimage_act": "M", "vesiclemap_act": "M"}, ""),  # a copy of the default
     ({"hideimage_act": "M", "vesiclemap_act": "Shift+Y"}, "Shift+Y"),
@@ -188,6 +195,18 @@ def test_m_stays_on_a_command_that_has_it(monkeypatch, stored, map_key):
     assert store.value(None, "vesiclemap_act", str) == map_key
     for key in stored.keys() - {"vesiclemap_act"}:
         assert store.value(None, key, str) == stored[key]
+
+
+@pytest.mark.parametrize("key", ["roibox_act", "useroi_act"])
+@pytest.mark.parametrize("shown, map_key", [("0", None), ("1", "")])
+def test_m_on_a_command_that_is_not_built_leaves_the_map_its_key(monkeypatch, key, shown, map_key):
+    monkeypatch.setenv("PYRECON_ROI_MODE", shown)
+    store = DictSettingsStore()
+    monkeypatch.setattr(settings_migrations, "default_settings_store", lambda: store)
+    store.set_value(None, key, "M")
+    settings_migrations.free_map_key(default_settings)
+    assert store.value(None, "vesiclemap_act", str) == map_key
+    assert store.value(None, key, str) == "M"
 
 
 @pytest.fixture
@@ -376,6 +395,7 @@ def test_a_drive_that_is_gone_is_not_a_map_with_holes(maps, qtbot):
     ("a broken place file", "The place file cannot be read"),
     ("no array", "no prob array"),
     ("not a zip", "The map cannot be read"),
+    ("a wrong zip version", "The map cannot be read"),
     ("a compressed zip", "compressed"),
     ("no map", "There is no bad.zarr.zip beside this place file."),
 ])
@@ -393,6 +413,10 @@ def test_a_map_that_cannot_be_placed_is_refused(maps, qtbot, wrong, says):
         beside.write_text("{}")
     elif wrong == "not a zip":
         fp.write_bytes(b"text")
+    elif wrong == "a wrong zip version":
+        data = bytearray(fp.read_bytes())
+        data[data.index(b"PK\1\2") + 6] = 200  # of the first file in the directory
+        fp.write_bytes(data)
     elif wrong == "no map":
         fp.unlink()
         fp = beside
@@ -408,11 +432,17 @@ def test_a_map_that_cannot_be_placed_is_refused(maps, qtbot, wrong, says):
     {"chunks": [2, SIZE]}, {"chunks": [2, 0, SIZE]}, {"chunks": [2, SIZE, 64.0]},
     {"chunks": [9, 8192, 8192]}, {"chunks": [3, 8192, 8192]}, {"shape": [1, SIZE]},
     {"zarr_format": 3}, {"dimension_separator": "-"}, {"dtype": "<u2"},
+    # four entries, with three above 0 that are whole numbers
+    {"chunks": [2, SIZE, SIZE, 1.0]}, {"chunks": [2, SIZE, SIZE, True]}, {"chunks": [2, SIZE, SIZE, 0]},
+    # as many right entries as a right map has, in the wrong list
+    {"shape": [None, 3.0 * SIZE, 4 * SIZE], "chunks": [2, SIZE, SIZE, SIZE]},
 ], ids=str)
 def test_a_zarr_in_another_form_is_refused_before_the_old_map_goes(maps, qtbot, meta):
     maps.choose(maps.make())
     maps.wait(qtbot)
     kept = maps.view.map
+    if None in meta.get("shape", []):
+        meta = {**meta, "shape": [len(maps.numbers), *meta["shape"][1:]]}
     maps.choose(maps.make("bad", meta=meta))
     says = "too large" if max(meta.get("chunks", [0])) > SIZE else "not a stack of 8-bit images"
     assert len(maps.told) == 1 and says in maps.told[0]
@@ -423,7 +453,7 @@ def test_a_zarr_in_another_form_is_refused_before_the_old_map_goes(maps, qtbot, 
 @pytest.mark.parametrize("wrong", [
     "a short alignment", "words in an alignment", "no number in an alignment",
     "a section twice", "a section as text", "a window without an end", "another window",
-    "no pixel size", "another version",
+    "no pixel size", "another version", "no size",
 ])
 def test_a_damaged_place_file_is_refused_before_the_old_map_goes(maps, qtbot, wrong):
     maps.choose(maps.make())
@@ -440,9 +470,16 @@ def test_a_damaged_place_file_is_refused_before_the_old_map_goes(maps, qtbot, wr
         "another window": {"window": [*window[:2], window[2] * 2, window[3]]},
         "no pixel size": {"true_mag": 0},
         "another version": {"version": 2},
+        "no size": {"shape": None},
     }[wrong]
     maps.choose(maps.make("bad", place=place))
-    says = "another size" if wrong == "another window" else "The place file cannot be read"
+    says = {
+        "a short alignment": f"cannot be read: {numbers[:2]} is not 6 numbers.",
+        "a section twice": "a section number that is wrong or comes twice.",
+        "a section as text": "a section number that is wrong or comes twice.",
+        "another version": "The place file has another version",
+        "another window": "another size", "no size": "another size",
+    }.get(wrong, "The place file cannot be read")
     assert len(maps.told) == 1 and says in maps.told[0]
     maps.field.generateView()
     assert maps.view.map is kept and maps.orange(20, 200) > 50
@@ -473,6 +510,34 @@ def test_a_zip_replaced_while_it_is_open_is_not_mixed_with_the_old_one(maps, qtb
     maps.choose(fp)
     maps.wait(qtbot)
     assert maps.orange(20, 200) == maps.orange(400, 200) > old
+
+
+def test_a_zip_written_over_between_two_reads_of_a_block_is_seen(tmp_path, monkeypatch):
+    fp, name = tmp_path / "ves.zarr.zip", "prob/0/0/0"
+
+    def write(value):
+        entry = zipfile.ZipInfo(name)  # with more before its data than the first read takes
+        entry.extra = b"\xfe\xca" + (16384).to_bytes(2, "little") + bytes(16384)
+        with zipfile.ZipFile(fp, "w") as z:
+            z.writestr(entry, bytes([value]) * 32768)
+
+    class WrittenOver(io.FileIO):
+        reads = 0
+
+        def read(self, size=-1):
+            self.reads += 1
+            if self.reads == 2:
+                write(2)
+                os.utime(fp, ns=(0, 0))
+            return super().read(size)
+
+    write(1)
+    files = vesicle_map._Zip(str(fp))
+    assert files.read(name) == b"\1" * 32768
+    monkeypatch.setattr(vesicle_map, "open", WrittenOver, raising=False)
+    with pytest.raises(OSError, match="the zip changed"):
+        files.read(name)
+    assert files.changed
 
 
 def test_a_late_signal_from_the_map_before_draws_only_the_new_one(maps, qtbot):

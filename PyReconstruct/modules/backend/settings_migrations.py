@@ -35,6 +35,7 @@ from PyReconstruct.modules.backend.settings_store import (
     SettingsStore,
     default_settings_store,
 )
+from PyReconstruct.modules.constants.roi_mode import roi_mode_enabled
 
 
 #: The option corrected below. A global (machine-wide) setting, so it lives in
@@ -193,6 +194,7 @@ def free_map_key(keys) -> None:
     """Take M off the vesicle map if another of `keys` has it, or a chord that
     starts with it: Qt would fire neither. Call before the shortcuts are built."""
     store, own = default_settings_store(), "vesiclemap_act"
-    others = [store.value(None, k, str) or "" for k in keys if k.endswith("_act") and k != own]
-    if "M" in [key.split(",")[0] for key in others] and store.value(None, own, str) in ("M", "", None):
+    hidden = () if roi_mode_enabled() else (ROI_TOGGLE_KEY, ROI_TOOL_KEY)  # no command has their key
+    others = [store.value(None, k, str) or "" for k in keys if k.endswith("_act") and k not in (own, *hidden)]
+    if "M" in [key.split(",")[0].strip().upper() for key in others] and store.value(None, own, str) in ("M", "", None):
         store.set_value(None, own, "")

@@ -13,7 +13,6 @@ others, and the map says when they have come.
 import json
 import math
 import os
-import struct
 import threading
 import zipfile
 from collections import OrderedDict
@@ -77,11 +76,11 @@ class _Zip:
             # the data: 64 bytes is more than the extra field zarr writes
             f.seek(offset)
             data = f.read(30 + len(name) + 64 + size)
-            if STAMP(os.fstat(f.fileno())) != self.stamp:  # after the read: it judges that
+            start = 30 + sum(int.from_bytes(data[i:i + 2], "little") for i in (26, 28))
+            data += f.read(max(0, start + size - len(data)))
+            if STAMP(os.fstat(f.fileno())) != self.stamp:  # after the last read, to cover all
                 self.changed = True
                 raise OSError("the zip changed")
-            start = 30 + sum(struct.unpack("<HH", data[26:30]))
-            data += f.read(max(0, start + size - len(data)))
         return data[start:start + size]
 
 
@@ -140,16 +139,15 @@ class VesicleMap:
             meta = json.loads(meta)
             self.shape, self.chunks = tuple(meta["shape"]), tuple(meta["chunks"])
             self.separator = meta.get("dimension_separator", ".")
-            whole = [n for n in self.shape + self.chunks if type(n) is int and n > 0]
-            form = [len(self.shape), len(whole), *(meta[k] for k in ("zarr_format", "dtype", "order", "filters"))]
-            if form != [3, 6, 2, "|u1", "C", None] or self.separator not in (".", "/"):
+            whole = [[type(n) is int and n > 0 for n in size] for size in (self.shape, self.chunks)]
+            form = [*whole, *(meta[k] for k in ("zarr_format", "dtype", "order", "filters"))]
+            if form != [[True] * 3, [True] * 3, 2, "|u1", "C", None] or self.separator not in (".", "/"):
                 raise MapRefused(f"Its {ARRAY} array is not a stack of 8-bit images in zarr version 2.")
             self.kept = KEPT_BYTES // math.prod(self.chunks)  # blocks
             if self.kept < 4:  # as many as can meet at one point of a view
                 raise MapRefused("Its blocks are too large to keep in memory.")
-            codec = meta["compressor"]
-            self.decode = numcodecs.get_codec(codec).decode if codec else bytes
-        except (OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile) as e:
+            self.decode = numcodecs.get_codec(meta["compressor"]).decode if meta["compressor"] else bytes
+        except (OSError, ValueError, KeyError, TypeError, NotImplementedError, zipfile.BadZipFile) as e:
             raise MapRefused(f"The map cannot be read: {e}") from e
         try:
             with open(place, encoding="utf-8") as f:
@@ -158,15 +156,15 @@ class VesicleMap:
             window, sections, mag = place["window"], place["sections"], place["true_mag"]
             for count, numbers in [(4, window), *((6, t) for t in place["alignment"].values())]:
                 if len(numbers) != count or not all(map(math.isfinite, numbers)):
-                    raise ValueError(f"{numbers} is not {count} numbers")
+                    raise MapRefused(f"The place file cannot be read: {numbers} is not {count} numbers.")
             self.alignment = {n: Transform(t) for n, t in place["alignment"].items()}
             self.place = label_placement((1, 1, 1), (1, 1, 1), (0, 0, 0), window, sections, mag, self.shape[1])
             if place["version"] != 1 or len({n for n in sections if type(n) is int}) != len(sections):
-                raise ValueError("another version, or a section number that comes twice")
+                raise MapRefused("The place file has another version, or a section number that is wrong or comes twice.")
             size = [len(sections), round(window[3] / mag), round(window[2] / mag)]
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as e:
             raise MapRefused(f"The place file cannot be read: {e!r}") from e
-        if not place["shape"] == size == list(self.shape):
+        if not place.get("shape") == size == list(self.shape):
             raise MapRefused("The place file is for a map of another size.")
 
         self.arrived = arrived

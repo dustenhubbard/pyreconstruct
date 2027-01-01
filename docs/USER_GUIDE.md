@@ -935,7 +935,14 @@ map is on. It also tells you what the map cannot show:
 - **Section 12 is not in the map**: the map does not have this section.
 - **The map can be out of place**: the map has a different alignment for this
   section, or no alignment for it. The color can be away from its vesicles.
-- **The map file changed**: a new file replaced the map. Choose the map again.
+- **Some of the map cannot be read**: PyReconstruct could not read a part of the
+  map. A network drive that stops can cause this. Hide the map and show it to try
+  again.
+- **The map file changed**: a new file replaced the zip of the map. Choose the map
+  again.
+
+PyReconstruct does not see a change in a map that is a folder. If the folder is
+written again, choose the map again.
 
 !!! warning
 
