@@ -7414,10 +7414,11 @@ class MainWindow(QMainWindow):
         self._dropPendingDraw()
         if self.side_view is not None:
             self.side_view.seriesClosed()
-        # and a label scan under way stops at its next chunk
+        # and a label scan or a vesicle map read stops at its next chunk
         manager = getattr(getattr(self, "field", None), "table_manager", None)
         if manager is not None:
             manager.autoseg_labels.stop()
+            self.field.vesicle_map.clear()
         # the series to reopen after an in-place update, read after the save,
         # which gives a series saved for the first time here its path
         reopen = None

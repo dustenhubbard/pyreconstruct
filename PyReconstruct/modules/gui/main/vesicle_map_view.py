@@ -46,7 +46,7 @@ class VesicleMapView(QObject):
         """Ask for a map and show it. One that is refused changes nothing."""
         fp = FileDialog.get(
             "file", self.field.mainwindow, "Choose a vesicle map",
-            filter="Vesicle map or its place file (*.zip *.json)",
+            filter="Vesicle map or its place file (*.zip *.place.json)",
         )
         # macOS leaves the window inactive after its file window: M did nothing
         self.field.mainwindow.activateWindow()

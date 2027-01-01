@@ -357,3 +357,22 @@ def test_an_opened_series_starts_on_the_plain_image(maps, qtbot):
     maps.field.createField(series)
     assert maps.view.map is None and maps.label() == ""
     assert not maps.window.vesiclemap_act.isChecked()
+
+
+def test_closing_the_window_stops_the_reading(maps, monkeypatch):
+    go, read = threading.Event(), vesicle_map._Zip.read
+    monkeypatch.setattr(
+        vesicle_map._Zip, "read",
+        lambda self, name: (name.endswith(".zarray") or go.wait(5)) and read(self, name),
+    )
+    maps.choose(maps.make())
+    chosen, told = maps.view.map, []
+    chosen.arrived = lambda: told.append(1)
+    maps.window.series.modified = False
+    maps.window.close()
+    go.set()
+    for thread in threading.enumerate():
+        if thread.name == "vesicle-map":
+            thread.join(5)
+    assert not chosen.readers and not told  # nothing reaches a closed window
+    assert len(chosen.blocks) <= vesicle_map.READERS  # only what was under way
