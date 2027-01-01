@@ -3132,6 +3132,57 @@ def test_a_press_of_a_screen_reader_ends_as_one_of_the_mouse_does(armed, end):
         QTest.qWait(5)
 
 
+@pytest.mark.parametrize("by", ["mouse", "space"])
+@pytest.mark.parametrize("ended", [True, False], ids=["ended", "not ended"])
+def test_a_screen_reader_does_not_let_go_of_a_later_press(armed, by, ended):
+    """Its press lasts a moment, and another can begin in it."""
+    _, button, acted = armed
+    clicks = []
+    button.clicked.connect(lambda: clicks.append(1))
+    button.setFocus()
+    reader = QAccessible.queryAccessibleInterface(button).actionInterface()
+    for let_go in (False, True):
+        reader.doAction(reader.pressAction())
+        if ended:
+            button.drop()
+        if by == "mouse":
+            QTest.mousePress(button, Qt.LeftButton)
+        else:
+            QTest.keyPress(button, Qt.Key_Space)
+        QTest.qWait(250)
+        assert button.isDown() and not clicks and not acted()
+        if not let_go:
+            button.drop()
+        if by == "mouse":
+            QTest.mouseRelease(button, Qt.LeftButton)
+        else:
+            QTest.keyRelease(button, Qt.Key_Space)
+        assert clicks == [1] * let_go and bool(acted()) == let_go
+
+
+@pytest.mark.parametrize("by", ["mouse", "space"])
+def test_a_press_that_ended_does_not_let_go_for_a_screen_reader(armed, by):
+    """The other way round."""
+    _, button, acted = armed
+    clicks = []
+    button.clicked.connect(lambda: clicks.append(1))
+    button.setFocus()
+    if by == "mouse":
+        QTest.mousePress(button, Qt.LeftButton)
+    else:
+        QTest.keyPress(button, Qt.Key_Space)
+    button.drop()
+    reader = QAccessible.queryAccessibleInterface(button).actionInterface()
+    reader.doAction(reader.pressAction())
+    if by == "mouse":
+        QTest.mouseRelease(button, Qt.LeftButton)
+    else:
+        QTest.keyRelease(button, Qt.Key_Space)
+    assert button.isDown() and not clicks
+    QTest.qWait(250)
+    assert clicks == [1] and acted()
+
+
 def test_a_button_that_the_line_does_not_offer_does_nothing(aligned, main_window):
     """A screen reader lets go of a button a moment after it pressed it."""
     section = main_window.field.section
@@ -3331,3 +3382,45 @@ def test_the_number_of_the_last_row_is_whole(drawn, last):
     shown = [y for _, y, _ in gutter.shownNumbers()]
     assert min(np.diff(shown)) >= gutter.fontMetrics().height()
     assert drawn.rowAt(gutter.shownNumbers()[-1][2]) == 99
+
+
+## ----------------------------------------------------- what cannot be read
+
+@pytest.mark.parametrize("why", ["five numbers", "no number", "the memory it takes", "the reader"])
+def test_a_row_that_cannot_be_read_says_so_and_the_others_are_shown(aligned, main_window, monkeypatch, why):
+    """Nothing waits for it, and a Redraw reads it once it can."""
+    from PyReconstruct.modules.gui.popup import side_view as gui
+    from PyReconstruct.modules.gui.utils import errors
+    monkeypatch.setattr(errors, "show_error_report", lambda *args, **kwargs: None)  # it would wait for a click
+    window, n = aligned, main_window.field.section.n
+    bad = next(i for i, m in enumerate(window.numbers) if m != n and window.drawn[m].outlines)
+    section, right = window.numbers[bad], window.left.currentData()
+    real = {name: getattr(gui, name) for name in ("sectionSources", "imageBytes", "readRows")}
+
+    def sources(*args):
+        found = real["sectionSources"](*args)
+        matrix = found[section].tforms[right].getList()
+        found[section].tforms[right] = Transform(matrix[:5] if why == "five numbers" else [*matrix[:5], None])
+        return found
+
+    def failing(name):
+        def read(source, *args):
+            if source.n == section:
+                raise MemoryError("too large")
+            return real[name](source, *args)
+        return read
+
+    if why in ("five numbers", "no number"):
+        monkeypatch.setattr(gui, "sectionSources", sources)
+    else:
+        name = "imageBytes" if why == "the memory it takes" else "readRows"
+        monkeypatch.setattr(gui, name, failing(name))
+    window.redraw()
+    settle(window)
+    for picture in (window.pictures[0, axis] for axis in (sv.ALONG_X, sv.ALONG_Y)):
+        assert [i for i, row in enumerate(picture.rows) if row.problem.startswith("image not read")] == [bad]
+    for name, was in real.items():
+        monkeypatch.setattr(gui, name, was)
+    window.redraw()
+    settle(window)
+    assert not any(row.problem for row in window.pictures[0, sv.ALONG_X].rows)

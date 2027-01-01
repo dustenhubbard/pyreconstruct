@@ -52,7 +52,9 @@ from PyReconstruct.modules.backend.view.side_view import (
     IMAGE_MEMORY,
     MAX_READERS,
     Cut,
+    Row,
     crossings,
+    fromCenter,
     imageBytes,
     imageKey,
     movedSource,
@@ -815,6 +817,8 @@ class SideViewWindow(QDockWidget):
                     row.addLayout(w)
             rows.addLayout(row)
         self.options_button = Disclosure("View options", self.options)
+        # which takes room from what is below
+        self.options_button.toggled.connect(lambda: self.align is not None and self.align.showMore())
         self.align_button = ArmedButton("", self.mainwindow.field, keys=True)
         self.align_button.setToolTip("Plan an alignment in which this object runs on without jumps.")
         self.align_button.clicked.connect(self._alignShown)
@@ -1168,10 +1172,14 @@ class SideViewWindow(QDockWidget):
         the cuts was moved since they were placed."""
         self._pinCuts()
         if name in self.pins:
-            mag = self._magNow(self.near)
-            shift = self.align.shifts().get(self.near, (0, 0))
-            center = tuple(v + by / mag for v, by in zip(self.pins[source][0], shift))
-            self.pins[name] = center, self.pins[name][1]
+            self.pins[name] = self._previewPin(), self.pins[name][1]
+
+    def _previewPin(self) -> tuple:
+        """Where the new alignment will be cut: the place where the one it is
+        copied from is, moved with the section that the cuts were placed on."""
+        mag = self._magNow(self.near)
+        shift = self.align.shifts().get(self.near, (0, 0))
+        return tuple(v + by / mag for v, by in zip(self.pins[self.align.source()][0], shift))
 
     def _showState(self):
         """Show what belongs to planning an alignment, or to looking."""
@@ -1243,16 +1251,21 @@ class SideViewWindow(QDockWidget):
             gutter.setKept(kept)
 
     def _withPreview(self, source):
-        """A section's source with the planned alignment. It is moved as far as
-        the section goes from the one the cuts were placed on, so the cuts can
-        stay where they are."""
-        if self.align is None or self.align.source() not in source.tforms:
+        """A section's source with the planned alignment: as far from the cuts
+        of the one it copies as it will be from its own, so that those can stay
+        where they are. Worked out as it will be from what is written, for the
+        same samples (fromCenter). Another group that stays in place then
+        changes nothing here."""
+        copied = self.align.source() if self.align is not None else None
+        if copied not in source.tforms or copied not in self.pins or self.near is None:
             return source
-        shifts = self.align.shifts()
-        (x, y), (x0, y0) = (shifts.get(n, (0, 0)) for n in (source.n, self.near))
-        # another group that stays in place moves them all alike, but for a hair
-        shift = round(x - x0, 9), round(y - y0, 9)
-        return movedSource(source, self.align.source(), PREVIEW, shift)
+        made = movedSource(source, copied, PREVIEW, self.align.shifts().get(source.n, (0, 0)))
+        mag = self._magNow(self.near)
+        here, there = (tuple(v * mag for v in pin) for pin in (self.pins[copied][0], self._previewPin()))
+        a, b, c, d, e, f = made.tforms[PREVIEW].getList()
+        x, y = (at + away for at, away in zip(here, fromCenter((c, f), there)))
+        made.tforms[PREVIEW] = Transform([a, b, x, d, e, y])
+        return made
 
     def _planChanged(self):
         """Show another plan: at once with the rows there are moved along the
@@ -1377,7 +1390,7 @@ class SideViewWindow(QDockWidget):
             and read.outlines.keys() == panel.outlines.keys()
             and all(
                 panel.source() in tforms
-                and np.allclose(tforms[panel.source()].getList(), panel.transforms[n][panel.source()].getList(), 0, LAST_DIGIT)
+                and tforms[panel.source()].getList() == panel.transforms[n][panel.source()].getList()
                 for n, tforms in read.transforms.items()
             )
             and all(sameOutlines(found, panel.outlines[n], LAST_DIGIT) for n, found in read.outlines.items())
@@ -1815,10 +1828,13 @@ class SideViewWindow(QDockWidget):
             # since has the disk to itself
             rows = [] if not self._busy() else None
             if keys and rows is not None:
-                with IMAGE_MEMORY.hold(imageBytes(source)):
-                    if stopped.is_set():
-                        return
-                    rows = readRows(source, [cuts[key] for key in keys]) if not self._busy() else None
+                try:
+                    with IMAGE_MEMORY.hold(imageBytes(source)):
+                        if stopped.is_set():
+                            return
+                        rows = readRows(source, [cuts[key] for key in keys]) if not self._busy() else None
+                except Exception as e:  # the row would wait for ever
+                    rows = [Row(problem=f"image not read: {e}") for _ in keys]
             if not stopped.is_set():
                 self.rows_read.emit((stopped, index, source, keys, rows))
 
@@ -1856,7 +1872,10 @@ class SideViewWindow(QDockWidget):
             elif self.got[key][index] in (None, CANCELED):
                 continue
             tform = source.tforms.get(cut.alignment)
-            marks = crossings(outlines, tform, cut) if tform is not None else []
+            try:
+                marks = crossings(outlines, tform, cut) if tform is not None else []
+            except (TypeError, ValueError):
+                marks = []  # for a bad transform, of which the row tells
             if key in read:
                 self.pictures[key].setRow(index, read[key], marks)
             else:

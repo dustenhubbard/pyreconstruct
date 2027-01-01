@@ -1227,9 +1227,12 @@ def test_it_asks_for_one_object(window, main_window_dialogs, names):
 def test_cancel_changes_nothing(window, main_window_dialogs):
     before = tforms(window.series)
     undos = window.field.series_states.canUndo()
+    selected = list(window.field.section.selected_traces)
     window.alignobject_act.trigger()
     check(window.side_view.align, 0, False)
     window.side_view.align.cancel_button.click()
+    # with none selected, the arrow keys would move the section
+    assert len(selected) == 1 and window.field.section.selected_traces == selected
     assert tforms(window.series) == before
     assert window.field.series_states.canUndo() == undos
     assert window.side_view.align is None and window.series.alignment == "default"

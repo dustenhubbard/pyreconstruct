@@ -2174,8 +2174,10 @@ To remove the new alignment, use **Undo** (`Cmd+Z`).
 If you click **Cancel** at the bottom or close the panel, PyReconstruct does not
 make an alignment. While you plan, you can go to other sections, edit traces and
 use **Undo**. The preview then changes, and PyReconstruct keeps your selections.
+
 Each selection is for the two sections of its jump. If an edit changes one of
-them, look at that jump again.
+them, look at that jump again. If the edit makes the jump a possible bend,
+PyReconstruct clears it. Select it again only if it is not a bend.
 
 **Make alignment** operates only when the preview shows all your selections. To
 stop a long read, click **Stop reading**. The plan stays, but the preview is not
@@ -2184,8 +2186,8 @@ complete. To complete it, click **Redraw** in **View options**.
 **Read the pictures**
 
 - A line across the pictures on the left shows each jump and its size in
-  micrometers. The line is solid if the jump will be removed. It is dashed if you
-  cleared the jump.
+  micrometers. A solid line shows a jump that PyReconstruct will remove. A dashed
+  line shows a jump that it will keep.
 - If the pictures show more than eight jumps, only the selected jump has a full
   line. The other jumps have a short line at the right edge, also if you cleared
   them.
@@ -2234,20 +2236,34 @@ complete. To complete it, click **Redraw** in **View options**.
 **Know the limits**
 
 - The new alignment is correct near the object. Farther away it can be incorrect.
-- If a change after the last preview has an effect on the plan or the pictures,
-  PyReconstruct does not make the alignment. It shows a new preview and a message.
-  Examine the preview, and then click **Make alignment** again.
-- If another program changed the series file, PyReconstruct does not make the
-  alignment. It also does not if you have unsaved edits, and another program
-  changed the section in the field or the section shown before it. PyReconstruct
-  keeps the changed file and your edits. The message tells you what to do.
+- Before PyReconstruct makes the alignment, it reads the section files again. It
+  compares the transforms, the outlines of the object, the section thickness, and
+  the name, pixel size, brightness and contrast of each image. If one of them
+  changed after the last preview, it shows a new preview and a message. Examine
+  the preview, and then click **Make alignment** again.
+- PyReconstruct does not compare the contents of the images. If you replace an
+  image under the same name, click **Redraw** and look at the preview again.
+- **Make alignment** saves your edits. If another program changed a file that this
+  save replaces, PyReconstruct keeps that file and your edits. It does not make the
+  alignment. The file can be the series file, the file of the section in the
+  field, or the file of the section shown before it.
+- The message then gives the name of each changed file. **CAUTION: Copy all these
+  files to a different folder. Do this before you go to a different section, save
+  the series or close it. If you do not, you can lose the changes in them.** A save
+  keeps your edits and replaces the files. If you close the series without a save,
+  PyReconstruct discards your edits and deletes the files.
+- If the other program changes such a file after PyReconstruct made the alignment,
+  but before the last save, the alignment stays. The message tells you this, and
+  the same CAUTION applies.
+- PyReconstruct examines each file immediately before it replaces the file. If
+  another program writes the file at that same moment, its change can be lost.
 - If the plan or the name changes while you hold **Make alignment** down, the
   button does nothing. Click it again.
-- If another program changes a section file while PyReconstruct makes the
-  alignment, PyReconstruct stops and tries to undo its changes. It keeps the changed
-  file. Some sections can still have the new alignment. If PyReconstruct has a
-  different copy from before the change, the message gives the folder that contains
-  the copy.
+- If another program changes a section file or the series file while PyReconstruct
+  makes the alignment, PyReconstruct stops and tries to undo its changes. It keeps
+  the changed file. Some sections can still have the new alignment. If
+  PyReconstruct has a different copy from before the change, the message gives the
+  folder that contains the copy.
 
 To move one section more, press `Cmd+D` and use the arrow keys
 ([Adjusting a section's transform](#adjusting-a-sections-transform)). If the

@@ -18,7 +18,7 @@ from .trace import Trace, normalizeObjectName
 from .flag import Flag, LegacyFlagIDs
 from .transform import Transform
 from .log import LogSetPair
-from .trace_id import changedOutside, sectionFileDigest
+from .trace_id import ChangedOutside, changedOutside, sectionFileDigest
 from .columnar_store import CheckedColumns
 from .kept_rows import KeptRows, rowsToCheck
 
@@ -2102,6 +2102,11 @@ class Section():
             file=sys.stderr,
         )
         return True
+
+    def keepOutside(self):
+        """A before_replace that leaves a file that another program changed."""
+        if self.changedOutside():
+            raise ChangedOutside(self.filepath)
 
     def changedOutside(self) -> bool:
         """True if the section file is not what this copy last read or wrote,

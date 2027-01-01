@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QProxyStyle,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStyle,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from PyReconstruct.modules.calc.object_steps import CHANGE, GAP, OVER_NOISE, ObjectPath, outlineShift
+from PyReconstruct.modules.datatypes.moved_alignment import onEverySection
 from PyReconstruct.modules.gui.popup.armed_button import ArmedButton
 
 # microns: an object's own bends rarely make a larger jump on one section
@@ -84,6 +87,16 @@ class JumpList(QTreeWidget):
         self.setMinimumWidth(wide + 2 * self.frameWidth())
 
 
+class SteadyBar(QProxyStyle):
+    """A scroll bar that is seen all the time. That of macOS shows only during
+    a scroll, and nothing else says that there is more."""
+
+    def styleHint(self, hint, option=None, widget=None, returned=None):
+        if hint == QStyle.SH_ScrollBar_Transient:
+            return 0
+        return super().styleHint(hint, option, widget, returned)
+
+
 class Choices(QScrollArea):
     """As high as what is in it. With less room than that, it scrolls."""
 
@@ -95,6 +108,8 @@ class Choices(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.steady = SteadyBar()
+        self.verticalScrollBar().setStyle(self.steady)
         self.setWidget(content)
 
     def _high(self) -> int:
@@ -153,7 +168,9 @@ class AlignPanel(QWidget):
         super().__init__()
         self.obj_name = read.obj_name
         self.staying = staying
-        self.chosen = {}    # (alignment, the sections of a jump): checked by the user or not
+        # (alignment, the sections of a jump): checked by the user or not, and
+        # the doubt that the list showed then
+        self.chosen = {}
         self.moves = {}     # (alignment, section, next): what they were, and the object's shift
         self.picked = None  # the first section after the jump that is selected
         self.least = {}     # alignment: the smallest jump, once the user sets it
@@ -258,10 +275,15 @@ class AlignPanel(QWidget):
         self.stay_box.activated.connect(lambda i: self.keep(self.groups[i][0]))
         self.least_box.valueChanged.connect(self._chooseLeast)
         self.even_box.toggled.connect(self._plan)
-        self.more_button.toggled.connect(lambda on: on and self.more_timer.start())
+        self.more_button.toggled.connect(self.showMore)
         self.name_box.textChanged.connect(self._rename)
         self.make_button.clicked.connect(lambda: self.make.emit())
         self.cancel_button.clicked.connect(self.canceled)
+
+    def showMore(self, *_):
+        """Bring More options into view, if they are open."""
+        if self.more_button.isChecked():
+            self.more_timer.start()
 
     def eventFilter(self, watched, event):
         # the wheel scrolls the choices, and changes none by the way
@@ -309,15 +331,15 @@ class AlignPanel(QWidget):
                 now (dict): the number that each section had : the one it has
         """
         self.chosen = {
-            (a, now[n], now[m]): checked for (a, n, m), checked in self.chosen.items() if n in now and m in now
+            (a, now[n], now[m]): choice for (a, n, m), choice in self.chosen.items() if n in now and m in now
         }
         self.staying = now.get(self.staying, self.staying)
         self.picked = now.get(self.picked)
         self.moves = {}
 
     def everywhere(self) -> set:
-        """The alignments that every section has."""
-        return set.intersection(*(set(tforms) for tforms in self.transforms.values()))
+        """The alignments that can be copied (onEverySection)."""
+        return onEverySection(self.transforms)
 
     def takenNames(self) -> set:
         """The alignments that some section has."""
@@ -401,8 +423,7 @@ class AlignPanel(QWidget):
                     MAY_BEND.get(step.doubt) or self._direction(step),
                 ])
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
-                checked = self.chosen.get(self._key(step), not step.doubt)
-                item.setCheckState(0, Qt.Checked if checked else Qt.Unchecked)
+                item.setCheckState(0, Qt.Checked if self._isRemoved(step) else Qt.Unchecked)
                 self.jump_list.addTopLevelItem(item)
                 if self.traced[step.after + 1] == self.picked:
                     self.jump_list.setCurrentItem(item)
@@ -420,11 +441,17 @@ class AlignPanel(QWidget):
     def _key(self, step) -> tuple:
         return self._source, self.traced[step.after], self.traced[step.after + 1]
 
+    def _isRemoved(self, step) -> bool:
+        """True unless the user cleared the jump, or it may be a bend and they
+        did not check it while the list said so, for the same reason."""
+        checked, doubt = self.chosen.get(self._key(step), (True, ""))
+        return checked and step.doubt in ("", doubt)
+
     def _chooseJump(self, item, column=0):
         """Keep what the user chose for a jump, also when the list is made
         again for another smallest jump."""
         step = self.steps[self.jump_list.indexOfTopLevelItem(item)]
-        self.chosen[self._key(step)] = item.checkState(0) == Qt.Checked
+        self.chosen[self._key(step)] = item.checkState(0) == Qt.Checked, step.doubt
         self._plan()
 
     def _visit(self, item, before=None):

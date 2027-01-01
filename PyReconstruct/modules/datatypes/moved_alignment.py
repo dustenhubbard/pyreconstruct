@@ -7,6 +7,7 @@ would be wrong on another. It goes on every section, or on none. A file that
 another program puts there meanwhile is left as it is.
 """
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -18,6 +19,20 @@ from .store_open import fileIdentity
 from .trace_id import sectionFileDigest
 from .trace_import_rollback import TraceImportRollback
 from .transform import Transform
+
+
+def onEverySection(transforms : dict) -> set:
+    """The alignments that every section has, each with a transform of six
+    numbers. A file can have another, which would place nothing.
+
+        Params:
+            transforms (dict): section number : its transforms by name
+    """
+    def places(tform):
+        numbers = tform.getList()
+        return len(numbers) == 6 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in numbers)
+
+    return set.intersection(*({a for a, t in tforms.items() if places(t)} for tforms in transforms.values()))
 
 
 class ReadSections:
@@ -65,8 +80,8 @@ class ReadSections:
             pass
 
     def everywhere(self) -> set:
-        """The alignments that every section has."""
-        return set.intersection(*(set(tforms) for tforms in self.transforms.values()))
+        """The alignments that can be copied (onEverySection)."""
+        return onEverySection(self.transforms)
 
     def changed(self, n : int) -> bool:
         """True if a section's file is no longer what was read."""
@@ -137,7 +152,7 @@ class RealignRollback(TraceImportRollback):
 @dataclass
 class _Changed(Exception):
     """A section's file is not what the shifts were made for."""
-    n: int
+    n: int  # None for the series file
     left: str = ""  # which other sections stay as that program has them
 
 
@@ -154,7 +169,8 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
             series_states (SeriesStates): the series undo states from the GUI
         Returns:
             (_Changed): a section whose file was changed by another program
-                since it was read, and then nothing is changed here; or None
+                since it was read, or the series file, and then nothing is
+                changed here; or None
     """
     with series.seriesStep("in the middle of adding an alignment"):
         changed = next((_Changed(n) for n in sorted(series.sections) if read.changed(n)), None)
@@ -168,7 +184,7 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
                     raise  # with the note of what is not back
                 changed = error.with_traceback(None)
                 changed.left = rollback.whatIsLeft()
-        if changed is not None:
+        if changed is not None and changed.n is not None:
             try:
                 # the next one is made from what the file has now
                 series.data["sections"][changed.n]["tforms"] = series.loadSection(changed.n).tforms.copy()
@@ -216,6 +232,8 @@ def _write(series, read, rollback, name, source, shifts, series_states):
     changed = rollback.replaced()
     if changed is not None:
         raise _Changed(changed)
+    if series.changedOutside():
+        raise _Changed(None)  # the window saves it last, with what follows
     # after the pass, which saved the series state that undo goes back to
     series.setAttr(read.obj_name, "alignment", name)
     series.addLog(None, None, f"Create alignment {name} from {source}")

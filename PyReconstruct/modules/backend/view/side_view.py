@@ -221,9 +221,9 @@ def readRows(source : SectionSource, cuts : list) -> list:
     """
     if source.bc is None:
         return [Row(problem=BAD_BC) for _ in cuts]
-    section = _Section(source)
+    stand_in = _Section(source)  # for the image layer
     try:
-        layer = ImageLayer(section, section.series)
+        layer = ImageLayer(stand_in, stand_in.series)
         found = layer.image_found
     except Exception as e:
         return [Row(problem=f"image not read: {e}") for _ in cuts]
@@ -235,22 +235,22 @@ def readRows(source : SectionSource, cuts : list) -> list:
         if tform is None:
             rows.append(Row(problem=f'no transform in "{cut.alignment}"'))
             continue
-        section.tform, centered = _fromCenter(tform, cut)
         try:
-            rows.append(_readRow(layer, section.mag, centered))
+            a, b, c, d, e, f = tform.getList()
+            x, y = fromCenter((c, f), cut.center)
+            stand_in.tform = Transform([a, b, x, d, e, y])
+            rows.append(_readRow(layer, stand_in.mag, replace(cut, center=(0.0, 0.0))))
         except Exception as e:
             rows.append(Row(problem=f"image not read: {e}"))
     return rows
 
 
-def _fromCenter(tform : Transform, cut : Cut) -> tuple:
-    """The transform and the cut, both measured from the cut's center, to the
-    millionth of a micron. A section and a cut that moved together then give
-    the same samples: the last digits of their sums would put a sample on the
-    border of two pixels in either."""
-    a, b, c, d, e, f = tform.getList()
-    x, y = (round(v - at, 6) for v, at in zip((c, f), cut.center))
-    return Transform([a, b, x, d, e, y]), replace(cut, center=(0.0, 0.0))
+def fromCenter(place : tuple, center : tuple) -> tuple:
+    """A place measured from a cut's center, to the millionth of a micron. A
+    section and a cut that moved together then give the same samples: the last
+    digits of their sums would put a sample on the border of two pixels in
+    either."""
+    return tuple(round(v - at, 6) for v, at in zip(place, center))
 
 
 def _readRow(layer : ImageLayer, mag : float, cut : Cut) -> Row:

@@ -865,6 +865,10 @@ def sectionFileDigest(data: bytes) -> bytes:
     return hashlib.blake2b(data, digest_size=16).digest()
 
 
+class ChangedOutside(Exception):
+    """A file was not replaced, as another program changed it."""
+
+
 def changedOutside(path: str, digest: "bytes | None") -> bool:
     """True if a working file no longer has the bytes with this digest. Not if
     the file is gone: a save then replaces nothing."""
