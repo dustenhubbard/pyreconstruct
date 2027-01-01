@@ -44,7 +44,9 @@ from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 
-from test_lasso_ends_on_tool_change_and_pinch import _add_square
+from test_lasso_ends_on_tool_change_and_pinch import (
+    FakeGestureEvent, FakePinch, _add_square,
+)
 
 pytestmark = pytest.mark.gui
 
@@ -464,13 +466,51 @@ def test_an_older_press_starts_no_lasso(
     _next_lasso_works(window)
 
 
-def test_undo_still_drops_a_shift_press(two_sections, monkeypatch):
-    """A press with Shift ends whole, so its release is no click either."""
+@pytest.mark.parametrize("then", ["nothing", "focus mode", "hide and show", "pinch"])
+def test_a_press_held_away_and_back_still_ends_like_any_other(
+    two_sections, monkeypatch, then
+):
+    """It clicks on its own section, unless something that ends a press comes
+    between: then the release neither selects, deselects nor splits."""
+    window, field = two_sections, two_sections.field
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    on_selection = then in ("focus mode", "hide and show")
+    if on_selection:
+        field.selectTrace(field.section.contours["ringed"][0])
+    _press(field, (140, 140))
+    _key(window, Qt.Key_PageUp)
+    _key(window, Qt.Key_PageDown)
+    assert field.section.n == 52
+
+    if then == "focus mode":
+        _key(window, Qt.Key_X)
+        assert field.focus_mode
+    elif then == "hide and show":
+        for hidden in (True, False):
+            _key(window, Qt.Key_H)
+            assert field.hide_trace_layer == hidden
+    elif then == "pinch":
+        for state in ("GestureStarted", "GestureUpdated", "GestureFinished"):
+            field.gestureEvent(FakeGestureEvent(
+                FakePinch(getattr(Qt.GestureState, state), 140, 140, 1.0)
+            ))
+    _mouse(
+        field, QEvent.MouseButtonRelease, (140, 140), held=False,
+        modifiers=Qt.ControlModifier if then == "focus mode" else Qt.NoModifier,
+    )
+    selected = [t.name for t in field.section.selected_traces]
+    assert selected == ([] if then == "pinch" else ["ringed"])
+    assert "ringed_split" not in field.section.contours
+
+
+@pytest.mark.parametrize("change", ["undo", "reload"])
+def test_a_shift_press_still_ends_whole(two_sections, monkeypatch, change):
+    """Its release is no click either."""
     window, field = two_sections, two_sections.field
     monkeypatch.setattr(field, "max_click_time", 1000)
     _mouse(field, QEvent.MouseButtonPress, (140, 140), modifiers=Qt.ShiftModifier)
     assert field.outside_drag and field.selected_trace
-    CHANGES["undo"](window)
+    CHANGES[change](window)
     _release(field, (140, 140))
     assert field.section.selected_traces == []
 

@@ -275,6 +275,7 @@ class FieldWidgetMouse(FieldWidgetData):
                 self.press_hit_selection = False
                 self.outside_drag = [self.section]
             self.pointer_press_recorded = True
+            self.press_only_clicks = False
 
     def pointerMove(self, event):
         """Called when mouse is moved in pointer mode."""
@@ -289,6 +290,10 @@ class FieldWidgetMouse(FieldWidgetData):
         # the section changed under a Shift+drag (its release gets here first)
         if self.outside_drag and self.outside_drag[0] is not self.section:
             self.endPendingEvents()
+            return
+
+        # the press is from before the section changed (endLasso)
+        if self.press_only_clicks and not self.is_moving_trace:
             return
 
         # keep track of possible lasso if insufficient time has passed
@@ -530,10 +535,11 @@ class FieldWidgetMouse(FieldWidgetData):
         """End a lasso whose section is about to change under it.
 
         A press that is not a lasso yet can still select as a click, but its
-        moves and its release start no lasso or drag on what comes next.
+        moves and its release start no lasso or drag on what comes next
+        (pointerMove). For all else it stays the press it was.
         """
-        if not self.cancelLasso() and self.pointer_press_recorded and not self.outside_drag:
-            self.pointer_press_recorded = False
+        if not self.cancelLasso() and self.pointer_press_recorded:
+            self.press_only_clicks = True
             self.current_trace = []
 
     def dropPress(self):
