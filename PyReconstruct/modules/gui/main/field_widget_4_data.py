@@ -109,6 +109,8 @@ class FieldWidgetData(FieldWidgetObject):
         self.series.data.updateSection(self.section, update_traces=False)
         self.table_manager.updateSections()
         self.mainwindow.seriesModified()
+        # which says that the section is locked, and nothing is drawn here
+        self.tellSideView()
     
     def usingLocked(self):
         """Returns true if the current tracing trace is locked."""

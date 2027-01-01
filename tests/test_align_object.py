@@ -133,7 +133,7 @@ def test_the_arrow_keys_then_move_the_section(window, answer, main_window_dialog
     window.alignobject_act.trigger()
     field, view = window.field, window.side_view
     assert not field.section.selected_traces and field.section.n == 15
-    assert (view.left.currentData(), view.right.currentData()) == ("d1", "default")
+    assert (view.left.currentData(), view.right.currentData()) == ("default", "d1")
     assert view.windowTitle() == "Side view: d1"
     field.section.align_locked = False
     names = set(window.series.alignmentNames())
@@ -1016,7 +1016,7 @@ def test_the_side_view_compares_with_the_one_it_was_copied_from(window, answer, 
     answer(from_older)
     window.alignobject_act.trigger()
     view = window.side_view
-    assert (view.left.currentData(), view.right.currentData()) == ("d1", "older")
+    assert (view.left.currentData(), view.right.currentData()) == ("older", "d1")
 
 
 def test_undo_takes_the_alignment_away_and_redo_brings_it_back(window, answer, main_window_dialogs):

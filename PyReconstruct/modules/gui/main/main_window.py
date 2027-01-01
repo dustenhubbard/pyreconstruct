@@ -4378,7 +4378,7 @@ class MainWindow(QMainWindow):
         middle of the view. Reads only (gui/popup/side_view.py).
 
             Params:
-                compare (str): the alignment to show beside the object's own
+                compare (str): the alignment to show on the left, beside the object's own
                 trace (Trace): the trace in the field to cut through instead
         """
         from PyReconstruct.modules.gui.popup.side_view import SideViewWindow

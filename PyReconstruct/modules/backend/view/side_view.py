@@ -122,29 +122,47 @@ class _Section:
         return self.bc
 
 
-def sectionSources(series, live=()) -> dict:
-    """Every section's source, by number. For the GUI thread.
+def sectionSources(series, live=(), numbers=None) -> dict:
+    """The sources of sections, by number. For the GUI thread.
 
         Params:
             series (Series): the open series
             live (iterable): the sections the field holds, whose transforms
                 may be newer than the series data
+            numbers (iterable): the sections, or None for every one
     """
-    sources = {}
-    for n in sorted(series.sections):
-        data = series.data["sections"][n]
-        sources[n] = SectionSource(
-            n, series.src_dir, data["src"], data["mag"], data["thickness"],
-            dict(data["tforms"]), _shownBC(series, data["bc_profiles"]),
-        )
+    held = {}
     for section in live:
-        if section.n in sources:
-            sources[section.n] = SectionSource(
-                section.n, series.src_dir, section.src, section.mag,
+        held.setdefault(section.n, [section])
+    return {n: sectionSource(series, n, held.get(n, ())) for n in sorted(series.sections if numbers is None else numbers)}
+
+
+def sectionSource(series, n : int, live=()) -> SectionSource:
+    """One section's source (see sectionSources)."""
+    for section in live:
+        if section.n == n:
+            return SectionSource(
+                n, series.src_dir, section.src, section.mag,
                 section.thickness, dict(section.tforms),
                 _shownBC(series, section.bc_profiles),
             )
-    return sources
+    data = series.data["sections"][n]
+    return SectionSource(
+        n, series.src_dir, data["src"], data["mag"], data["thickness"],
+        dict(data["tforms"]), _shownBC(series, data["bc_profiles"]),
+    )
+
+
+def imageKey(source : SectionSource) -> tuple:
+    """What a section's rows show, but for where: they stay as they are while
+    this and placeKey do. Numbers, as a transform can be changed in place."""
+    return source.src_dir, source.src, source.mag, source.bc
+
+
+def placeKey(source : SectionSource, alignments) -> tuple:
+    """Where these alignments put a section (see imageKey)."""
+    tforms = (source.tforms.get(a) for a in alignments)
+    return tuple(None if t is None else tuple(t.getList()) for t in tforms)
 
 
 def _shownBC(series, profiles : dict):

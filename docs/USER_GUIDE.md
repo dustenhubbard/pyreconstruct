@@ -2027,40 +2027,58 @@ The series does not change until you click **OK**.
 
 **Alignments ▸ Side view…** opens a panel at the right of the field. It shows
 vertical cuts through the stack. Each section is one row of the image. The first
-section is at the top. An arrow at the left of a picture shows the row of the
-current section.
+section is at the top. The section numbers are at the left. An arrow, a bold
+number and a thin line show the current section.
 
 If the sections are aligned, shapes continue smoothly from row to row. If a
 section is not in the correct position, its row moves to the side.
 
 If you select a trace first, the cuts go through the middle of the trace. If
-you do not, they go through the middle of the view. The top picture is a cut
-along x, and the bottom picture is a cut along y. The two are necessary,
-because a cut along x does not show an error along y.
+you do not, they go through the middle of the view. **Left–right cut** is a cut
+along x, and **Up–down cut** is a cut along y. The two are necessary, because a
+cut along x does not show an error along y. To see the position of a cut, put the
+pointer on its title.
 
-![The side view of a traced dendrite in two alignments. In its own alignment, on the left, the outline runs smoothly but the tissue far from it is broken up. In the default alignment, on the right, the outline and the tissue step sideways at the same sections.](assets/images/user-guide/10-side-view.png)
+![The side view of a traced dendrite in two alignments. In the default alignment, on the left, the outline and the tissue step sideways at the same sections. In its own alignment, on the right, the outline runs smoothly but the tissue far from it is broken up.](assets/images/user-guide/10-side-view.png)
 
-**Controls**
+**Read the pictures**
 
-- **Alignment** and **Compare with** show two alignments adjacent to each
-  other. If the object has a different alignment from the series, that
-  alignment starts on the left. An alignment that fits one object can be
-  correct there and incorrect a small number of micrometers away. The picture
-  shows how far the alignment is correct.
+- The box above each column sets the alignment of its pictures. The field keeps
+  its own alignment.
+- The left column starts with the alignment in the field. If the object has a
+  different alignment, the right column shows it. If the field already shows the
+  alignment of the object, the left column starts with **default**.
+- The list shows **(set for this object)** after the name of the alignment of the
+  object. To see only one alignment, select **No comparison** on the right.
+- An alignment that fits one object can be correct there and incorrect a small
+  number of micrometers away. The picture shows how far the alignment is correct.
+- The colored lines show where the trace of the object crosses the cut. While
+  you draw part of that trace again with the Scissors, its lines are not in the
+  picture.
+- To see the section number of a row, put the pointer on it. To go to that
+  section, click the row or its number.
+- If many rows are thin, the panel does not print all the numbers. A printed
+  number then covers some rows. If you click it, you go to the section with that
+  number.
+- Slanted lines (**Hatched**) show that there is no image. The cause can be the edge of the
+  image, a missing image file or a section without that alignment. To see the
+  cause, put the pointer on the slanted lines.
+- Dots show a row that PyReconstruct did not read.
+
+**Change the view**
+
+Click **View options** to show these controls:
+
 - **Sections** and **Width** set how much you see. The initial values are a
   maximum of 50 sections on each side of the current section, and a width of 10
   µm.
-- **Height** starts at **Fill**. The rows then fill the height of the panel, and
-  it is easy to click one section. If there are many sections, the panel
-  scrolls. A label in the corner shows the height multiplier. **To scale** uses
-  the section thickness and does not stretch the picture.
-- **Mark the object** puts a mark at each position where the trace of the
-  object crosses the cut.
-- To see the section number of a row, put the pointer on it. To go to that
-  section, click the row.
-- Blue shows that there is no image. The cause can be the edge of the image, a
-  missing image file or a section without that alignment. To see the cause, put
-  the pointer on the blue area.
+- **Row height** starts at **Fit panel**. The rows then fill the height of the
+  panel, and it is easy to click one section. If there are many sections, the
+  panel scrolls. The number after **Fit panel** is the height multiplier. **To
+  scale** uses the section thickness and does not stretch the picture.
+- **Show the object's trace** shows or hides the colored lines.
+- **Redraw** reads the images and the traces again. Click it if a different
+  program changed an image, or the traces of a section that is not in the field.
 
 **Move the panel**
 
@@ -2068,23 +2086,47 @@ To make the panel wider, drag its left edge. To make the panel a separate
 window, drag its title bar. You can also drag it to the left of the field. To
 put a separate window back in its position, double-click its title bar.
 
-**Update the picture**
+**Correct a section while you look at it**
 
-The side view only reads the series. When you click a row, PyReconstruct goes
-to that section, the same as with `Page Up` and `Page Down`. This does not
-operate while PyReconstruct records a propagation.
+The pictures and the controls in the panel do not change the series. Only
+**Unlock section** changes it: the current section is then unlocked. When you
+click a row, PyReconstruct goes to that section, the same as with `Page Up` and
+`Page Down`. This does not operate while PyReconstruct records a propagation.
 
-After you edit a trace or a transform, or after you insert or delete sections,
-click **Redraw**. This reads all the data again, but it does not move the cuts.
-They stay at the same position in the tissue, also if you moved or deleted the
-initial trace.
+After you change a transform or the brightness, the panel reads the changed rows
+again. After you change a trace, it moves the colored lines. It also does this
+after **Undo**. After you insert or delete sections, it reads all the rows again.
+If a different tab hides the panel, it stops, and continues when you click its
+tab. It also stops while PyReconstruct saves or changes all the sections.
+
+The cuts stay at the same position in the field until you select **Side view…**
+again. **Redraw** does not move them. If you move a section, only its row moves in
+the picture. This is also true for the section where you opened the side view. If
+you import or replace a full alignment, the tissue can move away from the cuts.
+Select **Side view…** again to put them back on the object.
+
+A line below the pictures tells you what the arrow keys do. It shows only if the
+field and one of the columns show the alignment of the object:
+
+- If the section is free, the arrow keys move its image and its traces together.
+- If the section is locked, click **Unlock section** first.
+- If traces are selected, the arrow keys move only those traces. To move the
+  section, click **Deselect traces**. If the section is locked, then click
+  **Unlock section**.
+- If you go to a different section or change the selection while you hold one of
+  these buttons down, the button does nothing. Click it again.
+- If a selected trace is in a locked object, the arrow keys move nothing. Unlock
+  the object, or click **Deselect traces**.
+- If PyReconstruct could not read a section again after a failed import, you
+  cannot edit that section. Go to two other sections, then go back to it.
 
 To move the cuts, select a trace and select **Side view…** again. This also
 sets the alignments and the sections again. Do the same if you delete the
 initial section.
 
 Large PNG and JPG files are the slowest to read. If you click **Cancel**, the
-window keeps the rows that it read.
+panel keeps the rows that it read, and its controls show the values for those
+rows. To read the other rows, click **Redraw**.
 
 ### Aligning around an object
 
@@ -2110,7 +2152,7 @@ a section file before PyReconstruct makes a copy of it, you can lose unsaved wor
 ![The Align around object dialog: a name, the alignment to copy, the smallest step, a list of three steps with check marks, and the run of sections that stays in place.](assets/images/user-guide/10-align-object.png)
 
 PyReconstruct changes to the new alignment and gives it to the object. The side
-view opens and shows the new alignment adjacent to the initial one. To remove
+view opens with the initial alignment on the left and the new one on the right. To remove
 the new alignment, use **Undo** (`Cmd+Z`).
 
 - **Copy of** sets the alignment that the new one starts from.

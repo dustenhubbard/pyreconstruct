@@ -482,9 +482,7 @@ class FieldWidgetBase:
 
         self.syncViewState()
 
-        side_view = getattr(self.mainwindow, "side_view", None)
-        if side_view is not None and side_view.isVisible():
-            side_view.fieldChanged()
+        self.tellSideView()
 
         if update:
             self.update()
@@ -901,6 +899,12 @@ class FieldWidgetBase:
         # it was just deleted
         if self.section.n in self.series.sections:
             self.series_states[self.section]
+
+    def tellSideView(self) -> None:
+        """Have the side view, while it shows, follow the field."""
+        side_view = getattr(self.mainwindow, "side_view", None)
+        if side_view is not None and side_view.isVisible():
+            side_view.fieldChanged()
 
     def saveState(self) -> None:
         """Save the current traces and transform.
