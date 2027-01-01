@@ -20,25 +20,38 @@ class CompleterBox(QComboBox):
         completer.setCaseSensitivity(Qt.CaseSensitive)
         self.check_text = not allow_new
         self.current_text = self.currentText()
+        self.edited = False  # True if the user typed current_text
         self.currentTextChanged.connect(self.checkText)
     
     def checkText(self, new_text : str):
-        """Ensure that text matches one of the options."""
+        """Put back the last text if the user types one that starts no option and
+        isn't a shorter start of the last one. A row can open with any text, and
+        one that the program sets can stay: the window checks it on OK."""
         if not self.check_text:
             return
         
-        if self.completer().currentCompletion() or self.findText(new_text) != -1:
+        line = self.lineEdit()
+        if (
+            not (line.isModified() or self.current_text)  # what the row opens with
+            or self.completer().currentCompletion() or self.findText(new_text) != -1
+            or self.current_text.startswith(new_text)
+        ):
             self.current_text = new_text
+            self.edited = line.isModified()
         else:
             self.check_text = False
             self.setCurrentText(self.current_text)
+            line.setModified(self.edited)
             self.check_text = True
     
     def focusOutEvent(self, event):
-        if self.check_text and self.findText(self.currentText()) == -1:
-            t = self.completer().currentCompletion()
-            if t:
-                self.setCurrentText(self.completer().currentCompletion())
-            else:
-                self.setCurrentText(self.itemText(0))
+        """Complete a text the user typed if exactly one option starts with it.
+        Any other text stays as it is, for the window to check."""
+        text = self.currentText()
+        typed = self.check_text and self.lineEdit().isModified()
+        if typed and text and self.findText(text) == -1:
+            options = [self.itemText(i) for i in range(self.count())]
+            fits = [option for option in options if option.startswith(text)]
+            if len(fits) == 1:
+                self.setCurrentText(fits[0])
         super().focusOutEvent(event)

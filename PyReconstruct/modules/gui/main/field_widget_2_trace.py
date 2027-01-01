@@ -503,11 +503,10 @@ class FieldWidgetTrace(FieldWidgetBase):
         chosen = self.chosenOutsideGroups()
         if not chosen or len(chosen) < len(self.outside_groups):
             drag = self.outside_drag
-            # an empty row stays empty only if that is one of its options
             response, confirmed = QuickDialog.get(
                 self,
                 [["Select traces outside the area from these object groups:"],
-                 [(True, "multicombo", ["", *groups], list(chosen))]],
+                 [(True, "multicombo", list(groups), list(chosen))]],
                 "Select Outside",
             )
             # the drag can end, or a redraw fail, while the question is open

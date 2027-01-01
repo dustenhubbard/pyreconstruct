@@ -8,9 +8,9 @@ built ``CompleterBox(self, self.combo_items)`` and left ``allow_new`` at its
 default of ``False``. Every row added after the dialog opened was therefore
 restricted to the drop-down while the first row was not.
 
-The user-visible consequence is worse than a rejected keystroke.
-``CompleterBox.focusOutEvent`` does not clear an out-of-list entry, it
-*substitutes* one: the current completion if there is one, otherwise
+The user-visible consequence was worse than a rejected keystroke.
+``CompleterBox.focusOutEvent`` did not clear an out-of-list entry, it
+*substituted* one: the current completion if there is one, otherwise
 ``itemText(0)``. So typing a regex into an added row and tabbing away silently
 replaced it with the alphabetically-first name in the drop-down, and
 ``getEntries()`` then reported that name as if the user had chosen it.
@@ -116,11 +116,10 @@ def test_added_row_still_restricts_when_the_field_restricts(parent):
 
     assert added.check_text is True
 
-    added.setCurrentText(TYPED)
+    added.lineEdit().insert("bet")  # as typed
     _blur(added)
 
-    assert added.currentText() != TYPED
-    assert added.currentText() in COMBO_ITEMS
+    assert added.currentText() == "beta"
 
 
 def test_added_row_is_a_line_edit_when_the_field_is_not_a_combo(parent):
