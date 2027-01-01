@@ -444,7 +444,6 @@ def return_view_menu(self):
                 "opts":
                 [
                     ("choosevesiclemap_act", "Choose map...", "", self.field.chooseVesicleMap),
-                    # the row with the key; the field menu has the same command
                     ("vesiclemap_act", "Show map", (self.series, "checkbox"), self.field.toggleVesicleMap),
                 ]
             },

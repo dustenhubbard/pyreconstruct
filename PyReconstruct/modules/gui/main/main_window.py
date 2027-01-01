@@ -31,6 +31,7 @@ from PyReconstruct.modules.datatypes.series import (
     SeriesOptionError,
 )
 from PyReconstruct.modules.backend.crop_zarr import CropError, CropStopped, LOG_NAME
+from PyReconstruct.modules.backend.settings_migrations import free_map_key
 from PyReconstruct.modules.backend.view.image_layer import dropReadAhead
 from PyReconstruct.modules.gui.dialog.crop_zarr import cropWithProgress
 from PyReconstruct.modules.gui.dialog.all_options import SERIES_CODE_NUL
@@ -693,6 +694,7 @@ class MainWindow(QMainWindow):
         ## Take B off ROI mode if an older Dev build stored it, before opening
         ## a series builds the shortcuts
         self.clearRoiBKeyStartup()
+        free_map_key(Series.qsettings_defaults)  # and M off the vesicle map, if it is taken
 
         ## Open series if requested thru CLI
         if filename and Path(filename).exists():
@@ -6631,6 +6633,7 @@ class MainWindow(QMainWindow):
         field = getattr(self, "field", None)
         if field is not None:
             field.updateFocusHint()
+            field.vesicle_map.updateHint()  # and the map's label names its key
 
         # a key the user just took from the screen bar's own rows is theirs now
         mac_menubar.claimKeys(self)

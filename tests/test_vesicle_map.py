@@ -6,16 +6,23 @@ GUI thread, block by block, and the label says what the map cannot show.
 """
 import json
 import shutil
+import sys
 import threading
 import zipfile
 
 import pytest
 import zarr
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 
+from PyReconstruct.modules.backend import settings_migrations
 from PyReconstruct.modules.backend.autoseg import vesicle_map
+from PyReconstruct.modules.backend.settings_store import (
+    DictSettingsStore, set_default_settings_store,
+)
 from PyReconstruct.modules.datatypes import Transform
+from PyReconstruct.modules.datatypes.default_settings import default_settings
 from PyReconstruct.modules.gui.main import vesicle_map_view
 
 pytestmark = pytest.mark.gui
@@ -31,15 +38,20 @@ class Maps:
     def __init__(self, window, folder, monkeypatch):
         self.window, self.field, self.folder = window, window.field, folder
         self.view = window.field.vesicle_map
-        self.told, self.picked = [], None
+        self.told, self.picked, self.errors = [], None, []
+        # an error in a menu command: recorded, or its window would wait here
+        monkeypatch.setattr(sys, "excepthook", lambda kind, error, tb: self.errors.append(error))
         monkeypatch.setattr(vesicle_map_view, "notify", self.told.append)
         monkeypatch.setattr(
             vesicle_map_view.FileDialog, "get", lambda *a, **k: self.picked
         )
         self.numbers = sorted(window.series.sections)
 
-    def make(self, name="ves", change=lambda prob: None, place=None, zipped=True):
-        """A map with the signal 200 on each section, and its place file."""
+    def make(self, name="ves", change=lambda prob: None, place=None, zipped=True, meta=None):
+        """A map with the signal 200 on each section, and its place file.
+
+        `place` and `meta` replace facts of the place file and of the zarr.
+        """
         sections = self.numbers
         fp = self.folder / f"{name}.zarr"
         prob = zarr.open_group(str(fp), mode="w").create_dataset(
@@ -56,6 +68,9 @@ class Maps:
             **(place or {}),
         }
         (self.folder / f"{name}.zarr.place.json").write_text(json.dumps(facts))
+        if meta:
+            zarray = fp / "prob" / ".zarray"
+            zarray.write_text(json.dumps({**json.loads(zarray.read_text()), **meta}))
         if not zipped:
             return fp
         with zipfile.ZipFile(f"{fp}.zip", "w", zipfile.ZIP_STORED) as z:
@@ -80,6 +95,7 @@ class Maps:
     def choose(self, fp):
         self.picked = str(fp)
         self.window.choosevesiclemap_act.trigger()
+        assert not self.errors
 
     def wait(self, qtbot):
         qtbot.waitUntil(lambda: "Loading" not in self.label(), timeout=5000)
@@ -140,6 +156,70 @@ def test_m_shows_and_hides_the_map(maps, qtbot):
     assert maps.orange(20, 200) > 50
     maps.window.fieldvesiclemap_act.trigger()  # the field menu's row
     assert maps.orange(20, 200) == 0
+
+
+def test_the_label_names_the_key_the_map_has_now(maps, qtbot, local_series_settings):
+    local_series_settings(maps.window)
+    maps.choose(maps.make())
+    maps.wait(qtbot)
+    maps.window.resetShortcuts({"vesiclemap_act": "Shift+Y"})
+    key = QKeySequence("Shift+Y").toString(QKeySequence.NativeText)
+    assert maps.label().startswith(f"Vesicle map of MADEUP. Press {key} to hide it.")
+    maps.window.resetShortcuts({"vesiclemap_act": ""})
+    assert maps.label().startswith("Vesicle map of MADEUP.") and "Press" not in maps.label()
+
+
+@pytest.mark.parametrize("stored, map_key", [
+    ({}, None),  # the map keeps its default
+    ({"hideimage_act": "M"}, ""),
+    ({"usepointer_act": "M"}, ""),
+    ({"hideimage_act": "M, K"}, ""),
+    ({"mergetraces_act": "Shift+M"}, None),
+    ({"hideimage_act": "M", "vesiclemap_act": "M"}, ""),  # a copy of the default
+    ({"hideimage_act": "M", "vesiclemap_act": "Shift+Y"}, "Shift+Y"),
+    ({"hideimage_act": "I", "vesiclemap_act": "M"}, "M"),  # chosen later
+])
+def test_m_stays_on_a_command_that_has_it(monkeypatch, stored, map_key):
+    store = DictSettingsStore()
+    monkeypatch.setattr(settings_migrations, "default_settings_store", lambda: store)
+    for key, value in stored.items():
+        store.set_value(None, key, value)
+    settings_migrations.free_map_key(default_settings)
+    assert store.value(None, "vesiclemap_act", str) == map_key
+    for key in stored.keys() - {"vesiclemap_act"}:
+        assert store.value(None, key, str) == stored[key]
+
+
+@pytest.fixture
+def old_settings():
+    """The settings that the next window starts with."""
+    store = DictSettingsStore()
+    set_default_settings_store(store)
+    yield store
+    set_default_settings_store(None)
+
+
+@pytest.mark.parametrize("owner", [None, "hideimage_act", "usepointer_act"])
+def test_an_older_m_works_after_the_update(old_settings, request, monkeypatch, qtbot, owner):
+    if owner:
+        old_settings.set_value(None, owner, "M")
+    window = request.getfixturevalue("main_window")
+    window.show()
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    told, fired = [], []
+    monkeypatch.setattr(vesicle_map_view, "notify", told.append)
+    getattr(window, owner or "hideimage_act").triggered.connect(lambda: fired.append(1))
+    QTest.keyClick(window, Qt.Key_M)
+    assert (len(fired), len(told)) == ((1, 0) if owner else (0, 1))
+    window.vesiclemap_act.trigger()  # the menu works with no key
+    assert len(told) == (1 if owner else 2)
+    if owner:  # the user gives the map the key, and starts again
+        window.resetShortcuts({owner: "", "vesiclemap_act": "M"})
+        settings_migrations.free_map_key(default_settings)
+        window.resetShortcuts()
+        QTest.keyClick(window, Qt.Key_M)
+        assert (len(fired), len(told)) == (1, 2)
 
 
 def test_m_with_no_map_says_how_to_open_one(maps, monkeypatch):
@@ -322,6 +402,88 @@ def test_a_map_that_cannot_be_placed_is_refused(maps, qtbot, wrong, says):
     maps.choose(fp)
     assert len(maps.told) == 1 and says in maps.told[0]
     assert maps.view.map is kept and maps.view.shown  # the one before stays
+
+
+@pytest.mark.parametrize("meta", [
+    {"chunks": [2, SIZE]}, {"chunks": [2, 0, SIZE]}, {"chunks": [2, SIZE, 64.0]},
+    {"chunks": [9, 8192, 8192]}, {"chunks": [3, 8192, 8192]}, {"shape": [1, SIZE]},
+    {"zarr_format": 3}, {"dimension_separator": "-"}, {"dtype": "<u2"},
+], ids=str)
+def test_a_zarr_in_another_form_is_refused_before_the_old_map_goes(maps, qtbot, meta):
+    maps.choose(maps.make())
+    maps.wait(qtbot)
+    kept = maps.view.map
+    maps.choose(maps.make("bad", meta=meta))
+    says = "too large" if max(meta.get("chunks", [0])) > SIZE else "not a stack of 8-bit images"
+    assert len(maps.told) == 1 and says in maps.told[0]
+    maps.field.generateView()
+    assert maps.view.map is kept and maps.orange(20, 200) > 50
+
+
+@pytest.mark.parametrize("wrong", [
+    "a short alignment", "words in an alignment", "no number in an alignment",
+    "a section twice", "a section as text", "a window without an end", "another window",
+    "no pixel size", "another version",
+])
+def test_a_damaged_place_file_is_refused_before_the_old_map_goes(maps, qtbot, wrong):
+    maps.choose(maps.make())
+    maps.wait(qtbot)
+    kept, n = maps.view.map, maps.field.section.n
+    numbers, window = maps.tform(n), [LEFT, BOTTOM, 4 * SIZE * MAG, 3 * SIZE * MAG]
+    place = {
+        "a short alignment": {"alignment": {str(n): numbers[:2]}},
+        "words in an alignment": {"alignment": {str(n): ["1"] * 6}},
+        "no number in an alignment": {"alignment": {str(n): [*numbers[:5], float("nan")]}},
+        "a section twice": {"sections": [maps.numbers[0], *maps.numbers[:-1]]},
+        "a section as text": {"sections": [str(s) for s in maps.numbers]},
+        "a window without an end": {"window": [float("inf"), *window[1:]]},
+        "another window": {"window": [*window[:2], window[2] * 2, window[3]]},
+        "no pixel size": {"true_mag": 0},
+        "another version": {"version": 2},
+    }[wrong]
+    maps.choose(maps.make("bad", place=place))
+    says = "another size" if wrong == "another window" else "The place file cannot be read"
+    assert len(maps.told) == 1 and says in maps.told[0]
+    maps.field.generateView()
+    assert maps.view.map is kept and maps.orange(20, 200) > 50
+
+
+@pytest.mark.parametrize("how", ["another file", "written over"])
+def test_a_zip_replaced_while_it_is_open_is_not_mixed_with_the_old_one(maps, qtbot, how):
+    fp = maps.make(change=lambda prob: prob.__setitem__(slice(None), 70))
+    new = maps.make("new", change=lambda prob: prob.__setitem__(slice(None), 255))
+    maps.field.changeSection(maps.numbers[0])
+    maps.look(zoom=32)  # one block
+    maps.choose(fp)
+    maps.wait(qtbot)
+    qtbot.waitUntil(lambda: not maps.view.map.readers)
+    old = maps.orange(20, 200)
+    assert old > 0
+    if how == "another file":
+        new.replace(fp)
+    else:
+        fp.write_bytes(new.read_bytes())
+    maps.look(zoom=4)  # the block that was read, and others
+    maps.wait(qtbot)
+    qtbot.waitUntil(lambda: "The map file changed. Choose it again." in maps.label(), timeout=5000)
+    assert maps.orange(20, 200) == maps.orange(400, 200) == 0
+    maps.view.toggle()
+    maps.view.toggle()
+    assert "The map file changed." in maps.label()
+    maps.choose(fp)
+    maps.wait(qtbot)
+    assert maps.orange(20, 200) == maps.orange(400, 200) > old
+
+
+def test_a_late_signal_from_the_map_before_draws_only_the_new_one(maps, qtbot):
+    maps.choose(maps.make())
+    maps.wait(qtbot)
+    late = maps.view.map.arrived
+    maps.choose(maps.make("b", change=lambda prob: prob.__setitem__(slice(None), 0)))
+    late()
+    QTest.qWait(3 * vesicle_map_view.REDRAW_MS)
+    maps.wait(qtbot)
+    assert maps.orange(20, 200) == 0
 
 
 @pytest.mark.parametrize("cancelled", [True, False])

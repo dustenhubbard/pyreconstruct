@@ -916,25 +916,34 @@ To open a map:
 The map must have a place file, such as `ves.zarr.place.json`, in the same
 folder. The place file tells PyReconstruct where the map is in the series.
 
+Check the series name in the label at the top of the field. It is the series that
+the map was made from.
+
 To hide the map or show it again, press `M`. You can also use **View ▸ Vesicle
-map ▸ Show map**, or **View ▸ Toggle vesicle map** in the field menu.
+map ▸ Show map**, or **View ▸ Toggle vesicle map** in the field menu. If you
+already use `M` for another command, that command keeps the key and the map has
+none. To give it a key, see [Keyboard shortcuts](#13-keyboard-shortcuts).
 
 Orange shows the signal. A stronger color means that the model is more sure.
-Where the signal is very low, you see only the image. A label at the top of the
-field tells you that the map is on. It also tells you what the map cannot show:
+Where the signal is very low, you see only the image. The label tells you that the
+map is on. It also tells you what the map cannot show:
 
 - **Loading…**: PyReconstruct reads the map. You can continue to work.
-- **Gray stripes: no map here**: the model did not look at this area. The area
-  can have vesicles.
+- **Gray stripes: no map here**: there is no map for this area. The area can have
+  vesicles.
 - **Zoom in to see the map**: the view is too large to read.
 - **Section 12 is not in the map**: the map does not have this section.
-- **The map can be out of place**: the alignment of the section is not the
-  alignment that the map has. The color can be away from its vesicles.
+- **The map can be out of place**: the map has a different alignment for this
+  section, or no alignment for it. The color can be away from its vesicles.
+- **The map file changed**: a new file replaced the map. Choose the map again.
 
 !!! warning
 
     Look at the image before you use the signal. The model learned from the
     inside of axons. Signal outside an axon can be false.
+
+The map is in the picture when you copy or save a view. To get the view without
+the color, hide the map first.
 
 When you open a series, the map is off. Choose the map again.
 

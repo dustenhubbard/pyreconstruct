@@ -187,3 +187,12 @@ def clear_roi_b_key(store: Optional[SettingsStore] = None) -> bool:
         return wrote
     except Exception:
         return False
+
+
+def free_map_key(keys) -> None:
+    """Take M off the vesicle map if another of `keys` has it, or a chord that
+    starts with it: Qt would fire neither. Call before the shortcuts are built."""
+    store, own = default_settings_store(), "vesiclemap_act"
+    others = [store.value(None, k, str) or "" for k in keys if k.endswith("_act") and k != own]
+    if "M" in [key.split(",")[0] for key in others] and store.value(None, own, str) in ("M", "", None):
+        store.set_value(None, own, "")

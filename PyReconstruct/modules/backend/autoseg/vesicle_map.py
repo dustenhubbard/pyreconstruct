@@ -11,11 +11,13 @@ others, and the map says when they have come.
 """
 
 import json
+import math
 import os
 import struct
 import threading
 import zipfile
 from collections import OrderedDict
+from operator import attrgetter
 
 import numcodecs
 import numpy as np
@@ -30,6 +32,7 @@ ARRAY = "prob"
 PLACE = ".place.json"
 READERS = 8  # blocks read at a time
 KEPT_BYTES = 512 * 1024 ** 2  # of decoded blocks
+STAMP = attrgetter("st_size", "st_mtime_ns")  # of an open zip: another one has another
 FAR = 4  # map pixels per screen pixel; past this the map is not read
 
 # what a block is when it is not pixels
@@ -50,14 +53,16 @@ class MapRefused(Exception):
 class _Zip:
     """The files in a zip that stores them as they are, read by offset.
 
-    Each thread has its own open file, so that reads do not wait in line.
+    Each read opens the zip itself, so that reads do not wait in line. With
+    zipfile, eight readers took three to five times as long on a network drive.
     """
 
     def __init__(self, fp):
         self.fp = fp
-        self.local = threading.local()
-        with zipfile.ZipFile(fp) as opened:
-            infos = opened.infolist()
+        self.changed = False  # the zip is not the one whose directory was read
+        with open(fp, "rb") as f:
+            self.stamp = STAMP(os.fstat(f.fileno()))
+            infos = zipfile.ZipFile(f).infolist()
         if any(i.compress_type != zipfile.ZIP_STORED for i in infos):
             raise MapRefused("The zip is compressed. A map's zip only stores its files.")
         self.entries = {i.filename: (i.header_offset, i.file_size) for i in infos}
@@ -67,18 +72,16 @@ class _Zip:
         if name not in self.entries:
             return None
         offset, size = self.entries[name]
-        if getattr(self.local, "file", None) is None:
-            self.local.file = open(self.fp, "rb")
-        try:
+        with open(self.fp, "rb") as f:
             # one read for the header, whose length is known only then, and
             # the data: 64 bytes is more than the extra field zarr writes
-            self.local.file.seek(offset)
-            data = self.local.file.read(30 + len(name) + 64 + size)
+            f.seek(offset)
+            data = f.read(30 + len(name) + 64 + size)
+            if STAMP(os.fstat(f.fileno())) != self.stamp:  # after the read: it judges that
+                self.changed = True
+                raise OSError("the zip changed")
             start = 30 + sum(struct.unpack("<HH", data[26:30]))
-            data += self.local.file.read(max(0, start + size - len(data)))
-        except OSError:
-            self.local.file = None
-            raise
+            data += f.read(max(0, start + size - len(data)))
         return data[start:start + size]
 
 
@@ -87,6 +90,7 @@ class _Folder:
 
     def __init__(self, fp):
         self.fp = fp
+        self.changed = False
 
     def read(self, name):
         """The bytes of a file, or None if the folder has no such file."""
@@ -135,32 +139,37 @@ class VesicleMap:
                 raise MapRefused(f"It has no {ARRAY} array, so it is not a vesicle map.")
             meta = json.loads(meta)
             self.shape, self.chunks = tuple(meta["shape"]), tuple(meta["chunks"])
-            if (len(self.shape), meta["dtype"], meta["order"], meta["filters"]) != (3, "|u1", "C", None):
-                raise MapRefused(f"Its {ARRAY} array is not a stack of 8-bit images.")
             self.separator = meta.get("dimension_separator", ".")
+            whole = [n for n in self.shape + self.chunks if type(n) is int and n > 0]
+            form = [len(self.shape), len(whole), *(meta[k] for k in ("zarr_format", "dtype", "order", "filters"))]
+            if form != [3, 6, 2, "|u1", "C", None] or self.separator not in (".", "/"):
+                raise MapRefused(f"Its {ARRAY} array is not a stack of 8-bit images in zarr version 2.")
+            self.kept = KEPT_BYTES // math.prod(self.chunks)  # blocks
+            if self.kept < 4:  # as many as can meet at one point of a view
+                raise MapRefused("Its blocks are too large to keep in memory.")
             codec = meta["compressor"]
             self.decode = numcodecs.get_codec(codec).decode if codec else bytes
-        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as e:
+        except (OSError, ValueError, KeyError, TypeError, struct.error, zipfile.BadZipFile) as e:
             raise MapRefused(f"The map cannot be read: {e}") from e
         try:
             with open(place, encoding="utf-8") as f:
                 place = json.load(f)
             self.series_name = str(place["series"])
+            window, sections, mag = place["window"], place["sections"], place["true_mag"]
+            for count, numbers in [(4, window), *((6, t) for t in place["alignment"].values())]:
+                if len(numbers) != count or not all(map(math.isfinite, numbers)):
+                    raise ValueError(f"{numbers} is not {count} numbers")
             self.alignment = {n: Transform(t) for n, t in place["alignment"].items()}
-            self.place = label_placement(
-                (1, 1, 1), (1, 1, 1), (0, 0, 0), [float(n) for n in place["window"]],
-                place["sections"], float(place["true_mag"]), self.shape[1],
-            )
-            if not self.place.mag > 0:
-                raise ValueError("true_mag")
-            shape = tuple(place["shape"])
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+            self.place = label_placement((1, 1, 1), (1, 1, 1), (0, 0, 0), window, sections, mag, self.shape[1])
+            if place["version"] != 1 or len({n for n in sections if type(n) is int}) != len(sections):
+                raise ValueError("another version, or a section number that comes twice")
+            size = [len(sections), round(window[3] / mag), round(window[2] / mag)]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as e:
             raise MapRefused(f"The place file cannot be read: {e!r}") from e
-        if shape != self.shape or len(self.place.sections) != self.shape[0]:
+        if not place["shape"] == size == list(self.shape):
             raise MapRefused("The place file is for a map of another size.")
 
         self.arrived = arrived
-        self.kept = KEPT_BYTES // int(np.prod(self.chunks))  # blocks
         self.lock = threading.Lock()  # for all below that the readers use
         self.blocks = OrderedDict()  # (z, y, x) of a block: the block
         self.view = frozenset()  # the blocks of the last draw
@@ -206,9 +215,10 @@ class VesicleMap:
         """
         self.notes = []
         z = self.place.slice_index(snum)
-        if z is None:
+        if z is None or self.files.changed:
             self._ask([])
-            self.notes.append(f"Section {snum} is not in the map.")
+            missing = f"Section {snum} is not in the map."
+            self.notes.append(missing if z is None else "The map file changed. Choose it again.")
             return None
         if z != self.slice:
             self.slice, self.step = z, 1 if z > self.slice else -1
@@ -255,8 +265,8 @@ class VesicleMap:
 
         colors = COLORS[values]
         colors[bare & ((np.arange(h)[:, None] + np.arange(w)) % 16 < 4)] = STRIPE
-        image = QImage(colors.data, w, h, colors.strides[0], QImage.Format_ARGB32_Premultiplied)
-        return image.copy()  # its own pixels, not the array's
+        # a copy has its own pixels, not the array's
+        return QImage(colors.data, w, h, colors.strides[0], QImage.Format_ARGB32_Premultiplied).copy()
 
     def _ask(self, keys, ahead=()):
         """The blocks there are now for `keys`, None for each one to come.
