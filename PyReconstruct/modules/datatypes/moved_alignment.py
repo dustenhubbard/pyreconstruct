@@ -54,7 +54,7 @@ class ReadSections:
         # what else the side view draws a section from, as in the series data
         self.images : dict = {}
         self._files : dict = {}
-        self.rollback = None  # the RealignRollback, once the alignment is begun
+        self.rollback : "RealignRollback | None" = None  # once the alignment is begun
 
         def read(series, n):
             fp = series.presentSection(n)

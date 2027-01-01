@@ -1230,7 +1230,7 @@ class Series():
         self.modified = False
         # section file that another program changed -> the state it was found
         # in, and True once it is saved (MainWindow._outsideFiles)
-        self.outside = {}
+        self.outside : dict = {}
         ## True when the series' own data holds a change that is not a user
         ## edit (the series code set at open) and the .jser lacks it: the
         ## .jser is written at close without asking, and no section is
