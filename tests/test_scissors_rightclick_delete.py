@@ -82,6 +82,7 @@ def _build_section(edit_trace, other_hidden):
     s.selected_traces = [edit_trace]
     s.selected_ztraces = []
     s.selected_flags = []
+    s.temp_hide = []
     s.modified_contours = set()
     s.added_traces = []
     s.removed_traces = []
