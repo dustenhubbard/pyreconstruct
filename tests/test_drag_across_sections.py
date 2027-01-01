@@ -429,22 +429,33 @@ def test_a_lasso_ends_with_its_section(two_sections, field_notices, change):
     assert field_notices == []
 
 
+@pytest.mark.parametrize("shape", ["trace", "rect"])
 @pytest.mark.parametrize("change", ["wheel", "undo", "reload"])
-def test_a_lasso_has_no_points_from_before_the_change(two_sections, change):
-    """A small move after the press keeps a point, in case a lasso follows."""
+def test_a_later_lasso_starts_where_the_pointer_was(
+    two_sections, monkeypatch, shape, change
+):
+    """Small moves after the press keep points, in case a lasso follows. After
+    the change, it goes around nothing the pointer passed before."""
     window, field = two_sections, two_sections.field
-    _press(field, (300, 300))
-    _mouse(field, QEvent.MouseMove, (301, 300))
-    assert field.current_trace == [(301, 300)]
+    window.series.setOption("pointer", [shape, "exc"])
+    monkeypatch.setattr(field, "max_click_time", 1000)  # a click till told otherwise
+    _press(field, (138, 138))
+    for xy in ((139, 138), (142, 138)):
+        _mouse(field, QEvent.MouseMove, xy)
+    assert field.current_trace == [(139, 138), (142, 138)]
+    assert not field.is_selecting_traces
 
     CHANGES[change](window)
-    field.click_time = 0
-    for xy in CORNERS:
+    monkeypatch.setattr(field, "max_click_time", 0)
+    # the trace at 140 to 160 is inside the area from the press, not from here
+    rest = [(180, 138), (180, 180), (142, 180)]
+    for xy in rest[:2] if shape == "rect" else rest:
         _mouse(field, QEvent.MouseMove, xy)
-    assert field.current_trace == CORNERS
-    _release(field, CORNERS[-1])
+    assert field.is_selecting_traces
+    assert field.current_trace == [(142, 138), *rest]
+    _release(field, field.current_trace[2 if shape == "rect" else -1])
 
-    assert [t.name for t in field.section.selected_traces] == ["ringed"]
+    _nothing_happened(window)
 
 
 @pytest.mark.parametrize("before", ["an empty press", "a drag of a trace"])
