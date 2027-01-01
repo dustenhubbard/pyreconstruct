@@ -60,6 +60,7 @@ from PyReconstruct.modules.backend.view.side_view import (
     outlineCenter,
     placeKey,
     readRows,
+    rowSource,
     sectionSources,
     slidRow,
 )
@@ -1179,6 +1180,8 @@ class SideViewWindow(QDockWidget):
             part.setVisible(planning)
         self.align_button.setVisible(not planning)
         self.right.setVisible(not planning)
+        # the plan has a Cancel of its own
+        self.cancel_button.setText("Stop reading" if planning else "Cancel")
         self.left.setToolTip(
             "The alignment to copy. It does not change." if planning else self._boxTip("left")
         )
@@ -1190,8 +1193,9 @@ class SideViewWindow(QDockWidget):
         self._markPlan()
 
     def _firstSource(self, read) -> str:
-        """The alignment to copy: the one the field shows. Not one made for
-        another object, whose shifts would come along unseen."""
+        """The alignment to copy, of those that every section has: the one the
+        field shows. If it was made for another object, its shifts would come
+        along unseen, so "default" goes before it."""
         series, everywhere = self.series, read.everywhere()
         shown = series.alignment
         others = {
@@ -1220,7 +1224,7 @@ class SideViewWindow(QDockWidget):
 
     def _describeGroup(self, n : int) -> str:
         first, last = self.align.groups[self.align.group(n)]
-        return f"Click to keep {self.align.called(first, last).replace('Section', 'section')} in place."
+        return f"Click to keep {self.align.called(first, last).replace('Section', 'section')} {self.align.stays()}."
 
     def _clickNumber(self, n : int):
         if self.align is None:
@@ -1266,6 +1270,34 @@ class SideViewWindow(QDockWidget):
                 self.sources[n] = new
                 self._slide(i)
         self.update_timer.start()
+        self._tellSeen()
+
+    def _tellSeen(self):
+        """Tell the panel if the pictures show what is planned now."""
+        if self.align is not None:
+            self.align.setSeen(*self.planSeen())
+
+    def planSeen(self) -> tuple:
+        """Compare the plan with what each row shows.
+
+            Returns:
+                (bool): True if every row shows the plan as it is now
+                (str): or what the user has to do before they can
+        """
+        if not self.cuts:
+            return False, f"There is no preview. Select a trace of {self.align.obj_name}, then choose Side view again."
+        if not self.numbers:
+            return False, "There is no preview. Change Sections under View options."
+        rows = [
+            (self.got[key][i], rowKey(self.sources[n], cut))
+            for key, cut in self.cuts.items() for i, n in enumerate(self.numbers)
+        ]
+        if any(got is CANCELED for got, _ in rows):
+            return False, "The preview is not complete. To read the other sections, click Redraw under View options."
+        return (
+            self.stopped.is_set() and not self.paused and not self.redraw_timer.isActive()
+            and self.columns == self._shownAlignments() and all(got == now for got, now in rows)
+        ), ""
 
     def _slide(self, index : int):
         """Show a row of the preview as the one before it, moved."""
@@ -1335,9 +1367,11 @@ class SideViewWindow(QDockWidget):
         return changed
 
     def planFits(self, read) -> bool:
-        """True if the files have what the plan was made from. If not, the plan
-        is made again from them, with the choices kept."""
-        panel = self.align
+        """True if the files have what the plan and its pictures were made
+        from. If not, they are made again from the files, with the choices
+        kept."""
+        panel, index = self.align, self.series.data["sections"]
+        rows = {n: {**row, "tforms": read.transforms[n]} for n, row in read.images.items()}
         fits = not self._followNumbers() and (
             read.transforms.keys() == panel.transforms.keys()
             and read.outlines.keys() == panel.outlines.keys()
@@ -1347,12 +1381,25 @@ class SideViewWindow(QDockWidget):
                 for n, tforms in read.transforms.items()
             )
             and all(sameOutlines(found, panel.outlines[n], LAST_DIGIT) for n, found in read.outlines.items())
+            and all(
+                imageKey(now) == imageKey(drawn) and now.thickness == drawn.thickness
+                for now, drawn in ((rowSource(self.series, n, rows[n]), drawn) for n, drawn in self.sources.items())
+            )
         )
         if fits:
             # a name that only a file has
             panel.transforms = read.transforms
             panel._say()
         else:
+            # the next preview is made from the series data
+            changed = [
+                n for n, row in rows.items() if not _sameTransforms(row["tforms"], index[n]["tforms"])
+                or any(row[key] != index[n][key] for key in read.images[n])
+            ]
+            for n in changed:
+                tforms = {name: Transform(tform.getList()) for name, tform in rows[n]["tforms"].items()}
+                index[n].update(rows[n], tforms=tforms)
+            self.mainwindow.field.table_manager.updateSections(changed)
             self._setDraft(read)
             with QSignalBlocker(panel):
                 panel.setData(read.outlines, read.transforms)
@@ -1446,6 +1493,7 @@ class SideViewWindow(QDockWidget):
 
     def redrawSoon(self, *_):
         self.redraw_timer.start()
+        self._tellSeen()
 
     def _setExposed(self, shown : bool):
         """Note if the panel can be seen. Qt calls one behind another panel's
@@ -1579,6 +1627,7 @@ class SideViewWindow(QDockWidget):
             self._finish()
         else:
             self._report()
+        self._tellSeen()
 
     def _cutsNow(self, columns : tuple) -> dict:
         """The cuts of these alignments, by the picture that shows each. Notes
@@ -1837,6 +1886,7 @@ class SideViewWindow(QDockWidget):
         """End a read, and look once more for what changed while it read."""
         self._endRead()
         self._report()
+        self._tellSeen()
         self.update_timer.start()
 
     def _report(self):
@@ -1895,7 +1945,8 @@ class SideViewWindow(QDockWidget):
             for key in self.jobs[index] or self.cuts:
                 self.got[key][index] = CANCELED
                 self.pictures[key].setRow(index, None, [])
-        self.canceled = f"Canceled: {len(self.waiting)} of {self.asked} sections were not read."
+        word = "Canceled" if self.align is None else "Stopped"
+        self.canceled = f"{word}: {len(self.waiting)} of {self.asked} sections were not read."
         self._finish()
 
     # ------------------------------------------------------------------ show

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from PyReconstruct.modules.backend.view.side_view import outlinesIn
 from PyReconstruct.modules.constants import fast_dumps, fast_loads
 
-from .section import Section
+from .section import Section, hasMag
 from .store_open import fileIdentity
 from .trace_id import sectionFileDigest
 from .trace_import_rollback import TraceImportRollback
@@ -34,6 +34,8 @@ class ReadSections:
         self.obj_name = obj_name
         self.outlines : dict = {}  # of the sections it is traced on
         self.transforms : dict = {}
+        # what else the side view draws a section from, as in the series data
+        self.images : dict = {}
         self._files : dict = {}
 
         def read(series, n):
@@ -43,7 +45,14 @@ class ReadSections:
                 held = f.read()
             self._files[n] = identity, sectionFileDigest(held)
             data = fast_loads(held)
+            had_mag = hasMag(data)
             Section.updateJSON(data, n)
+            self.images[n] = {
+                "src": Section.imageName(data["src"]),
+                "mag": data["mag"] if had_mag else series.missingMag(),
+                "thickness": data["thickness"],
+                "bc_profiles": data["brightness_contrast_profiles"],
+            }
             self.transforms[n] = {
                 "no-alignment": Transform.identity(),
                 **{name: Transform(matrix) for name, matrix in data["tforms"].items()},

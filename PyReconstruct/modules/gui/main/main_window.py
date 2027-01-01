@@ -4385,12 +4385,43 @@ class MainWindow(QMainWindow):
             return
         self.openSideView(trace=field.section.contours[obj_name][which], read=read)
 
+    def _refuseOutsideChange(self) -> bool:
+        """Before saveAllData writes what the window has: True, with a notice,
+        if another program changed one of the files since this window last read
+        or wrote it, as the save would replace that change. With nothing
+        unsaved here the sections in the field are read again instead."""
+        series, field = self.series, self.field
+        sections = [section for section in (field.section, field.b_section) if section is not None]
+        theirs = [section for section in sections if section.changedOutside()]
+        if series.changedOutside():
+            what, name = "the series file", os.path.basename(series.filepath)
+            then = "Then close the series and open it again."
+        elif not theirs:
+            return False
+        elif not series.modified and not any(section.isModified() for section in sections):
+            field.reload()
+            return False
+        else:
+            what, name = f"section {theirs[0].n}", os.path.basename(theirs[0].filepath)
+            then = (
+                "Then save the series, which replaces the file with the section as this window has it, "
+                "and click Make alignment again."
+            )
+        notify(
+            f"Another program changed {what}, so PyReconstruct did not make the alignment. "
+            "Your edits are still in this window.\n\n"
+            f"If you need the changes of that program, copy the file {name} from {series.getwdir()} first. {then}"
+        )
+        return True
+
     def makeAlignment(self):
         """Make the alignment that is planned in the side view, and show it."""
         from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
         field, series, view = self.field, self.series, self.side_view
         plan = view.align
         if plan.working or self._refuseWhileBusy() or refuseWhileHeld(field):
+            return
+        if not view.planSeen()[0] or self._refuseOutsideChange():
             return
         name, source = plan.name(), plan.source()
         plan.setWorking(True)

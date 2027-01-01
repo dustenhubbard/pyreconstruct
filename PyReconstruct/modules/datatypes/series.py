@@ -23,7 +23,7 @@ from .ztrace import Ztrace
 from .section import Section, drawableBCValue, hasMag, sameBCValue, seriesMag, usableBCValue
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
-from .trace_id import TraceIDIssuer
+from .trace_id import TraceIDIssuer, changedOutside, sectionFileDigest
 from .transform import Transform, alignment_tform
 from .obj_group_dict import ObjGroupDict
 from .tag_sets import TagSets
@@ -1191,7 +1191,10 @@ class Series():
         self.trace_id_issuer = TraceIDIssuer()
 
         with open(filepath, "rb") as f:
-            series_data = section_map.decode(f.read())
+            held = f.read()
+        self._file_digest = sectionFileDigest(held)  # as last read or written here
+        series_data = section_map.decode(held)
+        del held
 
         # A folder renumbered in place names each section's file in its
         # series file (section_map.py); read through that, or refuse before
@@ -3264,7 +3267,13 @@ class Series():
         if not self._mapped and section_map.findMarker(self.getwdir()):
             self._mapped = True
         # internal hidden working file -- write compact bytes atomically
-        _atomicWrite(self.filepath, fast_dumps(self.getDict()))
+        data = fast_dumps(self.getDict())
+        _atomicWrite(self.filepath, data)
+        self._file_digest = sectionFileDigest(data)
+
+    def changedOutside(self) -> bool:
+        """Section.changedOutside, for the series file."""
+        return changedOutside(self.filepath, self._file_digest)
 
     def getwdir(self) -> str:
         """Get the working directory of the series.

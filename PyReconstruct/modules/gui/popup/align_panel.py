@@ -9,7 +9,7 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
@@ -38,6 +39,8 @@ LEAST_TRACED = 4
 # a section that moves less than this, in microns, stays where it is for anyone
 MOVES = 0.001
 ROWS_SHOWN = 4
+# the least height of the choices, in lines of text: More options fits in it
+LINES_SHOWN = 9
 MAY_BEND = {
     GAP: "may be a bend: no traces between",
     CHANGE: "may be a bend: the outline changes",
@@ -81,6 +84,46 @@ class JumpList(QTreeWidget):
         self.setMinimumWidth(wide + 2 * self.frameWidth())
 
 
+class Choices(QScrollArea):
+    """As high as what is in it. With less room than that, it scrolls."""
+
+    def __init__(self, content : QWidget):
+        super().__init__()
+        self.setFocusPolicy(Qt.NoFocus)  # Tab goes to what is in it
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.setWidget(content)
+
+    def _high(self) -> int:
+        return self.widget().layout().totalHeightForWidth(self.width())
+
+    def sizeHint(self):
+        return QSize(self.minimumSizeHint().width(), self._high())
+
+    def minimumSizeHint(self):
+        wide = self.widget().minimumSizeHint().width() + self.verticalScrollBar().sizeHint().width()
+        return QSize(wide, min(self._high(), LINES_SHOWN * self.fontMetrics().height()))
+
+    def _fit(self):
+        """Set the bar by hand: one that comes with the height of the text,
+        which follows the width, could come and go without end."""
+        fits = self.height() >= self._high()
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff if fits else Qt.ScrollBarAlwaysOn)
+        self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def eventFilter(self, watched, event):
+        if watched is self.widget() and event.type() == QEvent.LayoutRequest:
+            self._fit()
+        return super().eventFilter(watched, event)
+
+
 def _note() -> QLabel:
     label = QLabel()
     label.setTextFormat(Qt.PlainText)
@@ -110,13 +153,15 @@ class AlignPanel(QWidget):
         super().__init__()
         self.obj_name = read.obj_name
         self.staying = staying
-        self.chosen = {}    # (alignment, section before a jump): checked by the user or not
+        self.chosen = {}    # (alignment, the sections of a jump): checked by the user or not
         self.moves = {}     # (alignment, section, next): what they were, and the object's shift
         self.picked = None  # the first section after the jump that is selected
         self.least = {}     # alignment: the smallest jump, once the user sets it
         self.opened = set()  # the alignments that opened More options
         self.working = False
-        self.keys = False   # True if the button had the keyboard when that began
+        self.seen = False   # True if the pictures show the plan
+        self.unseen = ""    # or why they do not, if that needs the user
+        self.keys = False   # True if the button had the keyboard when it went off
         self._source = source
         self._build(disclosure, field)
         self.setData(read.outlines, read.transforms)
@@ -140,7 +185,6 @@ class AlignPanel(QWidget):
         self.stay_label = QLabel()
         self.stay_box = QComboBox()
         self.stay_box.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-        self.stay_box.setToolTip("These sections do not move. You can also click their numbers beside the pictures.")
         self.stay_label.setBuddy(self.stay_box)
 
         self.least_box = QDoubleSpinBox()
@@ -177,17 +221,33 @@ class AlignPanel(QWidget):
         self.cancel_button = QPushButton("Cancel")
         self.make_button = ArmedButton("Make alignment", field, keys=True)
 
+        content = QWidget()
+        choices = QVBoxLayout(content)
+        choices.setContentsMargins(0, 0, 0, 0)
+        choices.setSpacing(4)
+        for part in (title, self.jump_list, self.jump_note):
+            choices.addWidget(part)
+        choices.addLayout(self._row(self.stay_label, self.stay_box, None))
+        choices.addWidget(self.more_button, 0, Qt.AlignLeft)
+        choices.addWidget(self.more)
+        self.choices = Choices(content)
+        for box in (self.stay_box, self.least_box):
+            box.setFocusPolicy(Qt.StrongFocus)
+            box.installEventFilter(self)
+        # once it has its height
+        self.more_timer = QTimer(self)
+        self.more_timer.setSingleShot(True)
+        self.more_timer.setInterval(0)
+        self.more_timer.timeout.connect(lambda: self.choices.ensureWidgetVisible(self.more, 0, 0))
+
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
         line.setFrameShadow(QFrame.Sunken)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        for part in (line, title, self.jump_list, self.jump_note):
+        for part in (line, self.choices):
             layout.addWidget(part)
-        layout.addLayout(self._row(self.stay_label, self.stay_box, None))
-        layout.addWidget(self.more_button, 0, Qt.AlignLeft)
-        layout.addWidget(self.more)
         layout.addLayout(self._row(name_label, self.name_box))
         for part in (self.name_note, self.what, self.save_note):
             layout.addWidget(part)
@@ -198,9 +258,17 @@ class AlignPanel(QWidget):
         self.stay_box.activated.connect(lambda i: self.keep(self.groups[i][0]))
         self.least_box.valueChanged.connect(self._chooseLeast)
         self.even_box.toggled.connect(self._plan)
+        self.more_button.toggled.connect(lambda on: on and self.more_timer.start())
         self.name_box.textChanged.connect(self._rename)
         self.make_button.clicked.connect(lambda: self.make.emit())
         self.cancel_button.clicked.connect(self.canceled)
+
+    def eventFilter(self, watched, event):
+        # the wheel scrolls the choices, and changes none by the way
+        if event.type() == QEvent.Wheel and not watched.hasFocus():
+            event.ignore()
+            return True
+        return super().eventFilter(watched, event)
 
     @staticmethod
     def _row(*parts):
@@ -240,7 +308,9 @@ class AlignPanel(QWidget):
             Params:
                 now (dict): the number that each section had : the one it has
         """
-        self.chosen = {(a, now[n]): checked for (a, n), checked in self.chosen.items() if n in now}
+        self.chosen = {
+            (a, now[n], now[m]): checked for (a, n, m), checked in self.chosen.items() if n in now and m in now
+        }
         self.staying = now.get(self.staying, self.staying)
         self.picked = now.get(self.picked)
         self.moves = {}
@@ -348,7 +418,7 @@ class AlignPanel(QWidget):
         return " and ".join(n for n, part in zip(names, step.shift) if abs(part) * 3 >= step.size)
 
     def _key(self, step) -> tuple:
-        return self._source, self.traced[step.after]
+        return self._source, self.traced[step.after], self.traced[step.after + 1]
 
     def _chooseJump(self, item, column=0):
         """Keep what the user chose for a jump, also when the list is made
@@ -418,7 +488,11 @@ class AlignPanel(QWidget):
             for first, last in self.groups:
                 self.stay_box.addItem(self.called(first, last))
             self.stay_box.setCurrentIndex(kept)
-        self.stay_label.setText("Keep in place on average" if even else "Keep in place")
+        self.stay_label.setText(f"Keep {self.stays()}")
+        self.stay_box.setToolTip(
+            ("These sections stay in place on average. Each can move a little." if even
+             else "These sections do not move.") + " You can also click their numbers beside the pictures."
+        )
         self.moved = {n: (0.0, 0.0) for n in self.sections}
         if self.path is not None and (removed or (even and len(self.traced) >= LEAST_TRACED)):
             ends = [start - 1 for start in starts[1:]] + [len(self.traced) - 1]
@@ -442,6 +516,10 @@ class AlignPanel(QWidget):
     def kept(self) -> tuple:
         """The first and the last section of the group that stays."""
         return self.groups[self.stay_box.currentIndex()]
+
+    def stays(self) -> str:
+        """How the group that is kept stays."""
+        return "in place on average" if self.even_box.isChecked() else "in place"
 
     def keep(self, n : int):
         """Keep the group with this section in place."""
@@ -472,7 +550,19 @@ class AlignPanel(QWidget):
         self.working = working
         self.setEnabled(not working)
         if self.keys and not working:
-            self.takeKeys(self.make_button)
+            self.takeKeys(self.make_button if self.make_button.isEnabled() else self)
+
+    def setSeen(self, seen : bool, why=""):
+        """Note if the pictures show the plan: it is not made before.
+
+            Params:
+                seen (bool): True if they do
+                why (str): what is wrong and what to do, if the user has to
+                    do something before they can
+        """
+        if (seen, why) != (self.seen, self.unseen):
+            self.seen, self.unseen = seen, why
+            self._say()
 
     def takeKeys(self, part):
         """Give a part of the panel the keyboard, also after a progress window,
@@ -497,6 +587,8 @@ class AlignPanel(QWidget):
         if traced < LEAST_TRACED:
             sections = "1 section" if traced == 1 else f"{traced} sections"
             text = f"{self.obj_name} is traced on {sections}. PyReconstruct needs {LEAST_TRACED} or more to find jumps."
+        elif self.unseen:
+            text = self.unseen
         elif moving:
             text = (
                 f"{moving} of {len(self.sections)} sections will move, images and traces together. "
@@ -510,4 +602,11 @@ class AlignPanel(QWidget):
         else:
             text = "Nothing would move. Check a jump to remove it."
         self.what.setText(text)
-        self.make_button.setEnabled(bool(moving) and not problem)
+        on = bool(moving) and not problem and self.seen
+        if not on and self.make_button.hasFocus():
+            self.keys = True
+            self.setFocus()  # not the next button, for a second press of Space
+        self.make_button.setEnabled(on)
+        self.make_button.setToolTip("" if self.seen or self.unseen else "Wait until the preview is read.")
+        if on and self.keys and self.hasFocus():
+            self.make_button.setFocus()

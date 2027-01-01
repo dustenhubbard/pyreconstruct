@@ -14,6 +14,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 
+from test_side_view import settle
+
 from PyReconstruct.modules.backend.func import atomic_io
 from PyReconstruct.modules.datatypes import Section, Series, Trace, Transform
 from PyReconstruct.modules.datatypes.section import ChangedAfterFailedImport
@@ -109,7 +111,9 @@ def pick(window, *names):
 
 
 def ok(plan):
-    """Click Make alignment, which has to be on. An error comes out here."""
+    """Click Make alignment once the preview is read. It has to be on then. An
+    error comes out here."""
+    settle(plan.window().side_view)
     assert plan.make_button.isEnabled()
     plan.window().makeAlignment()
 
@@ -281,8 +285,9 @@ def test_it_goes_on_every_section_or_on_none(window, answer, meanwhile, main_win
         plan = window.side_view.align
         assert plan.source() == "base"  # what was chosen is still there
         if wrong == "named late":
-            ok(plan)
+            settle(window.side_view)
             assert plan.name_note.text() == 'An alignment named "d1" is in the series.'
+            assert not plan.make_button.isEnabled()
             assert series.alignment == "default"
         if wrong.startswith("named"):
             plan.name_box.setText("d1 (2)")
@@ -1196,6 +1201,7 @@ def test_the_name_starts_free_and_a_taken_one_is_refused(window, answer, main_wi
     window.alignobject_act.trigger()
     plan = window.side_view.align
     copyOf(plan, "default")
+    settle(window.side_view)
     assert plan.name() == "d1 (2)" and plan.name_note.isHidden() and plan.make_button.isEnabled()
     for name, words in (("d1", 'An alignment named "d1" is in the series.'), (" ", "Enter a name.")):
         plan.name_box.setText(name)

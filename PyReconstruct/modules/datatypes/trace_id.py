@@ -863,3 +863,13 @@ _NONE = object()
 def sectionFileDigest(data: bytes) -> bytes:
     """A digest of a section file's bytes, for `TraceIDIssuer.recordSaved`."""
     return hashlib.blake2b(data, digest_size=16).digest()
+
+
+def changedOutside(path: str, digest: "bytes | None") -> bool:
+    """True if a working file no longer has the bytes with this digest. Not if
+    the file is gone: a save then replaces nothing."""
+    try:
+        with open(path, "rb") as f:
+            return digest is not None and sectionFileDigest(f.read()) != digest
+    except FileNotFoundError:
+        return False

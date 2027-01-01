@@ -106,17 +106,13 @@ class _Section:
     zarr_flat = Section.zarr_flat
     zarrPath = Section.zarrPath
 
+    tform = None  # of the row being read (readRows)
+
     def __init__(self, source : SectionSource):
         self.series = _Series(source.src_dir)
         self.src = source.src
         self.mag = source.mag
         self.bc = source.bc
-        self.source = source
-        self.alignment = None
-
-    @property
-    def tform(self):
-        return self.source.tforms.get(self.alignment)
 
     def shownBC(self) -> tuple:
         return self.bc
@@ -146,7 +142,12 @@ def sectionSource(series, n : int, live=()) -> SectionSource:
                 section.thickness, dict(section.tforms),
                 _shownBC(series, section.bc_profiles),
             )
-    data = series.data["sections"][n]
+    return rowSource(series, n, series.data["sections"][n])
+
+
+def rowSource(series, n : int, data : dict) -> SectionSource:
+    """A section's source from its row of the series data, or from one like it
+    (ReadSections.images)."""
     return SectionSource(
         n, series.src_dir, data["src"], data["mag"], data["thickness"],
         dict(data["tforms"]), _shownBC(series, data["bc_profiles"]),
@@ -230,15 +231,26 @@ def readRows(source : SectionSource, cuts : list) -> list:
         return [Row(problem=NO_IMAGE) for _ in cuts]
     rows = []
     for cut in cuts:
-        section.alignment = cut.alignment
-        if section.tform is None:
+        tform = source.tforms.get(cut.alignment)
+        if tform is None:
             rows.append(Row(problem=f'no transform in "{cut.alignment}"'))
             continue
+        section.tform, centered = _fromCenter(tform, cut)
         try:
-            rows.append(_readRow(layer, section.mag, cut))
+            rows.append(_readRow(layer, section.mag, centered))
         except Exception as e:
             rows.append(Row(problem=f"image not read: {e}"))
     return rows
+
+
+def _fromCenter(tform : Transform, cut : Cut) -> tuple:
+    """The transform and the cut, both measured from the cut's center, to the
+    millionth of a micron. A section and a cut that moved together then give
+    the same samples: the last digits of their sums would put a sample on the
+    border of two pixels in either."""
+    a, b, c, d, e, f = tform.getList()
+    x, y = (round(v - at, 6) for v, at in zip((c, f), cut.center))
+    return Transform([a, b, x, d, e, y]), replace(cut, center=(0.0, 0.0))
 
 
 def _readRow(layer : ImageLayer, mag : float, cut : Cut) -> Row:

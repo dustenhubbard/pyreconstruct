@@ -5,16 +5,19 @@ The series is made up, with images: "default" jumps at two sections, images and
 traces together. tests/test_align_object.py tells what the command writes.
 """
 
+import json
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from test_align_object import check, copyOf, groups, jumps, keep, tforms
+from test_lazy_sections import _kept, _stubbed
 from test_side_view import (  # noqa: F401
     contents,
     cutDone,
@@ -26,16 +29,19 @@ from test_side_view import (  # noqa: F401
     putBack,
     savePNG,
     settle,
+    started,
     # these run here too, with the buttons that `armed` gives below
     test_a_click_without_a_press_acts,
+    test_a_press_of_a_screen_reader_ends_as_one_of_the_mouse_does,
     test_a_press_ends_when_its_button_is_hidden,
     test_a_press_gives_the_keyboard_back_to_the_field,
     test_a_press_that_ended_stays_ended_when_the_pointer_comes_back,
     wait,
 )
+from test_store_open import store_root, switch_on  # noqa: F401
 
 from PyReconstruct.modules.backend.view import side_view as sv
-from PyReconstruct.modules.datatypes import Series, Trace, Transform
+from PyReconstruct.modules.datatypes import Series, Trace, Transform, lazy_sections
 
 pytestmark = pytest.mark.gui
 
@@ -247,19 +253,65 @@ def test_the_preview_is_what_the_new_alignment_gives(view, window, stays, even):
     assert same(shown(view), planned) and same(shown(view, 0), before)
 
 
-def test_planning_writes_nothing(view, window):
-    window.saveAllData()
-    folder = os.path.dirname(window.series.filepath)
-    files, transforms = contents(folder, window.field), tforms(window.series)
+def stored(series):
+    """What each section's file has, or is to have once it is filled."""
+    found = {}
+    for n, name in series.sections.items():
+        stub = lazy_sections.workingSection(series, n)
+        found[n] = stub[1]() if stub is not None else json.loads(Path(series.getwdir(), name).read_bytes())
+    return found
+
+
+@pytest.mark.parametrize("end", ["cancel", "close", "a click that is refused"])
+@pytest.mark.parametrize("unsaved", [False, True])
+def test_planning_makes_no_alignment_and_changes_no_section(window, unsaved, end):
+    """From before the panel opens. Opening it writes the edits made before
+    to the working files, and nothing else."""
+    series, folder = window.series, os.path.dirname(window.series.filepath)
+    if unsaved:
+        move(window)  # the first one copies the alignment to every section
+        window.saveAllData()
+    files, sections, names = contents(folder, window.field), stored(series), series.alignmentNames()
+    if unsaved:
+        move(window)
+        pick(window)
+        sections[SHOWN] = json.loads(json.dumps(window.field.section.getDict()))
     undos = window.field.series_states.canUndo()
+    window.alignobject_act.trigger()
+    view = window.side_view
+    settle(view)
     check(view.align, 0, False)
     keep(view.align, 1)
     view.align.even_box.setChecked(True)
-    settle(view)
-    assert contents(folder, window.field) == files and tforms(window.series) == transforms
-    assert window.field.series_states.canUndo() == undos
     assert all(preview() not in s.tforms for s in view._heldSections())
-    assert preview() not in window.series.alignmentNames()
+    if end == "cancel":
+        view.align.cancel_button.click()
+    elif end == "close":
+        view.close()
+    else:
+        window.makeAlignment()  # before the preview is read
+    settle(view)
+    now = contents(folder, window.field)
+    changed = {os.path.basename(f) for f in files.keys() | now.keys() if files.get(f) != now.get(f)}
+    assert changed - {"PLAN.ser"} == ({"PLAN.12"} if unsaved else set()) and (unsaved or not changed)
+    assert stored(series) == sections and series.alignmentNames() == names and series.alignment == "default"
+    assert series.modified == unsaved and window.field.series_states.canUndo() == undos
+
+
+@pytest.fixture
+def kept(series_jser, switch_on):  # noqa: F811
+    """The series in its local store, so that the next open fills each
+    section's file when it is read first."""
+    _kept(series_jser)
+
+
+def test_planning_fills_the_files_of_sections_with_what_they_have(kept, window):
+    series, before = window.series, stored(window.series)
+    assert len(_stubbed(series)) > 10
+    window.alignobject_act.trigger()
+    settle(window.side_view)
+    window.side_view.align.cancel_button.click()
+    assert stored(series) == before and not series.modified
 
 
 def test_a_choice_shows_at_once_and_exactly_when_read(view, window, monkeypatch):
@@ -340,8 +392,7 @@ def test_a_read_that_is_canceled_leaves_the_pictures_before(view, monkeypatch):
     gate = holdReads(monkeypatch)
     try:
         check(view.align, 0, False)
-        while not view.waiting:
-            QTest.qWait(5)
+        started(view)
         view.cancel_button.click()
     finally:
         gate.set()
@@ -1065,6 +1116,7 @@ def test_make_does_nothing_if_the_plan_changed_while_it_was_held(view, window, b
     # a page changes nothing in the plan
     assert made == ({"d1"} if change in ("nothing", "a page") else set())
     if not made:
+        settle(view)
         press(button)
         assert {"d1", "other"} & set(window.series.alignmentNames()) == {plan.name()}
 
@@ -1180,6 +1232,7 @@ def test_the_keyboard_stays_in_the_panel(view, window, monkeypatch):
     QTest.keyClick(view.align_button, Qt.Key_Space)
     assert focused() is view.align.jump_list
     plan = view.align
+    settle(view)
     plan.make_button.setFocus()
     with monkeypatch.context() as patch:
         patch.setattr(view, "planFits", lambda read: False)
@@ -1247,8 +1300,7 @@ def test_a_canceled_row_stays_out_of_another_plan(view, monkeypatch):
     gate = holdReads(monkeypatch)
     try:
         check(view.align, 0, False)
-        while not view.waiting:
-            QTest.qWait(5)
+        started(view)
         view.cancel_button.click()
         check(view.align, 0, True)
     finally:
@@ -1256,7 +1308,7 @@ def test_a_canceled_row_stays_out_of_another_plan(view, monkeypatch):
     settle(view)
     rows = view.pictures[1, sv.ALONG_X].rows
     assert [row is None for row in rows] == [n < 8 for n in range(SECTIONS)]
-    assert view.message.startswith("Canceled")
+    assert view.message.startswith("Stopped: 8 of 8 sections")
     view.redraw_button.click()
     settle(view)
     shown(view)
@@ -1338,3 +1390,316 @@ def test_any_choices_and_edits_leave_what_a_redraw_draws(view, window, seed):
             # a save rounds the points
             assert all(m == pytest.approx(m0, abs=1e-6) for m, m0 in zip(now[2], left[0][column][2], strict=True)), done
         assert (jumps(plan), groups(plan), plan.what.text(), view.message) == left[1:], done
+
+
+## ------------------------------------------------ files that changed outside
+
+EDITS = {
+    "a transform": lambda data: data["tforms"]["default"].__setitem__(2, data["tforms"]["default"][2] + 0.6),
+    "a trace": lambda data: data["contours"].update(outside=data["contours"]["d2"]),
+}
+
+
+def changeFile(path, edit):
+    """Change a file as another program does, and give what it has then."""
+    data = json.loads(Path(path).read_bytes())
+    edit(data)
+    Path(path).write_text(json.dumps(data))
+    return Path(path).read_bytes()
+
+
+def move(window, by=0.04):
+    """Move the section in the field, in memory alone."""
+    window.field.deselectAllTraces()
+    window.field.unlockSection()
+    window.field.translate(by, 0)
+
+
+@pytest.mark.parametrize("what", EDITS)
+@pytest.mark.parametrize("edited, changed", [(13, 13), (12, 12), (13, 12), (12, 13)])
+def test_make_does_not_write_over_a_file_changed_outside(view, window, main_window_dialogs, edited, changed, what):
+    """With unsaved edits on the current section, 13, or on the one before."""
+    series, field = window.series, window.field
+    window.changeSection(13)
+    if edited == 12:
+        window.flickerSections()
+    move(window)
+    planned = field.section.tform.getList()
+    if edited == 12:
+        window.flickerSections()
+    assert (field.section.n, field.b_section.n) == (13, 12)
+    settle(view)
+    path = series.presentSection(changed)
+    theirs = changeFile(path, EDITS[what])
+    press(view.align.make_button)
+    assert Path(path).read_bytes() == theirs
+    assert "d1" not in series.alignmentNames() and view.align is not None
+    held = {section.n: section for section in (field.section, field.b_section)}
+    assert held[edited].tform.getList() == planned and series.modified
+    said = str(main_window_dialogs.notices)
+    assert f"section {changed}," in said and os.path.basename(path) in said
+    # as it says: after a save, which keeps what the window has
+    window.saveToJser()
+    settle(view)
+    press(view.align.make_button)
+    assert series.alignment == "d1"
+    assert series.loadSection(edited).tforms["default"].getList() == planned
+
+
+@pytest.mark.parametrize("unsaved", [True, False])
+def test_make_does_not_write_over_a_series_file_changed_outside(view, window, main_window_dialogs, unsaved):
+    if unsaved:
+        move(window)
+        settle(view)
+    path = window.series.filepath
+    theirs = changeFile(path, lambda data: data.update(window=[1, 2, 3, 4]))
+    press(view.align.make_button)
+    assert Path(path).read_bytes() == theirs and "d1" not in window.series.alignmentNames()
+    assert "PLAN.ser" in str(main_window_dialogs.notices)
+
+
+@pytest.mark.parametrize("n", [12, 13])
+def test_a_held_section_with_nothing_unsaved_is_read_again(view, window, main_window_dialogs, n):
+    window.changeSection(13)
+    settle(view)
+    assert not window.series.modified
+    path = window.series.presentSection(n)
+    changeFile(path, EDITS["a trace"])
+    press(view.align.make_button)
+    settle(view)
+    assert window.series.alignment == "d1" and main_window_dialogs.notices == []
+    assert "outside" in window.series.loadSection(n).contours
+
+
+IMAGE_EDITS = {
+    "pixel size": lambda data: data.update(mag=data["mag"] * 1.25),
+    "image": lambda data: data.update(src="s22.png"),
+    "thickness": lambda data: data.update(thickness=data["thickness"] * 2),
+    "brightness": lambda data: data.update(brightness_contrast_profiles={"default": [40, 0]}),
+}
+
+
+@pytest.mark.parametrize("n", [3, SHOWN])
+@pytest.mark.parametrize("what", [*IMAGE_EDITS, "a transform"])
+def test_after_a_change_outside_the_second_click_makes_what_is_shown(view, window, n, what):
+    """Of a section in the field, or of one that is not."""
+    before, high = shown(view, 0), view.pictures[1, 0].edges.copy()
+    path = window.series.presentSection(n)
+    changeFile(path, {**IMAGE_EDITS, **EDITS}[what])
+    press(view.align.make_button)
+    assert "d1" not in window.series.alignmentNames()
+    settle(view)
+    assert view.message == "The series changed. Check the preview, then click Make alignment again."
+    planned = shown(view)
+    assert not same(before, shown(view, 0)) or not np.array_equal(high, view.pictures[1, 0].edges)
+    press(view.align.make_button)
+    settle(view)
+    assert window.series.alignment == "d1" and same(shown(view), planned)
+
+
+def test_a_change_outside_that_the_preview_does_not_show_is_kept(view, window):
+    changeFile(window.series.presentSection(3), EDITS["a trace"])
+    press(view.align.make_button)
+    assert window.series.alignment == "d1" and "outside" in window.series.loadSection(3).contours
+
+
+## ------------------------------------------------- made only when it was shown
+
+@pytest.mark.parametrize("change", ["a jump", "another alignment", "the width"])
+def test_make_waits_for_the_preview_of_the_plan(window, monkeypatch, change):
+    window.series.addAlignment("older", "default")
+    section = window.series.loadSection(5)
+    section.tforms["older"] = Transform([1, 0, 0.1, 0, 1, 0])
+    section.save()
+    window.field.reload()
+    pick(window)
+    window.alignobject_act.trigger()
+    view = window.side_view
+    settle(view)
+    check(view.align, 1, False)
+    settle(view)
+    button = view.align.make_button
+    assert button.isEnabled()
+    gate = holdReads(monkeypatch)
+    try:
+        if change == "a jump":
+            check(view.align, 1, True)
+        elif change == "another alignment":
+            copyOf(view.align, "older")
+        else:
+            view.width_um.setValue(6)
+        for _ in range(2):  # at once, and while the rows are read
+            assert not button.isEnabled()
+            press(button)
+            window.makeAlignment()
+            assert "d1" not in window.series.alignmentNames()
+            QTest.qWait(400)
+        assert view.waiting
+    finally:
+        gate.set()
+    settle(view)
+    planned = shown(view)
+    assert button.isEnabled()
+    press(button)
+    settle(view)
+    assert window.series.alignment == "d1" and same(shown(view), planned)
+
+
+def test_make_is_off_after_a_read_that_was_stopped(view, window, monkeypatch):
+    gate = holdReads(monkeypatch)
+    try:
+        view.redraw_button.click()
+        assert view.cancel_button.text() == "Stop reading" and view.align.cancel_button.text() == "Cancel"
+        press(view.cancel_button)
+    finally:
+        gate.set()
+    settle(view)
+    plan = view.align
+    assert plan is not None and not plan.make_button.isEnabled()
+    assert plan.what.text() == (
+        "The preview is not complete. To read the other sections, click Redraw under View options."
+    )
+    window.makeAlignment()
+    assert "d1" not in window.series.alignmentNames()
+    view.redraw_button.click()
+    settle(view)
+    assert plan.what.text().startswith("16 of 24 sections will move") and plan.make_button.isEnabled()
+    press(plan.make_button)
+    settle(view)
+    assert window.series.alignment == "d1" and view.cancel_button.text() == "Cancel"
+
+
+def test_make_is_off_without_a_cut(view, window):
+    for n in (14, 15):
+        window.changeSection(n)
+    window.saveAllData()
+    window.series.deleteSections([SHOWN])
+    window.series.data.refresh()
+    window.field.reload(clear_states=True)
+    settle(view)
+    plan = view.align
+    assert not view.cuts and not plan.make_button.isEnabled()
+    assert plan.what.text() == "There is no preview. Select a trace of d1, then choose Side view again."
+    window.makeAlignment()
+    assert "d1" not in window.series.alignmentNames()
+    pick(window)
+    window.sideview_act.trigger()
+    settle(view)
+    assert view.align is plan and plan.make_button.isEnabled()
+
+
+def test_the_keyboard_waits_for_the_preview_with_the_button(view, window):
+    window.activateWindow()
+    button = view.align.make_button
+    button.setFocus()
+    assert focused() is button
+    view.redraw()
+    assert not button.isEnabled() and focused() is view.align  # and not the next button
+    settle(view)
+    assert focused() is button
+    changeFile(window.series.presentSection(3), EDITS["a transform"])
+    QTest.keyClick(button, Qt.Key_Space)
+    assert not button.isEnabled() and focused() is view.align
+    settle(view)
+    assert focused() is button
+    QTest.keyClick(button, Qt.Key_Space)
+    assert window.series.alignment == "d1"
+
+
+def test_a_choice_is_of_both_sections_of_its_jump(view, window):
+    plan = view.align
+    check(plan, 1, False)
+    check(plan, 1, True)
+    window.changeSection(16)
+    pick(window)
+    window.field.deleteTraces()
+    settle(view)
+    assert jumps(plan)[1][::2] == ("Sections 15 → 17", "may be a bend: no traces between")
+    assert not jumps(plan)[1][3] and plan.shifts()[17] == (0, 0)
+    check(plan, 1, True)
+    window.field.undoState()
+    settle(view)
+    check(plan, 1, False)
+    window.field.undoState(redo=True)
+    settle(view)
+    assert jumps(plan)[1][0] == "Sections 15 → 17" and jumps(plan)[1][3]
+    window.field.undoState()
+    settle(view)
+    assert jumps(plan)[1][0] == "Sections 15 → 16" and not jumps(plan)[1][3]
+
+
+@pytest.mark.parametrize("matrix", [(1, 0, 0, 1), (-1, 0, 0, 1), (0, -1, 1, 0)], ids=["plain", "flipped", "turned"])
+def test_samples_between_two_pixels_fall_alike_in_preview_and_result(window, matrix):
+    """With round numbers, every sample can be on the border of two pixels."""
+    a, b, d, e = matrix
+    series = window.series
+    for n in series.sections:
+        section = series.loadSection(n)
+        x, y = section.tforms["default"].getList()[2::3]
+        section.tforms["default"] = Transform([a, b, x + 8 * (a < 0) + 10 * (b < 0), d, e, y])
+        section.mag = 0.04
+        section.save()
+        savePNG(section.src_fp, (np.indices((SIZE, SIZE)).sum(axis=0) // 2 % 2 * 255).astype(np.uint8))
+    series.data.refresh()
+    window.field.reload()
+    pick(window)
+    window.alignobject_act.trigger()
+    view = window.side_view
+    settle(view)
+    keep(view.align, 0)
+    settle(view)
+    before, planned = shown(view, 0), shown(view)
+    press(view.align.make_button)
+    settle(view)
+    assert series.alignment == "d1"
+    assert same(shown(view), planned) and same(shown(view, 0), before)
+
+
+## ------------------------------------------------------------- what it says
+
+def test_the_small_window_shows_the_caution_about_bends(view, window):
+    plan = view.align
+    move(window)
+    window.resize(1100, 700)
+    view.options_button.click()
+    plan.more_button.click()
+    settle(view)
+    QTest.qWait(50)
+
+    def seen(part):
+        return part.visibleRegion().boundingRect().height() == part.height() >= max(
+            part.minimumSizeHint().height(), part.heightForWidth(part.width()),
+        )
+
+    assert window.height() == 700
+    assert all(seen(part) for part in (plan.least_box, plan.even_box, plan.even_note))
+    assert all(seen(part) for part in (plan.make_button, plan.cancel_button, plan.what))
+    plan.choices.ensureWidgetVisible(plan.jump_list)
+    assert plan.jump_list.visibleRegion().boundingRect().height() == plan.jump_list.height()
+    window.resize(1100, 1)  # as low as it goes
+    QTest.qWait(50)
+    assert plan.choices.height() >= plan.more.height()
+
+
+def test_the_wheel_over_a_box_scrolls_and_changes_nothing(view):
+    plan = view.align
+    boxes = plan.stay_box, plan.least_box
+    was = plan.stay_box.currentIndex(), plan.least_box.value()
+    for box in boxes:
+        at = QPointF(box.rect().center())
+        event = QWheelEvent(
+            at, box.mapToGlobal(at), QPoint(), QPoint(0, 120), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False,
+        )
+        QApplication.sendEvent(box, event)
+    assert (plan.stay_box.currentIndex(), plan.least_box.value()) == was
+
+
+def test_what_it_says_of_the_group_that_stays(view):
+    plan = view.align
+    told = plan.stay_label.text, plan.stay_box.toolTip, lambda: view._describeGroup(17)
+    assert told[0]() == "Keep in place" and told[1]().startswith("These sections do not move.")
+    assert told[2]() == "Click to keep sections 16 to 23 in place."
+    plan.even_box.setChecked(True)
+    assert told[0]() == "Keep in place on average"
+    assert told[1]().startswith("These sections stay in place on average. Each can move a little.")
+    assert told[2]() == "Click to keep sections 16 to 23 in place on average."

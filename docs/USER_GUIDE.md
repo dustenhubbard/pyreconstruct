@@ -2142,16 +2142,19 @@ gone. The images and the traces move together, so each trace stays on its
 structure. The initial alignment does not change.
 
 You plan the new alignment in the side view. The left column shows the
-alignment before, and the right column shows a preview. PyReconstruct does not
-change the series until you click **Make alignment**.
+alignment before, and the right column shows a preview. If the side view already
+shows the object, you can also click **Align around** and its name there.
+
+When you start a plan, PyReconstruct writes your earlier edits to its working
+files. The plan makes no alignment and changes no section. Only **Make
+alignment** does that.
 
 **CAUTION: Save the series before you use this command. If another program changes
 a section file before PyReconstruct makes a copy of it, you can lose unsaved work.**
 
 1. Go to a section that is in the correct position.
 2. Select the trace of the object.
-3. Select **Alignments ▸ Align around object…**. If the side view shows the
-   object, you can also click **Align around** and its name there.
+3. Select **Alignments ▸ Align around object…**.
 4. Select a jump in **Jumps to remove**. The field shows the first section after
    the jump.
 5. Look at the pictures. At a jump, the whole image shifts. At a real bend, only
@@ -2162,23 +2165,30 @@ a section file before PyReconstruct makes a copy of it, you can lose unsaved wor
 9. Examine **Preview**.
 10. Click **Make alignment**.
 
-![The side view while an alignment is planned. On the left, lines with a size cross the pictures where the object jumps. On the right, the preview shows the object without the jumps. Below are the list of jumps with check marks, the sections to keep in place, the name and the Make alignment button.](assets/images/user-guide/10-align-object.png)
+![The side view with a plan for an alignment. On the left, lines with a size cross the pictures where the object jumps. On the right, the preview shows the object without the jumps. Below are the list of jumps with check marks, the sections to keep in place, the name and the Make alignment button.](assets/images/user-guide/10-align-object.png)
 
 PyReconstruct changes to the new alignment and gives it to the object. The side
 view then shows the initial alignment on the left and the new one on the right.
 To remove the new alignment, use **Undo** (`Cmd+Z`).
 
-If you click **Cancel** or close the panel, PyReconstruct does not make an
-alignment. While you plan, you can go to other sections, edit traces and use
-**Undo**. The preview then changes, and PyReconstruct keeps your selections.
+If you click **Cancel** at the bottom or close the panel, PyReconstruct does not
+make an alignment. While you plan, you can go to other sections, edit traces and
+use **Undo**. The preview then changes, and PyReconstruct keeps your selections.
+Each selection is for the two sections of its jump. If an edit changes one of
+them, look at that jump again.
+
+**Make alignment** operates only when the preview shows all your selections. To
+stop a long read, click **Stop reading**. The plan stays, but the preview is not
+complete. To complete it, click **Redraw** in **View options**.
 
 **Read the pictures**
 
 - A line across the pictures on the left shows each jump and its size in
   micrometers. The line is solid if the jump will be removed. It is dashed if you
   cleared the jump.
-- If there are more than eight jumps, only the selected jump has a full line. The
-  other jumps have a short line at the right edge.
+- If the pictures show more than eight jumps, only the selected jump has a full
+  line. The other jumps have a short line at the right edge, also if you cleared
+  them.
 - A bar at the right of the section numbers shows the sections that stay in
   place. To keep a different group in place, click its numbers.
 - If the list shows **not in the picture**, the jump is out of the range in
@@ -2186,13 +2196,17 @@ alignment. While you plan, you can go to other sections, edit traces and use
 
 **Set what moves**
 
-- **Before** sets the alignment that the new one starts from. The first one is
-  the alignment in the field. If that alignment is set for a different object,
-  the first one is `default`.
-- Some jumps can be bends, so PyReconstruct does not select them. **May be a bend:
-  no traces between** shows that the object has no trace on the sections before the
-  jump. **May be a bend: the outline changes** shows that the outline of the object is
-  different there, for example at a branch. Select such a jump only if the images
+- **Before** sets the alignment that the new one starts from. The list has only
+  the alignments that all the sections have. It starts with the alignment in the
+  field. If that alignment is set for a different object, it starts with
+  `default`.
+- If a section does not have `default`, **Before** can start with the alignment of
+  a different object. The new alignment then includes the shifts for that object.
+  Look at the name in **Before**.
+- Some jumps can be bends, so PyReconstruct does not select them. The list shows
+  **may be a bend: no traces between** if the object has no trace on the sections
+  before the jump. It shows **may be a bend: the outline changes** if the outline
+  of the object is different there, for example at a branch. Select such a jump only if the images
   show that sections are out of position.
 - Each group moves as one piece, so the bends of the object in a group do not
   change. PyReconstruct compares each jump with the path of the object in the
@@ -2211,7 +2225,8 @@ alignment. While you plan, you can go to other sections, edit traces and use
   position. A line there shows how far they are off.
 - **Also move single sections** is for an object that is out of position in many
   sections. Each section can then move a small distance, also in the group that
-  stays in place. Jumps that you clear keep their size.
+  stays in place. The box then says **Keep in place on average**. Jumps that you
+  clear keep their size.
 - When you move single sections, short bends of the object become smaller. A
   bend that repeats every 20 sections loses approximately one tenth. A bend that
   repeats every 11 sections loses half.
@@ -2219,9 +2234,13 @@ alignment. While you plan, you can go to other sections, edit traces and use
 **Know the limits**
 
 - The new alignment is correct near the object. Farther away it can be incorrect.
-- If the series changed after the last preview, PyReconstruct does not make the
-  alignment. It shows a new preview and a message. Examine the preview, and then
-  click **Make alignment** again.
+- If a change after the last preview has an effect on the plan or the pictures,
+  PyReconstruct does not make the alignment. It shows a new preview and a message.
+  Examine the preview, and then click **Make alignment** again.
+- If another program changed the series file, PyReconstruct does not make the
+  alignment. It also does not if you have unsaved edits, and another program
+  changed the section in the field or the section shown before it. PyReconstruct
+  keeps the changed file and your edits. The message tells you what to do.
 - If the plan or the name changes while you hold **Make alignment** down, the
   button does nothing. Click it again.
 - If another program changes a section file while PyReconstruct makes the

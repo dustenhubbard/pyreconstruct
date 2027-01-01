@@ -18,7 +18,7 @@ from .trace import Trace, normalizeObjectName
 from .flag import Flag, LegacyFlagIDs
 from .transform import Transform
 from .log import LogSetPair
-from .trace_id import sectionFileDigest
+from .trace_id import changedOutside, sectionFileDigest
 from .columnar_store import CheckedColumns
 from .kept_rows import KeptRows, rowsToCheck
 
@@ -820,6 +820,10 @@ class Section():
     _kept : Optional[KeptRows] = None
     _finishing : Optional[KeptRows] = None
 
+    ## The digest of the section file as this copy last read or wrote it
+    ## (changedOutside)
+    _file_digest : Optional[bytes] = None
+
     def __init__(self, n : int, series):
         """Load the section file.
         
@@ -855,6 +859,7 @@ class Section():
         if prepared is None:
             prepared = readSection(self.filepath, n)
         section_data = prepared.data
+        self._file_digest = prepared.digest
         stored_ids = prepared.stored_ids
         if not prepared.had_mag:
             # a working file with no mag takes the series' (Series.missingMag)
@@ -1950,6 +1955,12 @@ class Section():
                 state (tuple): the state of that file (SeriesData.fileState)
                 kept (KeptRows): the rows in those bytes, for the next save
         """
+        if kept is None:
+            self._file_digest = sectionFileDigest(data)
+        else:
+            if kept.digest is None:
+                kept.digest = sectionFileDigest(data)
+            self._file_digest = kept.digest
         self._finishing = kept
         try:
             self.series.data.fileHolds(self, state)
@@ -2091,6 +2102,11 @@ class Section():
             file=sys.stderr,
         )
         return True
+
+    def changedOutside(self) -> bool:
+        """True if the section file is not what this copy last read or wrote,
+        so that a save would replace what something else put there."""
+        return changedOutside(self.filepath, self._file_digest)
 
     def _fileHolds(self, data : bytes) -> bool:
         """True if the section file holds exactly these bytes.
