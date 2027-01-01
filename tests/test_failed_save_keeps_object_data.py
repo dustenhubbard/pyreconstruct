@@ -9,8 +9,11 @@ the object keeps its data. An import that takes the trace keeps the data too.
 """
 import errno
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 
+import numpy as np
 import pytest
 
 from PyReconstruct.modules.backend.func import atomic_io
@@ -19,6 +22,7 @@ from PyReconstruct.modules.backend.progress import NullProgressReporter
 from PyReconstruct.modules.datatypes import Section, Series, hybrid_store, log, store_open
 from PyReconstruct.modules.datatypes.series_data import ObjectData
 from PyReconstruct.modules.datatypes.trace import Trace
+from tests.test_autoseg_import_clean_outlines import _import as _importLabels
 from tests.test_host_links_by_identity import _import_from_a_copy_without
 
 pytestmark = pytest.mark.gui
@@ -89,9 +93,9 @@ def _onFile(series, name=OBJECT):
     return [n for n in sorted(series.sections) if series.loadSection(n).contours.get(name)]
 
 
-def _checkGone(series, name=OBJECT):
+def _checkGone(series, name=OBJECT, events=("Create object", "Delete object")):
     data = _data(series, name)
-    assert data.pop("history") == ["Create object", "Delete object"]
+    assert data.pop("history") == list(events)
     assert not any(data.values())
     assert not _onFile(series, name)
     # its next traces are a new object's
@@ -497,19 +501,19 @@ def test_a_save_after_a_refused_step_creates_no_object(series, step):
     assert _data(series, name)["history"] == history
 
 
-def _stoppedAfterItsWrite(series, monkeypatch, states=None):
+def _stoppedAfterItsWrite(series, monkeypatch, states=None, name=OBJECT, delete=None):
     """The object's delete, stopped once its last section file is written."""
     real = Section._afterWrite
 
     def stop(section, *args):
-        if section.n == LAST:
+        if section.n == LAST and not section.contours.get(name):
             raise KeyboardInterrupt
         real(section, *args)
 
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
         patch.setattr(Section, "_afterWrite", stop)
-        series.deleteObjects([OBJECT], states)
-    assert not _onFile(series)
+        delete() if delete else series.deleteObjects([name], states)
+    assert not _onFile(series, name)
 
 
 def test_an_import_of_another_object_leaves_the_delete_waiting(series, monkeypatch, tmp_path):
@@ -534,10 +538,8 @@ def test_a_delete_stopped_after_its_write_ends_when_the_object_goes_on(
     _draw(series, OBJECT, 0)
     if then == "delete":
         series.deleteObjects([OBJECT])
-        data = _data(series)
         # the second object's: the history shows an object's last delete only
-        assert data.pop("history") == ["Create object", "Create object", "Delete object"]
-        assert not any(data.values()) and not _onFile(series)
+        _checkGone(series, events=["Create object", "Create object", "Delete object"])
         return
 
     _editLater(series)
@@ -809,6 +811,106 @@ def test_a_drawn_object_keeps_what_its_palette_button_gives_it(store, main_windo
     field.saveState()
     assert series.object_groups.getObjectGroups(OBJECT) == {"of the button"}
     assert series.getAttr(OBJECT, "comment") != "old"
+
+
+def _reshape(section, traces):
+    section.editTraceShape(traces, [(0, 0), (1, 0), (1, 1)])
+
+
+def _move(section, traces):
+    section.selected_traces = traces
+    section.translateTraces(1, 0)
+
+
+EDITS = {
+    "move": _move,
+    "reshape": _reshape,
+    "resize": lambda section, traces: section.editTraceRadius(traces, 2),
+    "color": lambda section, traces: section.editTraceAttributes(
+        traces, None, (9, 9, 9), None, (None, None)),
+    "another trace": lambda section, traces: _add(section, OBJECT),
+}
+
+
+@pytest.mark.parametrize("how", EDITS)
+def test_an_edit_of_a_trace_a_stopped_delete_left_open_keeps_its_data(series, monkeypatch, how):
+    """A copy of the section read before the delete still has the trace. Its
+    edit brings the same object back, not a new one of that name."""
+    before = _data(series)
+    section = series.loadSection(LAST)
+    _stoppedAfterItsWrite(series, monkeypatch)
+    EDITS[how](section, section.contours[OBJECT].getTraces())
+    section.save()
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _onFile(each) == [LAST]
+            assert _data(each) == before
+
+
+def test_an_object_drawn_after_that_trace_is_deleted_too_is_new(series, monkeypatch):
+    section = series.loadSection(LAST)
+    _stoppedAfterItsWrite(series, monkeypatch)
+    section.removeContour(OBJECT)
+    series.data.updateSection(section, update_traces=True, all_traces=False)
+    section.clearTracking()
+    _add(section, OBJECT)
+    section.save()
+    _checkNew(series, OBJECT)
+
+
+def test_a_trace_moved_in_the_window_after_a_stopped_delete_keeps_its_data(
+        store, main_window, monkeypatch, tmp_path):
+    series, field = main_window.series, main_window.field
+    main_window.changeSection(LAST)
+    _draw(series, OBJECT, LAST)
+    _draw(series, HOST, 0)
+    series.setAttr(OBJECT, "comment", "mine")
+    series.object_groups.add("group", OBJECT)
+    series.setObjHosts([OBJECT], [HOST])
+    field.reload(clear_states=True)
+    trace, = field.section.contours[OBJECT]
+    field.section.selected_traces = [trace]
+    _stoppedAfterItsWrite(series, monkeypatch, delete=field.deleteObjects)
+    field.section.selected_traces = [trace]
+    field.translate(1, 0)
+    main_window.saveAllData()
+    path = str(tmp_path / "copy.jser")
+    series.saveJser(path)
+    with Series.openJser(path, progress=NullProgressReporter) as opened:
+        assert _onFile(opened) == [LAST]
+        assert opened.getAttr(OBJECT, "comment") == "mine"
+        assert opened.object_groups.getObjectGroups(OBJECT) == {"group"}
+        assert opened.getObjHosts(OBJECT) == [HOST]
+
+
+def test_labels_imported_at_once_end_a_stopped_delete_once(series, monkeypatch, tmp_path):
+    """Two sections of one label, whose name a stopped delete left behind, are
+    imported by two workers. Both are imported, as one new object."""
+    name = "autoseg_7"
+    _draw(series, name, LAST)
+    series.setAttr(name, "comment", "old")
+    _stoppedAfterItsWrite(series, monkeypatch, name=name)
+    load, reads, both = series.loadSection, [], threading.Event()
+
+    def read(n):
+        section = load(n)
+        if n == LAST:  # only the end of the delete reads it
+            reads.append(n)
+            both.set() if len(reads) > 1 else both.wait(1)
+        return section
+
+    labels = np.zeros((32, 32), dtype=np.uint64)
+    labels[3:25, 3:25] = 7
+    with monkeypatch.context() as patch, ThreadPoolExecutor(2) as pool:
+        patch.setattr(series, "loadSection", read)
+        for job in [pool.submit(_importLabels, tmp_path, series, labels, n) for n in (0, 1)]:
+            job.result()
+    assert reads == [LAST]
+    assert _onFile(series, name) == [0, 1]
+    data = _data(series, name)
+    assert data["attributes"].get("comment") in (None, "")
+    assert data["history"][-3:] == ["Create object", "Delete object", "Create object"]
 
 
 OTHER = LAST + 1  # a section the object is not on

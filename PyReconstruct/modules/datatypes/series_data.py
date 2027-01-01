@@ -838,7 +838,8 @@ class SeriesData():
         """
         waiting : dict = {}  # object -> the sections whose files it waits for
         for snum, name in self.unwritten:
-            waiting.setdefault(name, []).append(snum)
+            if reused in (None, name):
+                waiting.setdefault(name, []).append(snum)
         written = None if section is None else section.n
         on_file = {}  # section -> the waiting objects its file has
 
@@ -854,8 +855,7 @@ class SeriesData():
             return name not in on_file[snum]
 
         for name, snums in waiting.items():
-            if reused not in (None, name) or (
-                    section is not None and not (written in snums and without(written, name))):
+            if section is not None and not (written in snums and without(written, name)):
                 continue
             delete = self.unwritten[snums[0], name]
             done = [n for n in snums if n == written or delete and without(n, name)]

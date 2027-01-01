@@ -3123,10 +3123,12 @@ class Section():
         # do not add trace if less than two points
         if len(trace.points) < 2:
             return
-        # a deleted object's name starts a new one
+        # a deleted object's name starts a new one, but not for a trace this
+        # copy still had (a stopped delete can leave it here), moved or edited
         data = getattr(getattr(self, "series", None), "data", None)
-        if data is not None:
-            data.finishDeletes(reused=trace.name)
+        if data is not None and not self.contours.get(trace.name) and data.unwritten:
+            if not any(t.name == trace.name for t in self.removed_traces):
+                data.finishDeletes(reused=trace.name)
         self._checkCountBeforeEdit("addTrace")
         # force trace to be open if only two points
         if len(trace.points) == 2:
