@@ -24,7 +24,7 @@ from PyReconstruct.modules.calc import centroid
 from PyReconstruct.modules.constants import fast_loads
 from PyReconstruct.modules.datatypes import Section, Transform
 from PyReconstruct.modules.datatypes import lazy_sections
-from PyReconstruct.modules.datatypes.trace import normalizeObjectName
+from PyReconstruct.modules.datatypes.trace import normalizeObjectName, roundedCoordinates
 
 from .image_layer import ImageLayer
 
@@ -333,7 +333,7 @@ IMAGE_MEMORY = ImageMemory(READER_BYTES)
 
 def objectOutlines(series, n : int, name : str, live=()) -> list:
     """An object's traces on one section, as (points, closed) pairs with the
-    points as the section keeps them, before any transform.
+    points as its file has them or a save writes them, before any transform.
 
     Reads the section's working file, or the source a stub names, and writes
     neither. For the GUI thread, which is the one that writes those files.
@@ -349,7 +349,7 @@ def objectOutlines(series, n : int, name : str, live=()) -> list:
     for section in live:
         if section.n == n:
             return [
-                (np.array(list(trace.points), float), trace.closed)
+                (np.column_stack(roundedCoordinates(trace.points)).astype(float), trace.closed)
                 for trace in section.contours.get(name, ())
             ]
     stub = lazy_sections.workingSection(series, n)

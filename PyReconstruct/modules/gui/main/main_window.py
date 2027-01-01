@@ -2890,6 +2890,13 @@ class MainWindow(QMainWindow):
         else:
             self.setWindowTitle(self.series.name)
         self.series.modified = modified
+        if not modified:  # saved, with what another program changed
+            outside, data = self.series.outside, self.series.data
+            for n, file in self.series.sections.items():
+                now, known = data.fileState(n), data.read_from.get(n)
+                # not one that changed since the save began. Save As moves them
+                if now and file in outside and now[:2] in (outside[file][0][:2], (known or ())[:2]):
+                    outside[file] = now[:4], True
         if self.side_view is not None and self.side_view.align is not None:
             self.side_view.align.setUnsaved(modified)
 
@@ -3756,6 +3763,9 @@ class MainWindow(QMainWindow):
             return
 
         for section in sections:
+            # edits can be on top of what another program changed
+            if self._newOutside(section.n) and not section.changedOutside():
+                self._noteOutside(section.n)
             self._saveFile(section, update_series_data=False)
         self._saveFile(self.series)
 
@@ -3769,23 +3779,27 @@ class MainWindow(QMainWindow):
         if self.refused is None:
             part.save(**how)
             return
-        part.before_replace = part.keepOutside
+        outer, part.before_replace = part.before_replace, part.keepOutside
         try:
             part.save(**how)
         except ChangedOutside:
             self.refused.append(part)
         finally:
             del part.before_replace
+            if outer is not None:
+                part.before_replace = outer
 
     @contextmanager
     def _keepingOutside(self):
         """Give the list of what is not saved meanwhile. The files cannot tell
-        later: that program can put back what was there."""
-        self.refused = refused = []
+        later: that program can put back what was there. One inside another
+        adds to the same list."""
+        outer = self.refused
+        self.refused = [] if outer is None else outer
         try:
-            yield refused
+            yield self.refused
         finally:
-            self.refused = None
+            self.refused = outer
 
     def backup(self, check_auto=False, comment="", from_saved=False):
         """Automatically backup the jser if requested.
@@ -3953,6 +3967,7 @@ class MainWindow(QMainWindow):
 
         ## Populate hidden files with unsaved data
         self.saveAllData()
+        self._outsideFiles()  # what another program changes from here on is not in the save
 
         ## Notify (query) user when series modified
         if notify and self.series.modified:
@@ -4089,6 +4104,7 @@ class MainWindow(QMainWindow):
             self.series.refuseSaveDuringStep(self.series.jser_fp)
             return
         self.saveAllData()
+        self._outsideFiles()
         if self.series.saveToStore():
             if store_save.ahead(self.series):
                 store_save.writeJser(self.series)
@@ -4451,46 +4467,112 @@ class MainWindow(QMainWindow):
             return []
         return theirs
 
-    def _tellOfOutside(self, theirs : list, left="", made=None):
+    def _outsideFiles(self, sections=()) -> set:
+        """The section files that another program changed and that only the
+        working folder has, until a save. The ones of these sections are, and
+        each that is not the file PyReconstruct read or wrote last."""
+        for n in self.series.sections:
+            if n in sections or self._newOutside(n):
+                self._noteOutside(n)
+        outside = self.series.outside
+        return {file for file in self.series.sections.values() if file in outside and not outside[file][1]}
+
+    def _newOutside(self, n : int) -> bool:
+        """True if a section's file is not the one PyReconstruct read or wrote
+        last, nor one that a save has."""
+        series, data = self.series, self.series.data
+        known, now = data.read_from.get(n), data.fileState(n)
+        state, saved = series.outside.get(series.sections.get(n), (None, False))
+        return bool(known and now) and now[:4] not in (known[:4], state if saved else None)
+
+    def _noteOutside(self, n : int):
+        self.series.outside[self.series.sections[n]] = (self.series.data.fileState(n) or ())[:4], False
+
+    @staticmethod
+    def _sectionFiles(sections : dict) -> list:
+        """The words for section files, {number: name}. None is left out, but
+        ten or more in a row are one range, or the notice would not fit on the
+        screen."""
+        rows = []
+        for n, file in sorted(sections.items()):
+            if file.endswith(f".{n}") and sections.get(n - 1, "").endswith(f".{n - 1}"):
+                rows[-1].append(n)
+            else:
+                rows.append([n])
+        words = []
+        for row in rows:
+            if len(row) < 10:
+                words += [f"section {n} ({sections[n]})" for n in row]
+            else:
+                words.append(f"sections {row[0]} to {row[-1]} ({sections[row[0]]} to {sections[row[-1]]})")
+        return words
+
+    def _tellAllOutside(self, read=None, made=None):
+        """_tellOfOutside, if there is a file to tell of."""
+        def changed(part):
+            try:
+                return part.changedOutside()
+            except OSError:
+                return True  # another program can be writing it
+
+        parts = (self.field.section, self.field.b_section, self.series)
+        replaced = [part for part in parts if part is not None and changed(part)]
+        if self._outsideFiles(() if read is None else read.outside()) or replaced:
+            self._tellOfOutside(replaced, read, made=made)
+
+    def _tellOfOutside(self, replaced : list, read=None, note="", made=None):
         """Say which files another program changed, and how to keep them.
 
             Params:
-                theirs (list): from _keptFromOutside, not empty
-                left (str): what _whatIsLeft says
+                replaced (list): what a save replaces (_keptFromOutside)
+                read (ReadSections): what the alignment was begun from, if it was
+                note (str): what else to say of it
                 made (str): the alignment, if it is made already
         """
         series = self.series
-        # without this, a save with no edits would leave the series file as it is
+        # without this, a save with no edits would leave the series file as it
+        # is, and a close would not ask
         self.seriesModified(True)
-        names = [
-            f"{'the series file' if part is series else f'section {part.n}'} ({os.path.basename(part.filepath)})"
-            for part in theirs
-        ]
-        files, them = ("this file", "it") if len(names) == 1 else (f"all {len(names)} files", "them")
-        notify(
+        lost = [os.path.basename(part.filepath) for part in replaced]
+        outside = self._outsideFiles()
+        sections = {n: file for n, file in series.sections.items() if file in outside or file in lost}
+        names = {file: f"section {n} ({file})" for n, file in sections.items()}
+        listed = self._sectionFiles(sections)
+        if series in replaced:
+            names[lost[-1]] = f"the series file ({lost[-1]})"
+            listed.append(names[lost[-1]])
+        for file in lost:
+            series.outside.pop(file, None)  # the window's own takes its place
+        files, them = ("this file", "it") if len(names) == 1 else (f"these {len(names)} files", "them")
+        text = (
             "Another program changed files of this series. "
-            + (
-                f'PyReconstruct made the alignment "{made}" and did not replace {them}.' if made
-                else "PyReconstruct did not make the alignment."
+            + (f'PyReconstruct made the alignment "{made}".' if made else "PyReconstruct did not make the alignment.")
+            + f"{note}\n\nChanged: {', '.join(listed)}\nFolder: {series.getwdir()}\n\n"
+            f"If you close the series without a save, PyReconstruct discards your edits and deletes {files}. "
+            f"To keep {them}, first copy {files} to a different folder.\n\n"
+        )
+        if replaced:
+            text += (
+                f"A save keeps your edits and replaces {' and '.join(names[file] for file in lost)}. If you need what "
+                f"that program changed there, copy {'it' if len(lost) == 1 else 'them'} before you go to a different "
+                "section, save the series or close it."
+                + (" A save keeps the changes in each other file." if len(names) > len(lost) else "")
             )
-            + (f"\n\n{left}\n\nYour other edits" if left else " Your edits")
-            + " are still in this window.\n\n"
-            f"Changed: {', '.join(names)}\nFolder: {series.getwdir()}\n\n"
-            f"If you need those changes, first copy {files} to a different folder. Do this before you go to "
-            "a different section, save the series or close it.\n\n"
-            f"A save keeps your edits and replaces {them}. If you close the series without a save, "
-            f"PyReconstruct discards your edits and deletes {them}."
-            + ("" if made else "\n\nAfter the save, click Make alignment again.")
-        )
-
-    @staticmethod
-    def _whatIsLeft(changed) -> str:
-        """What the notice says of the sections that stay as another program
-        left them, which the window has read again by then."""
-        return changed.left and (
-            f"{changed.left} PyReconstruct now shows what that program left. "
-            f"Edits of yours that it did not have are only in that folder:\n{changed.folder}"
-        )
+        else:
+            text += f"A save keeps your edits and what that program changed in {files}."
+        rollback = read and read.rollback
+        if rollback and rollback.theirs:
+            one, numbers = len(rollback.theirs) == 1, ", ".join(map(str, sorted(rollback.theirs)))
+            text += (
+                f"\n\nPyReconstruct now shows what that program left in section{'' if one else 's'} {numbers}. Edits "
+                f"of yours that it did not have are only in the cop{'y' if one else 'ies'} in this folder:\n"
+                f"{rollback.kept}\n\nYour other edits are still in this window."
+            )
+        else:
+            text += " Your edits are still in this window."
+        if not made:
+            text += f"\n\n{'After the save' if replaced else 'To try again'}, click Make alignment again."
+        notify(text)
 
     def makeAlignment(self):
         """Make the alignment that is planned in the side view, and show it."""
@@ -4503,43 +4585,42 @@ class MainWindow(QMainWindow):
             return
         name, source = plan.name(), plan.source()
         plan.setWorking(True)
+        read = None
         try:
             with self._keepingOutside() as refused:
                 self.saveAllData()
             if self._refuseOutsideChange(refused):
                 return
             read = ReadSections(series, plan.obj_name)
-            if self.series is not series or view.align is not plan:
+            if self.series is not series:
                 return
             # what was read has the change then, and this window's edits not
             if self._refuseOutsideChange():
                 return
-            if not view.planFits(read) or name in plan.takenNames():
+            if view.align is not plan or not view.planFits(read) or name in plan.takenNames():
+                self._tellAllOutside()
                 return  # the panel says which
+            self._outsideFiles()  # the alignment makes each file one that is known
             changed = addMovedAlignment(series, read, name, source, plan.shifts(), field.series_states)
+        except Exception:
+            if self.series is series:
+                self._tellAllOutside(read)
+            raise
         finally:
             if view.align is plan:
                 plan.setWorking(False)
         if changed is not None:
-            left = self._whatIsLeft(changed)
-            theirs = self._keptFromOutside([series] if changed.n is None else [])
+            replaced = self._keptFromOutside([series] if changed.n is None else [])
             # a section in the field that is one of them keeps its edits. Before
             # the notice, as the files can change again while it is open
-            if all(part is series for part in theirs):
+            if all(part is series for part in replaced):
                 field.reload()
             field.table_manager.updateSections(series.sections.keys())
-            if theirs:
-                self._tellOfOutside(theirs, left)
-            else:
-                has_it = (
-                    f'The file from that program has an alignment named "{name}". '
-                    if name in series.data["sections"][changed.n]["tforms"] else ""
-                )
-                notify(
-                    f"Another program changed section {changed.n}, so PyReconstruct stopped the command. "
-                    f"{has_it}Try again to use the changed section."
-                    + (f"\n\n{left}" if left else "")
-                )
+            self._outsideFiles({changed.n} | read.outside())
+            self._tellOfOutside(replaced, read, note=(
+                f' The file of section {changed.n} from that program has an alignment named "{name}".'
+                if changed.n is not None and name in series.data["sections"][changed.n]["tforms"] else ""
+            ))
             return
         # new here, so its first adjustment by hand has nothing to preserve
         field.profile_adjustments["alignment", name] = source
@@ -4547,8 +4628,12 @@ class MainWindow(QMainWindow):
         # this reads the section again, with no trace selected: with one
         # selected, shown or hidden, the arrow keys would move the trace and
         # not the section
-        with self._keepingOutside() as refused:
-            self.changeAlignment(name, overwrite=True)
+        try:
+            with self._keepingOutside() as refused:
+                self.changeAlignment(name, overwrite=True)
+        except Exception:
+            self._tellAllOutside(read, made=name)
+            raise
         view.alignmentMade(source, name)
         # the progress dialogs leave no window active, and the keys go nowhere
         self.activateWindow()

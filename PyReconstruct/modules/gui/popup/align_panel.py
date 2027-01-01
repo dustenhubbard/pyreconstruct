@@ -635,5 +635,6 @@ class AlignPanel(QWidget):
             self.setFocus()  # not the next button, for a second press of Space
         self.make_button.setEnabled(on)
         self.make_button.setToolTip("" if self.seen or self.unseen else "Wait until the preview is read.")
-        if on and self.keys and self.hasFocus():
+        # also while a notice has the keyboard, which comes back to it then
+        if on and self.keys and self.window().focusWidget() is self:
             self.make_button.setFocus()

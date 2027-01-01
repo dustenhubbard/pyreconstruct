@@ -2248,14 +2248,18 @@ complete. To complete it, click **Redraw** in **View options**.
   save replaces, PyReconstruct keeps that file and your edits. It does not make the
   alignment. The file can be the series file, the file of the section in the
   field, or the file of the section shown before it.
-- The message then gives the name of each changed file. **CAUTION: Copy all these
-  files to a different folder. Do this before you go to a different section, save
-  the series or close it. If you do not, you can lose the changes in them.** A save
-  keeps your edits and replaces the files. If you close the series without a save,
-  PyReconstruct discards your edits and deletes the files.
-- If the other program changes such a file after PyReconstruct made the alignment,
-  but before the last save, the alignment stays. The message tells you this, and
-  the same CAUTION applies.
+- If changed files stop the command, a message gives the name of each one. This
+  includes the files of sections that are not open. The message shows ten or more
+  sections in a row as one range. **CAUTION: If you close the series without a save,
+  PyReconstruct discards your edits and deletes these files. To keep the files,
+  first copy all of them to a different folder.**
+- A save keeps your edits. The message tells you which files a save replaces.
+  **CAUTION: If you need the changes in those files, copy the files first. Do this
+  before you go to a different section, save the series or close it.** A save keeps
+  the changes in each other file.
+- If the other program changes a file after PyReconstruct made the alignment, but
+  before the last save, the alignment stays. The message tells you this, and each
+  CAUTION applies.
 - PyReconstruct examines each file immediately before it replaces the file. If
   another program writes the file at that same moment, its change can be lost.
 - If the plan or the name changes while you hold **Make alignment** down, the

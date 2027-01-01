@@ -451,7 +451,7 @@ class CutPicture(SectionClicks):
         font.setPixelSize(10)
         font.setBold(True)
         painter.setFont(font)
-        wide, high = painter.fontMetrics().horizontalAdvance("0.00") + 10, 14
+        measure, high = painter.fontMetrics().horizontalAdvance, 14
         labels = []
         for jump in shown:
             y = round(self.AXIS + self.edges[self.numbers.index(jump.section)] * self.rowScale())
@@ -469,9 +469,13 @@ class CutPicture(SectionClicks):
         # it is only in the list, but never the one that is selected
         boxes = []
         for jump, at in sorted(labels, key=lambda label: not label[0].selected):
+            text = f"{jump.size:.2f}"
+            if measure(text) + 12 > self.width():
+                text = f"{jump.size:.0e}"
+            wide = measure(text) + 10
             box = QRectF(self.width() - wide - 2, at - high / 2, wide, high)
-            while any(box.intersects(other) for other in boxes):
-                box.translate(-wide - 2, 0)
+            while hit := [other for other in boxes if box.intersects(other)]:
+                box.moveRight(hit[0].left() - 2)
             if boxes and box.left() < 0:
                 continue
             boxes.append(box)
@@ -480,7 +484,7 @@ class CutPicture(SectionClicks):
             painter.setBrush(dark if jump.removed else light)
             painter.drawRoundedRect(box, high / 2, high / 2)
             painter.setPen(light if jump.removed else dark)
-            painter.drawText(box, Qt.AlignCenter, f"{jump.size:.2f}")
+            painter.drawText(box, Qt.AlignCenter, text)
         painter.restore()
 
     def paintDistances(self, painter):
@@ -1425,9 +1429,9 @@ class SideViewWindow(QDockWidget):
         fits = not self._followNumbers() and (
             read.transforms.keys() == panel.transforms.keys()
             and read.outlines.keys() == panel.outlines.keys()
+            and panel.source() in read.everywhere()
             and all(
-                panel.source() in tforms
-                and tforms[panel.source()].getList() == panel.transforms[n][panel.source()].getList()
+                tforms[panel.source()].getList() == panel.transforms[n][panel.source()].getList()
                 for n, tforms in read.transforms.items()
             )
             and all(sameOutlines(found, panel.outlines[n], LAST_DIGIT) for n, found in read.outlines.items())

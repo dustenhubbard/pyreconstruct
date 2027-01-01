@@ -372,7 +372,7 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     # a copy of the file of that program is of no use
     assert list(kept.values()) == ([] if when == "before the copy" else [{8: before[8]}])
     assert all(folder in str(main_window_dialogs.notices) for folder in kept)
-    assert ("Section 8 stays" in str(main_window_dialogs.notices)) == bool(kept)
+    assert ("that program left in section 8." in str(main_window_dialogs.notices)) == bool(kept)
     assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 8: outside}
     assert window.series.alignment == "default"
     assert not list(Path(series.getwdir()).glob("*.tmp"))
@@ -678,8 +678,8 @@ def test_a_trace_not_in_the_file_of_another_program_is_kept_in_a_copy(
     (folder, copies), = keptCopies(series).items()
     assert sorted(copies) == [15, 23] and "mine" in json.loads(copies[15])["contours"]
     notice = main_window_dialogs.notices[-1]
-    assert "changed section 23, so PyReconstruct stopped the command" in notice
-    assert "Sections 15 and 23 stay as another program left them" in notice and folder in notice
+    assert all(f"section {n} ({file.name})" in notice for n, file in files.items())
+    assert "that program left in sections 15, 23." in notice and folder in notice
     # the field shows the file of that program, and takes an edit
     section = editAndReopen(window, 15, tmp_path / "after.jser")
     assert "later" in section.contours and "mine" not in section.contours
@@ -819,13 +819,13 @@ def test_it_claims_no_undo_when_another_program_saved_every_new_file(
     if reads_it:
         window.alignAroundObject()
         said = main_window_dialogs.notices[-1]
-        assert 'has an alignment named "d1"' in said
+        assert 'has an alignment named "d1"' in said and f"({files[0].name} to {files[-1].name})" in said
     else:
         with pytest.raises(PermissionError) as error:
             window.alignAroundObject()
         said = error.value.report_summary
+        assert f"changed section {min(series.sections)}, so PyReconstruct stopped the command" in said
     assert all("d1" in json.loads(file.read_bytes())["tforms"] for file in files)
-    assert f"changed section {min(series.sections)}, so PyReconstruct stopped the command" in said
     assert "no alignment" not in said and "undid" not in said
     assert series.getAttr("d1", "alignment") != "d1"
 
