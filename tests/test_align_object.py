@@ -269,7 +269,7 @@ def test_it_goes_on_every_section_or_on_none(window, answer, meanwhile, main_win
         assert error.value.errno == errno.ENOSPC
     else:
         window.alignAroundObject()
-        assert "section 10" in str(main_window_dialogs.notices)
+        assert "Another program changed files of this series." in str(main_window_dialogs.notices)
     if wrong != "named late" and not wrong.startswith("disk"):
         assert not wrote  # it is noticed before the first section is written
     assert [n for n, fp in files.items() if fp.read_bytes() != before[n]] == ([10] if WRONG[wrong] else [])
@@ -367,12 +367,12 @@ def test_a_file_changed_while_its_section_is_written_is_not_replaced(
     answer(ok)
     window.alignAroundObject()
     assert changes == [8]
-    assert "section 8" in str(main_window_dialogs.notices)
+    assert "Another program changed files of this series." in str(main_window_dialogs.notices)
     kept = keptCopies(series)
     # a copy of the file of that program is of no use
     assert list(kept.values()) == ([] if when == "before the copy" else [{8: before[8]}])
     assert all(folder in str(main_window_dialogs.notices) for folder in kept)
-    assert ("that program left in section 8." in str(main_window_dialogs.notices)) == bool(kept)
+    assert ("Some section files may still have it." in str(main_window_dialogs.notices)) == bool(kept)
     assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 8: outside}
     assert window.series.alignment == "default"
     assert not list(Path(series.getwdir()).glob("*.tmp"))
@@ -678,8 +678,7 @@ def test_a_trace_not_in_the_file_of_another_program_is_kept_in_a_copy(
     (folder, copies), = keptCopies(series).items()
     assert sorted(copies) == [15, 23] and "mine" in json.loads(copies[15])["contours"]
     notice = main_window_dialogs.notices[-1]
-    assert all(f"section {n} ({file.name})" in notice for n, file in files.items())
-    assert "that program left in sections 15, 23." in notice and folder in notice
+    assert "did not make the alignment. Some section files may still have it." in notice and folder in notice
     # the field shows the file of that program, and takes an edit
     section = editAndReopen(window, 15, tmp_path / "after.jser")
     assert "later" in section.contours and "mine" not in section.contours
@@ -819,7 +818,7 @@ def test_it_claims_no_undo_when_another_program_saved_every_new_file(
     if reads_it:
         window.alignAroundObject()
         said = main_window_dialogs.notices[-1]
-        assert 'has an alignment named "d1"' in said and f"({files[0].name} to {files[-1].name})" in said
+        assert "did not make the alignment. Some section files may still have it." in said
     else:
         with pytest.raises(PermissionError) as error:
             window.alignAroundObject()
@@ -848,7 +847,7 @@ def test_it_tells_of_an_alignment_left_in_the_file_of_another_program(
     monkeypatch.setattr(Section, "_writeFile", writing)
     answer(ok)
     window.alignAroundObject()
-    assert 'has an alignment named "d1"' in str(main_window_dialogs.notices)
+    assert "Some section files may still have it." in str(main_window_dialogs.notices)
     assert [n for n, found in tforms(series).items() if "d1" in found] == [5]
 
 
@@ -888,7 +887,7 @@ def test_a_file_replaced_after_it_was_written_is_left_alone(
         assert "section 5" in str(error.value.__notes__)
     else:
         window.alignAroundObject()
-        assert "section 5" in str(main_window_dialogs.notices)
+        assert "Another program changed files of this series." in str(main_window_dialogs.notices)
     assert {n: fp.read_bytes() for n, fp in files.items()} == {**before, 5: outside}
     assert not [n for n, data in series.data["sections"].items() if "d1" in data["tforms"]]
     assert (series.alignment, series.getAttr("d1", "alignment")) == ("default", own)

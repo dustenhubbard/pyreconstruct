@@ -55,6 +55,7 @@ class ReadSections:
         self.images : dict = {}
         self._files : dict = {}
         self.rollback : "RealignRollback | None" = None  # once the alignment is begun
+        self.stopped = False  # True if another program's change stopped it
 
         def read(series, n):
             fp = series.presentSection(n)
@@ -89,23 +90,6 @@ class ReadSections:
     def changed(self, n : int) -> bool:
         """True if a section's file is no longer what was read."""
         return _differs(self.series, n, *self._files[n])
-
-    def outside(self) -> set:
-        """The sections that another program changed since they were read."""
-        def theirs(n):
-            fp = self.series.presentSection(n)
-            try:
-                if fileIdentity(os.stat(fp)) == self.state(n):
-                    return False
-                with open(fp, "rb") as f:
-                    digest = sectionFileDigest(f.read())
-            except FileNotFoundError:
-                return False
-            except OSError:
-                return True
-            return digest != self.digest(n) and (self.rollback is None or digest != self.rollback.ours(n))
-
-        return {n for n in self._files if theirs(n)}
 
     def state(self, n : int) -> tuple:
         """The state of the file that was read (SeriesData.fileState)."""
@@ -194,12 +178,14 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
     """
     with series.seriesStep("in the middle of adding an alignment"):
         changed = next((_Changed(n) for n in sorted(series.sections) if read.changed(n)), None)
+        read.stopped = changed is not None
         if changed is None:
             rollback = read.rollback = RealignRollback(series, read, series_states)
             try:
                 with rollback:
                     _write(series, read, rollback, name, source, shifts, series_states)
             except _Changed as error:
+                read.stopped = True
                 if rollback.notBack():
                     raise  # with the note of what is not back
                 changed = error.with_traceback(None)

@@ -7,16 +7,18 @@ traces together. tests/test_align_object.py tells what the command writes.
 
 import json
 import os
+import shutil
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QStyle, QWidget
-from test_align_object import check, copyOf, groups, jumps, keep, tforms
+from PySide6.QtWidgets import QApplication, QMessageBox, QStyle, QWidget
+from test_align_object import check, copyOf, groups, jumps, keep, keptCopies, tforms
 from test_lazy_sections import _kept, _stubbed
 from test_side_view import (  # noqa: F401
     contents,
@@ -1524,8 +1526,7 @@ def test_make_does_not_write_over_a_file_changed_outside(view, window, main_wind
     assert "d1" not in series.alignmentNames() and view.align is not None
     held = {section.n: section for section in (field.section, field.b_section)}
     assert held[edited].tform.getList() == planned and series.modified
-    said = str(main_window_dialogs.notices)
-    assert f"Changed: section {changed} ({os.path.basename(path)})\\n" in said
+    assert main_window_dialogs.notices == [warning(series)]
     # as it says: after a save, which keeps what the window has
     window.saveToJser()
     settle(view)
@@ -1543,7 +1544,29 @@ def test_make_does_not_write_over_a_series_file_changed_outside(view, window, ma
     theirs = changeFile(path, lambda data: data.update(window=[1, 2, 3, 4]))
     press(view.align.make_button)
     assert Path(path).read_bytes() == theirs and "d1" not in window.series.alignmentNames()
-    assert "Changed: the series file (PLAN.ser)\\n" in str(main_window_dialogs.notices)
+    assert main_window_dialogs.notices == [warning(window.series)]
+
+
+NOT_MADE = "PyReconstruct did not make the alignment."
+MADE = 'PyReconstruct made the alignment "d1", but the changed files may not have it.'
+INCOMPLETE = 'An error stopped PyReconstruct. The new alignment "d1" may be incomplete.'
+
+
+def warning(series, result=NOT_MADE) -> str:
+    """The one message of a change by another program, in full."""
+    text = (
+        f"Another program changed files of this series. {result}\n\n"
+        "Before you do anything else in PyReconstruct, copy this whole folder to a different place:\n"
+        f"{series.getwdir()}\n\n"
+        "If you go to a different section, save or close, PyReconstruct can replace or delete files there.\n\n"
+        "Your latest edits may not all be in that folder or in this window. Check them."
+    )
+    copies = list(Path(series.getwdir()).parent.glob(".import-copies-*"))
+    if copies:
+        folder, = copies
+        text = text.replace(NOT_MADE, f"{NOT_MADE} Some section files may still have it.")
+        text += f"\n\nPyReconstruct kept copies of some section files in {folder.name}, beside that folder."
+    return text
 
 
 def leaveMark(path):
@@ -1600,7 +1623,7 @@ def test_a_file_changed_during_the_save_is_not_replaced(
     assert not waits and [Path(path).read_bytes()] == theirs
     assert "d1" not in series.alignmentNames() and view.align is not None and series.modified
     assert {n: files[n][1].tform.getList() for n in planned} == planned
-    assert f"({os.path.basename(path)})\\n" in str(main_window_dialogs.notices)
+    assert main_window_dialogs.notices == [warning(series)]
     assert not any("before_replace" in vars(part) for _, part in files.values())
     window.saveToJser()
     settle(view)
@@ -1628,7 +1651,7 @@ def test_a_series_file_changed_while_the_sections_are_written_takes_the_alignmen
     assert [Path(series.filepath).read_bytes()] == theirs
     assert series.alignmentNames() == names and series.alignment == "default"
     assert all("d1" not in section["tforms"] for section in stored(series).values())
-    assert "did not make the alignment" in str(main_window_dialogs.notices)
+    assert main_window_dialogs.notices == [warning(series)]
     monkeypatch.setattr(RealignRollback, "write", write)
     window.saveToJser()
     settle(view)
@@ -1654,9 +1677,7 @@ def test_the_last_save_of_a_new_alignment_replaces_no_changed_file(
     monkeypatch.setattr(window, "saveAllData", saving)
     press(view.align.make_button)
     assert [Path(path).read_bytes()] == theirs and series.alignment == "d1" and series.modified
-    said, = main_window_dialogs.notices
-    assert 'made the alignment "d1".' in said and f"({os.path.basename(path)})\n" in said
-    assert "click Make alignment" not in said
+    assert main_window_dialogs.notices == [warning(series, MADE)]
 
 
 @pytest.mark.parametrize("then", ["save", "close"])
@@ -1664,7 +1685,7 @@ def test_the_last_save_of_a_new_alignment_replaces_no_changed_file(
     ["12"], ["13", "12"], ["series"], ["series", "13", "12"],
 ], ids=" ".join)
 @pytest.mark.parametrize("unsaved", [True, False])
-def test_who_does_what_the_notice_says_loses_no_change(
+def test_who_copies_the_folder_loses_no_change(
     view, window, main_window_dialogs, monkeypatch, tmp_path, unsaved, changed, then,
 ):
     series = window.series
@@ -1684,24 +1705,18 @@ def test_who_does_what_the_notice_says_loses_no_change(
         assert series.alignment == "d1" and not main_window_dialogs.notices
         assert all("outside" in series.loadSection(int(n)).contours for n in changed)
         return
-    said, = main_window_dialogs.notices
-    listed = said.split("Changed: ")[1].split("\n")[0]
-    names = [part.split("(")[1].rstrip(")") for part in listed.split(", ")]
-    assert set(names) == set(theirs)
-    folder = said.split("Folder: ")[1].split("\n")[0]
-    copies = {name: Path(folder, name).read_bytes() for name in names}
-    assert copies == theirs
+    assert main_window_dialogs.notices == [warning(series)]
+    folder = series.getwdir()
+    assert {name: Path(folder, name).read_bytes() for name in theirs} == theirs
     if then == "save":
-        assert "A save keeps your edits and replaces" in said and "click Make alignment again" in said
         window.saveToJser()
-        assert not any(Path(folder, name).read_bytes() == theirs[name] for name in names)
+        assert not any(Path(folder, name).read_bytes() == data for name, data in theirs.items())
         settle(view)
         press(view.align.make_button)
         assert series.alignment == "d1" and len(main_window_dialogs.notices) == 1
         assert series.loadSection(13).tforms["default"].getList() == planned
     else:
         from PyReconstruct.modules.gui.main import main_window as module
-        assert "discards your edits and deletes" in said
         monkeypatch.setattr(module, "saveNotify", lambda: "no")
         jser = Path(series.jser_fp).read_bytes()
         window.saveToJser(notify=True, close=True)
@@ -1717,14 +1732,6 @@ def moveOther(window):
     pick(window, "d2")
     window.field.translate(0.2, 0)
     window.field.deselectAllTraces()
-
-
-def listed(said) -> dict:
-    """The files that a notice names, as they are now: {name: what it has}."""
-    line, folder = (said.split(what)[1].split("\n")[0] for what in ("Changed: ", "Folder: "))
-    names = [part.split("(")[1].rstrip(")") for part in line.split(", ")]
-    assert len(set(names)) == len(names)
-    return {name: Path(folder, name).read_bytes() for name in names}
 
 
 def stopOnce(monkeypatch, window, after, do):
@@ -1757,8 +1764,8 @@ WHERE = {
 @pytest.mark.parametrize("where, with_series", [
     (where, with_series) for where in WHERE for with_series in (False, True) if WHERE[where][0] or with_series
 ])
-def test_the_notice_names_every_file_that_a_close_would_delete(
-    view, window, main_window_dialogs, monkeypatch, where, with_series, then,
+def test_the_copy_that_the_message_asks_for_has_every_change(
+    view, window, main_window_dialogs, monkeypatch, tmp_path, where, with_series, then,
 ):
     """Whatever stopped the command. Sections 8 and 12 have edits, which the
     version of the other program has not."""
@@ -1783,24 +1790,13 @@ def test_the_notice_names_every_file_that_a_close_would_delete(
     press(view.align.make_button)
     settle(view)
     assert not waits and "d1" not in series.alignmentNames()
-    said, = main_window_dialogs.notices
-    copies = listed(said)
-    assert copies == theirs and " more" not in said
-    # what it says that a save replaces
+    assert main_window_dialogs.notices == [warning(series)]
+    copy = shutil.copytree(series.getwdir(), tmp_path / "copy")
+    assert {name: (copy / name).read_bytes() for name in theirs} == theirs
+    # what a save replaces, and the edits that the window has no more
     lost = {name for name in theirs if name == "PLAN.ser" or (where, name) == ("open", f"PLAN.{SHOWN}")}
-    if lost:
-        line = said.split("A save keeps your edits and replaces ")[1].split(". If you need")[0]
-        assert {part.split("(")[1].rstrip(")") for part in line.split(" and ")} == lost
-        assert ("A save keeps the changes in each other file." in said) == (lost != set(theirs))
-    else:
-        assert "A save keeps your edits and what that program changed in " in said
-    # the edits that the window has no more, in the user's own copies
-    mine = {}
-    if "in this folder:\n" in said:
-        folder = Path(said.split("in this folder:\n")[1].split("\n")[0])
-        shows = said.split("that program left in section")[1].split(".")[0].lstrip("s ")
-        mine = {int(n): folder / n for n in shows.split(", ")}
-        assert set(mine) == {n for n in sections if n <= after and where != "open"}
+    mine = {n: data for kept in keptCopies(series).values() for n, data in kept.items()}
+    assert set(mine) == {n for n in sections if n <= after and where != "open"}
     edited = {8, SHOWN} - set(mine)
     jser = series.jser_fp
     if then == "save":
@@ -1815,7 +1811,6 @@ def test_the_notice_names_every_file_that_a_close_would_delete(
         folder = series.getwdir()
         window.saveToJser(notify=True, close=True)
         assert main_window_dialogs.save_prompts == 1 and not os.path.exists(folder)
-        assert "PyReconstruct discards your edits and deletes " in said
         edited = set()
     with Series.openJser(jser) as opened:
         assert (opened.alignment == "d1") == (then == "save")
@@ -1824,42 +1819,116 @@ def test_the_notice_names_every_file_that_a_close_would_delete(
         for n, path in paths.items():
             kept = then == "save" and path.name not in lost
             assert ("outside" in opened.loadSection(n).contours) == kept
-    assert all(corner_in(path) == pytest.approx(6.2) for n, path in mine.items() if n in (8, SHOWN))
+    assert all(json.loads(mine[n])["contours"]["d2"][0][0][0] == pytest.approx(6.2) for n in mine if n in (8, SHOWN))
 
 
-def corner_in(path):
-    return json.loads(path.read_bytes())["contours"]["d2"][0][0][0]
-
-
-@pytest.mark.parametrize("stop", ["a transform", "an open section", "its file does not read", "a full disk"])
-def test_the_notice_names_a_file_that_changed_before_the_click(
-    view, window, main_window_dialogs, monkeypatch, stop,
+@pytest.mark.parametrize("then", ["save", "close"])
+@pytest.mark.parametrize("late", ["a section", "a section and the series file", "a section, as the switch ends", "an error"])
+def test_a_change_during_the_switch_is_in_the_copy_too(
+    view, window, main_window_dialogs, monkeypatch, tmp_path, late, then,
 ):
-    """Of a section that is not open, in a way that the plan does not use.
-    Something else stops the command."""
+    """The alignment is made by then. With an error, section 20 is as it was
+    before the alignment, which the switch does not find in it."""
+    from PyReconstruct.modules.gui.main import main_window as module
+    series, save, switch = window.series, window.saveAllData, window.changeAlignment
+    path, theirs = Path(series.presentSection(20)), {}
+    before = path.read_bytes()
+
+    def change():
+        if late == "an error":
+            path.write_bytes(before)
+        theirs["PLAN.20"] = leaveMark(path)
+        if "series" in late:
+            theirs["PLAN.ser"] = leaveMark(series.filepath)
+
+    def saving():
+        if series.alignment == "d1" and not theirs:
+            change()
+        save()
+
+    def switching(*args, **how):
+        switch(*args, **how)
+        if how.get("overwrite"):  # not for the menus, which come first
+            change()
+
+    if late.endswith("ends"):
+        monkeypatch.setattr(window, "changeAlignment", switching)
+    else:
+        monkeypatch.setattr(window, "saveAllData", saving)
+    if late == "an error":
+        with pytest.raises(KeyError):
+            window.makeAlignment()
+    else:
+        window.makeAlignment()
+    assert main_window_dialogs.notices == [warning(series, INCOMPLETE if late == "an error" else MADE)]
+    assert series.modified
+    copy, jser = shutil.copytree(series.getwdir(), tmp_path / "copy"), series.jser_fp
+    assert {name: (copy / name).read_bytes() for name in theirs} == theirs
+    monkeypatch.setattr(window, "saveAllData", save)
+    monkeypatch.setattr(module, "saveNotify", main_window_dialogs.saveNotify)
+    main_window_dialogs.save_response = "yes" if then == "save" else "no"
+    window.saveToJser(notify=True, close=True)
+    assert main_window_dialogs.save_prompts == 1
+    # the file itself: with a section that has no "d1", the series does not open
+    saved = json.loads(Path(jser).read_bytes())["sections"][20]
+    assert ("outside" in saved["contours"]) == (then == "save")
+    assert ("d1" in saved["tforms"]) == (then == "save" and late != "an error")
+
+
+@pytest.mark.parametrize("error", ["of the switch", "of the writing"])
+def test_an_error_alone_is_not_laid_to_another_program(view, window, main_window_dialogs, monkeypatch, error):
     from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
-    series = window.series
-    if stop == "an open section":
+
+    def fails(*args, **how):
+        raise OSError("No space left on device")
+
+    if error == "of the switch":
+        monkeypatch.setattr(window.field, "changeAlignment", fails)
+    else:
+        monkeypatch.setattr(RealignRollback, "write", fails)
+    with pytest.raises(OSError):
+        window.makeAlignment()
+    assert main_window_dialogs.notices == []
+
+
+@pytest.mark.parametrize("stop", [
+    "a transform", "an open section", "its file does not read", "it is gone", "it does not read later", "a full disk",
+    "it is not taken back",
+])
+def test_the_message_shows_for_each_stop_by_another_program(view, window, main_window_dialogs, monkeypatch, stop):
+    from PyReconstruct.modules.datatypes import trace_import_rollback
+    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback, _Changed
+    series, path, error = window.series, Path(window.series.presentSection(3)), None
+    if stop == "a transform":
+        changeFile(path, EDITS[stop])
+    elif stop == "an open section":
         moveOther(window)
         settle(view)
-    theirs = {}
-    for n in (20, 21):
-        theirs[f"PLAN.{n}"] = leaveMark(series.presentSection(n))
-    error = None
-    if stop == "a transform":
-        theirs["PLAN.3"] = changeFile(series.presentSection(3), EDITS[stop])
-    elif stop == "an open section":
-        theirs["PLAN.12"] = leaveMark(series.presentSection(SHOWN))
+        leaveMark(series.presentSection(SHOWN))
     elif stop == "its file does not read":
-        error, theirs["PLAN.3"] = Exception, b"{"
-        Path(series.presentSection(3)).write_bytes(b"{")
+        error = ValueError
+        path.write_bytes(b"{")
+    elif stop == "it is gone":
+        error = FileNotFoundError
+        path.unlink()
+    elif stop == "it does not read later":
+        error = ValueError
+        monkeypatch.setattr(view, "planFits", lambda read: path.write_bytes(b"{"))
     else:
-        error, write = OSError, RealignRollback.write
+        full, write = stop == "a full disk", RealignRollback.write
+        error = OSError if full else _Changed
+
+        def noSpace(*args, **how):
+            raise OSError("No space left on device")
 
         def writing(self, section):
             if section.n == 15:
-                theirs["PLAN.8"] = leaveMark(series.presentSection(8))
-                raise OSError("No space left on device")
+                # section 8 is that program's then, or section 20 stops it
+                # and the written ones do not go back
+                leaveMark(series.presentSection(8 if full else 20))
+                if full:
+                    noSpace()
+                monkeypatch.setattr(trace_import_rollback, "_atomicCopy", noSpace)
             write(self, section)
 
         monkeypatch.setattr(RealignRollback, "write", writing)
@@ -1868,129 +1937,44 @@ def test_the_notice_names_a_file_that_changed_before_the_click(
     else:
         with pytest.raises(error):
             window.makeAlignment()
-    said, = main_window_dialogs.notices
-    assert listed(said) == theirs and series.modified and series.alignment == "default"
-    assert ("A save keeps the changes in each other file." in said) == (stop == "an open section")
-    assert ("in this folder:\n" in said) == (stop == "a full disk")
+    assert main_window_dialogs.notices == [warning(series)] and series.modified and series.alignment == "default"
+    assert ("kept copies" in warning(series)) == (stop in ("a full disk", "it is not taken back"))
 
 
-def test_many_files_in_a_row_are_one_range(view, window, main_window_dialogs, monkeypatch):
-    """A sync program can put back a whole folder. Each section counts, and
-    the notice stays on the screen."""
-    series = window.series
-
-    def change():
-        for n in series.sections:
-            if n != 12:
-                leaveMark(series.presentSection(n))
-
-    stopOnce(monkeypatch, window, 17, change)
-    press(view.align.make_button)
-    said, = main_window_dialogs.notices
-    assert "Changed: sections 0 to 11 (PLAN.0 to PLAN.11), sections 13 to 23 (PLAN.13 to PLAN.23)\n" in said
-    assert "deletes these 23 files." in said
-    # the files keep their names when the sections get other numbers
-    files = {n: f"PLAN.{n if n < 5 else n + 1}" for n in range(20)}
-    assert window._sectionFiles(files) == [f"section {n} ({file})" for n, file in files.items()]
-
-
-def test_the_notice_names_a_file_until_it_is_saved(view, window, main_window_dialogs, monkeypatch):
-    series, notices = window.series, main_window_dialogs.notices
-
-    def stoppedBy(n):
-        stopOnce(monkeypatch, window, 17, lambda: leaveMark(series.presentSection(n)))
-        settle(view)
-        press(view.align.make_button)
-        settle(view)
-        assert "d1" not in series.alignmentNames()
-        return set(listed(notices[-1]))
-
-    assert stoppedBy(21) == {"PLAN.21"}
-    assert stoppedBy(20) == {"PLAN.20", "PLAN.21"}
-    window.saveToJser()
-    assert stoppedBy(19) == {"PLAN.19"}
-    window.saveToJser()
-    changeFile(series.presentSection(21), lambda data: data["contours"].pop("outside"))
-    assert stoppedBy(18) == {"PLAN.18", "PLAN.21"}
-    settle(view)
-    press(view.align.make_button)
-    assert series.alignment == "d1" and len(notices) == 4
-
-
-@pytest.mark.parametrize("since", [
-    "it was shown", "it got an edit", "it was shown, with nothing unsaved", "the window replaced it",
-    "a save began", "a save", "Save As",
-])
-def test_the_notice_names_a_file_whatever_was_done_since(
-    view, window, main_window_dialogs, monkeypatch, tmp_path, since,
-):
-    """Section 20 changes, or the one in the field. Later 21 stops the command."""
+def test_the_message_fits_on_a_low_screen(window, monkeypatch):
+    """800 pixels high, with paths as long as macOS has them."""
     from PyReconstruct.modules.gui.main import main_window as module
-    series, named = window.series, {"PLAN.20", "PLAN.21"}
-    if since.startswith("it was shown, with"):
-        named = {"PLAN.12", "PLAN.21"}
-        leaveMark(series.presentSection(SHOWN))
-    elif since == "the window replaced it":
-        named = {"PLAN.21"}
-        moveOther(window)
-        settle(view)
-        leaveMark(series.presentSection(SHOWN))
-        press(view.align.make_button)
-        assert listed(main_window_dialogs.notices.pop()).keys() == {"PLAN.12"}
-        window.changeSection(5)
-        window.changeSection(SHOWN)
-    elif since == "a save began":
-        moveOther(window)
-        save = series.saveJser
-
-        def saving(*args, **how):
-            save(*args, **how)
-            leaveMark(series.presentSection(20))
-
-        with monkeypatch.context() as patch:
-            patch.setattr(series, "saveJser", saving)
-            window.saveToJser()
-    else:
-        leaveMark(series.presentSection(20))
-        if since == "a save":
-            moveOther(window)
-            window.saveToJser()
-            named = {"PLAN.21"}
-        elif since == "Save As":
-            monkeypatch.setattr(module.FileDialog, "get", lambda *args, **how: str(tmp_path / "NEW.jser"))
-            window.saveAsToJser()
-            window.saveToJser()
-            named = {"NEW.21"}
-            pick(window)
-            window.alignobject_act.trigger()
-        else:
-            window.changeSection(20)
-            if since == "it got an edit":
-                moveOther(window)
-            window.changeSection(5)
-            window.changeSection(SHOWN)
-    stopOnce(monkeypatch, window, 17, lambda: leaveMark(series.presentSection(21)))
-    settle(view)
-    press(view.align.make_button)
-    said, = main_window_dialogs.notices
-    assert listed(said).keys() == named
+    said, folder = [], "/Users/" + "/".join(["a folder name of forty characters or so"] * 24)
+    monkeypatch.setattr(module, "notify", said.append)
+    monkeypatch.setattr(window.series, "getwdir", lambda: f"{folder}/.PLAN")
+    read = SimpleNamespace(rollback=SimpleNamespace(kept=f"{folder}/.import-copies-abcdefgh"))
+    window._tellOfOutside(read)
+    assert len(folder) > 900
+    box = QMessageBox(QMessageBox.Information, "PyReconstruct", said[0], QMessageBox.Ok)
+    box.show()
+    assert box.height() <= 740 and box.rect().contains(box.button(QMessageBox.Ok).geometry())
+    box.close()
 
 
-def test_an_error_in_the_last_save_hides_no_file(view, window, main_window_dialogs, monkeypatch):
-    series, save = window.series, window.saveAllData
-    theirs = {"PLAN.20": leaveMark(series.presentSection(20))}
+def test_a_save_a_page_turn_and_a_close_look_at_no_more_files(window, monkeypatch):
+    """Two looks for each of the two sections in the field, whatever the
+    number of sections in the series."""
+    data, looked = type(window.series.data), []
+    look = data.fileState
+    monkeypatch.setattr(data, "fileState", lambda self, n: looked.append(n) or look(self, n))
 
-    def saving():
-        if series.alignment == "d1":
-            theirs["PLAN.ser"] = leaveMark(series.filepath)
-            raise OSError("No space left on device")
-        save()
+    def looks(do):
+        looked.clear()
+        do()
+        return sorted(looked)
 
-    monkeypatch.setattr(window, "saveAllData", saving)
-    with pytest.raises(OSError):
-        window.makeAlignment()
-    said, = main_window_dialogs.notices
-    assert listed(said).keys() == theirs.keys() and 'made the alignment "d1".' in said
+    window.changeSection(13)
+    move(window)
+    assert looks(window.saveToJser) == [12, 12, 13, 13]
+    move(window)
+    assert looks(lambda: window.changeSection(12)) == [12, 12, 13, 13]
+    window.saveToJser()
+    assert looks(lambda: window.saveToJser(notify=True, close=True)) == []
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -2073,17 +2057,14 @@ def test_a_file_that_a_save_left_out_counts_whatever_it_has_later(
     press(view.align.make_button)
     settle(view)
     assert [Path(path).read_bytes()] == theirs and series.modified
-    said, = main_window_dialogs.notices
-    assert f"({os.path.basename(path)})\n" in said and "Your edits are still in this window." in said
+    assert main_window_dialogs.notices == [warning(series, NOT_MADE if save == "first" else MADE)]
     assert {section.n: corner(section) for section in (field.section, field.b_section)} == edited
     if save == "first":
-        assert "did not make the alignment" in said and "d1" not in series.alignmentNames()
+        assert "d1" not in series.alignmentNames()
         window.saveToJser()
         settle(view)
         press(view.align.make_button)
         settle(view)
-    else:
-        assert 'made the alignment "d1"' in said
     assert series.alignment == "d1" and len(main_window_dialogs.notices) == 1
     jser = series.jser_fp
     window.saveToJser(close=True)
@@ -2113,14 +2094,13 @@ def test_a_file_changed_between_the_save_and_the_read_keeps_the_edits(
     press(view.align.make_button)
     assert [Path(path).read_bytes()] == theirs and "d1" not in series.alignmentNames()
     assert corner(window.field.section) == pytest.approx(6.2)
-    said, = main_window_dialogs.notices
-    assert f"Changed: section {n} (" in said and "Your edits are still in this window." in said
+    assert main_window_dialogs.notices == [warning(series)]
 
 
 @pytest.mark.parametrize("back", [False, True], ids=["it stays changed", "it is put back"])
 @pytest.mark.parametrize("stopped_by", ["series", 20])
 @pytest.mark.parametrize("n", [8, SHOWN])
-def test_the_notice_says_where_an_edit_is_that_the_window_dropped(
+def test_the_message_says_where_an_edit_is_that_the_window_dropped(
     view, window, main_window_dialogs, monkeypatch, n, stopped_by, back,
 ):
     """One file changes while the alignment is written, and that of a section
@@ -2155,14 +2135,12 @@ def test_the_notice_says_where_an_edit_is_that_the_window_dropped(
     settle(view)
     assert series.alignment == "default" and "d1" not in series.alignmentNames()
     said, = main_window_dialogs.notices
-    what = "the series file" if stopped_by == "series" else f"section {stopped_by}"
-    assert what in said.split("Changed: ")[1].split("\n")[0]
-    # the window has what that program left, and the notice says no other thing
+    assert said == warning(series)
+    # the window has what that program left
     window.changeSection(n)
     assert "outside" in field.section.contours and corner(field.section) == 6
-    assert f"PyReconstruct now shows what that program left in section {n}." in said and "Your edits are" not in said
     # and with the file in the folder that it names, the edit is there again
-    folder = Path(said.split("in this folder:\n")[1].split("\n")[0])
+    folder = Path(series.getwdir()).parent / said.split("section files in ")[1].split(",")[0]
     path.write_bytes((folder / str(n)).read_bytes())
     field.reload()
     assert corner(field.section) == pytest.approx(6.2) and "outside" not in field.section.contours
@@ -2200,8 +2178,7 @@ def test_a_held_section_changed_before_its_turn_keeps_its_edit(
     press(view.align.make_button)
     settle(view)
     held = {section.n: section for section in (field.section, field.b_section)}
-    said, = main_window_dialogs.notices
-    assert f"Changed: section {n} (" in said and "Your edits are still in this window." in said
+    assert main_window_dialogs.notices == [warning(series)]
     assert corner(held[n]) == pytest.approx(6.2) and "d1" not in series.alignmentNames()
     monkeypatch.setattr(RealignRollback, "write", write)
     if back:
@@ -2256,7 +2233,7 @@ def test_a_change_put_back_right_after_a_section_was_read_is_not_written(
     press(view.align.make_button)
     settle(view)
     assert len(had) == 2 and path.read_bytes() == had[0] and "d1" not in series.alignmentNames()
-    assert f"Changed: section {n} (" in str(main_window_dialogs.notices)
+    assert main_window_dialogs.notices == [warning(series)]
     assert corner(window.field.section) == pytest.approx(6.2)
     press(view.align.make_button)
     settle(view)
