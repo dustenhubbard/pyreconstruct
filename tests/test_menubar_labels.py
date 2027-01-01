@@ -570,6 +570,15 @@ MENUBAR_EXPECTED.insert(
     MENUBAR_EXPECTED.index((1, "act", "sideview_act")) + 1,
     (1, "act", "alignobject_act"),
 )
+# View > Vesicle map, under the rows that say what is visible: choose a map,
+# and the checkbox that shows it, which has the key.
+_map_at = MENUBAR_EXPECTED.index((1, "act", "togglesb_act")) + 1
+MENUBAR_EXPECTED[_map_at:_map_at] = [
+    (1, "sep", None),
+    (1, "menu", "vesiclemapmenu"),
+    (2, "act", "choosevesiclemap_act"),
+    (2, "act", "vesiclemap_act"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -614,8 +623,8 @@ def test_menubar_action_and_submenu_counts():
     personal choices and the series defaults.
     """
     rows = _rows()
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 133
-    assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 33
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "act") == 135
+    assert sum(1 for _d, kind, _a, _t in rows if kind == "menu") == 34
 
 
 def test_recolor_all_objects_sits_in_view_beside_fill_opacity():

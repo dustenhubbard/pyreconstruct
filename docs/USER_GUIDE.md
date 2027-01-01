@@ -901,6 +901,43 @@ Palette ▸ Reset palette position**.
 
 **View ▸ Left handed** moves the pencil cursor to the opposite side.
 
+### Vesicle map
+
+A vesicle map shows where a computer model finds synaptic vesicles. The map is a
+color over the image. It changes no traces, and PyReconstruct does not save it
+in the series.
+
+To open a map:
+
+1. Select **View ▸ Vesicle map ▸ Choose map…**.
+2. Select the map, a file such as `ves.zarr.zip`. If the map is a folder, select
+   the file `ves.zarr.place.json` beside it.
+
+The map must have a place file, such as `ves.zarr.place.json`, in the same
+folder. The place file tells PyReconstruct where the map is in the series.
+
+To hide the map or show it again, press `M`. You can also use **View ▸ Vesicle
+map ▸ Show map**, or **View ▸ Toggle vesicle map** in the field menu.
+
+Orange shows the signal. A stronger color means that the model is more sure.
+Where the signal is very low, you see only the image. A label at the top of the
+field tells you that the map is on. It also tells you what the map cannot show:
+
+- **Loading…**: PyReconstruct reads the map. You can continue to work.
+- **Gray stripes: no map here**: the model did not look at this area. The area
+  can have vesicles.
+- **Zoom in to see the map**: the view is too large to read.
+- **Section 12 is not in the map**: the map does not have this section.
+- **The map can be out of place**: the alignment of the section is not the
+  alignment that the map has. The color can be away from its vesicles.
+
+!!! warning
+
+    Look at the image before you use the signal. The model learned from the
+    inside of axons. Signal outside an axon can be false.
+
+When you open a series, the map is off. Choose the map again.
+
 ### Theme
 
 To change the theme, select **View ▸ Change theme…** and select **Default** or
@@ -1318,6 +1355,8 @@ The field menu also has these commands:
       section and the section that you saw before it. Use it to compare the two
       sections.
     - **Toggle hide image** (`I`, magenta border) hides the image.
+    - **Toggle vesicle map** (`M`) shows and hides the [vesicle
+      map](#vesicle-map).
     - **Toggle focus mode** (`X`) starts and stops [focus mode](#focus-mode).
 
 **Toggle hide all** and **Toggle show all** do not change which traces are
@@ -2755,6 +2794,7 @@ You cannot change the shortcuts that have no box. Examples are `Page Up`,
 | Toggle hide all (hide the trace layer) | `H` | `H` |
 | Toggle show all (show hidden traces too) | `A` | `A` |
 | Hide image | `I` | `I` |
+| Show or hide the vesicle map | `M` | `M` |
 | Decrease brightness | `-` | `-` |
 | Increase brightness | `=` | `=` |
 | Decrease contrast | `[` | `[` |

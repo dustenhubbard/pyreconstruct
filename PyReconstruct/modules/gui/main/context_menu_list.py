@@ -121,6 +121,9 @@ def get_field_menu_list(self):
                     None,
                 ] if roi_mode_enabled() else []),
                 ("hideimage_act", "Toggle hide image", self.series, self.field.toggleHideImage),
+                # its key is on View > Vesicle map > Show map: on two rows
+                # Qt would fire neither
+                ("fieldvesiclemap_act", "Toggle vesicle map", "", self.field.toggleVesicleMap),
                 ("blend_act", "Toggle section blend", self.series, self.field.toggleBlend),
             ]
         },

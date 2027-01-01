@@ -1,0 +1,114 @@
+"""The vesicle map over the field: choose one, show it, hide it."""
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QPainter
+
+from PyReconstruct.modules.backend.autoseg.vesicle_map import MapRefused, VesicleMap
+from PyReconstruct.modules.gui.dialog import FileDialog
+from PyReconstruct.modules.gui.utils import notify
+
+REDRAW_MS = 50  # blocks that come within this share one redraw
+
+
+class VesicleMapView(QObject):
+    """The map chosen for the open series, if any, and whether it shows.
+
+    Nothing is saved: a series opens on the plain image.
+    """
+
+    arrived = Signal()  # from a reading thread
+
+    def __init__(self, field, hint):
+        """`hint` is the label in the field (FieldWidget) for the map's state."""
+        super().__init__(field)
+        self.field = field
+        self.hint = hint
+        self.map = None
+        self.shown = False
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._redraw)
+        self.arrived.connect(self._redrawSoon, Qt.QueuedConnection)
+
+    def clear(self):
+        """Forget the map (another series opens)."""
+        self.hide()
+        self.map = None
+
+    def hide(self):
+        """Stop showing the map, from the next redraw."""
+        self.shown = False
+        self.timer.stop()
+        if self.map:
+            self.map.stop()
+
+    def choose(self):
+        """Ask for a map and show it. One that is refused changes nothing."""
+        fp = FileDialog.get(
+            "file", self.field.mainwindow, "Choose a vesicle map",
+            filter="Vesicle map or its place file (*.zip *.json)",
+        )
+        if not fp:
+            return
+        try:
+            chosen = VesicleMap(fp, self.arrived.emit)
+        except MapRefused as e:
+            notify(f"This vesicle map cannot be shown.\n\n{e}")
+            return
+        self.clear()
+        self.map = chosen
+        self.shown = True
+        self.field.generateView(generate_image=False, generate_traces=False)
+
+    def toggle(self):
+        """Show or hide the map."""
+        if self.map is None:
+            notify(
+                "No vesicle map is open.\n\n"
+                "To open one, select View > Vesicle map > Choose map..."
+            )
+            self.field.mainwindow.checkActions()  # the menu row ticked itself
+            return
+        was_shown = self.shown
+        self.hide()
+        self.shown = not was_shown
+        self.field.generateView(generate_image=False, generate_traces=False)
+
+    def paint(self, view):
+        """Draw the map on the field's new picture."""
+        if not self.shown:
+            return
+        field = self.field
+        image = self.map.draw(field.section.n, field.pixmap_dim, field.series.window)
+        if image:
+            painter = QPainter(view)
+            painter.drawImage(0, 0, image)
+            painter.end()
+
+    def updateHint(self):
+        """Say that the map is on, and what the last draw could not show."""
+        if not self.shown:
+            self.hint.hide()
+            return
+        act = self.field.mainwindow.vesiclemap_act
+        key = act.shortcut().toString(QKeySequence.NativeText)
+        lines = [f"Vesicle map of {self.map.series_name}." + (f" Press {key} to hide it." if key else "")]
+        lines += self.map.notes
+        notice = self.map.alignmentNotice(self.field.section)
+        if notice:
+            lines.append(notice)
+        focus = self.field.focus_hint
+        top = 10 if focus.isHidden() else focus.y() + focus.height() + 5
+        self.field.placeHint(self.hint, "\n".join(lines), top)
+
+    def _redrawSoon(self):
+        if self.shown and not self.timer.isActive():
+            self.timer.start(REDRAW_MS)
+
+    def _redraw(self):
+        field = self.field
+        if field.is_panzooming or field.is_gesturing or field.view_stale:
+            # the field shows a moved picture, or its own draw comes soon
+            self._redrawSoon()
+        elif self.shown:
+            field.generateView(generate_image=False, generate_traces=False)

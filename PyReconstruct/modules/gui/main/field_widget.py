@@ -43,6 +43,7 @@ from .field_widget_5_mouse import (
     ROI_BOX
 )
 from .field_widget_7_view import FieldWidgetView
+from .vesicle_map_view import VesicleMapView
 from . import field_widget_2_trace
 
 # The mouse tools whose press can lead to an edit made from the section shown:
@@ -113,17 +114,20 @@ class FieldWidget(QWidget, FieldWidgetView):
         self.mouse_mode = POINTER
         self.setCursor(QCursor(Qt.ArrowCursor))
 
-        # focus mode label, shown and placed by updateFocusHint. Its own style
-        # sheet so the dark theme's QLabel rule does not repaint it; plain text
-        # so an object name is never read as markup; clicks go to the field.
-        self.focus_hint = QLabel(self)
-        self.focus_hint.setTextFormat(Qt.PlainText)
-        self.focus_hint.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.focus_hint.setStyleSheet(
-            "QLabel { background-color: rgba(0, 0, 0, 170); color: white;"
-            " border-radius: 4px; padding: 4px 8px; }"
-        )
-        self.focus_hint.hide()
+        # labels shown and placed by placeHint: focus mode's, and the vesicle
+        # map's under it. Their own style sheet so the dark theme's QLabel rule
+        # does not repaint them; plain text so an object name is never read as
+        # markup; clicks go to the field.
+        self.focus_hint, map_hint = QLabel(self), QLabel(self)
+        for hint in (self.focus_hint, map_hint):
+            hint.setTextFormat(Qt.PlainText)
+            hint.setAttribute(Qt.WA_TransparentForMouseEvents)
+            hint.setStyleSheet(
+                "QLabel { background-color: rgba(0, 0, 0, 170); color: white;"
+                " border-radius: 4px; padding: 4px 8px; }"
+            )
+            hint.hide()
+        self.vesicle_map = VesicleMapView(self, map_hint)
 
         self.createField(series)
 

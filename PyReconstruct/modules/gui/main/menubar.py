@@ -439,6 +439,17 @@ def return_view_menu(self):
             ("togglesb_act", "Scale bar", "checkbox", self.mouse_palette.toggleSB),
             None,
             {
+                "attr_name": "vesiclemapmenu",
+                "text": "Vesicle map",
+                "opts":
+                [
+                    ("choosevesiclemap_act", "Choose map...", "", self.field.chooseVesicleMap),
+                    # the row with the key; the field menu has the same command
+                    ("vesiclemap_act", "Show map", (self.series, "checkbox"), self.field.toggleVesicleMap),
+                ]
+            },
+            None,
+            {
                 "attr_name": "palettemenu",
                 "text": "Palette",
                 "opts":

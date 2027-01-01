@@ -757,6 +757,14 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.hide_image = not self.hide_image
         self.generateView(generate_traces=False)
 
+    def chooseVesicleMap(self):
+        """Ask for a vesicle map and show it over the image."""
+        self.vesicle_map.choose()
+
+    def toggleVesicleMap(self):
+        """Show or hide the vesicle map."""
+        self.vesicle_map.toggle()
+
     def deselectAllTraces(self):
         self.outside_areas = None  # the next Shift+drag starts over
         # disable if trace layer is hidden

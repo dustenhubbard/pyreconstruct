@@ -256,6 +256,7 @@ class FieldWidgetBase:
 
         ## Create zarr view if applicable
         self.createZarrLayer()
+        self.vesicle_map.clear()
         
         ## Reset b section and layer
         self.b_section = None
@@ -477,12 +478,14 @@ class FieldWidgetBase:
                     painter.setOpacity(0.3)
                 painter.drawPixmap(0, 0, zarr_layer)
                 painter.end()
-        
+        self.vesicle_map.paint(view)
+
         self.field_pixmap = view
         self.view_stale = False
         self.series.picture_out_of_date = False
 
         self.syncViewState()
+        self.vesicle_map.updateHint()
 
         self.tellSideView()
 
@@ -877,7 +880,10 @@ class FieldWidgetBase:
         if not self.focus_mode:
             hint.hide()
             return
-        text = self.focusHintText()
+        self.placeHint(hint, self.focusHintText(), 10)
+
+    def placeHint(self, hint : QLabel, text : str, top : int) -> None:
+        """Show a label with a text over the field, centered, `top` pixels down."""
         if hint.text() != text:
             hint.setText(text)
         # one line when it fits, wrapped to the field's width when it does not
@@ -890,7 +896,7 @@ class FieldWidgetBase:
             hint.resize(w, hint.heightForWidth(w))
         else:
             hint.resize(w, hint.sizeHint().height())
-        hint.move((self.width() - w) // 2, 10)
+        hint.move((self.width() - w) // 2, top)
         hint.show()
         hint.raise_()
     

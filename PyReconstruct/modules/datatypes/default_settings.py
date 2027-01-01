@@ -133,6 +133,10 @@ default_settings = {
     "hideall_act": "H",
     "showall_act": "A",
     "hideimage_act": "I",
+    # View > Vesicle map > Show map. A bare letter, like the other keys that
+    # show and hide a layer (H, A, I, X), and no system takes one. Rejected:
+    # V, which is paste with Ctrl, and Shift+V, which is not in that group.
+    "vesiclemap_act": "M",
     "decbr_act": "-",
     "incbr_act": "=",
     "deccon_act": "[",

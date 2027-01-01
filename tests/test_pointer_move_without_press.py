@@ -106,6 +106,7 @@ def test_opening_series_clears_pointer_selection_state(monkeypatch):
     field.clearStates = lambda: None
     field.series_states = {section: object()}
     field.createZarrLayer = lambda: None
+    field.vesicle_map = SimpleNamespace(clear=lambda: None)
     field.setCursor = lambda _: None
     monkeypatch.setattr(base, "SectionLayer", lambda *args: None)
     monkeypatch.setattr(base, "TableManager", lambda *args: None)
