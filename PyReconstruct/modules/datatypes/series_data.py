@@ -450,7 +450,7 @@ class SeriesData():
         ## (section number, object) whose traces a logged edit took off, until
         ## the section's file has the edit too (finishDeletes) -> True, or
         ## False if an edit that isn't logged (an import, an Undo) took traces
-        ## of the object since: its data stays
+        ## of the object since, or if the object goes on: its data stays
         self.unwritten = {}
         self.supress_logging = False
         # in-memory object ids, kept in step with the traces below
@@ -597,6 +597,7 @@ class SeriesData():
                     building a `Section` (`addOpenedSection`), as an open does
         """
 
+        self.finishDeletes()
         # before the rows go, so no stop leaves a file noted without its row
         self.read_from = {}
         self.unwritten = {}
@@ -793,26 +794,11 @@ class SeriesData():
             ## attributes. One whose delete is not written yet is still
             ## there, so new traces do not create it.
             added_objects -= {name for _, name in self.unwritten}
-            elsewhere : dict = {}  # name -> the other sections whose file it waits for
-            for snum, name in self.unwritten:
-                if snum != section.n:
-                    elsewhere.setdefault(name, []).append(snum)
-            contours = {}  # of those files, each read once
             for name in trace_names:
                 obj_data = self.data["objects"].get(name)
                 if obj_data is not None and section.n in obj_data.traces:
                     ids.ensure(section.n, name)
                     self.unwritten.pop((section.n, name), None)
-                    ## it goes on, so no delete waits for a file without it
-                    for snum in elsewhere.get(name, ()):
-                        if snum not in contours:
-                            try:
-                                contours[snum] = self.series.loadSection(snum).contours
-                            except Exception:
-                                contours[snum] = None  # not readable now: it may still have them
-                        if contours[snum] is not None and not contours[snum].get(name):
-                            ids.drop(snum, name, keep=True)
-                            del self.unwritten[snum, name]
                 else:
                     if (section.n, name) not in self.unwritten:
                         ids.drop(section.n, name, keep=keep)
@@ -836,28 +822,56 @@ class SeriesData():
                 if not hold_deletes:
                     self.finishDeletes(section)
 
-    def finishDeletes(self, section : Section):
+    def finishDeletes(self, section : Optional[Section] = None, reused=None):
         """Let go of the objects whose traces a logged edit took off the
-        section, and delete each one that has none left.
+        section, and delete each one that no file has a trace of.
 
         A save calls this once the section file is written: until then the
         file still has the traces, and a write that fails takes nothing from
-        their objects.
+        their objects. The other files it waits for are read here, and one
+        that can't be read may have a trace.
+
+            Params:
+                section (Section): the section just written, or None for all
+                reused (str): only this name, about to be used again. An object
+                    not deleted now keeps its data.
         """
-        elsewhere = {name for snum, name in self.unwritten if snum != section.n}
-        for (snum, name), delete in list(self.unwritten.items()):
-            if snum != section.n or section.contours.get(name):
+        waiting : dict = {}  # object -> the sections whose files it waits for
+        for snum, name in self.unwritten:
+            waiting.setdefault(name, []).append(snum)
+        written = None if section is None else section.n
+        on_file = {}  # section -> the waiting objects its file has
+
+        def without(snum, name):
+            if section is not None and snum == written:
+                return not section.contours.get(name)
+            if snum not in on_file:
+                try:
+                    contours = self.series.loadSection(snum).contours
+                    on_file[snum] = {n for n in waiting if contours.get(n)}
+                except Exception:
+                    on_file[snum] = set(waiting)  # not readable now
+            return name not in on_file[snum]
+
+        for name, snums in waiting.items():
+            if reused not in (None, name) or (
+                    section is not None and not (written in snums and without(written, name))):
                 continue
-            keep = name in elsewhere or not delete
-            deleted = not keep and name not in self.data["objects"]
+            delete = self.unwritten[snums[0], name]
+            done = [n for n in snums if n == written or delete and without(n, name)]
+            ends = delete and done == snums
+            deleted = ends and name not in self.data["objects"]
             if deleted:
                 self.series.addLog(name, None, "Delete object")
-            self.object_ids.drop(snum, name, keep=keep)
-            ## first, so no stop leaves it to delete the name's next object
-            del self.unwritten[snum, name]
+            for snum in done:
+                self.object_ids.drop(snum, name, keep=not ends)
+                ## first, so no stop leaves it to delete the name's next object
+                del self.unwritten[snum, name]
             if deleted:
                 self.series.removeObjAttrs(name)
-    
+            elif reused:
+                self.unwritten.update({p: False for p in self.unwritten if p[1] == name})
+
     def addOpenedSection(self, section):
         """Add a section an open loaded (`loadForOpen`): a `Section`, or the
         `SectionRows` of a section not yet in the series data.

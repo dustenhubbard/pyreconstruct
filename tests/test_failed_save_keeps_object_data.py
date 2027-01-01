@@ -9,7 +9,7 @@ the object keeps its data. An import that takes the trace keeps the data too.
 """
 import errno
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import pytest
 
@@ -156,6 +156,7 @@ def test_the_next_save_that_works_finishes_the_delete(series):
     before = _data(series, SECOND)
     section = _failedDelete(series, OBJECT, SECOND)
     assert _data(series, SECOND) == before
+    _draw(series, "another", 0)
     section.save()
     _checkGone(series)
     _checkGone(series, SECOND)
@@ -533,7 +534,10 @@ def test_a_delete_stopped_after_its_write_ends_when_the_object_goes_on(
     _draw(series, OBJECT, 0)
     if then == "delete":
         series.deleteObjects([OBJECT])
-        _checkGone(series)
+        data = _data(series)
+        # the second object's: the history shows an object's last delete only
+        assert data.pop("history") == ["Create object", "Create object", "Delete object"]
+        assert not any(data.values()) and not _onFile(series)
         return
 
     _editLater(series)
@@ -611,14 +615,14 @@ def test_a_waiting_file_that_cannot_be_read_keeps_the_objects_data(series, then)
 
 
 @pytest.mark.parametrize("readable", [True, False])
-def test_an_edit_elsewhere_reads_a_waiting_file_once(series, monkeypatch, readable):
+def test_a_waiting_file_is_read_once_and_only_for_a_delete(series, monkeypatch, readable):
     """However many objects wait for it."""
     names = [f"many{i}" for i in range(5)]
     for name in names:
         _draw(series, name, 0, 1)
     with _failingWrite():
         series.deleteObjects(names)
-    assert {(0, name) for name in names} <= set(series.data.unwritten)
+    waiting = {(0, name) for name in names}
     section, load, loaded = series.loadSection(1), series.loadSection, []
 
     def counted(snum):
@@ -629,5 +633,249 @@ def test_an_edit_elsewhere_reads_a_waiting_file_once(series, monkeypatch, readab
 
     monkeypatch.setattr(series, "loadSection", counted)
     section.save()
+    assert loaded == []
+    assert waiting <= set(series.data.unwritten)
+    section.deleteTraces([t for name in names for t in section.contours[name]])
+    section.save()
     assert loaded == [0]
-    assert {(0, name) for name in names} <= set(series.data.unwritten)
+    assert waiting <= set(series.data.unwritten)
+    assert {_data(series, name)["history"][-1] for name in names} == {"Create object"}
+
+
+@pytest.mark.parametrize("unreadable", ["never", "refresh", "delete", "refresh and delete"])
+def test_an_object_drawn_after_a_file_could_not_be_read_is_new(series, monkeypatch, unreadable):
+    """Ctrl+C lands once the first file is written. That file then can't be
+    read for a while, and the delete is tried again."""
+    names, after = [OBJECT, SECOND], Section._afterWrite
+    _draw(series, SECOND, 0)
+
+    def stop(section, *args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(Section, "_afterWrite", stop)
+        series.deleteObjects(names)
+    assert Section._afterWrite is after
+    for step, act in {
+            "refresh": series.data.refreshObjects, "delete": series.deleteObjects}.items():
+        with _unreadable(series, 0) if step in unreadable else nullcontext():
+            act(names)
+    for name in names:
+        assert not _onFile(series, name)
+        _draw(series, name, 1)
+    _checkNew(series, *names)
+
+
+def _checkNew(series, *names, events=("Create object", "Delete object", "Create object")):
+    """Each object has its traces and nothing of the one deleted before it,
+    also in the series file."""
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            for name in names:
+                data = _data(each, name)
+                assert _onFile(each, name)
+                assert data["attributes"] == {"alignment": each.alignment}
+                assert data["history"] == list(events)
+                assert not (data["groups"] or data["hosts"] or data["travelers"])
+
+
+REUSES = {
+    "draw": lambda s: _draw(s, OBJECT, 0),
+    "draw on the same section": lambda s: _draw(s, OBJECT, LAST),
+    "refresh": lambda s: (s.data.refresh(), _draw(s, OBJECT, 0)),
+}
+
+
+@pytest.mark.parametrize("how", REUSES)
+def test_an_object_drawn_after_a_delete_stopped_at_its_last_write_is_new(
+        series, monkeypatch, how):
+    _stoppedAfterItsWrite(series, monkeypatch)
+    REUSES[how](series)
+    _checkNew(series, OBJECT)
+
+
+def test_a_series_file_saved_after_a_stopped_delete_has_nothing_of_the_object(
+        series, monkeypatch):
+    _stoppedAfterItsWrite(series, monkeypatch)
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            _checkGone(each)
+
+
+def test_undo_of_another_action_brings_no_deleted_object_back(series, monkeypatch):
+    states = SeriesStates(series)
+    _stoppedAfterItsWrite(series, monkeypatch)
+    series.editObjectAttributes([SECOND], color=(1, 2, 3), series_states=states)
+    states.undoState()
+    _draw(series, OBJECT, 0)
+    _checkNew(series, OBJECT)
+
+
+@pytest.mark.parametrize("fails", [0, 1, 2], ids=["readable", "once", "twice"])
+def test_a_rename_to_a_deleted_objects_name_keeps_the_renamed_data(series, monkeypatch, fails):
+    """It loses nothing, also while nobody can say if the old one is gone."""
+    _stoppedAfterItsWrite(series, monkeypatch)
+    renamed, load, left = _data(series, SECOND), series.loadSection, [LAST] * fails
+
+    def unreadable(snum):
+        if snum in left:
+            left.remove(snum)
+            raise OSError("not readable")
+        return load(snum)
+
+    def rename(states=None):
+        series.editObjectAttributes([SECOND], name=OBJECT, series_states=states)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(series, "loadSection", unreadable)
+        # the second failure stops the rename itself, before it changes anything
+        with pytest.raises(OSError, match="not readable") if fails == 2 else nullcontext():
+            rename()
+    if fails == 2:
+        assert _data(series, SECOND)["groups"] == renamed["groups"]
+        rename()
+    data = _data(series)
+    assert data["hosts"] == renamed["hosts"] == [HOST]
+    assert set(renamed["groups"]) <= set(data["groups"])
+    if not fails:
+        assert data["groups"] == renamed["groups"] and not data["travelers"]
+        assert data["attributes"]["comment"] == f"comment of {SECOND}"
+
+
+@pytest.mark.parametrize("step", ["series", "section"])
+def test_undo_of_a_stopped_delete_brings_back_the_objects_data(series, monkeypatch, step):
+    """Its first file is written and it has no traces left, and Undo puts
+    the trace back. The object is the one it was."""
+    series.deleteTracesFromSections([OBJECT], [0, 1])
+    before, states = _data(series), SeriesStates(series)
+    finish = series.data.finishDeletes
+
+    def stop(section=None, **kwargs):
+        if section is not None:
+            raise KeyboardInterrupt
+        finish(**kwargs)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(series.data, "finishDeletes", stop)
+        series.deleteObjects([OBJECT], states)
+    assert not _onFile(series)
+    if step == "series":
+        states.undoState()
+    else:
+        series.current_section = LAST
+        section = series.loadSection(LAST)
+        states.undoSection(section)
+        section.save()
+    assert _onFile(series) == [LAST]
+    after = _data(series)
+    for data in (before, after):
+        del data["history"]
+    assert after == before
+
+
+def test_an_object_drawn_while_the_file_cannot_be_read_keeps_the_data(series):
+    """The file may have the trace, and here it has."""
+    _refusedOnTheFirst(series)
+    with _unreadable(series, 0):
+        series.deleteTracesFromSections([OBJECT], [1, LAST])
+        before = _data(series)
+        _draw(series, OBJECT, 1)
+    _draw(series, OBJECT, LAST)
+    assert _onFile(series) == [0, 1, LAST]
+    assert _data(series) == before
+
+
+def test_an_object_drawn_again_while_a_file_has_its_trace_keeps_the_data(series):
+    _refusedOnTheFirst(series)
+    series.deleteTracesFromSections([OBJECT], [1, LAST])
+    before = _data(series)
+    _draw(series, OBJECT, 1)
+    series.loadSection(0).save()
+    assert _onFile(series) == [0, 1]
+    assert _data(series) == before
+
+
+def test_a_drawn_object_keeps_what_its_palette_button_gives_it(store, main_window, monkeypatch):
+    """Those come with the trace, before the edit is saved."""
+    series, field = main_window.series, main_window.field
+    _draw(series, OBJECT, LAST)
+    series.setAttr(OBJECT, "comment", "old")
+    _stoppedAfterItsWrite(series, monkeypatch)
+    trace = Trace(OBJECT, (0, 0, 255))
+    trace.obj_defaults = {"groups": ["of the button"]}
+    field.newTrace([(10, 10), (60, 10), (60, 60)], trace, closed=True)
+    field.saveState()
+    assert series.object_groups.getObjectGroups(OBJECT) == {"of the button"}
+    assert series.getAttr(OBJECT, "comment") != "old"
+
+
+OTHER = LAST + 1  # a section the object is not on
+
+
+def _swap(series):
+    series.reorderSections({**{n: n for n in series.sections}, 0: OTHER, OTHER: 0})
+
+
+# how -> (the renumbering, the section whose file keeps the trace, its new
+# number, the numbers of the others)
+RENUMBERINGS = {
+    "reorder": (_swap, 0, OTHER, [1, LAST]),
+    "insert": (lambda s: s.insertSection(LAST, "", 0.00254, 0.05), LAST, LAST + 1, [0, 1]),
+    "delete": (lambda s: s.deleteSections([OTHER]), 0, 0, [1, LAST]),
+}
+
+
+@pytest.mark.parametrize("how", RENUMBERINGS)
+def test_a_trace_left_on_file_keeps_its_data_when_its_section_is_renumbered(series, how):
+    """And when the object is then deleted everywhere else."""
+    renumber, snum, now, others = RENUMBERINGS[how]
+    with _failingWrite():
+        series.deleteTracesFromSections([OBJECT], [snum])
+    before = _data(series)
+    renumber(series)
+    for n in others:
+        _without(series, n, OBJECT).save()
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _onFile(each) == [now]
+            assert _data(each) == before
+
+
+def test_a_delete_waits_for_no_file_of_a_deleted_section(series):
+    _refusedOnTheFirst(series)
+    series.deleteSections([0])
+    series.deleteTracesFromSections([OBJECT], [1, LAST])
+    _checkGone(series)
+
+
+def test_a_stopped_renumbering_keeps_the_data_of_a_trace_left_on_file(series):
+    _refusedOnTheFirst(series)
+    before, waiting = _data(series), dict(series.data.unwritten)
+
+    class Stop(dict):
+        def __len__(self):
+            raise KeyboardInterrupt
+
+    real, series._lazy = series._lazy, Stop(dict.fromkeys(series._lazy))
+    with pytest.raises(KeyboardInterrupt):
+        _swap(series)
+    series._lazy = real
+    assert series.data.unwritten == waiting
+    series.deleteTracesFromSections([OBJECT], [1, LAST])
+    assert _onFile(series) == [0]
+    assert _data(series) == before
+
+
+def test_a_refused_redo_keeps_the_host_of_a_trace_still_on_file(series):
+    """The object is on one section only."""
+    before = _data(series)
+    _refusedStep(series, "redo", LAST)
+    series.saveJser()
+    with Series.openJser(series.jser_fp, progress=NullProgressReporter) as opened:
+        for each in (series, opened):
+            assert _onFile(each) == [LAST]
+            for links in ("hosts", "travelers"):
+                assert _data(each)[links] == before[links]

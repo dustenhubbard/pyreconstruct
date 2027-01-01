@@ -3123,6 +3123,10 @@ class Section():
         # do not add trace if less than two points
         if len(trace.points) < 2:
             return
+        # a deleted object's name starts a new one
+        data = getattr(getattr(self, "series", None), "data", None)
+        if data is not None:
+            data.finishDeletes(reused=trace.name)
         self._checkCountBeforeEdit("addTrace")
         # force trace to be open if only two points
         if len(trace.points) == 2:
