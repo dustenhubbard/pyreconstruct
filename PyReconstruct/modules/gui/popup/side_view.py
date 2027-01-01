@@ -516,24 +516,6 @@ class SectionNumbers(SectionClicks):
         self.hovered.emit(f"Section {n}" if n is not None else "")
 
 
-class HeldButton(QPushButton):
-    """A button that is pressed once, until it is let go. Qt presses one again
-    when the pointer leaves it and comes back, or for the space bar while the
-    mouse holds it: what it is for can have changed by then."""
-
-    def event(self, event):
-        kind = event.type()
-        if kind == QEvent.Hide:
-            self.setDown(False)
-        again = self.isDown() and (
-            kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick)
-            or kind == QEvent.KeyPress and event.key() == Qt.Key_Space
-        )
-        if again or kind == QEvent.MouseMove:
-            return True
-        return super().event(event)
-
-
 class Disclosure(QAbstractButton):
     """A line of text with a triangle, that shows and hides what is below it.
     Closed at first."""
@@ -602,7 +584,6 @@ class SideViewWindow(QDockWidget):
                                   # None if it is to be read, or CANCELED
         self.columns = None       # the alignments of the two columns
         self.on = set()           # the sections to look for the object on
-        self.uncertain = set()    # those with a file written by something else
         self.problems = []        # what cannot be drawn
         self.canceled = ""        # what the last Cancel left out
         self.result = ""          # what the last read had to say
@@ -796,9 +777,9 @@ class SideViewWindow(QDockWidget):
         # what the arrow keys do, while they can move what is shown
         self.keys_label = QLabel()
         self.keys_label.setWordWrap(True)
-        self.unlock_button = HeldButton("Unlock section")
+        self.unlock_button = QPushButton("Unlock section")
         self.unlock_button.clicked.connect(self._unlock)
-        self.deselect_button = HeldButton("Deselect traces")
+        self.deselect_button = QPushButton("Deselect traces")
         self.deselect_button.clicked.connect(self._deselect)
         self.keys_row = QWidget()
         keys = QHBoxLayout(self.keys_row)
@@ -807,7 +788,9 @@ class SideViewWindow(QDockWidget):
         keys.addWidget(self.unlock_button)
         keys.addWidget(self.deselect_button)
         for button in (self.unlock_button, self.deselect_button):
-            button.pressed.connect(self._press)
+            # Space and Enter stay with the field
+            button.setFocusPolicy(Qt.NoFocus)
+            button.installEventFilter(self)
             # without the space that a style adds around it
             button.setAttribute(Qt.WA_LayoutUsesWidgetRect)
         # as high with a button or two lines of text as without: paging must
@@ -852,6 +835,9 @@ class SideViewWindow(QDockWidget):
     def eventFilter(self, watched, event):
         if watched is self.scroll.viewport() and event.type() == QEvent.Resize:
             self._shareHeight()
+        elif watched in (self.unlock_button, self.deselect_button) and event.type() == QEvent.MouseButtonPress:
+            # not the button's own signal, which comes again with the pointer
+            self.pressed = event.button() == Qt.LeftButton
         return super().eventFilter(watched, event)
 
     def _shareHeight(self):
@@ -1078,10 +1064,9 @@ class SideViewWindow(QDockWidget):
         """
         series, live = self.series, self._heldSections()
         resumed, self.paused = self.paused, False
-        self.on, self.uncertain = set(), set()
+        self.on = set()
         if self.name is not None:
-            self.uncertain = series.data.uncertainSections()
-            self.on = series.getObjectSections([self.name]) | self.uncertain | {s.n for s in live}
+            self.on = series.sectionsToRead([self.name]) | {s.n for s in live}
         self._pinCuts()
         self._fillAlignments()
         self._followRange()
@@ -1280,8 +1265,6 @@ class SideViewWindow(QDockWidget):
             if drawn.file is None or self.series.data.fileState(n) != drawn.file:
                 return True
             drawn.measured = measured
-        elif n in self.uncertain and self.series.data.fileState(n) != drawn.file:
-            return True
         return False
 
     def _startReading(self, jobs : dict, quiet : bool, resumed=False):
@@ -1541,9 +1524,6 @@ class SideViewWindow(QDockWidget):
         self.keys_label.setText(text)
         self.deselect_button.setVisible(deselect)
         self.unlock_button.setVisible(unlock)
-
-    def _press(self):
-        self.pressed = True
 
     def _unlock(self):
         self._act(self.unlock_button, self.mainwindow.field.unlockSection)

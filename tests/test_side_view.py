@@ -2531,34 +2531,30 @@ def test_a_trace_that_is_dragged_stays_in_its_row(followed, main_window):
     assertAsRedrawn(followed)
 
 
-@pytest.mark.parametrize("known", [True, False])
-def test_a_file_that_something_else_wrote_is_read_again(followed, main_window, known):
-    """Also where the series had no trace of the object."""
+def test_a_trace_put_back_before_the_next_look_is_in_its_row(followed, main_window):
+    """A redraw reads the rows while the trace is out, and the cut ends before
+    the panel compares them."""
+    pickUp(main_window)
+    followed.redraw()
+    wait(followed)
+    assert followed.update_timer.isActive()
+    assert not any(picture.marks[3] for picture in followed.pictures.values())
     main_window.saveAllData()
-    series = main_window.series
-    before = followed.pictures[0, sv.ALONG_X].marks[6]
-    with open(os.path.join(series.getwdir(), series.sections[6])) as f:
-        rows = json.load(f)["contours"]["d1"]
-    if not known:
-        main_window.changeSection(6)
-        main_window.field.section.selected_traces = [main_window.field.section.contours["d1"][0]]
-        main_window.field.deleteTraces()
-        main_window.changeSection(3)
-        main_window.changeSection(2)
-        settle(followed)
-        assert followed.pictures[0, sv.ALONG_X].marks[6] == []
-    path = os.path.join(series.getwdir(), series.sections[6])
-    with open(path) as f:
-        data = json.load(f)
-    rows[0][0] = [x + 0.5 for x in rows[0][0]]
-    data["contours"]["d1"] = rows
-    with open(path + ".tmp", "w") as f:
-        json.dump(data, f)
-    os.replace(path + ".tmp", path)
-    main_window.field.generateView()
+    main_window.changeSection(4)
+    main_window.changeSection(5)
     settle(followed)
-    assert followed.pictures[0, sv.ALONG_X].marks[6] == pytest.approx([x + 0.5 for x in before])
-    assertAsRedrawn(followed)
+    assert all(picture.marks[3] for picture in followed.pictures.values())
+
+
+def test_a_section_file_that_cannot_be_read_is_read_once(followed, main_window, fileReads):
+    path = os.path.join(main_window.series.getwdir(), main_window.series.sections[6])
+    with open(path, "w") as f:
+        f.write("{")
+    fileReads.clear()
+    followed.redraw()
+    settle(followed)
+    QTest.qWait(600)  # twice what it waits before it looks again
+    assert followed.drawn[6].problem and fileReads.count(6) == 1
 
 
 @pytest.mark.parametrize("seed", range(12))
@@ -2719,7 +2715,7 @@ def test_a_locked_section_is_unlocked_beside_the_message(aligned, main_window):
     main_window.field.generateView()
     settle(aligned)
     assert said(aligned) == ("Section 4 is locked.", "Unlock section")
-    aligned.unlock_button.click()
+    QTest.mouseClick(aligned.unlock_button, Qt.LeftButton)
     assert not section.align_locked and said(aligned) == (MOVES,)
     assert main_window.series.data["sections"][4]["locked"] is False
     main_window.field.translate(0.1, 0)
@@ -2749,7 +2745,7 @@ def test_selected_traces_are_what_the_arrow_keys_move(aligned, main_window):
     assert said(aligned) == ("Arrow keys move the selected traces. Show the traces to deselect them.",)
     field.toggleHideAllTraces()
     settle(aligned)
-    aligned.deselect_button.click()
+    QTest.mouseClick(aligned.deselect_button, Qt.LeftButton)
     assert field.section.selected_traces == []
     assert said(aligned) == ("Section 4 is locked.", "Unlock section")
 
@@ -2828,10 +2824,9 @@ def test_a_button_acts_only_on_what_its_line_names(aligned, main_window, monkeyp
     assert six.selected_traces == []
 
 
-@pytest.mark.parametrize("by", ["mouse", "Space"])
 @pytest.mark.parametrize("change", ["nothing", "another", "another and back", "no line"])
 @pytest.mark.parametrize("which", ["unlock", "deselect"])
-def test_a_button_does_nothing_if_its_line_changed_while_it_was_held(aligned, main_window, by, change, which):
+def test_a_button_does_nothing_if_its_line_changed_while_it_was_held(aligned, main_window, change, which):
     field = main_window.field
     main_window.changeSection(5)
     section = field.section
@@ -2862,11 +2857,7 @@ def test_a_button_does_nothing_if_its_line_changed_while_it_was_held(aligned, ma
 
         back()
     line = said(aligned)
-    if by == "mouse":
-        QTest.mousePress(button, Qt.LeftButton)
-    else:
-        button.setFocus()
-        QTest.keyPress(button, Qt.Key_Space)
+    QTest.mousePress(button, Qt.LeftButton)
     if change == "no line":
         main_window.changeAlignment("default")
         assert aligned.keys_row.isHidden()
@@ -2876,10 +2867,7 @@ def test_a_button_does_nothing_if_its_line_changed_while_it_was_held(aligned, ma
             back()
             assert said(aligned) == line
     held, selected = field.section, list(field.section.selected_traces)
-    if by == "mouse":
-        QTest.mouseRelease(button, Qt.LeftButton)
-    else:
-        QTest.keyRelease(button, Qt.Key_Space)
+    QTest.mouseRelease(button, Qt.LeftButton)
     if which == "unlock":
         assert held.align_locked == (change != "nothing")
     else:
@@ -2891,68 +2879,120 @@ def test_a_button_does_nothing_if_its_line_changed_while_it_was_held(aligned, ma
         held = field.section
         if which == "deselect" and change == "no line":
             back()
-        button.click()
+        QTest.mouseClick(button, Qt.LeftButton)
         assert not (held.align_locked if which == "unlock" else held.selected_traces)
 
 
-@pytest.mark.parametrize("which", ["unlock", "deselect"])
-@pytest.mark.parametrize("how", ["pointer", "Space too", "mouse too", "hidden"])
-@pytest.mark.parametrize("change", [False, True])
-def test_a_press_stays_dead_until_it_is_let_go(aligned, main_window, which, how, change):
-    """Also when the pointer leaves and comes back, and with another press on
-    top of it."""
+@pytest.fixture(params=["unlock", "deselect"])
+def held(aligned, main_window, request):
+    """(a button beside the line, what changes what the line names, True if
+    the button has acted), with the focus in the field."""
     field = main_window.field
     main_window.changeSection(5)
-    button = {"unlock": aligned.unlock_button, "deselect": aligned.deselect_button}[which]
-
+    trace = field.section.contours["d1"][0]
     other = Trace("other", (0, 0, 0))
     other.points, other.closed = [(1, 1), (2, 1), (2, 2)], True
     field.section.addTrace(other)
+    main_window.activateWindow()
+    field.setFocus()
 
     def select(*traces):
         field.section.selected_traces = list(traces)
         field.generateView()
 
-    if which == "deselect":
-        select(other)
-    button.setFocus()
-    middle, outside = button.rect().center(), QPoint(-4, 5)
-    if how == "mouse too":
-        QTest.keyPress(button, Qt.Key_Space)
-    else:
-        QTest.mousePress(button, Qt.LeftButton, pos=middle)
-    if change and which == "deselect":
-        select(other, field.section.contours["d1"][0])
-    elif change:
-        main_window.changeSection(6)
-    if how == "pointer":
-        QTest.mouseMove(button, outside)
-        QTest.mouseMove(button, middle)
-        QTest.mouseRelease(button, Qt.LeftButton, pos=middle)
-    elif how == "Space too":
-        QTest.keyClick(button, Qt.Key_Space)
-        QTest.mouseRelease(button, Qt.LeftButton, pos=middle)
-    elif how == "mouse too":
-        QTest.mouseClick(button, Qt.LeftButton, pos=middle)
-        QTest.keyRelease(button, Qt.Key_Space)
-    else:
+    if request.param == "unlock":
+        return aligned.unlock_button, lambda: main_window.changeSection(6), lambda: not field.section.align_locked
+    select(other)
+    return aligned.deselect_button, lambda: select(other, trace), lambda: not field.section.selected_traces
+
+
+OUTSIDE = QPoint(-30, 5)
+
+
+@pytest.mark.parametrize("to", ["inside", "outside"])
+def test_a_button_acts_when_it_is_let_go_inside(held, to):
+    button, _, acted = held
+    QTest.mousePress(button, Qt.LeftButton)
+    QTest.mouseMove(button, OUTSIDE)
+    if to == "inside":
+        QTest.mouseMove(button, button.rect().center())
+    assert not acted()
+    QTest.mouseRelease(button, Qt.LeftButton, pos=OUTSIDE if to == "outside" else QPoint())
+    assert acted() == (to == "inside")
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_a_press_is_dead_once_its_line_changed(held, hidden):
+    """Also when the pointer leaves the button and comes back, which Qt calls
+    another press, and when the button was away for a while."""
+    button, change, acted = held
+    QTest.mousePress(button, Qt.LeftButton)
+    change()
+    if hidden:
         button.hide()
         button.show()
-        QTest.mouseMove(button, outside)
-        QTest.mouseMove(button, middle)
-        QTest.mouseRelease(button, Qt.LeftButton, pos=middle)
+    QTest.mouseMove(button, OUTSIDE)
+    QTest.mouseMove(button, button.rect().center())
+    QTest.mouseRelease(button, Qt.LeftButton)
+    assert not acted()
+    QTest.mouseClick(button, Qt.LeftButton)
+    assert acted()
 
-    def acted():
-        section = field.section
-        return not (section.align_locked if which == "unlock" else section.selected_traces)
 
-    assert acted() == (not change and how != "hidden")
-    if not acted():
-        QTest.mousePress(button, Qt.LeftButton, pos=middle)
-        QTest.mouseRelease(button, Qt.LeftButton, pos=outside)
-        assert not acted()
-        QTest.mouseClick(button, Qt.LeftButton, pos=middle)
-        assert acted()
+@pytest.mark.parametrize("to", ["inside", "outside"])
+def test_space_is_for_the_field_while_a_button_is_held(held, aligned, main_window, to):
+    """A press that is taken back by leaving the button stays taken back, in
+    the file too."""
+    button, _, acted = held
+    main_window.saveAllData()
+    blended = []
+    main_window.blend_act.triggered.connect(lambda: blended.append(1))
+    QTest.mousePress(button, Qt.LeftButton)
+    QTest.mouseMove(button, OUTSIDE)
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key_Space)
+    assert blended == [1] and not acted()
+    if to == "inside":
+        QTest.mouseMove(button, button.rect().center())
+    QTest.mouseRelease(button, Qt.LeftButton, pos=OUTSIDE if to == "outside" else QPoint())
+    assert acted() == (to == "inside")
+    if button is aligned.unlock_button:
+        main_window.saveAllData()
+        series = main_window.series
+        with open(os.path.join(series.getwdir(), series.sections[5])) as f:
+            assert json.load(f)["align_locked"] == (to == "outside")
+
+
+@pytest.mark.parametrize("key", [Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter])
+def test_no_key_presses_a_button(held, main_window, key):
+    button, _, acted = held
+    QTest.mouseMove(button, button.rect().center())
+    QTest.mousePress(button, Qt.LeftButton)
+    QTest.mouseRelease(button, Qt.LeftButton, pos=OUTSIDE)
+    assert QApplication.focusWidget() is main_window.field
+    QTest.keyClick(QApplication.focusWidget(), key)
+    assert not acted()
+
+
+@pytest.mark.parametrize("which", ["unlock", "deselect"])
+def test_a_double_click_is_one_click(aligned, main_window, which):
+    """Where another button comes in the place of the first, it is not pressed:
+    a locked section stays locked when its traces are deselected."""
+    field = main_window.field
+    main_window.changeSection(5)
+    if which == "deselect":
+        field.section.selected_traces = [field.section.contours["d1"][0]]
+        field.generateView()
+    QTest.qWait(1)
+    button = aligned.unlock_button if which == "unlock" else aligned.deselect_button
+    window = aligned.window()
+    at = button.mapTo(window, button.rect().center())
+    QTest.mouseDClick(window.windowHandle(), Qt.LeftButton, Qt.NoModifier, at)
+    assert field.section.selected_traces == []
+    assert field.section.align_locked == (which == "deselect")
+    if which == "deselect":
+        assert said(aligned) == ("Section 5 is locked.", "Unlock section")
+        QTest.mouseClick(aligned.unlock_button, Qt.LeftButton)
+        assert not field.section.align_locked
 
 
 @pytest.mark.parametrize("paged", [False, True])
@@ -2993,7 +3033,7 @@ def test_it_does_not_promise_what_the_field_refuses(aligned, main_window, monkey
     before = list(trace.points)
     field.translate(0.1, 0)
     assert trace.points == before and len(refused) == 1
-    aligned.deselect_button.click()
+    QTest.mouseClick(aligned.deselect_button, Qt.LeftButton)
     assert section.selected_traces == [] and said(aligned) == (MOVES,)
     # a copy that could not be read again takes no edit
     series.markSectionPutBack(4, None)
