@@ -324,9 +324,14 @@ def test_a_map_that_cannot_be_placed_is_refused(maps, qtbot, wrong, says):
     assert maps.view.map is kept and maps.view.shown  # the one before stays
 
 
-def test_a_cancelled_choice_changes_nothing(maps):
-    maps.choose("")
-    assert maps.view.map is None and not maps.told
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_the_keys_work_right_after_the_file_window(maps, monkeypatch, cancelled):
+    fp = "" if cancelled else maps.make()
+    active = []
+    monkeypatch.setattr(maps.window, "activateWindow", lambda: active.append(1))
+    maps.choose(fp)
+    assert active and not maps.told
+    assert (maps.view.map is None) is cancelled  # a cancelled choice changes nothing
 
 
 def test_a_block_that_comes_during_a_pan_waits_for_its_end(maps, qtbot):

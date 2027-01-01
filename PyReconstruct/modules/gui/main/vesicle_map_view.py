@@ -48,6 +48,8 @@ class VesicleMapView(QObject):
             "file", self.field.mainwindow, "Choose a vesicle map",
             filter="Vesicle map or its place file (*.zip *.json)",
         )
+        # macOS leaves the window inactive after its file window: M did nothing
+        self.field.mainwindow.activateWindow()
         if not fp:
             return
         try:
