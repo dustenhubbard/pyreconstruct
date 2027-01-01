@@ -298,13 +298,13 @@ def test_a_drag_that_stays_on_one_section_still_moves_the_traces(
 CORNERS = [(100, 100), (200, 100), (200, 200), (100, 200)]
 
 
-def _mouse(field, kind, xy, held=True):
+def _mouse(field, kind, xy, held=True, modifiers=Qt.NoModifier):
     """Send one real mouse event to the field, with the left button down or up."""
     button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
     pos = QPointF(*xy)
     QApplication.sendEvent(field, QMouseEvent(
         kind, pos, QPointF(field.mapToGlobal(pos)), button,
-        Qt.LeftButton if held else Qt.NoButton, Qt.NoModifier,
+        Qt.LeftButton if held else Qt.NoButton, modifiers,
     ))
 
 
@@ -431,51 +431,66 @@ def test_a_lasso_ends_with_its_section(two_sections, field_notices, change):
 
 @pytest.mark.parametrize("shape", ["trace", "rect"])
 @pytest.mark.parametrize("change", ["wheel", "undo", "reload"])
-def test_a_later_lasso_starts_where_the_pointer_was(
-    two_sections, monkeypatch, shape, change
+@pytest.mark.parametrize("before", ["an empty press", "small moves", "a drag"])
+def test_an_older_press_starts_no_lasso(
+    two_sections, field_notices, monkeypatch, before, change, shape
 ):
-    """Small moves after the press keep points, in case a lasso follows. After
-    the change, it goes around nothing the pointer passed before."""
+    """A press from before the change goes around nothing after it, neither
+    with more moves nor with the release alone."""
     window, field = two_sections, two_sections.field
-    window.series.setOption("pointer", [shape, "exc"])
+    window.series.setOption("pointer", [shape, "inc"])
     monkeypatch.setattr(field, "max_click_time", 1000)  # a click till told otherwise
-    _press(field, (138, 138))
-    for xy in ((139, 138), (142, 138)):
-        _mouse(field, QEvent.MouseMove, xy)
-    assert field.current_trace == [(139, 138), (142, 138)]
+    if before == "a drag":
+        field.selectTrace(field.section.contours["ringed"][0])
+        _press(field, (140, 140), (150, 150))
+    else:
+        _press(field, (138, 138))
+        for xy in ((139, 139), (142, 142)) if before == "small moves" else ():
+            _mouse(field, QEvent.MouseMove, xy)
+    assert field.is_moving_trace == (before == "a drag")
     assert not field.is_selecting_traces
 
     CHANGES[change](window)
     monkeypatch.setattr(field, "max_click_time", 0)
-    # the trace at 140 to 160 is inside the area from the press, not from here
-    rest = [(180, 138), (180, 180), (142, 180)]
-    for xy in rest[:2] if shape == "rect" else rest:
-        _mouse(field, QEvent.MouseMove, xy)
-    assert field.is_selecting_traces
-    assert field.current_trace == [(142, 138), *rest]
-    _release(field, field.current_trace[2 if shape == "rect" else -1])
+    for end in ((134, 134), (180, 180)):
+        _mouse(field, QEvent.MouseMove, end)
+        assert not field.is_selecting_traces and field.current_trace == []
+    _release(field, (181, 181))
 
+    if before == "a drag":  # put back, and still selected on its own section
+        field.b_section.selected_traces = []
     _nothing_happened(window)
+    window.series.setOption("pointer", ["trace", "inc"])
+    _next_lasso_works(window)
 
 
-@pytest.mark.parametrize("before", ["an empty press", "a drag of a trace"])
-def test_a_lasso_all_on_the_new_section_selects(two_sections, field_notices, before):
-    """The user sees all of it, so it still selects."""
+def test_undo_still_drops_a_shift_press(two_sections, monkeypatch):
+    """A press with Shift ends whole, so its release is no click either."""
     window, field = two_sections, two_sections.field
-    if before == "an empty press":
-        _press(field, CORNERS[0])
-    else:
-        field.selectTrace(field.section.contours["ringed"][0])
-        _press(field, (140, 140), (150, 150))
-        assert field.is_moving_trace
-    _wheel(window)
-    field.click_time = 0
-    for xy in CORNERS:
-        _mouse(field, QEvent.MouseMove, xy)
-    assert field.current_trace == CORNERS
-    _release(field, CORNERS[-1])
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    _mouse(field, QEvent.MouseButtonPress, (140, 140), modifiers=Qt.ShiftModifier)
+    assert field.outside_drag and field.selected_trace
+    CHANGES["undo"](window)
+    _release(field, (140, 140))
+    assert field.section.selected_traces == []
 
+
+def test_delete_takes_the_selection_while_a_press_is_held(two_sections, monkeypatch):
+    """Small moves before the change don't make Delete think of a line."""
+    window, field = two_sections, two_sections.field
+    window.changeSection(NEXT_SECTION)
+    field.selectTrace(field.section.contours["ringed"][0])
+    window.changeSection(52)
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    _press(field, (100, 100))
+    for xy in ((101, 100), (102, 100)):
+        _mouse(field, QEvent.MouseMove, xy)
+
+    window.flickerSections()
     assert [t.name for t in field.section.selected_traces] == ["ringed"]
+    before = len(field.section.tracesAsList())
+    _key(window, Qt.Key_Delete)
+    assert len(field.section.tracesAsList()) == before - 1
 
 
 @pytest.mark.parametrize("shape", ["trace", "rect"])

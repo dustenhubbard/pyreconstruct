@@ -529,11 +529,12 @@ class FieldWidgetMouse(FieldWidgetData):
     def endLasso(self):
         """End a lasso whose section is about to change under it.
 
-        A press that is not a lasso yet can still become one. That one starts
-        where the pointer is now, so of the points it kept only the last stays.
+        A press that is not a lasso yet can still select as a click, but its
+        moves and its release start no lasso or drag on what comes next.
         """
-        if not self.cancelLasso() and self.pointer_press_recorded:
-            self.current_trace = self.current_trace[-1:]
+        if not self.cancelLasso() and self.pointer_press_recorded and not self.outside_drag:
+            self.pointer_press_recorded = False
+            self.current_trace = []
 
     def dropPress(self):
         """Drop the press under way, so no tool acts on it again.
