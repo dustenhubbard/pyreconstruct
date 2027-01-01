@@ -888,15 +888,12 @@ class FieldWidgetBase:
             hint.setText(text)
         # one line when it fits, wrapped to the field's width when it does not
         hint.setWordWrap(False)
-        w = hint.sizeHint().width()
+        w, h = hint.sizeHint().width(), hint.sizeHint().height()
         max_w = max(self.width() - 20, 1)
         if w > max_w:
             hint.setWordWrap(True)
-            w = max_w
-            hint.resize(w, hint.heightForWidth(w))
-        else:
-            hint.resize(w, hint.sizeHint().height())
-        hint.move((self.width() - w) // 2, top)
+            w, h = max_w, hint.heightForWidth(max_w)
+        hint.setGeometry((self.width() - w) // 2, top, w, h)
         hint.show()
         hint.raise_()
     
