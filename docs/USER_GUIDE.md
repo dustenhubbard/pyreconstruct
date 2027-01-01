@@ -913,11 +913,15 @@ To open a map:
 2. Select the map, a file such as `ves.zarr.zip`. If the map is a folder, select
    the file `ves.zarr.place.json` beside it.
 
+If the folder and the zip have the same name before `.zip`, PyReconstruct opens the
+zip. Keep the folder and its place file together in a separate location to open the
+folder.
+
 The map must have a place file, such as `ves.zarr.place.json`, in the same
 folder. The place file tells PyReconstruct where the map is in the series.
 
-Check the series name in the label at the top of the field. It is the series that
-the map was made from.
+Check the series name in the label at the top of the field. The model used this
+series to make the map.
 
 To hide the map or show it again, press `M`. You can also use **View ▸ Vesicle
 map ▸ Show map**, or **View ▸ Toggle vesicle map** in the field menu. If you
@@ -935,14 +939,24 @@ map is on. It also tells you what the map cannot show:
 - **Section 12 is not in the map**: the map does not have this section.
 - **The map can be out of place**: the map has a different alignment for this
   section, or no alignment for it. The color can be away from its vesicles.
+- **No color: section 12 has another image or pixel size**: you inserted or moved
+  sections, changed an image name, or calibrated the series after you chose the
+  map. If you undo the calibration, the color comes back. If you changed only the
+  name of the same image, choose the map again. For all other changes, the map
+  needs a new place file.
 - **Some of the map cannot be read**: PyReconstruct could not read a part of the
   map. A network drive that stops can cause this. Hide the map and show it to try
   again.
 - **The map file changed**: a new file replaced the zip of the map. Choose the map
   again.
 
-PyReconstruct does not see a change in a map that is a folder. If the folder is
-written again, choose the map again.
+PyReconstruct does not detect changes in a map folder. If a program writes the
+folder again, choose the map again.
+
+The place file has the section numbers and the pixel size from the time when the
+model made the map. PyReconstruct cannot detect a change that you made before you
+chose the map. If you insert or move sections, or calibrate the series, after that
+time, the map needs a new place file.
 
 !!! warning
 

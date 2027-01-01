@@ -4,10 +4,12 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QPainter
 
 from PyReconstruct.modules.backend.autoseg.vesicle_map import MapRefused, VesicleMap
+from PyReconstruct.modules.datatypes.section_map import fileNumber
 from PyReconstruct.modules.gui.dialog import FileDialog
 from PyReconstruct.modules.gui.utils import notify
 
 REDRAW_MS = 50  # blocks that come within this share one redraw
+REPLACED = "No color: section {} has another image or pixel size since you chose the map."
 
 
 class VesicleMapView(QObject):
@@ -59,6 +61,7 @@ class VesicleMapView(QObject):
             return
         self.clear()
         self.map = chosen
+        self.images, self.replaced = {n: self._image(n) for n in self.field.series.sections}, False
         self.shown = True
         self.field.generateView(generate_image=False, generate_traces=False)
 
@@ -76,12 +79,19 @@ class VesicleMapView(QObject):
         self.shown = not was_shown
         self.field.generateView(generate_image=False, generate_traces=False)
 
+    def _image(self, n):
+        """What the color on section n is for. The file number stays when the section's changes."""
+        series = self.field.series
+        data = series.data["sections"].get(n, {})
+        return fileNumber(series.sections.get(n, "")), data.get("src"), data.get("mag")
+
     def paint(self, view):
         """Draw the map on the field's new picture."""
         if not self.shown:
             return
-        field = self.field
-        image = self.map.draw(field.section.n, field.pixmap_dim, field.series.window)
+        field, n = self.field, self.field.section.n
+        self.replaced = self.map.place.slice_index(n) is not None and self.images.get(n) != self._image(n)
+        image = None if self.replaced else self.map.draw(n, field.pixmap_dim, field.series.window)
         if image:
             painter = QPainter(view)
             painter.drawImage(0, 0, image)
@@ -95,13 +105,11 @@ class VesicleMapView(QObject):
         act = self.field.mainwindow.vesiclemap_act
         key = act.shortcut().toString(QKeySequence.NativeText)
         lines = [f"Vesicle map of {self.map.series_name}." + (f" Press {key} to hide it." if key else "")]
-        lines += self.map.notes
-        notice = self.map.alignmentNotice(self.field.section)
-        if notice:
-            lines.append(notice)
+        section = self.field.section
+        lines += [REPLACED.format(section.n)] if self.replaced else [*self.map.notes, self.map.alignmentNotice(section)]
         focus = self.field.focus_hint
         top = 10 if focus.isHidden() else focus.y() + focus.height() + 5
-        self.field.placeHint(self.hint, "\n".join(lines), top)
+        self.field.placeHint(self.hint, "\n".join(filter(None, lines)), top)
 
     def _redrawSoon(self):
         if self.shown and not self.timer.isActive():
