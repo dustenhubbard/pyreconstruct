@@ -6,10 +6,10 @@ from PySide6.QtWidgets import QPushButton
 
 class ArmedButton(QPushButton):
     """A press does nothing once what the button is for changes, or the button
-    is hidden, before it is let go.
+    is hidden or off, before it is let go.
 
     Whoever changes what the button is for calls `drop`. A click with no press
-    behind it, as from a screen reader, acts on what the button is for then.
+    behind it acts on what the button is for then.
     """
 
     def __init__(self, text : str, field, keys=False):
@@ -20,14 +20,29 @@ class ArmedButton(QPushButton):
                 keys (bool): True if Tab comes here too, for a press of Space
         """
         super().__init__(text)
-        self.dropped = False  # the press of the mouse, until the next one
+        self.dropped = False  # the last press, until the next one
         self.field = field
         self.setFocusPolicy(Qt.TabFocus if keys else Qt.NoFocus)
+        self.pressed.connect(self._pressed)  # by whatever means
 
     def drop(self):
         """End a press that is held, without a click."""
         self.dropped = True
         self.setDown(False)
+
+    def _pressed(self):
+        self.dropped = False
+
+    def timerEvent(self, event):
+        # a screen reader's press is let go by a timer, which drop cannot stop
+        blocked = self.blockSignals(self.dropped)
+        super().timerEvent(event)
+        self.blockSignals(blocked)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.EnabledChange and not self.isEnabled():
+            self.drop()
+        super().changeEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:

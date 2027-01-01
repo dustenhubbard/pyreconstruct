@@ -350,6 +350,17 @@ def settle(window, seconds=20):
         QTest.qWait(5)
 
 
+def started(window, seconds=20):
+    """Wait until rows are to be read."""
+    end = time.monotonic() + seconds
+    while not window.waiting:
+        assert time.monotonic() < end, (
+            f"no read started: update timer {window.update_timer.isActive()}, "
+            f"redraw timer {window.redraw_timer.isActive()}, paused {window.paused}"
+        )
+        QTest.qWait(5)
+
+
 def allSent(window):
     """Wait until the threads have sent every row. None is shown before the
     events are let in."""
@@ -3095,6 +3106,30 @@ def test_a_click_without_a_press_acts(armed, before, by):
     assert acted()
     if before == "ended and never let go":
         QTest.mouseRelease(panel, Qt.LeftButton)  # for the tests after this one
+
+
+@pytest.mark.parametrize("end", ["what it is for changes", "the panel is hidden", "the button is off"])
+def test_a_press_of_a_screen_reader_ends_as_one_of_the_mouse_does(armed, end):
+    """It lets go of the button a moment later, by itself."""
+    panel, button, acted = armed
+    reader = QAccessible.queryAccessibleInterface(button).actionInterface()
+    reader.doAction(reader.pressAction())
+    assert button.isDown()
+    if end == "what it is for changes":
+        button.drop()
+    elif end == "the panel is hidden":
+        panel.hide()
+    else:
+        button.setEnabled(False)
+    QTest.qWait(250)
+    assert not acted() and not button.isDown()
+    panel.show()
+    button.setEnabled(True)
+    reader.doAction(reader.pressAction())
+    end = time.monotonic() + 5
+    while not acted():
+        assert time.monotonic() < end
+        QTest.qWait(5)
 
 
 def test_a_button_that_the_line_does_not_offer_does_nothing(aligned, main_window):
