@@ -1841,6 +1841,7 @@ class Section():
         writing = None
         # taken out until this save is done: one that fails leaves nothing
         kept, self._kept = self._kept, None
+        self.unsaved_removals = set()  # the file tells from here on (addTrace)
         # the state of the file written (_writeFile)
         self._written_state = None
         try:
@@ -2223,6 +2224,7 @@ class Section():
         """Clear the added_traces and removed_traces lists."""
         self.added_traces = []
         self.removed_traces = []
+        self.unsaved_removals = set()  # their names, until a save starts
         self.modified_contours = set()
         self.ztraces_before = {}
         self.tforms_values_copy = [t.copy() for t in self.tforms.values()]
@@ -3127,7 +3129,7 @@ class Section():
         # copy still had (a stopped delete can leave it here), moved or edited
         data = getattr(getattr(self, "series", None), "data", None)
         if data is not None and not self.contours.get(trace.name) and data.unwritten:
-            if not any(t.name == trace.name for t in self.removed_traces):
+            if trace.name not in self.unsaved_removals:
                 data.finishDeletes(reused=trace.name)
         self._checkCountBeforeEdit("addTrace")
         # force trace to be open if only two points
@@ -3177,6 +3179,7 @@ class Section():
             self._checkCountBeforeEdit("removeTrace")
             self.contours[trace.name].remove(trace)
             self.removed_traces.append(trace)
+            self.unsaved_removals.add(trace.name)
             self._dualWriteRemove(trace)  # test-only; see the harness block above
         if log_event:
             self._addLog(trace.name, "Delete trace(s)")

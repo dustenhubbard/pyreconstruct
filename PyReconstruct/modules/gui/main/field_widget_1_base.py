@@ -213,6 +213,7 @@ class FieldWidgetBase:
         self.series = series
         self.profile_adjustments = {}
         series.setPassWriteHook(self.refreshPassWrite)
+        series.held_sections = lambda: (self.section, self.b_section)
 
         ## An image read ahead for the series before this one is of no use
         ## to it, and must not outlive it

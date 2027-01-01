@@ -829,7 +829,8 @@ class SeriesData():
         A save calls this once the section file is written: until then the
         file still has the traces, and a write that fails takes nothing from
         their objects. The other files it waits for are read here, and one
-        that can't be read may have a trace.
+        that can't be read may have a trace. A trace the field still shows
+        counts as one in the file.
 
             Params:
                 section (Section): the section just written, or None for all
@@ -842,10 +843,14 @@ class SeriesData():
                 waiting.setdefault(name, []).append(snum)
         written = None if section is None else section.n
         on_file = {}  # section -> the waiting objects its file has
+        ## a stopped delete can leave a trace on screen, and an edit saves it
+        held = [s for s in self.series.held_sections() if s]
 
         def without(snum, name):
             if section is not None and snum == written:
                 return not section.contours.get(name)
+            if any(s.n == snum and s.contours.get(name) for s in held):
+                return False
             if snum not in on_file:
                 try:
                     contours = self.series.loadSection(snum).contours

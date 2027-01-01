@@ -3395,6 +3395,9 @@ class Series():
     _running_passes: tuple["SeriesIterator", ...] = ()
     _pass_write_hook = None
 
+    ## Gives the copies of sections the field holds (FieldWidget.createField)
+    held_sections = staticmethod(lambda: ())
+
     def sectionPassRunning(self) -> bool:
         """True while enumerateSections is going through this series."""
         return bool(self._running_passes)
