@@ -39,6 +39,14 @@ Driven against a real `MainWindow`, a real `FieldWidget` and a real
 """
 
 import pytest
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent, QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QInputDialog
+
+from test_lasso_ends_on_tool_change_and_pinch import (
+    FakeGestureEvent, FakePinch, _add_square,
+)
 
 pytestmark = pytest.mark.gui
 
@@ -284,3 +292,276 @@ def test_a_drag_that_stays_on_one_section_still_moves_the_traces(
     assert field.section.temp_hide == []
     assert field_notices == []
     assert trace in field.section_layer.traces_in_view
+
+
+# A Pointer lasso held while its section changes. The real events of a user, on
+# two sections that both have a trace called "ringed" inside CORNERS.
+
+CORNERS = [(100, 100), (200, 100), (200, 200), (100, 200)]
+
+
+def _mouse(field, kind, xy, held=True, modifiers=Qt.NoModifier):
+    """Send one real mouse event to the field, with the left button down or up."""
+    button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+    pos = QPointF(*xy)
+    QApplication.sendEvent(field, QMouseEvent(
+        kind, pos, QPointF(field.mapToGlobal(pos)), button,
+        Qt.LeftButton if held else Qt.NoButton, modifiers,
+    ))
+
+
+def _press(field, xy, *moves):
+    _mouse(field, QEvent.MouseButtonPress, xy)
+    if moves:
+        field.click_time = 0  # past the time of a click
+    for move in moves:
+        _mouse(field, QEvent.MouseMove, move)
+
+
+def _release(field, xy):
+    _mouse(field, QEvent.MouseButtonRelease, xy, held=False)
+
+
+def _key(window, key, modifiers=Qt.NoModifier):
+    window.activateWindow()
+    window.field.setFocus()
+    QApplication.processEvents()
+    QTest.keyClick(window.field, key, modifiers)
+
+
+def _wheel(window):
+    pos = QPointF(window.field.geometry().center())
+    QApplication.sendEvent(window, QWheelEvent(
+        pos, QPointF(window.mapToGlobal(pos)), QPoint(0, 0), QPoint(0, 120),
+        Qt.LeftButton, Qt.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+    ))
+
+
+# what a user can do with the button still down
+CHANGES = {
+    "wheel": _wheel,
+    "page up": lambda window: _key(window, Qt.Key_PageUp),
+    "page down": lambda window: _key(window, Qt.Key_PageDown),
+    "typed in": lambda window: _key(window, Qt.Key_G, Qt.ControlModifier),
+    "from a list": lambda window: window.changeSection(NEXT_SECTION),
+    "flicker": lambda window: _key(window, Qt.Key_Slash),
+    "undo": lambda window: _key(window, Qt.Key_Z, Qt.ControlModifier),
+    "redo": lambda window: _key(window, Qt.Key_Y, Qt.ControlModifier),
+    "reload": lambda window: window.field.reload(),
+}
+SAME_SECTION = ("undo", "redo", "reload")
+
+
+@pytest.fixture
+def two_sections(main_window, monkeypatch, local_series_settings):
+    """The window, with a trace in CORNERS on section 52 and its neighbors."""
+    window, field = main_window, main_window.field
+    local_series_settings(window)
+    window.show()
+    window.usepointer_act.trigger()
+    monkeypatch.setattr(
+        QInputDialog, "getText", lambda *a, **kw: (str(NEXT_SECTION), True)
+    )
+    for n in (51, NEXT_SECTION, 52):
+        window.changeSection(n)
+        _add_square(field, "ringed", 140, 140, 160, 160)
+        field.saveState()
+    # a step to undo, and one to redo
+    for color in ((1, 2, 3), (4, 5, 6)):
+        field.section.editTraceAttributes(
+            [field.section.contours["ringed"][0]], None, color, None, None
+        )
+        field.saveState()
+    window.undo()
+    field.section.save()
+    return window
+
+
+def _counts(window):
+    """The traces of the field's two sections."""
+    field = window.field
+    return {s.n: len(s.tracesAsList()) for s in (field.section, field.b_section)}
+
+
+def _nothing_happened(window):
+    """No lasso is left and nothing is selected, so Delete removes nothing."""
+    field = window.field
+    assert (field.current_trace, field.is_selecting_traces) == ([], False)
+    assert field.mouse_boundary_timer is None
+    assert field.section.selected_traces == field.b_section.selected_traces == []
+    before = _counts(window)
+    _key(window, Qt.Key_Delete)
+    assert _counts(window) == before
+
+
+def _next_lasso_works(window):
+    """The next lasso takes the trace in it, with only its own points, and
+    Delete removes that one."""
+    field = window.field
+    own = [(130, 130), (170, 130), (170, 170), (130, 170)]
+    _press(field, own[0], *own)
+    assert set(field.current_trace) == set(own)
+    _release(field, own[-1])
+    assert [t.name for t in field.section.selected_traces] == ["ringed"]
+    before = len(field.section.tracesAsList())
+    _key(window, Qt.Key_Delete)
+    assert len(field.section.tracesAsList()) == before - 1
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_lasso_ends_with_its_section(two_sections, field_notices, change):
+    window, field = two_sections, two_sections.field
+    first = field.section
+    _press(field, CORNERS[0], *CORNERS)
+    timer = field.mouse_boundary_timer
+    assert field.is_selecting_traces and timer.isActive()
+
+    CHANGES[change](window)
+    assert (field.section.n == 52) == (change in SAME_SECTION)
+    # the outline is gone at once, and the moves to come start no other
+    assert field.current_trace == [] and not timer.isActive()
+    for xy in CORNERS:
+        _mouse(field, QEvent.MouseMove, xy)
+    assert field.current_trace == []
+    _release(field, CORNERS[-1])
+
+    assert first.selected_traces == []
+    _nothing_happened(window)
+    _next_lasso_works(window)
+    assert field_notices == []
+
+
+@pytest.mark.parametrize("shape", ["trace", "rect"])
+@pytest.mark.parametrize("change", ["wheel", "undo", "reload"])
+@pytest.mark.parametrize("before", ["an empty press", "small moves", "a drag"])
+def test_an_older_press_starts_no_lasso(
+    two_sections, field_notices, monkeypatch, before, change, shape
+):
+    """A press from before the change goes around nothing after it, neither
+    with more moves nor with the release alone."""
+    window, field = two_sections, two_sections.field
+    window.series.setOption("pointer", [shape, "inc"])
+    monkeypatch.setattr(field, "max_click_time", 1000)  # a click till told otherwise
+    if before == "a drag":
+        field.selectTrace(field.section.contours["ringed"][0])
+        _press(field, (140, 140), (150, 150))
+    else:
+        _press(field, (138, 138))
+        for xy in ((139, 139), (142, 142)) if before == "small moves" else ():
+            _mouse(field, QEvent.MouseMove, xy)
+    assert field.is_moving_trace == (before == "a drag")
+    assert not field.is_selecting_traces
+
+    CHANGES[change](window)
+    monkeypatch.setattr(field, "max_click_time", 0)
+    for end in ((134, 134), (180, 180)):
+        _mouse(field, QEvent.MouseMove, end)
+        assert not field.is_selecting_traces and field.current_trace == []
+    _release(field, (181, 181))
+
+    if before == "a drag":  # put back, and still selected on its own section
+        field.b_section.selected_traces = []
+    _nothing_happened(window)
+    window.series.setOption("pointer", ["trace", "inc"])
+    _next_lasso_works(window)
+
+
+@pytest.mark.parametrize("then", ["nothing", "focus mode", "hide and show", "pinch"])
+def test_a_press_held_away_and_back_still_ends_like_any_other(
+    two_sections, monkeypatch, then
+):
+    """It clicks on its own section, unless something that ends a press comes
+    between: then the release neither selects, deselects nor splits."""
+    window, field = two_sections, two_sections.field
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    on_selection = then in ("focus mode", "hide and show")
+    if on_selection:
+        field.selectTrace(field.section.contours["ringed"][0])
+    _press(field, (140, 140))
+    _key(window, Qt.Key_PageUp)
+    _key(window, Qt.Key_PageDown)
+    assert field.section.n == 52
+
+    if then == "focus mode":
+        _key(window, Qt.Key_X)
+        assert field.focus_mode
+    elif then == "hide and show":
+        for hidden in (True, False):
+            _key(window, Qt.Key_H)
+            assert field.hide_trace_layer == hidden
+    elif then == "pinch":
+        for state in ("GestureStarted", "GestureUpdated", "GestureFinished"):
+            field.gestureEvent(FakeGestureEvent(
+                FakePinch(getattr(Qt.GestureState, state), 140, 140, 1.0)
+            ))
+    _mouse(
+        field, QEvent.MouseButtonRelease, (140, 140), held=False,
+        modifiers=Qt.ControlModifier if then == "focus mode" else Qt.NoModifier,
+    )
+    selected = [t.name for t in field.section.selected_traces]
+    assert selected == ([] if then == "pinch" else ["ringed"])
+    assert "ringed_split" not in field.section.contours
+
+
+@pytest.mark.parametrize("change", ["undo", "reload"])
+def test_a_shift_press_still_ends_whole(two_sections, monkeypatch, change):
+    """Its release is no click either."""
+    window, field = two_sections, two_sections.field
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    _mouse(field, QEvent.MouseButtonPress, (140, 140), modifiers=Qt.ShiftModifier)
+    assert field.outside_drag and field.selected_trace
+    CHANGES[change](window)
+    _release(field, (140, 140))
+    assert field.section.selected_traces == []
+
+
+def test_delete_takes_the_selection_while_a_press_is_held(two_sections, monkeypatch):
+    """Small moves before the change don't make Delete think of a line."""
+    window, field = two_sections, two_sections.field
+    window.changeSection(NEXT_SECTION)
+    field.selectTrace(field.section.contours["ringed"][0])
+    window.changeSection(52)
+    monkeypatch.setattr(field, "max_click_time", 1000)
+    _press(field, (100, 100))
+    for xy in ((101, 100), (102, 100)):
+        _mouse(field, QEvent.MouseMove, xy)
+
+    window.flickerSections()
+    assert [t.name for t in field.section.selected_traces] == ["ringed"]
+    before = len(field.section.tracesAsList())
+    _key(window, Qt.Key_Delete)
+    assert len(field.section.tracesAsList()) == before - 1
+
+
+@pytest.mark.parametrize("shape", ["trace", "rect"])
+@pytest.mark.parametrize("meanwhile", ["nothing", "Pointer again", "palette"])
+def test_a_lasso_on_one_section_still_selects(two_sections, shape, meanwhile):
+    window, field = two_sections, two_sections.field
+    window.series.setOption("pointer", [shape, "exc"])
+    _press(field, CORNERS[0], *CORNERS[:3])
+    points = list(field.current_trace)
+
+    if meanwhile == "Pointer again":
+        _key(window, Qt.Key_P)
+    elif meanwhile == "palette":
+        window.changeTracingTrace(window.series.palette_traces["palette1"][1])
+    assert field.current_trace == points and field.is_selecting_traces
+    if shape == "trace":
+        _mouse(field, QEvent.MouseMove, CORNERS[3])
+    _release(field, CORNERS[3] if shape == "trace" else CORNERS[2])
+
+    assert [t.name for t in field.section.selected_traces] == ["ringed"]
+    assert field.mouse_boundary_timer is None
+
+
+def test_a_series_opened_in_a_lasso_stops_the_pan_at_the_edge(two_sections):
+    window, field = two_sections, two_sections.field
+    _press(field, CORNERS[0], *CORNERS)
+    timer = field.mouse_boundary_timer
+    assert timer.isActive()
+
+    window.openSeries(jser_fp=window.series.jser_fp, query_prev=False)
+
+    assert not timer.isActive() and field.mouse_boundary_timer is None
+    _release(field, CORNERS[-1])
+    assert (field.current_trace, field.section.selected_traces) == ([], [])

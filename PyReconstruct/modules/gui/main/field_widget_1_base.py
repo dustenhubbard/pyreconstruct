@@ -168,6 +168,7 @@ class FieldWidgetBase:
         self.selected_trace                 = None
         self.selected_type                  = None
         self.pointer_press_recorded : bool  = False
+        self.press_only_clicks : bool       = False  # see endLasso
         self.press_hit_selection : bool     = False  # see pointerPress
         self.outside_drag                   = None  # see pointerPress
         self.outside_areas                  = None  # see selectTracesOutside
@@ -315,6 +316,7 @@ class FieldWidgetBase:
         self.selected_trace       = None
         self.selected_type        = None
         self.pointer_press_recorded = False
+        self.press_only_clicks    = False
         self.press_hit_selection  = False
         self.outside_drag         = None
         self.outside_areas        = None

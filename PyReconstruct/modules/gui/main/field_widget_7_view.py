@@ -395,6 +395,24 @@ class FieldWidgetView(FieldWidgetPaint):
         # is handled as it was before the slow-click rule (see traceRelease)
         self.trace_click_pending = False
     
+    # A lasso ends where its section changes, not in endPendingEvents, which
+    # also runs when the Pointer or a palette trace is chosen: those keep it.
+    def createField(self, series):
+        self.endLasso()
+        super().createField(series)
+
+    def changeSection(self, new_section_num : int) -> None:
+        self.endLasso()
+        super().changeSection(new_section_num)
+
+    def undoState(self, redo=False) -> None:
+        self.endLasso()
+        super().undoState(redo)
+
+    def reload(self, clear_states=False) -> None:
+        self.endLasso()
+        super().reload(clear_states)
+
     def backspace(self):
         """Called when backspace OR Del is pressed: either delete traces or undo line trace."""
         if self.is_line_tracing and len(self.current_trace) > 1:
