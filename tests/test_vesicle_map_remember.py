@@ -284,35 +284,119 @@ def test_the_same_names_in_another_folder_have_no_color(stack, later, tmp_path, 
     assert stack.color() > 50 and stack.window.series is not series
 
 
+def use_folder(maps, folder):
+    """The series names its image folder in these words."""
+    maps.window.series.src_dir = folder
+    maps.window.seriesModified(True)
+    maps.field.reloadImage()
+    assert maps.field.section_layer.image_found
+
+
+def light(maps):
+    """How light a point of the field's image is, in the file that was read."""
+    image = maps.field.section_layer.image
+    return int(image[5, 5]) if maps.field.section_layer.is_zarr_file else image.pixelColor(5, 5).value()
+
+
 @pytest.mark.parametrize("start", ["the same", "another"])
-@pytest.mark.parametrize("folder", ["images", "./images/", "", "full path"])
-def test_an_image_folder_without_its_full_path_is_known_by_the_start_folder(
+@pytest.mark.parametrize("folder", ["images", "./images/", "", "link/../../images", "full path"])
+def test_an_image_folder_without_its_full_path_has_no_color_later(
         stack, later, tmp_path, monkeypatch, folder, start):
-    series, starts = stack.window.series, [tmp_path / "start 1", tmp_path / "start 2"]
-    inside = "" if folder == "" else "images"
-    for at in starts:
+    starts, images = [tmp_path / "start 1", tmp_path / "start 2"], stack.window.series.src_dir
+    for at, source in zip(starts, (images, another_stack(stack, tmp_path / "others"))):
         at.mkdir()
-    shutil.copytree(series.src_dir, starts[0] / inside, dirs_exist_ok=True)
-    others = another_stack(stack, tmp_path / "others")
-    shutil.copytree(others, starts[1] / inside, dirs_exist_ok=True)
+        inside = at if folder == "" else at / "images"
+        if folder.startswith("link"):  # the link leads into the collection of this start folder
+            inside = at / "collection" / "images"
+            (at / "collection" / "a" / "b").mkdir(parents=True)
+            os.symlink(at / "collection" / "a" / "b", at / "link")
+        shutil.copytree(source, inside, dirs_exist_ok=True)
+    full = folder == "full path"
     monkeypatch.chdir(starts[0])
-    series.src_dir = str(starts[0] / "images") if folder == "full path" else folder
-    stack.window.seriesModified(True)
-    stack.field.reloadImage()
+    use_folder(stack, str(starts[0] / "images") if full else folder)
     stack.choose(stack.fp)
+    before = light(stack)
     assert stack.color() > 50
-    light = stack.field.section_layer.image.pixelColor(5, 5).value()
     monkeypatch.chdir(starts[start == "another"])
-    later()
-    assert stack.window.series.src_dir == series.src_dir and stack.field.section_layer.image_found
-    same_image = stack.field.section_layer.image.pixelColor(5, 5).value() == light
-    assert same_image == (start == "the same" or folder == "full path")
-    press_m(stack)
-    assert stack.color() > 50 if same_image else refused(stack, 5)
+    for _ in range(2):
+        later()
+        assert stack.field.section_layer.image_found
+        assert (light(stack) == before) == (full or start == "the same")
+        press_m(stack)
+        assert stack.color() > 50 if full else refused(stack, 5)
+        assert not stack.told
+        stack.choose(stack.fp)  # for this session
+        assert stack.color() > 50
+
+
+@pytest.mark.parametrize("when", ["later", "with the map open"])
+def test_a_link_before_two_dots_is_not_taken_out_of_the_folder(stack, later, tmp_path, when):
+    others = another_stack(stack, tmp_path / "images")
+    (tmp_path / "collection" / "a").mkdir(parents=True)
+    shutil.copytree(stack.window.series.src_dir, tmp_path / "collection" / "images")
+    os.symlink(tmp_path / "collection" / "a", tmp_path / "link")
+    folder = os.path.join(tmp_path, "link", "..", "images")
+    assert os.path.abspath(folder) == str(others) and not os.path.samefile(folder, others)
+    use_folder(stack, folder)
     stack.choose(stack.fp)
+    before = light(stack)
+    later()
+    press_m(stack)
+    assert stack.color() > 50 and light(stack) == before
+    if when == "later":
+        later()
+    stack.window.changeSrcDir(str(others))
+    if when == "later":
+        press_m(stack)
+    assert light(stack) != before and refused(stack, 5)
+    stack.choose(stack.fp)
+    assert stack.color() > 50
+
+
+@pytest.mark.parametrize("when", ["later", "with the map open"])
+@pytest.mark.parametrize("folder", [".", "full path/"])
+def test_a_folder_read_as_a_zarr_has_other_images_than_its_loose_files(
+        stack, later, tmp_path, monkeypatch, folder, when):
+    mixed = tmp_path / "mixed.zarr"
+    shutil.copytree(stack.window.series.src_dir, mixed)
+    for scale in (1, 2):
+        for n in stack.numbers:
+            image = QImage(str(mixed / f"s{n}.png"))
+            shape = image.height() // scale, image.width() // scale
+            zarr.open_group(str(mixed), mode="a").create_dataset(f"scale_{scale}/s{n}.png", shape=shape, dtype="u1")[:] = 77
+    monkeypatch.chdir(mixed)
+    use_folder(stack, folder.replace("full path", str(mixed)))
+    stack.choose(stack.fp)
+    before = light(stack)
+    assert stack.color() > 50 and not stack.field.section_layer.is_zarr_file
+    if when == "later":
+        later()
+    stack.window.changeSrcDir(str(mixed))
+    assert stack.field.section_layer.is_zarr_file and light(stack) == 77 != before
+    if when == "later":
+        press_m(stack)
+    assert refused(stack, 5)
+    stack.choose(stack.fp)
+    assert stack.color() > 50
     later()
     press_m(stack)
     assert stack.color() > 50
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps the folder that a program runs in")
+def test_the_map_shows_and_opens_after_the_start_folder_is_deleted(stack, tmp_path, monkeypatch):
+    start = tmp_path / "start"
+    start.mkdir()
+    shutil.copytree(stack.window.series.src_dir, tmp_path / "images")
+    monkeypatch.chdir(start)
+    use_folder(stack, "../images")
+    stack.choose(stack.fp)
+    start.rmdir()
+    with pytest.raises(OSError):
+        os.getcwd()
+    assert stack.color() > 50
+    stack.choose(stack.fp)
+    assert stack.color() > 50 and not stack.errors and not stack.told
 
 
 @pytest.mark.parametrize("images", ["the same", "others"])

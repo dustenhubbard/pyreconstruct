@@ -1,6 +1,5 @@
 """The vesicle map over the field: choose one, show it, hide it."""
 
-import os
 from collections import Counter
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -118,7 +117,7 @@ class VesicleMapView(QObject):
         # the field's own section first: its row can be older, or away while the list refreshes
         held = [vars(s) for s in (field.section, field.b_section) if s and s.n == n]
         row = held[0] if held else series.data["sections"].get(n, {})
-        return fileNumber(series.sections.get(n, "")), row.get("src"), row.get("mag"), os.path.abspath(series.src_dir)
+        return fileNumber(series.sections.get(n, "")), row.get("src"), row.get("mag"), series.src_dir
 
     def paint(self, view):
         """Draw the map on the field's new picture."""

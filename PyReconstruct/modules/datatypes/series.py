@@ -205,8 +205,8 @@ PERSONAL_COLUMNS_PREFIX = "personal_columns/"
 LOCAL_AUTOSEG_LABELS_KEY = "autoseg_labels_local"
 
 #: The vesicle map this person chose for a series, kept like the copy above as
-#: JSON {"map": file here, "stamp": size and time of its files, "folder": full
-#: path of the images, "images": {section number: [image name, pixel size]}}.
+#: JSON {"map": file here, "stamp": size and time of its files, "folder": image
+#: folder, "images": {section number: [image name, pixel size]}}.
 VESICLE_MAP_KEY = "vesicle_map"
 
 
@@ -8557,9 +8557,12 @@ class Series():
 
         `images` has the image name and pixel size that it fits, by section. A
         series that keeps no labels copy (canKeepLocalAutosegLabels) keeps no map.
+        An image folder without its full path can be another one next time, so
+        the map is then kept with no images.
         """
         if code := self._personalColumnsScope():
-            value = json.dumps({"map": fp, "stamp": stamp, "folder": os.path.abspath(self.src_dir), "images": images})
+            images = images if os.path.isabs(self.src_dir) else {}
+            value = json.dumps({"map": fp, "stamp": stamp, "folder": self.src_dir, "images": images})
             self._settingsStore().set_value(code, VESICLE_MAP_KEY, value)
 
     def rememberedVesicleMap(self):

@@ -975,7 +975,8 @@ the color, hide the map first.
 
 When you open a series, the map is off. Press `M` to open the map that you chose
 last. PyReconstruct remembers one map for each series code, for your account on
-this computer. If you move the map, choose it again.
+this computer. If you move the map, choose it again. If PyReconstruct cannot reach
+the map, connect its drive and press `M` again.
 
 PyReconstruct compares the size and the modification time of the zip and its place
 file. For a map folder, it compares only the place file. If a value is different,
@@ -983,9 +984,13 @@ PyReconstruct does not open the map. It cannot detect a change that keeps these
 values. After you replace or change a map or its place file, always choose the map
 again.
 
-To match a section to the map, PyReconstruct uses the full path of the image folder,
-the image name and the pixel size. It cannot detect other images with the same names
-at the same path. If you replace images, do not use the old map.
+To match a section to the map, PyReconstruct uses the image folder, the image name
+and the pixel size. It cannot detect other images with the same names at the same
+path. If you replace images, do not use the old map.
+
+If the series file does not have the full path of the image folder, choose the map
+again in each session. To keep the full path, select the folder with **Series ▸ Images
+▸ Find/change image directory** and save the series.
 
 ### Theme
 
