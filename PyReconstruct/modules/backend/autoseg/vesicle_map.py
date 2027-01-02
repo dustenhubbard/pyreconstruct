@@ -87,6 +87,8 @@ class _Zip:
 class _Folder:
     """The files in a folder."""
 
+    stamp = ()  # a change in the folder is not seen
+
     def __init__(self, fp):
         self.fp = fp
         self.changed = False
@@ -111,13 +113,7 @@ def _findMap(fp):
         fp = next((p for p in (base + ".zip", base) if os.path.exists(p)), None)
         if fp is None:
             raise MapRefused(f"There is no {os.path.basename(base)}.zip beside this place file.")
-    place = (fp[:-4] if fp.endswith(".zip") else fp) + PLACE
-    if not os.path.isfile(place):
-        raise MapRefused(
-            f"There is no {os.path.basename(place)} beside the map. "
-            "That file says where the map sits in the series."
-        )
-    return fp, place
+    return fp, (fp[:-4] if fp.endswith(".zip") else fp) + PLACE
 
 
 class VesicleMap:
@@ -151,6 +147,7 @@ class VesicleMap:
             raise MapRefused(f"The map cannot be read: {e}") from e
         try:
             with open(place, encoding="utf-8") as f:
+                self.stamp = [*self.files.stamp, *STAMP(os.fstat(f.fileno()))]
                 place = json.load(f)
             self.series_name = str(place["series"])
             window, sections, mag = place["window"], place["sections"], place["true_mag"]
@@ -162,6 +159,11 @@ class VesicleMap:
             if place["version"] != 1 or len({n for n in sections if type(n) is int}) != len(sections):
                 raise MapRefused("The place file has another version, or a section number that is wrong or comes twice.")
             size = [len(sections), round(window[3] / mag), round(window[2] / mag)]
+        except FileNotFoundError:
+            raise MapRefused(
+                f"There is no {os.path.basename(place)} beside the map. "
+                "That file says where the map sits in the series."
+            ) from None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as e:
             raise MapRefused(f"The place file cannot be read: {e!r}") from e
         if not place.get("shape") == size == list(self.shape):

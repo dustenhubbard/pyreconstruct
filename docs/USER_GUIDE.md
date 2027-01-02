@@ -939,12 +939,15 @@ map is on. It also tells you what the map cannot show:
 - **Section 12 is not in the map**: the map does not have this section.
 - **The map can be out of place**: the map has a different alignment for this
   section, or no alignment for it. The color can be away from its vesicles.
-- **No color: section 12 has another image or pixel size**: you inserted or moved
-  sections, changed an image name, or calibrated the series after you chose the
-  map. Another program can also change the image name or the pixel size.
+- **No color: PyReconstruct cannot match section 12 to the map**: you inserted or
+  moved sections, changed an image name or the image folder, or calibrated the
+  series after you chose the map. Another program can also change the image name or
+  the pixel size. When you choose the map, PyReconstruct remembers a section only if
+  no other section has its image name. The other sections, and those without an
+  image name, have no color when you open the series again.
 
     If you undo the calibration, the color comes back. If the images are the same
-    and only their names changed, refresh the Section list with **List ▸ Refresh**.
+    as when you chose the map, refresh the Section list with **List ▸ Refresh**.
     Then choose the map again. Do the same if the model made the map after the
     change. For all other changes, the map needs a new place file.
 
@@ -970,7 +973,24 @@ time, the map needs a new place file.
 The map is in the picture when you copy or save a view. To get the view without
 the color, hide the map first.
 
-When you open a series, the map is off. Choose the map again.
+When you open a series, the map is off. Press `M` to open the map that you chose
+last. PyReconstruct remembers one map for each series code, for your account on
+this computer. If you move the map, choose it again. If PyReconstruct cannot reach
+the map, connect its drive. Press `M` again.
+
+PyReconstruct compares the size and the modification time of the zip and its place
+file. For a map folder, it compares only the place file. If a value is different,
+PyReconstruct does not open the map. It cannot detect a change that keeps these
+values. After you replace or change a map or its place file, always choose the map
+again.
+
+To match a section to the map, PyReconstruct uses the image folder, the image name
+and the pixel size. It cannot detect other images with the same names at the same
+path. If you replace images, do not use the old map.
+
+If the series file has no full path for the image folder, choose the map again in
+each session. To keep the full path, select the folder with **Series ▸ Images ▸
+Find/change image directory**. Save the series.
 
 ### Theme
 

@@ -127,10 +127,12 @@ def maps(main_window, tmp_path, monkeypatch):
     main_window.field.hide_image = True  # black: only the map has color
     main_window.field.hide_trace_layer = True
     main_window.show()
+    set_default_settings_store(DictSettingsStore())  # a choice is remembered there
     made = Maps(main_window, tmp_path, monkeypatch)
     made.look()
     yield made
     made.view.clear()
+    set_default_settings_store(None)
 
 
 @pytest.mark.parametrize("pick", ["zip", "folder", "place file"])
