@@ -1127,6 +1127,7 @@ def test_the_row_of_the_selected_jump_stays_in_view(view, window, qapp):
         row = picture.mapTo(view.scroll.viewport(), QPointF(0, picture.rowMiddles()[picture.numbers.index(n)]))
         return 0 <= row.y() <= view.scroll.viewport().height()
 
+    view.stretch.setCurrentIndex(view.stretch.findData(20))  # one cut is higher than a small window
     window.resize(1300, 1000)
     QTest.qWait(50)
     select(view, 1)  # goes up and down most, so the lower picture shows it

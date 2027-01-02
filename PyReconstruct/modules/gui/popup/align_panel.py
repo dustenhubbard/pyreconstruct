@@ -150,8 +150,8 @@ class AlignPanel(QWidget):
     """The choices for one new alignment, and how far each section moves."""
 
     planned = Signal()         # the shifts, or what marks them, changed
-    # a jump was selected: the first section after it, and the way it goes most
-    visited = Signal(int, int)
+    # a jump was selected: the first section after it, and if it is another one
+    visited = Signal(int, bool)
     make = Signal()
     canceled = Signal()
 
@@ -194,6 +194,7 @@ class AlignPanel(QWidget):
         self.jump_list = JumpList()
         self.jump_list.setAccessibleName("Jumps to remove")
         title.setBuddy(self.jump_list)
+        self.least_note = _note()
         self.jump_note = _note()
         self.jump_note.setText(
             "At a jump, the whole image shifts. At a real bend, only the object does. "
@@ -242,7 +243,11 @@ class AlignPanel(QWidget):
         choices = QVBoxLayout(content)
         choices.setContentsMargins(0, 0, 0, 0)
         choices.setSpacing(4)
-        for part in (title, self.jump_list, self.jump_note):
+        head = self._row(title, self.least_note)
+        head.setSpacing(12)
+        head.setStretch(1, 1)
+        choices.addLayout(head)
+        for part in (self.jump_list, self.jump_note):
             choices.addWidget(part)
         choices.addLayout(self._row(self.stay_label, self.stay_box, None))
         choices.addWidget(self.more_button, 0, Qt.AlignLeft)
@@ -457,9 +462,18 @@ class AlignPanel(QWidget):
     def _visit(self, item, before=None):
         if item is not None:
             self.picked = self.selected()
-            x, y = self.steps[self.jump_list.indexOfTopLevelItem(item)].shift
-            self.visited.emit(self.selected(), int(abs(y) > abs(x)))
+            # a click on another column of the same jump comes here as well
+            self.visited.emit(self.selected(), item is not before)
             self.planned.emit()
+
+    def selectedAxis(self):
+        """The way the selected jump goes most: 0 along x, 1 along y, or None
+        if none is selected."""
+        item = self.jump_list.currentItem()
+        if item is None:
+            return None
+        x, y = self.steps[self.jump_list.indexOfTopLevelItem(item)].shift
+        return int(abs(y) > abs(x))
 
     def selected(self):
         """The first section after the jump that is selected, or None."""
@@ -609,6 +623,13 @@ class AlignPanel(QWidget):
         self.name_note.setText(problem)
         self.name_note.setVisible(bool(problem))
         moving, traced = self.moving(), len(self.traced)
+        # what it is raised to hides jumps that are larger than most bends
+        least = self.least_box.value()
+        self.least_note.setText(
+            f"Jumps under {least:.2f} µm are not listed." if traced >= LEAST_TRACED else
+            f"Smallest jump: {least:.2f} µm."
+        )
+        self.least_note.setVisible(least > LEAST_JUMP)
         self.jump_note.setVisible(bool(self.steps))
         self.jump_list.setVisible(bool(self.steps))
         if traced < LEAST_TRACED:
