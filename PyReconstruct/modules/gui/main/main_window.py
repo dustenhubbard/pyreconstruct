@@ -4513,7 +4513,7 @@ class MainWindow(QMainWindow):
         plan = view.align
         if plan.working:
             return
-        making = SimpleNamespace(plan=plan, name=None, read=None, made=False)
+        making = SimpleNamespace(plan=plan, alignment=None, read=None, made=False)
         self.told_of_outside = False
         try:
             self._makeAlignment(making)
@@ -4527,7 +4527,7 @@ class MainWindow(QMainWindow):
                     if self.series is series and not self.told_of_outside:
                         if making.made:
                             self._tellOfOutside(
-                                result=f'The new alignment "{making.name}" may be incomplete.', error=True,
+                                result=f'The new alignment "{making.alignment}" may be incomplete.', error=True,
                             )
                         else:
                             self._tellOfOutside(making.read, error=True)
@@ -4549,7 +4549,7 @@ class MainWindow(QMainWindow):
         field, series, view, plan = self.field, self.series, self.side_view, making.plan
         if self._refuseWhileBusy() or refuseWhileHeld(field):
             return
-        name = making.name = plan.name()
+        name = making.alignment = plan.name()
         source = plan.source()
         if not view.planSeen()[0] or self._refuseOutsideChange():
             return
@@ -4604,11 +4604,11 @@ class MainWindow(QMainWindow):
         # what was read has the change then, and this window's edits not
         if self._refuseOutsideChange():
             return False, None
-        if not view.planFits(read) or making.name in plan.takenNames():
+        if not view.planFits(read) or making.alignment in plan.takenNames():
             if self._changedOnDisk():
                 self._tellOfOutside()
             return False, None  # the panel says which
-        changed = addMovedAlignment(series, read, making.name, source, plan.shifts(), field.series_states)
+        changed = addMovedAlignment(series, read, making.alignment, source, plan.shifts(), field.series_states)
         making.made = changed is None
         return True, changed
 
