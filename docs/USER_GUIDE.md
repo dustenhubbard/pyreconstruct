@@ -2143,7 +2143,9 @@ structure. The initial alignment does not change.
 
 You plan the new alignment in the side view. The left column shows the
 alignment before, and the right column shows a preview. If the side view already
-shows the object, you can also click **Align around** and its name there.
+shows the object, you can also click **Align around** and its name there. If
+**Align around object…** is off, the side view shows no object. Select a trace,
+then select **Side view…** again.
 
 When you start a plan, PyReconstruct writes your earlier edits to its working
 files. The plan makes no alignment and changes no section. Only **Make
@@ -2165,7 +2167,7 @@ a section file before PyReconstruct makes a copy of it, you can lose unsaved wor
 9. Examine **Preview**.
 10. Click **Make alignment**.
 
-![The side view with a plan for an alignment. On the left, lines with a size cross the pictures where the object jumps. On the right, the preview shows the object without the jumps. Below are the list of jumps with check marks, the sections to keep in place, the name and the Make alignment button.](assets/images/user-guide/10-align-object.png)
+![The side view with a plan for an alignment. On the left, lines with a size cross the left–right cut where the object jumps. Two buttons above it change between the left–right cut and the up–down cut. On the right, the preview shows the object without the jumps. Below are the list of jumps with check marks, the sections to keep in place, the name and the Make alignment button.](assets/images/user-guide/10-align-object.png)
 
 PyReconstruct changes to the new alignment and gives it to the object. The side
 view then shows the initial alignment on the left and the new one on the right.
@@ -2189,6 +2191,11 @@ complete. To complete it, click **Redraw** in **View options**.
   micrometers. A solid line shows a jump that PyReconstruct will remove. A dashed
   line shows a jump that it will keep. If there is no space for a size, only the
   list gives it.
+- If the panel is too low for the two cuts, it shows only one of them. This is the
+  cut that shows the selected jump best. To see the other cut, click **Left–right
+  cut** or **Up–down cut** above the pictures. That cut stays until you select a
+  different jump or a different alignment in **Before**. PyReconstruct always reads
+  the two cuts.
 - If the pictures show more than eight jumps, only the selected jump has a full
   line. The other jumps have a short line at the right edge, also if you cleared
   them.
@@ -2223,7 +2230,8 @@ complete. To complete it, click **Redraw** in **View options**.
 
 - **Smallest jump** sets how large a jump must be before PyReconstruct lists it.
   The initial value is 0.2 µm. It is larger if the object is not smooth from
-  section to section.
+  section to section. If the value is more than 0.2 µm, a line next to **Jumps to
+  remove** shows it.
 - PyReconstruct opens **More options** if many single sections are out of
   position. A line there shows how far they are off.
 - **Also move single sections** is for an object that is out of position in many

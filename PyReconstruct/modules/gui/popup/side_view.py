@@ -19,7 +19,7 @@ from functools import lru_cache
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QImage, QPainter, QPalette, QPen, QPolygonF, QTransform
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QImage, QPainter, QPalette, QPen, QPolygonF, QTransform, qGray
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QScrollBar,
     QSizePolicy,
     QSpinBox,
     QStyle,
@@ -67,7 +68,7 @@ from PyReconstruct.modules.backend.view.side_view import (
     slidRow,
 )
 from PyReconstruct.modules.datatypes import Transform, section_map
-from PyReconstruct.modules.gui.popup.align_panel import AlignPanel
+from PyReconstruct.modules.gui.popup.align_panel import AlignPanel, SteadyBar
 from PyReconstruct.modules.gui.popup.armed_button import ArmedButton
 from PyReconstruct.modules.gui.table.copy_table_widget import ARROW_KEYS
 
@@ -99,6 +100,8 @@ UNREAD = QColor(90, 90, 90)
 PATTERN = QColor(205, 205, 205)
 # for a row that the user canceled: it is not read until they ask
 CANCELED = "canceled"
+# why Align around object is off: only showSelection turns it on
+NO_OBJECT = "This side view shows no object. Select a trace, then choose Side view again."
 # with more jumps than this, only the selected one has its line across
 LINES_ACROSS = 8
 CUT_NAMES = {ALONG_X: "Left–right cut", ALONG_Y: "Up–down cut"}
@@ -308,12 +311,12 @@ class CutPicture(SectionClicks):
             return self.fitScale()
         return self.toScale() * self.stretch
 
-    def fitScale(self) -> float:
-        """What rowScale is when the rows fit the panel."""
+    def fitScale(self, room=None) -> float:
+        """What rowScale is when the rows fit the panel, or this height."""
         to_scale = self.toScale()
         if self.cut is None or self.edges[-1] <= 0:
             return to_scale
-        high = max(self.room, LEAST_ROW * len(self.numbers))
+        high = max(self.room if room is None else room, LEAST_ROW * len(self.numbers))
         # a section much thinner than the others still gets a pixel to click
         high = max(high, min(self.edges[-1] / self.thinnest, MOST_HEIGHT))
         # never flatter than to scale: that would hide a step
@@ -326,7 +329,14 @@ class CutPicture(SectionClicks):
         return "" if text == "1" else text
 
     def fitHeight(self):
-        self.setFixedHeight(self.AXIS + max(1, round(self.edges[-1] * self.rowScale())))
+        self.setFixedHeight(self._high(self.rowScale()))
+
+    def leastHeight(self) -> int:
+        """How high it is with no room to fill."""
+        return self._high(self.fitScale(0) if self.stretch is None else self.rowScale())
+
+    def _high(self, scale : float) -> int:
+        return self.AXIS + max(1, round(self.edges[-1] * scale))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -664,6 +674,61 @@ class Disclosure(QAbstractButton):
         painter.end()
 
 
+class PictureBar(QScrollBar):
+    """The scroll bar of the pictures: always seen while there is more, and an
+    empty strip while there is not."""
+
+    def __init__(self):
+        super().__init__(Qt.Vertical)
+        self.steady = SteadyBar()
+        self.setStyle(self.steady)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, False)
+
+    def paintEvent(self, event):
+        if self.maximum() > self.minimum():
+            super().paintEvent(event)
+
+
+class CutButton(QAbstractButton):
+    """The title of a cut, to show that one: filled if it is shown. As low as a
+    title, and a style's own button can look the same on and off."""
+
+    def __init__(self, text : str):
+        super().__init__()
+        self.setText(text)
+        self.setCheckable(True)
+        self.setFocusPolicy(Qt.TabFocus)  # a click leaves the keys in the list
+
+    def sizeHint(self):
+        text = self.fontMetrics().size(Qt.TextSingleLine, self.text())
+        return QSize(text.width() + 20, text.height() + 6)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        text = self.palette().windowText().color()
+        edge, fill = QColor(text), QColor(Qt.transparent)
+        edge.setAlpha(110)
+        if self.isChecked():
+            edge = fill = self.palette().color(QPalette.Active, QPalette.Accent)
+            # whichever is the easier to read on any accent color
+            text = QColor(Qt.black if qGray(fill.rgb()) > 150 else Qt.white)
+        elif self.isDown():
+            fill = QColor(text)
+            fill.setAlpha(50)
+        box = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        painter.setPen(QPen(edge, 1))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(box, 5, 5)
+        painter.setPen(text)
+        painter.drawText(box, Qt.AlignCenter, self.text())
+        if self.hasFocus():
+            option = QStyleOptionFocusRect()
+            option.initFrom(self)
+            self.style().drawPrimitive(QStyle.PE_FrameFocusRect, option, painter, self)
+        painter.end()
+
+
 def _sameTransforms(a : dict, b : dict) -> bool:
     return a.keys() == b.keys() and all(a[name].getList() == b[name].getList() for name in a)
 
@@ -715,7 +780,9 @@ class SideViewWindow(QDockWidget):
         self.align = None         # the AlignPanel, while one is planned
         self.draft_files = {}     # and what it was made from
         self.draft = {}           # section number -> its DrawnOutlines there
-        self.jump_axis = None     # the cut that shows the selected jump best
+        self.jump_axis = None     # the cut that shows the selected jump best,
+                                  # or the one whose title was clicked since
+        self.only = None          # the cut shown alone, where both do not fit
         self.news = ""            # what happened, until the next action here
         self.made = None          # what it was true for, if it can end elsewhere
         self.numbers = []         # the sections drawn, a row each
@@ -830,7 +897,6 @@ class SideViewWindow(QDockWidget):
         # which takes room from what is below
         self.options_button.toggled.connect(lambda: self.align is not None and self.align.showMore())
         self.align_button = ArmedButton("", self.mainwindow.field, keys=True)
-        self.align_button.setToolTip("Plan an alignment in which this object runs on without jumps.")
         self.align_button.clicked.connect(self._alignShown)
         self.align_title = QLabel()
         font = self.align_title.font()
@@ -852,7 +918,11 @@ class SideViewWindow(QDockWidget):
         self.jump_timer.timeout.connect(self._showJumpRow)
         self.pictures = {}
         self.titles = {}
+        self.choosers = {}  # the titles as buttons, where one cut is shown
         self.gutters = {}
+        self.chooser = QWidget()
+        pair = QHBoxLayout(self.chooser)
+        pair.setSpacing(6)
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(2)  # a style's own is not a number here: -1
@@ -870,15 +940,21 @@ class SideViewWindow(QDockWidget):
             grid.addWidget(gutter, axis * 2 + 1, 0)
             self.titles[axis] = title
             self.gutters[axis] = gutter
+            button = CutButton(CUT_NAMES[axis])
+            button.clicked.connect(lambda _, axis=axis: self._showCut(axis))
+            pair.addWidget(button)
+            self.choosers[axis] = button
             for column in (0, 1):
                 picture = CutPicture()
                 picture.hovered.connect(self._showStatus)
                 picture.clicked.connect(self.goToSection)
                 picture.resized.connect(gutter.update)
-                picture.resized.connect(self._sayHeight)
+                picture.resized.connect(self._shareHeight)
                 grid.addWidget(picture, axis * 2 + 1, column + 1, Qt.AlignTop)
                 grid.setColumnStretch(column + 1, 1)
                 self.pictures[column, axis] = picture
+        pair.addStretch()
+        self.chooser.hide()
         grid.setRowStretch(4, 1)
         content = QWidget()
         content.setLayout(grid)
@@ -886,17 +962,26 @@ class SideViewWindow(QDockWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        # always there: a picture's height follows its width, so a bar that
-        # comes and goes with the height could switch on and off without end
+        # its place is always there: a picture's height follows its width, so a
+        # bar that comes and goes with the height could switch on and off without
+        # end
+        scroll.setVerticalScrollBar(PictureBar())
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         # and none along the bottom: the panel is never narrower than two cuts
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(content)
-        scroll.setMinimumSize(
-            content.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width(), 120,
-        )
+        scroll.setMinimumWidth(content.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width())
         scroll.viewport().installEventFilter(self)
         self.scroll = scroll
+        # its height is the same with the buttons as without, and decides if
+        # they are there (_shareHeight)
+        self.area = QWidget()
+        area = QVBoxLayout(self.area)
+        area.setContentsMargins(0, 0, 0, 0)
+        area.setSpacing(0)
+        area.addWidget(self.chooser)
+        area.addWidget(scroll, 1)
+        self.area.setMinimumSize(scroll.minimumWidth(), 120)
 
         # each box on top of its own pictures
         self.heads = QHBoxLayout()
@@ -986,7 +1071,7 @@ class SideViewWindow(QDockWidget):
         layout.addLayout(top)
         layout.addWidget(self.options)
         layout.addLayout(self.heads)
-        layout.addWidget(scroll, 1)
+        layout.addWidget(self.area, 1)
         layout.addLayout(message)
         layout.addWidget(self.keys_row)
         layout.addLayout(bottom)
@@ -1015,23 +1100,63 @@ class SideViewWindow(QDockWidget):
         return super().event(event)
 
     def _shareHeight(self):
-        """Give the two cuts of a column the height the panel has for rows."""
+        """Give the two cuts of a column the height the panel has for rows. If
+        both do not fit while an alignment is planned, show one, with all of
+        it. Only the size of the panel and the rows decide that, never what is
+        shown now, so it cannot go back and forth."""
+        high = self.area.height()
         titles = sum(title.sizeHint().height() for title in self.titles.values())
-        free = self.scroll.viewport().height() - titles - 4 * self.grid.verticalSpacing()
+        room = (high - titles - 4 * self.grid.verticalSpacing()) // 2
+        drawn = self._drawnPicture()
+        only = None
+        if self.align is not None and drawn is not None and drawn.leastHeight() > room:
+            only = self.jump_axis or ALONG_X
+            room = high - self.chooser.sizeHint().height()
+        if only != self.only:
+            self.only = only
+            self._showCuts()
         for picture in self.pictures.values():
-            picture.setRoom(max(0, free // 2 - CutPicture.AXIS))
+            picture.setRoom(max(0, room - CutPicture.AXIS))
         self._sayHeight()
+
+    def _drawnPicture(self):
+        """A picture of a cut that is shown, which has the width they all get,
+        or None."""
+        axis = self.only or ALONG_X
+        return next((p for (_, a), p in self.pictures.items() if a == axis and p.cut is not None), None)
+
+    def _showCuts(self):
+        """Show the pictures that there are cuts for: of one cut, or of both.
+        One that is not shown is read and counted all the same."""
+        for (column, axis), picture in self.pictures.items():
+            there = self.columns is None or self.columns[column] is not None
+            picture.setVisible(there and self.only in (None, axis))
+        for axis in (ALONG_X, ALONG_Y):
+            self.titles[axis].setVisible(self.only is None)
+            self.gutters[axis].setVisible(self.only in (None, axis))
+            self.choosers[axis].setChecked(axis == self.only)
+        self.chooser.setVisible(self.only is not None)
+
+    def _showCut(self, axis : int):
+        """Show this cut where there is room for one, until another jump is
+        selected."""
+        self.jump_axis = axis
+        self._shareHeight()
+        self.choosers[axis].setChecked(axis == self.only)  # a second click leaves it on
+        self.jump_timer.start()
 
     def _placeHeads(self):
         self.heads.setContentsMargins(
             self.gutters[ALONG_X].width() + self.grid.horizontalSpacing(), 0,
             self.scroll.width() - self.scroll.viewport().width(), 0,
         )
+        self.chooser.layout().setContentsMargins(self.heads.contentsMargins().left(), 2, 0, 2)
 
     def _sayHeight(self):
         """Say how high the rows are when they fit the panel, in the box that
         sets it."""
-        times = next((p.fitTimes() for p in self.pictures.values() if p.cut is not None), "")
+        drawn = self._drawnPicture()
+        times = drawn.fitTimes() if drawn is not None else ""
         self.stretch.setItemText(0, f"Fit panel ({times}×)" if times else "Fit panel")
 
     # ------------------------------------------------------------------ what
@@ -1080,6 +1205,9 @@ class SideViewWindow(QDockWidget):
         self.align_button.drop()  # that was about another object
         self.align_button.setText(f"Align around {self.name}…" if self.name else "Align around object…")
         self.align_button.setEnabled(self.name is not None)
+        self.align_button.setToolTip(
+            "Plan an alignment in which this object runs on without jumps." if self.name else NO_OBJECT
+        )
         self._firstRange()
         self.range_files = dict(self.series.sections)
         self.show()
@@ -1209,6 +1337,7 @@ class SideViewWindow(QDockWidget):
             self.align_title.setText(f"Align around {self.align.obj_name}")
             self.keys_row.hide()
         self._markPlan()
+        self._shareHeight()
 
     def _firstSource(self, read) -> str:
         """The alignment to copy, of those that every section has: the one the
@@ -1226,7 +1355,7 @@ class SideViewWindow(QDockWidget):
     def _lookAtJump(self, n : int, axis : int):
         """Show the first section after a jump in the field, and its row in the
         cut that shows the jump best. The keys stay in the list."""
-        self.jump_axis = axis
+        self._showCut(axis)
         self.goToSection(n, focus=False)
         self._showJumpRow()
 
@@ -1503,11 +1632,21 @@ class SideViewWindow(QDockWidget):
         chosen there, which may be back later."""
         self._dropNews()
         if self.align is not None:
-            self.align.setSource(self.left.currentData())
+            self._setSource(self.left.currentData())
             return
         self.wanted = list(self.wanted)
         self.wanted[column] = self._shownAlignments()[column]
         self.redrawSoon()
+
+    def _setSource(self, name : str):
+        """Plan from another alignment, where the jump that is selected can go
+        another way."""
+        if name == self.align.source():
+            return
+        self.align.setSource(name)
+        axis = self.align.selectedAxis()
+        if axis is not None:
+            self._showCut(axis)
 
     def _firstRange(self):
         numbers = sorted(self.series.sections)
@@ -1745,24 +1884,22 @@ class SideViewWindow(QDockWidget):
             if not np.array_equal(self.pictures[key].edges, edges):
                 self.pictures[key].setThicknesses(thicknesses)
                 self.gutters[key[1]].update()
-                self._sayHeight()
+                self._shareHeight()
 
     def _arrange(self):
         """Lay out the pictures that there are cuts for."""
-        for (column, _), picture in self.pictures.items():
-            picture.setVisible(self.columns[column] is not None)
+        self._showCuts()
         for column, alignment in enumerate(self.columns):
             self.grid.setColumnStretch(column + 1, int(alignment is not None))
         for axis, gutter in self.gutters.items():
             shown = [self.pictures[key] for key in self.cuts if key[1] == axis]
             gutter.setPicture(shown[0] if shown else None)
             gutter.setFixedWidth(gutter.widthFor(max(self.numbers, default=0)))
-            self.titles[axis].setToolTip("\n".join(
-                self._where(self.cuts[key]) for key in self.cuts if key[1] == axis
-            ))
+            where = "\n".join(self._where(self.cuts[key]) for key in self.cuts if key[1] == axis)
+            self.titles[axis].setToolTip(where)
+            self.choosers[axis].setToolTip(where)
         self._placeHeads()
         self._applyLook()
-        self._sayHeight()
         self._markCurrent()
 
     @staticmethod
@@ -1787,7 +1924,7 @@ class SideViewWindow(QDockWidget):
             return
         self.wanted, alignments, values = self.drawn_with
         if self.align is not None:
-            self.align.setSource(alignments[0])
+            self._setSource(alignments[0])
         for box, name in zip((self.left, self.right), alignments):
             with QSignalBlocker(box):
                 box.setCurrentIndex(max(0, box.findData(name)))
@@ -2017,6 +2154,7 @@ class SideViewWindow(QDockWidget):
             picture.setMarksShown(self.marks.isChecked())
         for gutter in self.gutters.values():
             gutter.update()
+        self._shareHeight()
 
     def _say(self, text : str, problem=True):
         """Show a message until the next one."""
