@@ -55,7 +55,6 @@ class ReadSections:
         self.images : dict = {}
         self._files : dict = {}
         self.rollback : "RealignRollback | None" = None  # once the alignment is begun
-        self.stopped = False  # True if another program's change stopped it
 
         def read(series, n):
             fp = series.presentSection(n)
@@ -178,14 +177,12 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
     """
     with series.seriesStep("in the middle of adding an alignment"):
         changed = next((_Changed(n) for n in sorted(series.sections) if read.changed(n)), None)
-        read.stopped = changed is not None
         if changed is None:
             rollback = read.rollback = RealignRollback(series, read, series_states)
             try:
                 with rollback:
                     _write(series, read, rollback, name, source, shifts, series_states)
             except _Changed as error:
-                read.stopped = True
                 if rollback.notBack():
                     raise  # with the note of what is not back
                 changed = error.with_traceback(None)

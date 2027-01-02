@@ -1935,6 +1935,87 @@ def test_each_error_has_the_message(view, window, main_window_dialogs, monkeypat
         assert [(copy / Path(path).name).read_bytes()] == theirs
 
 
+def brokenOnce(monkeypatch, target, name, when=lambda *args: True):
+    """Let a step fail the first time that this is so, after it is done, and
+    give the error."""
+    does, error, left = getattr(target, name), RuntimeError(f"{name} failed"), [True]
+
+    def fails(*args, **how):
+        value = does(*args, **how)
+        if left and when(*args):
+            left.clear()
+            raise error
+        return value
+
+    monkeypatch.setattr(target, name, fails)
+    return error
+
+
+@pytest.mark.parametrize("second", ["the panel", "the menus", "both"])
+def test_a_second_error_hides_neither_the_message_nor_the_first(view, window, main_window_dialogs, monkeypatch, second):
+    from PyReconstruct.modules.datatypes import moved_alignment
+    moveOther(window)
+    settle(view)
+    first = OSError("No space left on device")
+
+    def fails(*args):
+        if second != "the panel":
+            brokenOnce(monkeypatch, window, "seriesModified")
+        raise first
+
+    monkeypatch.setattr(moved_alignment.RealignRollback, "write", fails)
+    if second != "the menus":
+        brokenOnce(monkeypatch, view.align, "setWorking", lambda on: not on)
+    with pytest.raises(OSError) as raised:
+        window.makeAlignment()
+    assert raised.value is first
+    assert main_window_dialogs.notices == [warning(window.series, error=True)]
+    assert not view.align.working and window.series.modified
+
+
+@pytest.mark.parametrize("step, result", [
+    ("_refuseWhileBusy", NOT_MADE), ("name", NOT_MADE), ("source", NOT_MADE), ("working", NOT_MADE),
+    ("idle", INCOMPLETE),
+])
+def test_an_error_around_the_work_has_the_message_too(view, window, main_window_dialogs, monkeypatch, step, result):
+    """And it says what there is of the alignment, and the panel can be used."""
+    moveOther(window)
+    settle(view)
+    plan, series = view.align, window.series
+    if step in ("working", "idle"):
+        error = brokenOnce(monkeypatch, plan, "setWorking", lambda on: on == (step == "working"))
+    else:
+        error = brokenOnce(monkeypatch, window if step.startswith("_") else plan, step)
+    with pytest.raises(RuntimeError) as raised:
+        window.makeAlignment()
+    assert raised.value is error and not plan.working
+    assert main_window_dialogs.notices == [warning(series, result, error=True)]
+    assert all(("d1" in series.loadSection(n).tforms) == (step == "idle") for n in series.sections)
+
+
+def test_an_error_after_the_message_does_not_show_it_again(view, window, main_window_dialogs, monkeypatch):
+    moveOther(window)
+    settle(view)
+    save = window.saveAllData
+
+    def saving():
+        save()
+        leaveMark(window.series.filepath)
+
+    monkeypatch.setattr(window, "saveAllData", saving)
+    error = brokenOnce(monkeypatch, view.align, "setWorking", lambda on: not on)
+    with pytest.raises(RuntimeError) as raised:
+        window.makeAlignment()
+    assert raised.value is error and not view.align.working
+    assert main_window_dialogs.notices == [warning(window.series)]
+    # the next click is a new one
+    with pytest.raises(OSError):
+        monkeypatch.setattr(window, "saveAllData", lambda: (_ for _ in ()).throw(OSError("again")))
+        monkeypatch.setattr(window, "_refuseOutsideChange", lambda *args: False)
+        window.makeAlignment()
+    assert main_window_dialogs.notices[1:] == [warning(window.series, error=True)]
+
+
 @pytest.mark.parametrize("fails", ["the changed file", "a different file"])
 def test_a_change_that_the_save_found_has_the_message_if_a_file_does_not_read_next(
     view, window, main_window_dialogs, monkeypatch, fails,
@@ -2015,15 +2096,20 @@ def test_the_message_shows_for_each_stop_by_another_program(view, window, main_w
 
 
 @pytest.mark.parametrize("error", [False, True])
-def test_the_message_fits_on_a_low_screen(window, monkeypatch, error):
-    """800 pixels high, with paths as long as macOS has them."""
+@pytest.mark.parametrize("name, times", [
+    ("a folder name of forty characters or so", 24), ("MWM-LONGITUDINAL", 54), ("MWM-LONGITUDINAL", 240),
+])
+def test_the_message_fits_on_a_low_screen(window, monkeypatch, error, name, times):
+    """800 pixels high, with paths as long as macOS has them, and longer."""
     from PyReconstruct.modules.gui.main import main_window as module
-    said, folder = [], "/Users/" + "/".join(["a folder name of forty characters or so"] * 24)
+    said, folder = [], "/Users/" + "/".join([name] * times)
     monkeypatch.setattr(module, "notify", said.append)
     monkeypatch.setattr(window.series, "getwdir", lambda: f"{folder}/.PLAN")
     read = SimpleNamespace(rollback=SimpleNamespace(kept=f"{folder}/.import-copies-abcdefgh"))
     window._tellOfOutside(read, error=error)
     assert len(folder) > 900
+    # both ends of it, to find it
+    assert f"\n{folder[:300]}…" in said[0] and f"{folder[-294:]}/.PLAN\n" in said[0]
     box = QMessageBox(QMessageBox.Information, "PyReconstruct", said[0], QMessageBox.Ok)
     box.show()
     assert box.height() <= 740 and box.rect().contains(box.button(QMessageBox.Ok).geometry())
