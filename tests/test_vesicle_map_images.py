@@ -5,8 +5,11 @@ another image and a calibration gives an image another size, both with the same
 transform. The map then has no color there, and the label says why.
 """
 import pytest
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QInputDialog
 
+from PyReconstruct.modules.datatypes import Series
 from tests.test_section_renumber_unsaved import open_section_table, select_section
 from tests.test_side_view import made_up, series_jser  # noqa: F401  (fixtures)
 from tests.test_vesicle_map import maps  # noqa: F401  (fixture)
@@ -212,3 +215,113 @@ def test_the_color_stays_when_no_image_changes(stack, tmp_path):
     assert series.name == "OTHER" and stack.color() == before
     stack.field.reload()
     assert stack.color() == before and "No color" not in stack.label()
+
+
+@pytest.fixture
+def elsewhere(stack):
+    """Another program changes a fact of section 3 in the working folder."""
+    def change(**facts):
+        series = stack.window.series
+        section = Series(series.filepath, dict(series.sections)).loadSection(3)
+        for name, value in facts.items():
+            setattr(section, name, value)
+        section.save()
+
+    return change
+
+
+CHANGES = pytest.mark.parametrize("fact", [{"mag": 0.04}, {"src": "s1.png"}], ids=["size", "image"])
+
+
+@CHANGES
+def test_a_section_that_another_program_changed_has_no_color(stack, elsewhere, tmp_path, fact):
+    def saved():
+        """The signal in the picture of the field that the user saves."""
+        stack.picked = str(tmp_path / "field.png")
+        stack.window.saveFieldView(True)
+        w, h = stack.field.pixmap_dim
+        color = QImage(stack.picked).pixelColor(stack.field.mapTo(stack.window, QPoint(w // 2 + 42, h // 2 - 35)))
+        return color.red() - color.blue()
+
+    assert stack.color() > 50 and saved() > 50
+    elsewhere(**fact)
+    stack.window.changeSection(3)
+    assert refused(stack, 3) and saved() == 0
+    stack.field.reload()
+    assert refused(stack, 3) and saved() == 0
+    stack.view.toggle()
+    stack.view.toggle()
+    assert refused(stack, 3) and saved() == 0
+    stack.window.changeSection(5)
+    assert stack.color() > 50
+
+
+@CHANGES
+@pytest.mark.parametrize("shown", [True, False])
+def test_a_map_chosen_with_the_changed_section_loaded_fits_it(stack, elsewhere, fact, shown):
+    elsewhere(**fact)
+    stack.window.changeSection(3)
+    if not shown:
+        stack.window.changeSection(5)  # 3 stays loaded for the flicker
+    stack.choose(stack.fp)
+    stack.window.changeSection(3)
+    assert stack.color() > 50
+    stack.window.series.data.refresh(show_progress=False)
+    assert stack.color() > 50 and "No color" not in stack.label()
+
+
+@CHANGES
+def test_a_section_changed_before_the_choice_has_no_color_until_the_map_is_chosen_on_it(stack, elsewhere, fact):
+    elsewhere(**fact)
+    stack.choose(stack.fp)
+    stack.window.changeSection(3)
+    assert refused(stack, 3)
+    stack.choose(stack.fp)
+    assert stack.color() > 50
+
+
+def test_the_color_stays_while_the_section_list_refreshes(stack, monkeypatch):
+    table, data, drawn = open_section_table(stack.window), stack.window.series.data, []
+    assert stack.color() > 50
+    w, h = stack.field.pixmap_dim
+    record = data.recordFiles
+
+    def draw():
+        assert not data["sections"]
+        stack.field.generateView(generate_image=False, generate_traces=False)
+        drawn.append((stack.orange(w // 2, h // 2) > 50, "No color" in stack.label()))
+        return record()
+
+    monkeypatch.setattr(data, "recordFiles", draw)
+    table.refresh()
+    assert drawn == [(True, False)]
+
+
+def test_a_map_chosen_while_the_section_list_refreshes_is_safe(stack, monkeypatch):
+    data = stack.window.series.data
+    record = data.recordFiles
+    monkeypatch.setattr(data, "recordFiles", lambda: (stack.choose(stack.fp), record()))
+    data.refresh(show_progress=False)
+    assert stack.color() > 50
+    stack.window.changeSection(3)  # its facts were away
+    assert refused(stack, 3)
+
+
+def test_a_redraw_during_an_undo_waits_for_the_image(stack, monkeypatch):
+    light = stack.at(INSIDE)
+    calibrate(stack, monkeypatch, 0.04)
+    stack.at(INSIDE)
+    hook, drawn = stack.window.series._pass_write_hook, []
+
+    def written(section):
+        hook(section)
+        if section.n == 5:
+            assert stack.field.section.mag == 0.02
+            stack.view.timer.timeout.emit()
+            w, h = stack.field.pixmap_dim
+            drawn.append(stack.orange(w // 2, h // 2))
+
+    monkeypatch.setattr(stack.window.series, "_pass_write_hook", written)
+    stack.field.seriesUndo()
+    assert drawn == [0]
+    assert stack.at(INSIDE) == light

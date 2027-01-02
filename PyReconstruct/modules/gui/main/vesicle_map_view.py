@@ -81,9 +81,11 @@ class VesicleMapView(QObject):
 
     def _image(self, n):
         """What the color on section n is for. The file number stays when the section's changes."""
-        series = self.field.series
-        data = series.data["sections"].get(n, {})
-        return fileNumber(series.sections.get(n, "")), data.get("src"), data.get("mag")
+        field, series = self.field, self.field.series
+        # the field's own section first: its row can be older, or away while the list refreshes
+        held = [vars(s) for s in (field.section, field.b_section) if s and s.n == n]
+        row = held[0] if held else series.data["sections"].get(n, {})
+        return fileNumber(series.sections.get(n, "")), row.get("src"), row.get("mag")
 
     def paint(self, view):
         """Draw the map on the field's new picture."""
@@ -117,8 +119,8 @@ class VesicleMapView(QObject):
 
     def _redraw(self):
         field = self.field
-        if field.is_panzooming or field.is_gesturing or field.view_stale:
-            # the field shows a moved picture, or its own draw comes soon
+        if field.is_panzooming or field.is_gesturing or field.view_stale or field.series.sectionPassRunning():
+            # the field shows a moved picture, or its own draw comes soon (an undo draws the image last)
             self._redrawSoon()
         elif self.shown:
             field.generateView(generate_image=False, generate_traces=False)
