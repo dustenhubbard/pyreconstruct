@@ -1,9 +1,13 @@
 """The vesicle map over the field: choose one, show it, hide it."""
 
+import os
+from collections import Counter
+
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QPainter
 
 from PyReconstruct.modules.backend.autoseg.vesicle_map import MapRefused, VesicleMap
+from PyReconstruct.modules.constants.settings_domain import user_action
 from PyReconstruct.modules.datatypes.section_map import fileNumber
 from PyReconstruct.modules.gui.dialog import FileDialog
 from PyReconstruct.modules.gui.utils import notify
@@ -11,11 +15,14 @@ from PyReconstruct.modules.gui.utils import notify
 REDRAW_MS = 50  # blocks that come within this share one redraw
 REPLACED = "No color: section {} has another image or pixel size since you chose the map."
 
+NO_IMAGE = ("", "no-image")  # the image name of a section without one (Section list > Insert section)
+
 
 class VesicleMapView(QObject):
     """The map chosen for the open series, if any, and whether it shows.
 
-    Nothing is saved: a series opens on the plain image.
+    A series opens on the plain image. The first M opens the map that this
+    person chose before (Series.rememberVesicleMap).
     """
 
     arrived = Signal()  # from a reading thread
@@ -54,24 +61,48 @@ class VesicleMapView(QObject):
         self.field.mainwindow.activateWindow()
         if not fp:
             return
+        series = self.field.series
+        images = {n: self._image(n) for n in series.sections}
         try:
-            chosen = VesicleMap(fp, self.arrived.emit)
+            self._open(fp, images)
         except MapRefused as e:
             notify(f"This vesicle map cannot be shown.\n\n{e}")
             return
-        self.clear()
-        self.map = chosen
-        self.images, self.replaced = {n: self._image(n) for n in self.field.series.sections}, False
         self.shown = True
         self.field.generateView(generate_image=False, generate_traces=False)
+        # a saved series opens with new file numbers: only an image name that no
+        # other section has still tells then which section it was
+        names = Counter(src for _, src, _ in images.values())
+        with user_action():
+            series.rememberVesicleMap(
+                self.map.fp,
+                {n: (src, mag) for n, (_, src, mag) in images.items() if names[src] == 1 and src not in NO_IMAGE},
+            )
+
+    def _open(self, fp, images):
+        """Put the map at fp in place of the one before, or raise MapRefused."""
+        chosen = VesicleMap(fp, self.arrived.emit)
+        self.clear()
+        self.map, self.images, self.replaced = chosen, images, False
+
+    def _reopen(self):
+        """Open the map of an earlier session, or say how to choose one."""
+        series, problem = self.field.series, "No vesicle map is open."
+        if kept := series.rememberedVesicleMap():
+            fp, images = kept
+            files = {n: fileNumber(series.sections.get(n, "")) for n in images}
+            try:
+                self._open(fp, {n: (files[n], *image) for n, image in images.items()})
+                return True
+            except MapRefused as e:
+                gone = "It is not there now. If it is on a drive, connect the drive."
+                problem = f"The vesicle map cannot be shown:\n{fp}\n\n{e if os.path.exists(fp) else gone}"
+        notify(f"{problem}\n\nTo open one, select View > Vesicle map > Choose map...")
+        return False
 
     def toggle(self):
         """Show or hide the map."""
-        if self.map is None:
-            notify(
-                "No vesicle map is open.\n\n"
-                "To open one, select View > Vesicle map > Choose map..."
-            )
+        if self.map is None and not self._reopen():
             self.field.mainwindow.checkActions()  # the menu row ticked itself
             return
         was_shown = self.shown

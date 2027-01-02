@@ -970,7 +970,14 @@ time, the map needs a new place file.
 The map is in the picture when you copy or save a view. To get the view without
 the color, hide the map first.
 
-When you open a series, the map is off. Choose the map again.
+When you open a series, the map is off. Press `M` to open the map that you chose
+last for this series. PyReconstruct remembers where the map is for your account on
+this computer. If you move the map, choose it again. If you changed the images of
+some sections after you chose the map, these sections have no color.
+
+If sections have the same image name or no image name, PyReconstruct cannot tell
+their images apart the next time. Choose the map again to see its color on these
+sections.
 
 ### Theme
 
