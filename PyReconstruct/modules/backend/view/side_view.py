@@ -15,7 +15,7 @@ on the series it is given, which for the open series is the user's view.
 import os
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from PySide6.QtGui import QImage, QImageReader
@@ -24,7 +24,7 @@ from PyReconstruct.modules.calc import centroid
 from PyReconstruct.modules.constants import fast_loads
 from PyReconstruct.modules.datatypes import Section, Transform
 from PyReconstruct.modules.datatypes import lazy_sections
-from PyReconstruct.modules.datatypes.trace import normalizeObjectName
+from PyReconstruct.modules.datatypes.trace import normalizeObjectName, roundedCoordinates
 
 from .image_layer import ImageLayer
 
@@ -106,17 +106,13 @@ class _Section:
     zarr_flat = Section.zarr_flat
     zarrPath = Section.zarrPath
 
+    tform = None  # of the row being read (readRows)
+
     def __init__(self, source : SectionSource):
         self.series = _Series(source.src_dir)
         self.src = source.src
         self.mag = source.mag
         self.bc = source.bc
-        self.source = source
-        self.alignment = None
-
-    @property
-    def tform(self):
-        return self.source.tforms.get(self.alignment)
 
     def shownBC(self) -> tuple:
         return self.bc
@@ -146,7 +142,12 @@ def sectionSource(series, n : int, live=()) -> SectionSource:
                 section.thickness, dict(section.tforms),
                 _shownBC(series, section.bc_profiles),
             )
-    data = series.data["sections"][n]
+    return rowSource(series, n, series.data["sections"][n])
+
+
+def rowSource(series, n : int, data : dict) -> SectionSource:
+    """A section's source from its row of the series data, or from one like it
+    (ReadSections.images)."""
     return SectionSource(
         n, series.src_dir, data["src"], data["mag"], data["thickness"],
         dict(data["tforms"]), _shownBC(series, data["bc_profiles"]),
@@ -163,6 +164,39 @@ def placeKey(source : SectionSource, alignments) -> tuple:
     """Where these alignments put a section (see imageKey)."""
     tforms = (source.tforms.get(a) for a in alignments)
     return tuple(None if t is None else tuple(t.getList()) for t in tforms)
+
+
+def movedSource(source : SectionSource, alignment : str, name : str, shift : tuple) -> SectionSource:
+    """The section with one alignment more, copied from another and moved: what
+    addMovedAlignment would write, without writing it.
+
+        Params:
+            source (SectionSource): the section
+            alignment (str): the alignment to copy, which it has
+            name (str): what to call the new one
+            shift (tuple): x and y, microns
+    """
+    a, b, c, d, e, f = source.tforms[alignment].getList()
+    moved = Transform([a, b, c + shift[0], d, e, f + shift[1]])
+    return replace(source, tforms={**source.tforms, name: moved})
+
+
+def slidRow(row : Row, by : float, width : float) -> Row:
+    """A row moved along its cut by some microns, to show until the moved
+    section is read. It cannot show what a move across the cut brings in.
+
+        Params:
+            row (Row): the row as it was read
+            by (float): how far, in microns
+            width (float): how much of the cut a row shows, in microns
+    """
+    columns = round(by / width * COLUMNS)
+    slid = Row(problem=row.problem)
+    if abs(columns) < COLUMNS:
+        to = slice(max(0, columns), COLUMNS + min(0, columns))
+        at = slice(max(0, -columns), COLUMNS + min(0, -columns))
+        slid.values[to], slid.inside[to] = row.values[at], row.inside[at]
+    return slid
 
 
 def _shownBC(series, profiles : dict):
@@ -187,9 +221,9 @@ def readRows(source : SectionSource, cuts : list) -> list:
     """
     if source.bc is None:
         return [Row(problem=BAD_BC) for _ in cuts]
-    section = _Section(source)
+    stand_in = _Section(source)  # for the image layer
     try:
-        layer = ImageLayer(section, section.series)
+        layer = ImageLayer(stand_in, stand_in.series)
         found = layer.image_found
     except Exception as e:
         return [Row(problem=f"image not read: {e}") for _ in cuts]
@@ -197,15 +231,26 @@ def readRows(source : SectionSource, cuts : list) -> list:
         return [Row(problem=NO_IMAGE) for _ in cuts]
     rows = []
     for cut in cuts:
-        section.alignment = cut.alignment
-        if section.tform is None:
+        tform = source.tforms.get(cut.alignment)
+        if tform is None:
             rows.append(Row(problem=f'no transform in "{cut.alignment}"'))
             continue
         try:
-            rows.append(_readRow(layer, section.mag, cut))
+            a, b, c, d, e, f = tform.getList()
+            x, y = fromCenter((c, f), cut.center)
+            stand_in.tform = Transform([a, b, x, d, e, y])
+            rows.append(_readRow(layer, stand_in.mag, replace(cut, center=(0.0, 0.0))))
         except Exception as e:
             rows.append(Row(problem=f"image not read: {e}"))
     return rows
+
+
+def fromCenter(place : tuple, center : tuple) -> tuple:
+    """A place measured from a cut's center, to the millionth of a micron. A
+    section and a cut that moved together then give the same samples: the last
+    digits of their sums would put a sample on the border of two pixels in
+    either."""
+    return tuple(round(v - at, 6) for v, at in zip(place, center))
 
 
 def _readRow(layer : ImageLayer, mag : float, cut : Cut) -> Row:
@@ -288,7 +333,7 @@ IMAGE_MEMORY = ImageMemory(READER_BYTES)
 
 def objectOutlines(series, n : int, name : str, live=()) -> list:
     """An object's traces on one section, as (points, closed) pairs with the
-    points as the section keeps them, before any transform.
+    points as its file has them or a save writes them, before any transform.
 
     Reads the section's working file, or the source a stub names, and writes
     neither. For the GUI thread, which is the one that writes those files.
@@ -304,7 +349,7 @@ def objectOutlines(series, n : int, name : str, live=()) -> list:
     for section in live:
         if section.n == n:
             return [
-                (np.array(list(trace.points), float), trace.closed)
+                (np.column_stack(roundedCoordinates(trace.points)).astype(float), trace.closed)
                 for trace in section.contours.get(name, ())
             ]
     stub = lazy_sections.workingSection(series, n)

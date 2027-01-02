@@ -7,17 +7,34 @@ would be wrong on another. It goes on every section, or on none. A file that
 another program puts there meanwhile is left as it is.
 """
 
+import math
 import os
 from dataclasses import dataclass
 
 from PyReconstruct.modules.backend.view.side_view import outlinesIn
 from PyReconstruct.modules.constants import fast_dumps, fast_loads
 
-from .section import Section
+from .section import Section, hasMag
 from .store_open import fileIdentity
 from .trace_id import sectionFileDigest
 from .trace_import_rollback import TraceImportRollback
 from .transform import Transform
+
+
+def onEverySection(transforms : dict) -> set:
+    """The alignments that every section has, each with a transform of six
+    numbers. A file can have another, which would place nothing.
+
+        Params:
+            transforms (dict): section number : its transforms by name
+    """
+    def places(tform):
+        numbers = tform.getList()
+        return len(numbers) == 6 and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in numbers
+        )
+
+    return set.intersection(*({a for a, t in tforms.items() if places(t)} for tforms in transforms.values()))
 
 
 class ReadSections:
@@ -34,7 +51,11 @@ class ReadSections:
         self.obj_name = obj_name
         self.outlines : dict = {}  # of the sections it is traced on
         self.transforms : dict = {}
+        # what else the side view draws a section from, as in the series data
+        self.images : dict = {}
         self._files : dict = {}
+        self.rollback : "RealignRollback | None" = None  # once the alignment is begun
+        self.stopped = False  # True if another program's change stopped it
 
         def read(series, n):
             fp = series.presentSection(n)
@@ -43,7 +64,14 @@ class ReadSections:
                 held = f.read()
             self._files[n] = identity, sectionFileDigest(held)
             data = fast_loads(held)
+            had_mag = hasMag(data)
             Section.updateJSON(data, n)
+            self.images[n] = {
+                "src": Section.imageName(data["src"]),
+                "mag": data["mag"] if had_mag else series.missingMag(),
+                "thickness": data["thickness"],
+                "bc_profiles": data["brightness_contrast_profiles"],
+            }
             self.transforms[n] = {
                 "no-alignment": Transform.identity(),
                 **{name: Transform(matrix) for name, matrix in data["tforms"].items()},
@@ -56,12 +84,16 @@ class ReadSections:
             pass
 
     def everywhere(self) -> set:
-        """The alignments that every section has."""
-        return set.intersection(*(set(tforms) for tforms in self.transforms.values()))
+        """The alignments that can be copied (onEverySection)."""
+        return onEverySection(self.transforms)
 
     def changed(self, n : int) -> bool:
         """True if a section's file is no longer what was read."""
         return _differs(self.series, n, *self._files[n])
+
+    def state(self, n : int) -> tuple:
+        """The state of the file that was read (SeriesData.fileState)."""
+        return self._files[n][0]
 
     def digest(self, n : int) -> bytes:
         """The digest of what was read."""
@@ -124,7 +156,7 @@ class RealignRollback(TraceImportRollback):
 @dataclass
 class _Changed(Exception):
     """A section's file is not what the shifts were made for."""
-    n: int
+    n: int  # None for the series file
     left: str = ""  # which other sections stay as that program has them
 
 
@@ -141,21 +173,24 @@ def addMovedAlignment(series, read : ReadSections, name : str, source : str, shi
             series_states (SeriesStates): the series undo states from the GUI
         Returns:
             (_Changed): a section whose file was changed by another program
-                since it was read, and then nothing is changed here; or None
+                since it was read, or the series file, and then nothing is
+                changed here; or None
     """
     with series.seriesStep("in the middle of adding an alignment"):
         changed = next((_Changed(n) for n in sorted(series.sections) if read.changed(n)), None)
+        read.stopped = changed is not None
         if changed is None:
-            rollback = RealignRollback(series, read, series_states)
+            rollback = read.rollback = RealignRollback(series, read, series_states)
             try:
                 with rollback:
                     _write(series, read, rollback, name, source, shifts, series_states)
             except _Changed as error:
+                read.stopped = True
                 if rollback.notBack():
                     raise  # with the note of what is not back
                 changed = error.with_traceback(None)
                 changed.left = rollback.whatIsLeft()
-        if changed is not None:
+        if changed is not None and changed.n is not None:
             try:
                 # the next one is made from what the file has now
                 series.data["sections"][changed.n]["tforms"] = series.loadSection(changed.n).tforms.copy()
@@ -186,7 +221,8 @@ def _write(series, read, rollback, name, source, shifts, series_states):
         breakable=False,
         writes_after=True,
     ):
-        if read.changed(n):
+        # what was loaded counts too: that program can put back what was there
+        if read.changed(n) or section._file_digest != read.digest(n):
             raise _Changed(n)
         rollback.keep(section)
         a, b, c, d, e, f = section.tforms[source].getList()
@@ -203,6 +239,8 @@ def _write(series, read, rollback, name, source, shifts, series_states):
     changed = rollback.replaced()
     if changed is not None:
         raise _Changed(changed)
+    if series.changedOutside():
+        raise _Changed(None)  # the window saves it last, with what follows
     # after the pass, which saved the series state that undo goes back to
     series.setAttr(read.obj_name, "alignment", name)
     series.addLog(None, None, f"Create alignment {name} from {source}")

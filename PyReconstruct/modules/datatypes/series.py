@@ -23,7 +23,7 @@ from .ztrace import Ztrace
 from .section import Section, drawableBCValue, hasMag, sameBCValue, seriesMag, usableBCValue
 from .section_rows import OpenCanceled, ParallelLoader, UnpackFeeder, openLoader
 from .trace import Trace, normalizeObjectName, copyObjDefaults
-from .trace_id import TraceIDIssuer
+from .trace_id import TraceIDIssuer, ChangedOutside, changedOutside, sectionFileDigest
 from .transform import Transform, alignment_tform
 from .obj_group_dict import ObjGroupDict
 from .tag_sets import TagSets
@@ -800,7 +800,7 @@ def _default_notifier():
     return _NOTIFIER
 
 
-def _atomicWrite(fp : str, data):
+def _atomicWrite(fp : str, data, before_replace=None):
     """Write bytes to a file atomically.
 
     Writes to a temp file in the same directory, flushes and fsyncs it, then
@@ -827,6 +827,7 @@ def _atomicWrite(fp : str, data):
             fp (str): the destination filepath
             data (bytes or callable): the bytes to write, or a function taking
                 the open binary file and writing the contents into it
+            before_replace (callable): see replace_with_retry
     """
     try:
         mode = stat.S_IMODE(os.stat(fp).st_mode)
@@ -863,7 +864,10 @@ def _atomicWrite(fp : str, data):
         from PyReconstruct.modules.backend.func.atomic_io import replace_with_retry
         # A streaming writer can check the destination before replacing it.
         replace = getattr(data, "replaceDestination", replace_with_retry)
-        replace(tmp_fp, fp)
+        if before_replace is None:
+            replace(tmp_fp, fp)
+        else:
+            replace(tmp_fp, fp, before_replace=before_replace)
     except BaseException:
         # best-effort cleanup of the temp file; the destination is untouched.
         # Not only on OSError: a streaming writer can stop for any reason (a
@@ -1191,7 +1195,10 @@ class Series():
         self.trace_id_issuer = TraceIDIssuer()
 
         with open(filepath, "rb") as f:
-            series_data = section_map.decode(f.read())
+            held = f.read()
+        self._file_digest = sectionFileDigest(held)  # as last read or written here
+        series_data = section_map.decode(held)
+        del held
 
         # A folder renumbered in place names each section's file in its
         # series file (section_map.py); read through that, or refuse before
@@ -3265,7 +3272,21 @@ class Series():
         if not self._mapped and section_map.findMarker(self.getwdir()):
             self._mapped = True
         # internal hidden working file -- write compact bytes atomically
-        _atomicWrite(self.filepath, fast_dumps(self.getDict()))
+        data = fast_dumps(self.getDict())
+        guard = {} if self.before_replace is None else {"before_replace": self.before_replace}
+        _atomicWrite(self.filepath, data, **guard)
+        self._file_digest = sectionFileDigest(data)
+
+    before_replace = None  # as Section.before_replace
+
+    def keepOutside(self):
+        """Section.keepOutside, for the series file."""
+        if self.changedOutside():
+            raise ChangedOutside(self.filepath)
+
+    def changedOutside(self) -> bool:
+        """Section.changedOutside, for the series file."""
+        return changedOutside(self.filepath, self._file_digest)
 
     def getwdir(self) -> str:
         """Get the working directory of the series.

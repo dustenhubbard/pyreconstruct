@@ -1,23 +1,29 @@
 """The side view: a panel that shows cuts down through the stack.
 
 It reads and draws. Nothing in it changes the series, the field's view or a
-file, but for two buttons that call what the menus call: Unlock section and
-Deselect traces. A click on a row moves the field to that section through
-changeSection, with all that paging does: a drawing under way ends and edits
-are written to the working files.
+file, but for the buttons that call what the menus call: Unlock section,
+Deselect traces and Make alignment. A click on a row moves the field to that
+section through changeSection, with all that paging does: a drawing under way
+ends and edits are written to the working files.
+
+While an alignment is planned around an object (align_panel.py), the right
+column shows what it would give: each section gets one transform more, under a
+name of its own (PREVIEW), in the copies that are read and nowhere else.
 """
 
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFontMetrics, QImage, QPainter, QPen, QPolygonF, QTransform
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFontMetrics, QImage, QPainter, QPalette, QPen, QPolygonF, QTransform
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -27,6 +33,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -45,18 +52,30 @@ from PyReconstruct.modules.backend.view.side_view import (
     IMAGE_MEMORY,
     MAX_READERS,
     Cut,
+    Row,
     crossings,
+    fromCenter,
     imageBytes,
     imageKey,
+    movedSource,
     objectOutlines,
     outlineCenter,
     placeKey,
     readRows,
+    rowSource,
     sectionSources,
+    slidRow,
 )
-from PyReconstruct.modules.datatypes import section_map
+from PyReconstruct.modules.datatypes import Transform, section_map
+from PyReconstruct.modules.gui.popup.align_panel import AlignPanel
+from PyReconstruct.modules.gui.popup.armed_button import ArmedButton
+from PyReconstruct.modules.gui.table.copy_table_widget import ARROW_KEYS
 
 NO_ALIGNMENT = "No comparison"
+# the name of the alignment that is only planned, which no real one can have
+PREVIEW = "\0preview"
+# microns: what a section file keeps of a point, and more
+LAST_DIGIT = 1e-6
 # a new cut shows this many sections on each side of the current one at most
 SECTIONS_EACH_SIDE = 50
 # and this many past each end of the object
@@ -80,6 +99,8 @@ UNREAD = QColor(90, 90, 90)
 PATTERN = QColor(205, 205, 205)
 # for a row that the user canceled: it is not read until they ask
 CANCELED = "canceled"
+# with more jumps than this, only the selected one has its line across
+LINES_ACROSS = 8
 CUT_NAMES = {ALONG_X: "Left–right cut", ALONG_Y: "Up–down cut"}
 
 
@@ -105,10 +126,12 @@ def sameItems(a, b) -> bool:
     return a is not None and b is not None and len(a) == len(b) and all(x is y for x, y in zip(a, b))
 
 
-def sameOutlines(a : list, b : list) -> bool:
-    """True if two lists of outlines (objectOutlines) have the same points."""
+def sameOutlines(a : list, b : list, within=0) -> bool:
+    """True if two lists of outlines (objectOutlines) have the same points,
+    but for this many microns."""
     return len(a) == len(b) and all(
-        p_closed == q_closed and np.array_equal(p, q) for (p, p_closed), (q, q_closed) in zip(a, b)
+        p_closed == q_closed and p.shape == q.shape and np.allclose(p, q, 0, within)
+        for (p, p_closed), (q, q_closed) in zip(a, b)
     )
 
 
@@ -198,6 +221,7 @@ class CutPicture(SectionClicks):
         self.stretch = 1     # None fits `room`
         self.room = 0        # the height there is for the rows
         self.current = None  # the section the field shows
+        self.jumps = []      # the jumps to mark (align_panel.Jump)
         self.setCut(None, [], [])
 
     def setCut(self, cut, numbers : list, thicknesses : list):
@@ -256,6 +280,12 @@ class CutPicture(SectionClicks):
         self.current = n
         self.update()
         return True
+
+    def setJumps(self, jumps : list):
+        """Mark the jumps of the object, each above its first section."""
+        if jumps != self.jumps:
+            self.jumps = jumps
+            self.update()
 
     def setMarkColor(self, color : QColor):
         self.color = color
@@ -358,6 +388,7 @@ class CutPicture(SectionClicks):
                 self.paintMarks(painter, event.rect())
             self.paintDistances(painter)
             self.paintCurrent(painter)
+            self.paintJumps(painter)
         painter.end()
 
     def paintRows(self, painter, rect):
@@ -409,6 +440,53 @@ class CutPicture(SectionClicks):
         painter.fillRect(QRectF(0, y - 1, self.width(), 3), QColor(0, 0, 0, 90))
         painter.fillRect(QRectF(0, y, self.width(), 1), QColor(255, 255, 255))
 
+    def paintJumps(self, painter):
+        """A line across at each jump, with its size: solid if the jump is to
+        be removed, dashed if it is kept."""
+        shown = [jump for jump in self.jumps if jump.section in self.numbers]
+        few = len(shown) <= LINES_ACROSS
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        font = painter.font()
+        font.setPixelSize(10)
+        font.setBold(True)
+        painter.setFont(font)
+        measure, high = painter.fontMetrics().horizontalAdvance, 14
+        labels = []
+        for jump in shown:
+            y = round(self.AXIS + self.edges[self.numbers.index(jump.section)] * self.rowScale())
+            across = few or jump.selected
+            style = Qt.SolidLine if jump.removed else Qt.DashLine
+            left = 0 if across else self.width() - 14
+            thick = 3 if jump.selected else 2
+            painter.setPen(QPen(QColor(255, 255, 255, 170), thick + 2, Qt.SolidLine, Qt.FlatCap))
+            painter.drawLine(QPointF(left, y), QPointF(self.width(), y))
+            painter.setPen(QPen(QColor(15, 15, 15), thick, style, Qt.FlatCap))
+            painter.drawLine(QPointF(left, y), QPointF(self.width(), y))
+            if across:
+                labels.append((jump, min(max(y, self.AXIS + high / 2), self.height() - high / 2)))
+        # over the lines, each beside those too close to it. With no room left
+        # it is only in the list, but never the one that is selected
+        boxes = []
+        for jump, at in sorted(labels, key=lambda label: not label[0].selected):
+            text = f"{jump.size:.2f}"
+            if measure(text) + 12 > self.width():
+                text = f"{jump.size:.0e}"
+            wide = measure(text) + 10
+            box = QRectF(self.width() - wide - 2, at - high / 2, wide, high)
+            while hit := [other for other in boxes if box.intersects(other)]:
+                box.moveRight(hit[0].left() - 2)
+            if boxes and box.left() < 0:
+                continue
+            boxes.append(box)
+            dark, light = QColor(15, 15, 15), QColor(255, 255, 255)
+            painter.setPen(QPen(light if jump.removed else dark, 1))
+            painter.setBrush(dark if jump.removed else light)
+            painter.drawRoundedRect(box, high / 2, high / 2)
+            painter.setPen(light if jump.removed else dark)
+            painter.drawText(box, Qt.AlignCenter, text)
+        painter.restore()
+
     def paintDistances(self, painter):
         painter.setPen(self.palette().windowText().color())
         half = self.cut.width / 2
@@ -433,6 +511,8 @@ class SectionNumbers(SectionClicks):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.picture = None  # the one it takes the rows from
+        self.kept = None     # the first and last section that stay in place
+        self.describe = lambda n: f"Section {n}"
         self.setFixedWidth(self.widthFor(0))
 
     def boldFont(self):
@@ -447,6 +527,12 @@ class SectionNumbers(SectionClicks):
     def setPicture(self, picture):
         self.picture = picture
         self.update()
+
+    def setKept(self, kept):
+        """Mark a group of sections with a bar, or none."""
+        if kept != self.kept:
+            self.kept = kept
+            self.update()
 
     def shownNumbers(self) -> list:
         """The numbers to print, as (number, height of its middle, height of
@@ -495,6 +581,7 @@ class SectionNumbers(SectionClicks):
                     QPointF(self.ARROW - 1, line), QPointF(1, back - 5.5), QPointF(1, back + 5.5),
                 ]))
                 painter.restore()
+        self.paintKept(painter)
         painter.end()
 
     def labelRect(self, y : float) -> QRectF:
@@ -513,7 +600,31 @@ class SectionNumbers(SectionClicks):
 
     def mouseMoveEvent(self, event):
         n = self.sectionAt(event.position())
-        self.hovered.emit(f"Section {n}" if n is not None else "")
+        self.hovered.emit(self.describe(n) if n is not None else "")
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        self.meant = self.pressed and self.pressed[1] is not None and self.describe(self.pressed[1])
+
+    def mouseReleaseEvent(self, event):
+        if self.pressed and self.pressed[1] is not None and self.describe(self.pressed[1]) != self.meant:
+            self.pressed = None  # a click does something else there by now
+        super().mouseReleaseEvent(event)
+
+    def paintKept(self, painter):
+        """A bar beside the sections that stay in place."""
+        picture = self.picture
+        if self.kept is None or picture is None:
+            return
+        rows = [i for i, n in enumerate(picture.numbers) if self.kept[0] <= n <= self.kept[1]]
+        if rows:
+            top, bottom = (
+                picture.AXIS + picture.edges[i] * picture.rowScale() for i in (rows[0], rows[-1] + 1)
+            )
+            painter.setPen(Qt.NoPen)
+            # not Highlight, which is pale on a Mac, and gray in the background
+            painter.setBrush(self.palette().color(QPalette.Active, QPalette.Accent))
+            painter.drawRoundedRect(QRectF(self.width() - 5, top + 1, 4, max(2, bottom - top - 2)), 2, 2)
 
 
 class Disclosure(QAbstractButton):
@@ -553,6 +664,10 @@ class Disclosure(QAbstractButton):
         painter.end()
 
 
+def _sameTransforms(a : dict, b : dict) -> bool:
+    return a.keys() == b.keys() and all(a[name].getList() == b[name].getList() for name in a)
+
+
 class SideViewWindow(QDockWidget):
     """Cuts along x and along y through one place, in one or two alignments.
     A panel at the right of the field, that can also float or go left."""
@@ -573,6 +688,7 @@ class SideViewWindow(QDockWidget):
         self.near = None          # on this section, or None once it is deleted
         self.near_file = None     # and its file, which it keeps when renumbered
         self.pins = {}            # alignment -> where it is cut (_pinCuts)
+        self.marked = None        # the plan that the preview's marks are of
         self.unpinned = set()     # those that section had, and has no more
         self.wanted = [None, None]  # the alignments chosen, there or not
         self.names = None         # the alignments that the boxes list
@@ -596,12 +712,17 @@ class SideViewWindow(QDockWidget):
         self.asked = 0            # of so many
         self.jobs = {}            # row index -> the pictures it is read for
         self.paused = False       # the rest is to be read later (_pause)
+        self.align = None         # the AlignPanel, while one is planned
+        self.draft_files = {}     # and what it was made from
+        self.draft = {}           # section number -> its DrawnOutlines there
+        self.jump_axis = None     # the cut that shows the selected jump best
+        self.news = ""            # what happened, until the next action here
+        self.made = None          # what it was true for, if it can end elsewhere
         self.numbers = []         # the sections drawn, a row each
         self.rows = {}            # and each one by its file (_fileKey)
         self.cuts = {}
         self.drawn_with = None    # what the controls said then (_controls)
         self.told = None          # what the line on the arrow keys is about
-        self.pressed = False      # True while a button is held and that stays
         self.exposed = False      # False behind another panel's tab too
         self.redraw_waits = False  # for the panel to be seen again
 
@@ -647,7 +768,7 @@ class SideViewWindow(QDockWidget):
             box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(6)
             box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-            box.setToolTip(f"The alignment of the pictures on the {side}.\nThe field keeps its own.")
+            box.setToolTip(self._boxTip(side))
             box.setAccessibleName(f"Alignment on the {side}")
             box.currentIndexChanged.connect(lambda _, column=column: self._chooseAlignment(column))
         self.first = QSpinBox()
@@ -675,7 +796,7 @@ class SideViewWindow(QDockWidget):
             "Read the images, traces and alignments again, in the same place.\n"
             "To move the cuts, select a trace and choose Side view again."
         )
-        self.redraw_button.clicked.connect(self.redraw)
+        self.redraw_button.clicked.connect(self._askRedraw)
 
         def labeled(text, *widgets):
             row = QHBoxLayout()
@@ -706,8 +827,29 @@ class SideViewWindow(QDockWidget):
                     row.addLayout(w)
             rows.addLayout(row)
         self.options_button = Disclosure("View options", self.options)
+        # which takes room from what is below
+        self.options_button.toggled.connect(lambda: self.align is not None and self.align.showMore())
+        self.align_button = ArmedButton("", self.mainwindow.field, keys=True)
+        self.align_button.setToolTip("Plan an alignment in which this object runs on without jumps.")
+        self.align_button.clicked.connect(self._alignShown)
+        self.align_title = QLabel()
+        font = self.align_title.font()
+        font.setBold(True)
+        self.align_title.setFont(font)
+        for part in (self.align_button, self.align_title):
+            part.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.align_title.hide()
+
+    @staticmethod
+    def _boxTip(side : str) -> str:
+        return f"The alignment of the pictures on the {side}.\nThe field keeps its own."
 
     def _buildPictures(self):
+        # once the pictures have their new heights
+        self.jump_timer = QTimer(self)
+        self.jump_timer.setSingleShot(True)
+        self.jump_timer.setInterval(0)
+        self.jump_timer.timeout.connect(self._showJumpRow)
         self.pictures = {}
         self.titles = {}
         self.gutters = {}
@@ -724,7 +866,7 @@ class SideViewWindow(QDockWidget):
             grid.addWidget(title, axis * 2, 1, 1, 2)
             gutter = SectionNumbers()
             gutter.hovered.connect(self._showStatus)
-            gutter.clicked.connect(self.goToSection)
+            gutter.clicked.connect(self._clickNumber)
             grid.addWidget(gutter, axis * 2 + 1, 0)
             self.titles[axis] = title
             self.gutters[axis] = gutter
@@ -759,8 +901,25 @@ class SideViewWindow(QDockWidget):
         # each box on top of its own pictures
         self.heads = QHBoxLayout()
         self.heads.setSpacing(grid.horizontalSpacing())
-        for box in (self.left, self.right):
-            self.heads.addWidget(box, 1)
+        self.before_label = QLabel("Before")
+        self.before_label.setBuddy(self.left)
+        self.preview_label = QLabel("Preview")
+        font = self.preview_label.font()
+        font.setBold(True)
+        self.preview_label.setFont(font)
+        for parts in ((self.before_label, self.left), (self.preview_label, self.right)):
+            head = QWidget()
+            row = QHBoxLayout(head)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(6)
+            row.addWidget(parts[0])
+            row.addWidget(parts[1], 1)
+            parts[0].hide()
+            parts[1].setAttribute(Qt.WA_LayoutUsesWidgetRect)
+            # as wide as its column, whatever is in it
+            head.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self.heads.addWidget(head, 1)
+        self.preview_label.setMinimumHeight(self.right.sizeHint().height())
 
         # what went wrong stays, whatever the pointer is on
         self.warning = QLabel()
@@ -777,9 +936,9 @@ class SideViewWindow(QDockWidget):
         # what the arrow keys do, while they can move what is shown
         self.keys_label = QLabel()
         self.keys_label.setWordWrap(True)
-        self.unlock_button = QPushButton("Unlock section")
+        self.unlock_button = ArmedButton("Unlock section", self.mainwindow.field)
         self.unlock_button.clicked.connect(self._unlock)
-        self.deselect_button = QPushButton("Deselect traces")
+        self.deselect_button = ArmedButton("Deselect traces", self.mainwindow.field)
         self.deselect_button.clicked.connect(self._deselect)
         self.keys_row = QWidget()
         keys = QHBoxLayout(self.keys_row)
@@ -788,9 +947,6 @@ class SideViewWindow(QDockWidget):
         keys.addWidget(self.unlock_button)
         keys.addWidget(self.deselect_button)
         for button in (self.unlock_button, self.deselect_button):
-            # Space and Enter stay with the field
-            button.setFocusPolicy(Qt.NoFocus)
-            button.installEventFilter(self)
             # without the space that a style adds around it
             button.setAttribute(Qt.WA_LayoutUsesWidgetRect)
         # as high with a button or two lines of text as without: paging must
@@ -822,7 +978,12 @@ class SideViewWindow(QDockWidget):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(8, 4, 4, 4)
         layout.setSpacing(4)
-        layout.addWidget(self.options_button, 0, Qt.AlignLeft)
+        top = QHBoxLayout()
+        top.addWidget(self.options_button)
+        top.addStretch()
+        top.addWidget(self.align_button)
+        top.addWidget(self.align_title)
+        layout.addLayout(top)
         layout.addWidget(self.options)
         layout.addLayout(self.heads)
         layout.addWidget(scroll, 1)
@@ -830,15 +991,28 @@ class SideViewWindow(QDockWidget):
         layout.addWidget(self.keys_row)
         layout.addLayout(bottom)
         self.setWidget(body)
+        self.body = body
         self._say("")
 
     def eventFilter(self, watched, event):
         if watched is self.scroll.viewport() and event.type() == QEvent.Resize:
             self._shareHeight()
-        elif watched in (self.unlock_button, self.deselect_button) and event.type() == QEvent.MouseButtonPress:
-            # not the button's own signal, which comes again with the pointer
-            self.pressed = event.button() == Qt.LeftButton
+            self.jump_timer.start()
         return super().eventFilter(watched, event)
+
+    def event(self, event):
+        # a key that a box or a list here uses is not for the field: the window's
+        # shortcuts would move a section with the arrow keys, or take the space
+        if event.type() == QEvent.ShortcutOverride:
+            used = self.focusWidget()
+            takes_arrows = (QAbstractItemView, QAbstractSpinBox, QComboBox, QLineEdit)
+            takes_space = (QAbstractButton, QAbstractItemView, QComboBox)
+            if (event.key() in ARROW_KEYS and isinstance(used, takes_arrows)) or (
+                event.key() == Qt.Key_Space and isinstance(used, takes_space)
+            ):
+                event.accept()
+                return True
+        return super().event(event)
 
     def _shareHeight(self):
         """Give the two cuts of a column the height the panel has for rows."""
@@ -862,7 +1036,7 @@ class SideViewWindow(QDockWidget):
 
     # ------------------------------------------------------------------ what
 
-    def showSelection(self, compare=None, trace=None):
+    def showSelection(self, compare=None, trace=None, read=None):
         """Cut through the field's selected trace, or through the middle of
         its view when none is selected, and bring the window up. Only this
         chooses the place: until the next time, the cuts stay there.
@@ -872,6 +1046,8 @@ class SideViewWindow(QDockWidget):
                     one chosen here
                 trace (Trace): a trace in the field to cut through, if not
                     the selected one
+                read (ReadSections): the object as its files have it, to plan
+                    an alignment around it
         """
         self._endRead()  # its rows are of the place before
         section = self.mainwindow.field.section
@@ -896,6 +1072,14 @@ class SideViewWindow(QDockWidget):
         self.marks.setEnabled(self.name is not None)
         self.setWindowTitle(f"Side view: {self.name}" if self.name else "Side view")
         self.wanted = self._firstAlignments(compare)
+        self.news = ""
+        if read is not None:
+            self._openAlign(read)
+        elif self.align is not None and self.name != self.align.obj_name:
+            self._closeAlign()
+        self.align_button.drop()  # that was about another object
+        self.align_button.setText(f"Align around {self.name}…" if self.name else "Align around object…")
+        self.align_button.setEnabled(self.name is not None)
         self._firstRange()
         self.range_files = dict(self.series.sections)
         self.show()
@@ -917,20 +1101,386 @@ class SideViewWindow(QDockWidget):
         left = before or ("default" if shown == own and "default" in names else shown)
         return [left, own if own in names and own != left else None]
 
+    # ----------------------------------------------------------------- align
+
+    def _alignShown(self):
+        keys = self.align_button.hasFocus()
+        self.mainwindow.alignAroundObject(shown=True)
+        if keys and self.align is not None:  # which is there in its place
+            self.align.takeKeys(self.align.jump_list if self.align.steps else self.align.more_button)
+
+    def startAlign(self, read):
+        """Plan an alignment around the object shown, in the same place."""
+        self.news = ""
+        self._openAlign(read)
+        self.show()
+        self.raise_()
+        self.redraw()
+
+    def _openAlign(self, read):
+        self._closeAlign()
+        self.align = AlignPanel(read, self._firstSource(read), self.mainwindow.field.section.n, Disclosure, self.mainwindow.field)
+        self._setDraft(read)
+        self.align.setUnsaved(self.series.modified)
+        self.align.planned.connect(self._planChanged)
+        self.align.visited.connect(self._lookAtJump)
+        self.align.make.connect(self.mainwindow.makeAlignment)
+        self.align.canceled.connect(self.endAlign)
+        self.body.layout().addWidget(self.align)
+        self.align.show()
+        self._showState()
+
+    def endAlign(self):
+        """Drop what is planned, and show the alignments there are again."""
+        if self.align is not None:
+            keys = self.align.cancel_button.hasFocus()
+            self._endRead()  # Cancel there would drop the redraw as well
+            self._closeAlign()
+            if keys:
+                self.align_button.setFocus()
+            self.redraw()
+
+    def _closeAlign(self):
+        if self.align is None:
+            return
+        self.align.hide()
+        self.align.deleteLater()
+        self.align = None
+        self.draft_files, self.draft, self.jump_axis = {}, {}, None
+        self._showState()
+
+    def _setDraft(self, read):
+        """Note what a plan is made from: the files, as they were read."""
+        self.draft_files = dict(self.series.sections)
+        self.draft = {
+            n: DrawnOutlines(read.outlines.get(n, []), None, read.state(n)) for n in read.transforms
+        }
+
+    def alignmentMade(self, source : str, name : str):
+        """Show the new alignment beside the one it was copied from."""
+        self.wanted = [source, name]
+        self._pinMade(source, name)
+        self.news = f'Made alignment "{name}". The field shows it now. To go back, choose Edit ▸ Undo.'
+        self.made = self._history()
+        self.endAlign()
+
+    def _history(self) -> list:
+        """The alignment in the field, and the last steps that Undo can take
+        back. Any edit adds one."""
+        states = self.mainwindow.field.series_states
+        last = [s.undo_states[-1] for s in states.section_states_dict.values() if s.undo_states]
+        return [self.series.alignment, *last, *states.undos[-1:]]
+
+    def _checkMade(self):
+        """Drop what was said of a new alignment once Undo would take back
+        something else."""
+        if self.made is not None and not sameItems(self.made, self._history()):
+            self._dropNews()
+
+    def _pinMade(self, source : str, name : str):
+        """Cut the new alignment where its preview was, also if the section of
+        the cuts was moved since they were placed."""
+        self._pinCuts()
+        if name in self.pins:
+            self.pins[name] = self._previewPin(), self.pins[name][1]
+
+    def _previewPin(self) -> tuple:
+        """Where the new alignment will be cut: the place where the one it is
+        copied from is, moved with the section that the cuts were placed on."""
+        mag = self._magNow(self.near)
+        shift = self.align.shifts().get(self.near, (0, 0))
+        return tuple(v + by / mag for v, by in zip(self.pins[self.align.source()][0], shift))
+
+    def _showState(self):
+        """Show what belongs to planning an alignment, or to looking."""
+        planning = self.align is not None
+        for part in (self.align_title, self.before_label, self.preview_label):
+            part.setVisible(planning)
+        self.align_button.setVisible(not planning)
+        self.right.setVisible(not planning)
+        # the plan has a Cancel of its own
+        self.cancel_button.setText("Stop reading" if planning else "Cancel")
+        self.left.setToolTip(
+            "The alignment to copy. It does not change." if planning else self._boxTip("left")
+        )
+        for gutter in self.gutters.values():
+            gutter.describe = self._describeGroup if planning else lambda n: f"Section {n}"
+        if planning:
+            self.align_title.setText(f"Align around {self.align.obj_name}")
+            self.keys_row.hide()
+        self._markPlan()
+
+    def _firstSource(self, read) -> str:
+        """The alignment to copy, of those that every section has: the one the
+        field shows. If it was made for another object, its shifts would come
+        along unseen, so "default" goes before it."""
+        series, everywhere = self.series, read.everywhere()
+        shown = series.alignment
+        others = {
+            attrs.get("alignment") for name, attrs in series.obj_attrs.items() if name != read.obj_name
+        }
+        if shown in everywhere and (shown == "default" or shown not in others):
+            return shown
+        return next((a for a in ("default", shown) if a in everywhere), "no-alignment")
+
+    def _lookAtJump(self, n : int, axis : int):
+        """Show the first section after a jump in the field, and its row in the
+        cut that shows the jump best. The keys stay in the list."""
+        self.jump_axis = axis
+        self.goToSection(n, focus=False)
+        self._showJumpRow()
+
+    def _showJumpRow(self):
+        """Scroll to the row of the selected jump."""
+        n = self.align.selected() if self.align is not None else None
+        if n is None or self.jump_axis is None:
+            return
+        picture = self.pictures[0, self.jump_axis]
+        if n in picture.numbers:
+            top = picture.mapTo(self.scroll.widget(), QPoint(0, 0)).y()
+            self.scroll.ensureVisible(0, round(top + picture.rowMiddles()[picture.numbers.index(n)]), 0, 70)
+
+    def _describeGroup(self, n : int) -> str:
+        first, last = self.align.groups[self.align.group(n)]
+        return f"Click to keep {self.align.called(first, last).replace('Section', 'section')} {self.align.stays()}."
+
+    def _clickNumber(self, n : int):
+        if self.align is None:
+            self.goToSection(n)
+        elif self._numberNow(n) is not None:
+            self.align.keep(n)  # the plan has the numbers that are drawn
+
+    def _markPlan(self):
+        """Mark the jumps on the pictures, and the sections that stay."""
+        jumps, kept = [], None
+        if self.align is not None:
+            self.align.markOutside(self.numbers)
+            jumps, kept = self.align.jumps(), self.align.kept()
+        for axis, gutter in self.gutters.items():
+            self.pictures[0, axis].setJumps(jumps)
+            gutter.setKept(kept)
+
+    def _markPreview(self):
+        """Mark the object on the rows of the preview for the plan as it is
+        now. All sections can move alike, which changes no row but the last
+        digits of where its edges are."""
+        shown = {key: cut for key, cut in self.cuts.items() if cut.alignment == PREVIEW}
+        plan = (self.align.source(), dict(self.align.shifts()), self._previewPin()) if shown else None
+        if plan == self.marked:
+            return
+        self.marked = plan
+        for key, cut in shown.items():
+            for i, got in enumerate(self.got[key]):
+                if got not in (None, CANCELED):
+                    self.pictures[key].setMarks(i, self._marksOf(self.sources[self.numbers[i]], cut))
+
+    def _withPreview(self, source):
+        """A section's source with the planned alignment: as far from the cuts
+        of the one it copies as it will be from its own, so that those can stay
+        where they are. Worked out as it will be from what is written, for the
+        same samples (fromCenter). Another group that stays in place then
+        changes nothing here."""
+        copied = self.align.source() if self.align is not None else None
+        if copied not in source.tforms or copied not in self.pins or self.near is None:
+            return source
+        made, there = self._asMade(source)
+        mag = self._magNow(self.near)
+        here = (v * mag for v in self.pins[copied][0])
+        a, b, c, d, e, f = made.tforms[PREVIEW].getList()
+        x, y = (at + away for at, away in zip(here, fromCenter((c, f), there)))
+        made.tforms[PREVIEW] = Transform([a, b, x, d, e, y])
+        return made
+
+    def _asMade(self, source) -> tuple:
+        """A section's source with the planned alignment as it will be written,
+        and the center of the cuts of that one."""
+        made = movedSource(source, self.align.source(), PREVIEW, self.align.shifts().get(source.n, (0, 0)))
+        mag = self._magNow(self.near)
+        return made, tuple(v * mag for v in self._previewPin())
+
+    def _marksOf(self, source, cut) -> list:
+        """Where the object's edges cross a cut on a section. For the preview
+        from the numbers that the new alignment will have, to the last digit:
+        an edge can just touch the cut."""
+        try:
+            if cut.alignment == PREVIEW:
+                source, center = self._asMade(source)
+                cut = replace(cut, center=center)
+            return crossings(self.drawn[source.n].outlines, source.tforms[cut.alignment], cut)
+        except (KeyError, TypeError, ValueError):
+            return []  # for no transform or a bad one, of which the row tells
+
+    def _planChanged(self):
+        """Show another plan: at once with the rows there are moved along the
+        cut, and a moment later as they are when read."""
+        if self.align is None:
+            return
+        self._dropNews()
+        self._markPlan()
+        if not self.cuts or self.redraw_timer.isActive() or self.columns != self._shownAlignments():
+            self.redrawSoon()
+            return
+        for i, n in enumerate(self.numbers):
+            old, new = self.sources[n], self._withPreview(self.sources[n])
+            if placeKey(new, [PREVIEW]) != placeKey(old, [PREVIEW]):
+                self.sources[n] = new
+                self._slide(i)
+        self._markPreview()
+        self.update_timer.start()
+        self._tellSeen()
+
+    def _tellSeen(self):
+        """Tell the panel if the pictures show what is planned now."""
+        if self.align is not None:
+            self.align.setSeen(*self.planSeen())
+
+    def planSeen(self) -> tuple:
+        """Compare the plan with what each row shows.
+
+            Returns:
+                (bool): True if every row shows the plan as it is now
+                (str): or what the user has to do before they can
+        """
+        if not self.cuts:
+            return False, f"There is no preview. Select a trace of {self.align.obj_name}, then choose Side view again."
+        if not self.numbers:
+            return False, "There is no preview. Change Sections under View options."
+        rows = [
+            (self.got[key][i], rowKey(self.sources[n], cut))
+            for key, cut in self.cuts.items() for i, n in enumerate(self.numbers)
+        ]
+        if any(got is CANCELED for got, _ in rows):
+            return False, "The preview is not complete. To read the other sections, click Redraw under View options."
+        return (
+            self.stopped.is_set() and not self.paused and not self.redraw_timer.isActive()
+            and self.columns == self._shownAlignments() and all(got == now for got, now in rows)
+        ), ""
+
+    def _slide(self, index : int):
+        """Show a row of the preview as the one before it, moved."""
+        source = self.sources[self.numbers[index]]
+        if source.n not in self.drawn:
+            return  # nothing is there to move yet
+        now, was = (source.tforms[a].getList() for a in (PREVIEW, self.align.source()))
+        for axis in (ALONG_X, ALONG_Y):
+            before = self.pictures[0, axis].rows[index]
+            if before is not None and self.got[1, axis][index] is not CANCELED:
+                cut = self.cuts[1, axis]
+                by = now[2 + 3 * axis] - was[2 + 3 * axis]
+                self.pictures[1, axis].setRow(index, slidRow(before, by, cut.width), self._marksOf(source, cut))
+                self.got[1, axis][index] = None  # it is still to be read as it is
+
+    def _followNumbers(self) -> bool:
+        """Take the plan's choices along when sections have other numbers.
+
+            Returns:
+                (bool): True if they have, or if some are new or gone
+        """
+        sections = self.series.sections
+        before, now = ({self._fileKey(f): n for n, f in files.items()} for files in (self.draft_files, sections))
+        self.draft_files = dict(sections)
+        if before == now:
+            return False
+        self.align.renumber({n: now[key] for key, n in before.items() if key in now})
+        self.draft = {}
+        return True
+
+    def _refreshDraft(self) -> bool:
+        """Plan again from what the series has now, with the choices kept.
+
+            Returns:
+                (bool): True if it was not what the plan was made from
+        """
+        panel, series, live = self.align, self.series, self._heldSections()
+        changed = self._followNumbers()
+        held = {section.n: section.tforms for section in live}
+        transforms, outlines = {}, {}
+        for n in sorted(series.sections):
+            tforms = held.get(n) or series.data["sections"][n]["tforms"]
+            known = panel.transforms.get(n)
+            if known is not None and not changed and _sameTransforms(tforms, known):
+                transforms[n] = known
+            else:
+                transforms[n] = {name: Transform(tform.getList()) for name, tform in tforms.items()}
+            draft = self.draft.get(n)
+            if draft is None or self._outlinesChanged(n, draft):
+                now = self._readOutlines(n)
+                if draft is not None and now.problem:
+                    # making it says why
+                    now = replace(now, outlines=draft.outlines)
+                draft = self.draft[n] = now
+            found = draft.outlines
+            if found:
+                outlines[n] = found
+        changed = changed or any(transforms[n] is not panel.transforms.get(n) for n in transforms) or (
+            outlines.keys() != panel.outlines.keys() or any(outlines[n] is not panel.outlines[n] for n in outlines)
+        )
+        if changed:
+            with QSignalBlocker(panel):
+                panel.setData(outlines, transforms)
+        return changed
+
+    def planFits(self, read) -> bool:
+        """True if the files have what the plan and its pictures were made
+        from. If not, they are made again from the files, with the choices
+        kept."""
+        panel, index = self.align, self.series.data["sections"]
+        rows = {n: {**row, "tforms": read.transforms[n]} for n, row in read.images.items()}
+        fits = not self._followNumbers() and (
+            read.transforms.keys() == panel.transforms.keys()
+            and read.outlines.keys() == panel.outlines.keys()
+            and panel.source() in read.everywhere()
+            and all(
+                tforms[panel.source()].getList() == panel.transforms[n][panel.source()].getList()
+                for n, tforms in read.transforms.items()
+            )
+            and all(sameOutlines(found, panel.outlines[n], LAST_DIGIT) for n, found in read.outlines.items())
+            and all(
+                imageKey(now) == imageKey(drawn) and now.thickness == drawn.thickness
+                for now, drawn in ((rowSource(self.series, n, rows[n]), drawn) for n, drawn in self.sources.items())
+            )
+        )
+        if fits:
+            # a name that only a file has
+            panel.transforms = read.transforms
+            panel._say()
+        else:
+            # the next preview is made from the series data
+            changed = [
+                n for n, row in rows.items() if not _sameTransforms(row["tforms"], index[n]["tforms"])
+                or any(row[key] != index[n][key] for key in read.images[n])
+            ]
+            for n in changed:
+                tforms = {name: Transform(tform.getList()) for name, tform in rows[n]["tforms"].items()}
+                index[n].update(rows[n], tforms=tforms)
+            self.mainwindow.field.table_manager.updateSections(changed)
+            self._setDraft(read)
+            with QSignalBlocker(panel):
+                panel.setData(read.outlines, read.transforms)
+            self.made = None
+            self.news = "The series changed. Check the preview, then click Make alignment again."
+            self.redraw()
+        return fits
+
+    # ------------------------------------------------------------ alignments
+
     def _alignmentsNow(self) -> tuple:
         """What the two boxes are made from."""
-        return self.series.alignmentNames(), self.objectAlignment()
+        names = self.align.everywhere() if self.align is not None else self.series.alignmentNames()
+        return names, self.objectAlignment()
 
     def _fillAlignments(self):
         """List the alignments there are now, with those chosen shown. One that
         is gone gives way to another, until an undo brings it back."""
         names, own = self._alignmentsNow()
         left, right = self.wanted
+        if self.align is not None:
+            left = self.align.source()
         if left not in names:
             left = next(a for a in (self.series.alignment, "default", *sorted(names)) if a in names)
         if right is not None and right not in names:
             right = own if own in names and own != left else None
-        if (names, own) == self.names and (left, right) == self._shownAlignments():
+        if (names, own) == self.names and (left, right) == (self.left.currentData(), self.right.currentData()):
             return
         self.names = names, own
         order = sorted(names, key=lambda a: (a == "no-alignment", a.lower()))
@@ -944,11 +1494,17 @@ class SideViewWindow(QDockWidget):
                 box.setCurrentIndex(max(0, box.findData(chosen)))
 
     def _shownAlignments(self) -> tuple:
+        if self.align is not None:
+            return self.align.source(), PREVIEW
         return self.left.currentData(), self.right.currentData()
 
     def _chooseAlignment(self, column : int):
         """Note what the user chose for a column. The other one keeps what was
         chosen there, which may be back later."""
+        self._dropNews()
+        if self.align is not None:
+            self.align.setSource(self.left.currentData())
+            return
         self.wanted = list(self.wanted)
         self.wanted[column] = self._shownAlignments()[column]
         self.redrawSoon()
@@ -985,8 +1541,13 @@ class SideViewWindow(QDockWidget):
 
     # ------------------------------------------------------------------ read
 
+    def _askRedraw(self, *_):
+        self._dropNews()
+        self.redraw()
+
     def redrawSoon(self, *_):
         self.redraw_timer.start()
+        self._tellSeen()
 
     def _setExposed(self, shown : bool):
         """Note if the panel can be seen. Qt calls one behind another panel's
@@ -1002,14 +1563,7 @@ class SideViewWindow(QDockWidget):
         self.fieldChanged()
 
     def _busy(self) -> bool:
-        """True while the series is half way through something: its progress
-        bar lets timers in, with the section index, the pixel sizes or the
-        files half done."""
-        series = self.series
-        return (
-            series.sectionPassRunning() or series.seriesStepRunning()
-            or series.jserSaveRunning() or self.mainwindow.seriesTransitionRunning()
-        )
+        return self.mainwindow.seriesBusy()
 
     def _ready(self) -> bool:
         """True if the panel is seen, and the series is at rest. Only then is
@@ -1067,7 +1621,13 @@ class SideViewWindow(QDockWidget):
         self.on = set()
         if self.name is not None:
             self.on = series.sectionsToRead([self.name]) | {s.n for s in live}
+        if self.align is not None:
+            self.align.setUnsaved(series.modified)
+            self._refreshDraft()
         self._pinCuts()
+        self._checkMade()  # a move of the section is drawn before Undo has it
+        if not again and self._alignmentsNow() != self.names:
+            self._dropNews()
         self._fillAlignments()
         self._followRange()
         low, high = sorted((self.first.value(), self.last.value()))
@@ -1075,7 +1635,10 @@ class SideViewWindow(QDockWidget):
         low, high = self.first.value(), self.last.value()  # the last sections may be gone
         self.near = series.sectionOfFile(self.near_file, self.near)
         numbers = [n for n in sorted(series.sections) if low <= n <= high]
-        self.sources = sectionSources(series, live, {*numbers, self.near} - {None})
+        self.sources = {
+            n: self._withPreview(source)
+            for n, source in sectionSources(series, live, {*numbers, self.near} - {None}).items()
+        }
         rows = {self._fileKey(series.sections[n]): n for n in numbers}
         columns = self._shownAlignments()
         cuts = self._cutsNow(columns)
@@ -1093,9 +1656,12 @@ class SideViewWindow(QDockWidget):
             self.pictures[key].setCut(cut, numbers if cut else [], thicknesses if cut else [])
             self.got[key] = [None] * len(numbers)
         self._showThicknesses(thicknesses)
+        if self.align is not None:
+            self._markPlan()
         if new or columns != self.columns:
             self.columns = columns
             self._arrange()
+        self._markPreview()
         self._sayKeys()  # of these columns, before the rows are read
         self.drawn_with = self._controls()
 
@@ -1107,7 +1673,7 @@ class SideViewWindow(QDockWidget):
             ]
             if keys:
                 jobs[i] = keys
-            elif any(self.got[key][i] is not CANCELED for key in cuts) and self._outlinesChanged(n):
+            elif any(self.got[key][i] is not CANCELED for key in cuts) and self._outlinesChanged(n, self.drawn[n]):
                 jobs[i] = []  # its traces alone
         if jobs:
             quiet = not new and len(jobs) <= READ_QUIETLY
@@ -1116,6 +1682,7 @@ class SideViewWindow(QDockWidget):
             self._finish()
         else:
             self._report()
+        self._tellSeen()
 
     def _cutsNow(self, columns : tuple) -> dict:
         """The cuts of these alignments, by the picture that shows each. Notes
@@ -1131,10 +1698,13 @@ class SideViewWindow(QDockWidget):
         for column, alignment in enumerate(columns):
             if alignment is None:
                 continue
-            if alignment not in source.tforms:
-                self.problems.append(f'"{alignment}" has no transform on section {self.near}.')
+            # the preview is cut where the alignment it copies is
+            placed = self.align.source() if alignment == PREVIEW else alignment
+            if placed not in source.tforms or placed not in self.pins:
+                what = "usable transform" if placed in source.tforms else "transform"
+                self.problems.append(f'"{alignment}" has no {what} on section {self.near}.')
                 continue
-            center = tuple(v * source.mag for v in self.pins[alignment][0])
+            center = tuple(v * source.mag for v in self.pins[placed][0])
             for axis in (ALONG_X, ALONG_Y):
                 cuts[column, axis] = Cut(alignment, center, axis, self.width_um.value())
         return cuts
@@ -1158,11 +1728,14 @@ class SideViewWindow(QDockWidget):
         for alignment, tform in tforms.items():
             pin = self.pins.get(alignment)
             # one that an undo brings back has the cut it had
-            if pin is None or alignment in self.unpinned and not np.allclose(pin[1].getList(), tform.getList()):
-                x, y = tform.map(*(v * mag for v in self.place))
-                self.pins[alignment] = (x / mag, y / mag), tform
-            else:
-                self.pins[alignment] = pin[0], tform
+            try:
+                if pin is None or alignment in self.unpinned and not np.allclose(pin[1].getList(), tform.getList()):
+                    x, y = tform.map(*(v * mag for v in self.place))
+                    self.pins[alignment] = (x / mag, y / mag), tform
+                else:
+                    self.pins[alignment] = pin[0], tform
+            except (TypeError, ValueError):
+                continue  # a bad one places nothing, and the others do
         self.unpinned = self.pins.keys() - tforms.keys()
 
     def _showThicknesses(self, thicknesses : list):
@@ -1195,6 +1768,8 @@ class SideViewWindow(QDockWidget):
     @staticmethod
     def _where(cut) -> str:
         x, y = cut.center
+        if cut.alignment == PREVIEW:
+            return "Preview: through the same place."
         if cut.axis == ALONG_X:
             return f"{cut.alignment}: along x, at y = {y:.2f} µm"
         return f"{cut.alignment}: along y, at x = {x:.2f} µm. The upper end is at the right."
@@ -1211,6 +1786,8 @@ class SideViewWindow(QDockWidget):
         if self.drawn_with is None:
             return
         self.wanted, alignments, values = self.drawn_with
+        if self.align is not None:
+            self.align.setSource(alignments[0])
         for box, name in zip((self.left, self.right), alignments):
             with QSignalBlocker(box):
                 box.setCurrentIndex(max(0, box.findData(name)))
@@ -1249,10 +1826,18 @@ class SideViewWindow(QDockWidget):
         except (OSError, ValueError, KeyError) as e:
             return DrawnOutlines([], measured, problem=f"The traces of section {n} could not be read ({e}).")
 
-    def _outlinesChanged(self, n : int) -> bool:
-        """True if a row's marks may not be from the outlines there are now.
-        Their measures do not tell: two shapes can have the same."""
-        drawn, measured, section = self.drawn[n], self._measured(n), self._heldSection(n)
+    def _outlinesNow(self, n : int) -> DrawnOutlines:
+        """The object's outlines on a section now: those it is planned with, if
+        they are still the same, or read again."""
+        known = self.draft.get(n)
+        if known is not None and not known.problem and not self._outlinesChanged(n, known):
+            return known
+        return self._readOutlines(n)
+
+    def _outlinesChanged(self, n : int, drawn : DrawnOutlines) -> bool:
+        """True if these may not be the outlines there are now. Their measures
+        do not tell: two shapes can have the same."""
+        measured, section = self._measured(n), self._heldSection(n)
         if self.name is None:
             return False
         if section is not None:
@@ -1289,10 +1874,13 @@ class SideViewWindow(QDockWidget):
             # since has the disk to itself
             rows = [] if not self._busy() else None
             if keys and rows is not None:
-                with IMAGE_MEMORY.hold(imageBytes(source)):
-                    if stopped.is_set():
-                        return
-                    rows = readRows(source, [cuts[key] for key in keys]) if not self._busy() else None
+                try:
+                    with IMAGE_MEMORY.hold(imageBytes(source)):
+                        if stopped.is_set():
+                            return
+                        rows = readRows(source, [cuts[key] for key in keys]) if not self._busy() else None
+                except Exception as e:  # the row would wait for ever
+                    rows = [Row(problem=f"image not read: {e}") for _ in keys]
             if not stopped.is_set():
                 self.rows_read.emit((stopped, index, source, keys, rows))
 
@@ -1305,8 +1893,8 @@ class SideViewWindow(QDockWidget):
         self.progress.setValue(self.asked - len(jobs))
         self.progress.show()
         self.cancel_button.show()
-        self.result = ""
-        self._say("")
+        self.result = self.news
+        self._say(self.news, problem=False)
         self._setHint(f"Reading {self.asked} sections...")
 
     def _showRows(self, result : tuple):
@@ -1321,20 +1909,20 @@ class SideViewWindow(QDockWidget):
             # files half done, or that number is another section's by now
             self._pause()
             return
-        self.drawn[n] = self._readOutlines(n)
-        outlines = self.drawn[n].outlines
+        self.drawn[n] = self._outlinesNow(n)
         read = dict(zip(keys, rows))
         for key, cut in self.cuts.items():
             if key in read:
                 self.got[key][index] = rowKey(source, cut)
             elif self.got[key][index] in (None, CANCELED):
                 continue
-            tform = source.tforms.get(cut.alignment)
-            marks = crossings(outlines, tform, cut) if tform is not None else []
+            marks = self._marksOf(source, cut)
             if key in read:
                 self.pictures[key].setRow(index, read[key], marks)
             else:
                 self.pictures[key].setMarks(index, marks)
+        if self.align is not None and placeKey(self.sources[n], [PREVIEW]) != placeKey(source, [PREVIEW]):
+            self._slide(index)  # another plan was chosen since
         self.waiting.discard(index)
         self.progress.setValue(self.asked - len(self.waiting))
         if not self.waiting:
@@ -1358,6 +1946,7 @@ class SideViewWindow(QDockWidget):
         """End a read, and look once more for what changed while it read."""
         self._endRead()
         self._report()
+        self._tellSeen()
         self.update_timer.start()
 
     def _report(self):
@@ -1375,9 +1964,9 @@ class SideViewWindow(QDockWidget):
             problems[1:] = [f"There are {len(problems) - 1} more problems."]
         # a message about something else stays: a row read again is no news
         about_this = self.message == self.result
-        self.result = " ".join(problems)
+        self.result = " ".join(problems) or self.news
         if about_this and self.message != self.result:
-            self._say(self.result)
+            self._say(self.result, problem=bool(problems))
         gap = any(self.pictures[key].hasGap() for key in self.cuts)
         hint = (
             "Click a row to go to that section." + (" Hatched: no image there." if gap else "")
@@ -1416,7 +2005,8 @@ class SideViewWindow(QDockWidget):
             for key in self.jobs[index] or self.cuts:
                 self.got[key][index] = CANCELED
                 self.pictures[key].setRow(index, None, [])
-        self.canceled = f"Canceled: {len(self.waiting)} of {self.asked} sections were not read."
+        word = "Canceled" if self.align is None else "Stopped"
+        self.canceled = f"{word}: {len(self.waiting)} of {self.asked} sections were not read."
         self._finish()
 
     # ------------------------------------------------------------------ show
@@ -1434,6 +2024,16 @@ class SideViewWindow(QDockWidget):
         self.message_label.setText(text)
         self.message_label.setVisible(bool(text))
         self.warning.setVisible(bool(text) and problem)
+
+    def _dropNews(self):
+        """Something else was done here since."""
+        self.made = None
+        if self.news:
+            if self.message == self.news:
+                self._say("")
+            if self.result == self.news:
+                self.result = ""
+            self.news = ""
 
     def _setHint(self, text : str):
         self.hint = text
@@ -1476,6 +2076,7 @@ class SideViewWindow(QDockWidget):
             self._followRange()
         self._markCurrent()
         self._sayKeys()
+        self._checkMade()
         self.update_timer.start()
 
     def _markCurrent(self):
@@ -1486,17 +2087,24 @@ class SideViewWindow(QDockWidget):
             for gutter in self.gutters.values():
                 gutter.update()
 
-    def _sayKeys(self):
+    def _sayKeys(self) -> bool:
         """Say what the arrow keys do to the section in the field, while it
-        shows the object's own alignment and so do the pictures."""
+        shows the object's own alignment and so do the pictures.
+
+            Returns:
+                (bool): True if the line is about the same as before
+        """
         series, field = self.series, self.mainwindow.field
         section = field.section
         own = self.objectAlignment()
-        about = own == series.alignment != "no-alignment" and own in {cut.alignment for cut in self.cuts.values()}
+        about = (
+            self.align is None and own == series.alignment != "no-alignment"
+            and own in {cut.alignment for cut in self.cuts.values()}
+        )
         self.keys_row.setVisible(about)
         if not about:
-            self.told, self.pressed = None, False
-            return
+            self.told = None
+            return False
         selected = [*section.selected_traces, *section.selected_ztraces]
         deselect = unlock = False
         # the same as the field refuses, in the same order (translate)
@@ -1518,12 +2126,15 @@ class SideViewWindow(QDockWidget):
         else:
             text = f"Arrow keys move section {section.n}, image and traces together."
         told = [section, *selected]
-        if text != self.keys_label.text() or not sameItems(told, self.told):
-            self.pressed = False  # that was about something else
+        same = text == self.keys_label.text() and sameItems(told, self.told)
+        if not same:
+            self.unlock_button.drop()
+            self.deselect_button.drop()
         self.told = told
         self.keys_label.setText(text)
         self.deselect_button.setVisible(deselect)
         self.unlock_button.setVisible(unlock)
+        return same
 
     def _unlock(self):
         self._act(self.unlock_button, self.mainwindow.field.unlockSection)
@@ -1532,20 +2143,26 @@ class SideViewWindow(QDockWidget):
         self._act(self.deselect_button, self.mainwindow.field.deselectAllTraces)
 
     def _act(self, button, command):
-        """Do what a button beside the line says, if the line has named the
-        same section and selection ever since the button went down, and the
-        field still has them. If not, nothing happens."""
-        self._sayKeys()
-        if self.pressed and not button.isHidden():
+        """Do what a button beside the line says, if the field still has the
+        section and the selection that the line names. If not, nothing
+        happens."""
+        if self._sayKeys() and not button.isHidden():
             command()
             self._sayKeys()
         self.mainwindow.field.setFocus()
 
-    def goToSection(self, n : int):
-        """Show the section drawn as n in the field."""
+    def goToSection(self, n : int, focus=True):
+        """Show the section drawn as n in the field.
+
+            Params:
+                n (int): its number at the last redraw
+                focus (bool): False to leave the keys where they are
+        """
+        self._dropNews()
         self._say(self.result)
-        # so the next key acts on the field, not on a number left in a box
-        self.mainwindow.field.setFocus()
+        if focus:
+            # so the next key acts on the field, not on a number left in a box
+            self.mainwindow.field.setFocus()
         now = self._numberNow(n)
         if now is None:
             self._say(f"Section {n} is no longer in the series.")
@@ -1561,6 +2178,7 @@ class SideViewWindow(QDockWidget):
     def closeEvent(self, event):
         self.cancel()
         self.told = None
+        self._closeAlign()
         super().closeEvent(event)
 
     def seriesClosed(self):
