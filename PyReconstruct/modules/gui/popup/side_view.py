@@ -980,6 +980,8 @@ class SideViewWindow(QDockWidget):
         # bar that comes and goes with the height could switch on and off without
         # end
         scroll.setVerticalScrollBar(PictureBar())
+        # each row is at another place then
+        scroll.verticalScrollBar().rangeChanged.connect(lambda *_: self.jump_timer.start())
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         # and none along the bottom: the panel is never narrower than two cuts
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1130,8 +1132,10 @@ class SideViewWindow(QDockWidget):
             self.only = only
             self._showCuts()
             self.jump_timer.start()
+        # of the cut that is shown: the other one keeps the width it had then
         squeezed = only is not None and all(
-            picture.leastHeight(LOWEST_ROW) <= room for picture in self.pictures.values() if picture.cut is not None
+            picture.leastHeight(LOWEST_ROW) <= room
+            for (_, axis), picture in self.pictures.items() if axis == only and picture.cut is not None
         )
         room = max(0, room - CutPicture.AXIS)
         for picture in self.pictures.values():
