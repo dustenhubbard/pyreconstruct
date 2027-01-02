@@ -2319,10 +2319,10 @@ complete. To complete it, click **Redraw** in **View options**.
   image under the same name, click **Redraw** and look at the preview again.
 - Save the series before you make an alignment. Do not let another program change
   the files of the series while the series is open in PyReconstruct. If it does,
-  some of its changes or some of your edits can be lost.
+  you can lose some of your edits or some changes from the other program.
 - **Make alignment** saves your edits, but it does not write over a change that it
-  finds. If another program writes a file at that same moment, its change can be
-  lost.
+  finds. If another program writes a file at that same moment, PyReconstruct can
+  overwrite the other change.
 - The message **Another program changed files of this series** tells you if
   PyReconstruct made the alignment. It also gives the folder that contains the
   files. **CAUTION: Before you do anything else in PyReconstruct, copy this whole
@@ -2330,7 +2330,10 @@ complete. To complete it, click **Redraw** in **View options**.
   PyReconstruct can replace or delete files there.**
 - After you copy the folder, examine your latest edits. Some of them can be
   missing from the folder or from the window.
-- If an error stops PyReconstruct, the new alignment can be incomplete.
+- If an error stops **Make alignment**, you get the message **An error stopped
+  PyReconstruct**. It tells you to copy the same folder, because PyReconstruct does
+  not know if another program changed the files. Copy the folder first. The new
+  alignment can be incomplete.
 - If PyReconstruct kept copies of some section files, the message gives the name of
   their folder. That folder is beside the folder that you copied. Some section
   files can then have the new alignment although the command stopped.

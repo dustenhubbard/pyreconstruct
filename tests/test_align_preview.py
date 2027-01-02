@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QStyle, QWidget
@@ -1527,7 +1527,7 @@ def test_make_does_not_write_over_a_file_changed_outside(view, window, main_wind
     held = {section.n: section for section in (field.section, field.b_section)}
     assert held[edited].tform.getList() == planned and series.modified
     assert main_window_dialogs.notices == [warning(series)]
-    # as it says: after a save, which keeps what the window has
+    # a save of the window's edits lets it go on
     window.saveToJser()
     settle(view)
     press(view.align.make_button)
@@ -1549,13 +1549,15 @@ def test_make_does_not_write_over_a_series_file_changed_outside(view, window, ma
 
 NOT_MADE = "PyReconstruct did not make the alignment."
 MADE = 'PyReconstruct made the alignment "d1", but the changed files may not have it.'
-INCOMPLETE = 'An error stopped PyReconstruct. The new alignment "d1" may be incomplete.'
+INCOMPLETE = 'The new alignment "d1" may be incomplete.'
 
 
-def warning(series, result=NOT_MADE) -> str:
-    """The one message of a change by another program, in full."""
+def warning(series, result=NOT_MADE, error=False) -> str:
+    """The one message of a change by another program, or of an error, in full."""
     text = (
-        f"Another program changed files of this series. {result}\n\n"
+        f"An error stopped PyReconstruct. {result} Another program may have changed files of this series.\n\n"
+        if error else f"Another program changed files of this series. {result}\n\n"
+    ) + (
         "Before you do anything else in PyReconstruct, copy this whole folder to a different place:\n"
         f"{series.getwdir()}\n\n"
         "If you go to a different section, save or close, PyReconstruct can replace or delete files there.\n\n"
@@ -1860,7 +1862,9 @@ def test_a_change_during_the_switch_is_in_the_copy_too(
             window.makeAlignment()
     else:
         window.makeAlignment()
-    assert main_window_dialogs.notices == [warning(series, INCOMPLETE if late == "an error" else MADE)]
+    assert main_window_dialogs.notices == [
+        warning(series, INCOMPLETE, error=True) if late == "an error" else warning(series, MADE)
+    ]
     assert series.modified
     copy, jser = shutil.copytree(series.getwdir(), tmp_path / "copy"), series.jser_fp
     assert {name: (copy / name).read_bytes() for name in theirs} == theirs
@@ -1875,20 +1879,230 @@ def test_a_change_during_the_switch_is_in_the_copy_too(
     assert ("d1" in saved["tforms"]) == (then == "save" and late != "an error")
 
 
-@pytest.mark.parametrize("error", ["of the switch", "of the writing"])
-def test_an_error_alone_is_not_laid_to_another_program(view, window, main_window_dialogs, monkeypatch, error):
-    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
+ERRORS = [
+    "first check", "save", "reading", "later check", "writing", "putting back", "menus", "switch", "last check",
+]
+
+
+@pytest.mark.parametrize("changed", [None, "the series file", "an open section", "a section not open"])
+@pytest.mark.parametrize("where", ERRORS)
+def test_each_error_has_the_message(view, window, main_window_dialogs, monkeypatch, tmp_path, where, changed):
+    """Also if nothing was changed: what the files hold is not known then. A
+    change that comes with the error is in the copy of the folder, whatever
+    the program knows of it."""
+    from PyReconstruct.modules.datatypes import moved_alignment, trace_import_rollback
+    moveOther(window)
+    settle(view)
+    series, theirs = window.series, []
+    path = {
+        None: None, "the series file": series.filepath, "an open section": series.presentSection(SHOWN),
+        "a section not open": series.presentSection(3),
+    }[changed]
 
     def fails(*args, **how):
+        if path is not None and not theirs:
+            theirs.append(leaveMark(path))
         raise OSError("No space left on device")
 
-    if error == "of the switch":
-        monkeypatch.setattr(window.field, "changeAlignment", fails)
-    else:
-        monkeypatch.setattr(RealignRollback, "write", fails)
-    with pytest.raises(OSError):
+    target, name = {
+        "first check": (window, "_refuseOutsideChange"),
+        "save": (window, "saveAllData"),
+        "reading": (moved_alignment, "ReadSections"),
+        "later check": (view, "planFits"),
+        "writing": (moved_alignment.RealignRollback, "write"),
+        "putting back": (trace_import_rollback, "_atomicCopy"),
+        "menus": (window, "createContextMenus"),
+        "switch": (window.field, "changeAlignment"),
+        "last check": (window, "_changedSinceMade"),
+    }[where]
+    monkeypatch.setattr(target, name, fails)
+    if where == "putting back":
+        write = moved_alignment.RealignRollback.write
+
+        def writing(self, section):
+            if section.n == 15:
+                raise OSError("No space left on device")
+            write(self, section)
+
+        monkeypatch.setattr(moved_alignment.RealignRollback, "write", writing)
+    with pytest.raises(OSError, match="No space"):
         window.makeAlignment()
-    assert main_window_dialogs.notices == []
+    made = where in ("menus", "switch", "last check")
+    assert main_window_dialogs.notices == [warning(series, INCOMPLETE if made else NOT_MADE, error=True)]
+    assert series.modified  # so that a close asks first
+    if path is not None:
+        copy = shutil.copytree(series.getwdir(), tmp_path / "copy")
+        assert [(copy / Path(path).name).read_bytes()] == theirs
+
+
+def brokenOnce(monkeypatch, target, name, when=lambda *args: True):
+    """Let a step fail the first time that this is so, after it is done, and
+    give the error."""
+    does, error, left = getattr(target, name), RuntimeError(f"{name} failed"), [True]
+
+    def fails(*args, **how):
+        value = does(*args, **how)
+        if left and when(*args):
+            left.clear()
+            raise error
+        return value
+
+    monkeypatch.setattr(target, name, fails)
+    return error
+
+
+@pytest.mark.parametrize("second", ["the panel", "the menus", "both"])
+def test_a_second_error_hides_neither_the_message_nor_the_first(view, window, main_window_dialogs, monkeypatch, second):
+    from PyReconstruct.modules.datatypes import moved_alignment
+    moveOther(window)
+    settle(view)
+    first = OSError("No space left on device")
+
+    def fails(*args):
+        if second != "the panel":
+            brokenOnce(monkeypatch, window, "seriesModified")
+        raise first
+
+    monkeypatch.setattr(moved_alignment.RealignRollback, "write", fails)
+    if second != "the menus":
+        brokenOnce(monkeypatch, view.align, "setWorking", lambda on: not on)
+    with pytest.raises(OSError) as raised:
+        window.makeAlignment()
+    assert raised.value is first
+    assert main_window_dialogs.notices == [warning(window.series, error=True)]
+    assert not view.align.working and window.series.modified
+
+
+@pytest.mark.parametrize("step, result", [
+    ("_refuseWhileBusy", NOT_MADE), ("name", NOT_MADE), ("source", NOT_MADE), ("working", NOT_MADE),
+    ("idle", INCOMPLETE),
+])
+def test_an_error_around_the_work_has_the_message_too(view, window, main_window_dialogs, monkeypatch, step, result):
+    """And it says what there is of the alignment, and the panel can be used."""
+    moveOther(window)
+    settle(view)
+    plan, series = view.align, window.series
+    if step in ("working", "idle"):
+        error = brokenOnce(monkeypatch, plan, "setWorking", lambda on: on == (step == "working"))
+    else:
+        error = brokenOnce(monkeypatch, window if step.startswith("_") else plan, step)
+    with pytest.raises(RuntimeError) as raised:
+        window.makeAlignment()
+    assert raised.value is error and not plan.working
+    assert main_window_dialogs.notices == [warning(series, result, error=True)]
+    assert all(("d1" in series.loadSection(n).tforms) == (step == "idle") for n in series.sections)
+
+
+def test_an_error_after_the_message_does_not_show_it_again(view, window, main_window_dialogs, monkeypatch):
+    moveOther(window)
+    settle(view)
+    save = window.saveAllData
+
+    def saving():
+        save()
+        leaveMark(window.series.filepath)
+
+    monkeypatch.setattr(window, "saveAllData", saving)
+    error = brokenOnce(monkeypatch, view.align, "setWorking", lambda on: not on)
+    with pytest.raises(RuntimeError) as raised:
+        window.makeAlignment()
+    assert raised.value is error and not view.align.working
+    assert main_window_dialogs.notices == [warning(window.series)]
+    # the next click is a new one
+    with pytest.raises(OSError):
+        monkeypatch.setattr(window, "saveAllData", lambda: (_ for _ in ()).throw(OSError("again")))
+        monkeypatch.setattr(window, "_refuseOutsideChange", lambda *args: False)
+        window.makeAlignment()
+    assert main_window_dialogs.notices[1:] == [warning(window.series, error=True)]
+
+
+@pytest.mark.parametrize("fails", [
+    (), ("the focus",), ("the menus",), ("the menus", "the focus"), ("the box",), ("the menus", "the box"),
+])
+def test_an_error_near_the_message_shows_it_once_and_hides_no_first_error(view, window, monkeypatch, fails):
+    """The real message, when a save found a change. What fails is the window
+    before it, the message itself, or the focus after OK."""
+    from PyReconstruct.modules.gui.main import main_window as module
+    from PyReconstruct.modules.gui.utils import utils
+    monkeypatch.setattr(module, "notify", utils.notify)
+    moveOther(window)
+    settle(view)
+    boxes, errors = [], {}
+    save = window.saveAllData
+
+    def saving():
+        save()
+        leaveMark(window.series.filepath)
+
+    def box(parent, title, text, *buttons):
+        if "the box" in fails and "the box" not in errors:
+            errors["the box"] = RuntimeError("the box")
+            raise errors["the box"]
+        boxes.append(text)
+        if "the focus" in fails:
+            errors["the focus"] = brokenOnce(monkeypatch, window, "activateWindow")
+
+    monkeypatch.setattr(window, "saveAllData", saving)
+    monkeypatch.setattr(utils, "user_is_present", lambda: True)
+    monkeypatch.setattr(utils, "mainwindow", window)
+    monkeypatch.setattr(QMessageBox, "information", box)
+    if "the menus" in fails:
+        errors["the menus"] = brokenOnce(monkeypatch, window, "seriesModified")
+    if fails:
+        with pytest.raises(RuntimeError) as raised:
+            window.makeAlignment()
+        assert raised.value is errors[fails[0]]
+    else:
+        window.makeAlignment()
+    # one that did not show comes after all
+    assert boxes == [warning(window.series, error="the box" in fails)]
+    assert not view.align.working and window.series.modified
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_a_notice_says_that_it_was_seen_before_the_steps_after_it(monkeypatch, capsys, present):
+    from PyReconstruct.modules.gui.utils import utils
+    done = []
+
+    def step(name):
+        return lambda *args: done.append(name)
+
+    monkeypatch.setattr(utils, "user_is_present", lambda: present)
+    monkeypatch.setattr(utils, "is_unattended", lambda: False)
+    monkeypatch.setattr(utils, "mainwindow", SimpleNamespace(activateWindow=step("after")))
+    monkeypatch.setattr(QMessageBox, "information", step("box"))
+    monkeypatch.setattr("builtins.input", step("after"))
+    utils.notify("text", shown=step("shown"))
+    assert done == (["box"] if present else []) + ["shown", "after"]
+    assert capsys.readouterr().out == ("" if present else "text\n")
+
+
+@pytest.mark.parametrize("fails", ["the changed file", "a different file"])
+def test_a_change_that_the_save_found_has_the_message_if_a_file_does_not_read_next(
+    view, window, main_window_dialogs, monkeypatch, fails,
+):
+    from PyReconstruct.modules.datatypes import trace_id
+    moveOther(window)
+    settle(view)
+    series, save, theirs = window.series, window.saveAllData, []
+    path = series.filepath
+    locked = path if fails == "the changed file" else series.presentSection(SHOWN)
+    beforeReplacing(monkeypatch, path, lambda: theirs.append(leaveMark(path)))
+
+    def opening(file, *args, **how):
+        if str(file) == locked:
+            raise PermissionError(13, "Permission denied")
+        return open(file, *args, **how)
+
+    def saving(*args, **how):
+        save(*args, **how)
+        monkeypatch.setattr(trace_id, "open", opening, raising=False)
+
+    monkeypatch.setattr(window, "saveAllData", saving)
+    with pytest.raises(PermissionError):
+        window.makeAlignment()
+    assert [Path(path).read_bytes()] == theirs
+    assert main_window_dialogs.notices == [warning(series, error=True)] and series.modified
 
 
 @pytest.mark.parametrize("stop", [
@@ -1937,23 +2151,40 @@ def test_the_message_shows_for_each_stop_by_another_program(view, window, main_w
     else:
         with pytest.raises(error):
             window.makeAlignment()
-    assert main_window_dialogs.notices == [warning(series)] and series.modified and series.alignment == "default"
+    assert main_window_dialogs.notices == [warning(series, error=error is not None)]
+    assert series.modified and series.alignment == "default"
     assert ("kept copies" in warning(series)) == (stop in ("a full disk", "it is not taken back"))
 
 
-def test_the_message_fits_on_a_low_screen(window, monkeypatch):
-    """800 pixels high, with paths as long as macOS has them."""
+@pytest.mark.parametrize("error", [False, True])
+@pytest.mark.parametrize("name, times", [
+    ("a folder name of forty characters or so", 24), ("MWM-LONGITUDINAL", 54), ("MWM-LONGITUDINAL", 240),
+    # names that take a line each, in a path that is not so long
+    ("W" * 15, 27), ("W" * 15, 60), ("W" * 25 + " x", 24), ("W" * 198, 3), ("i" * 40, 48), ("\u6f22" * 12, 60),
+])
+def test_the_message_fits_on_a_low_screen(window, monkeypatch, error, name, times):
+    """800 pixels high, with paths as long as macOS has them, and longer."""
     from PyReconstruct.modules.gui.main import main_window as module
-    said, folder = [], "/Users/" + "/".join(["a folder name of forty characters or so"] * 24)
-    monkeypatch.setattr(module, "notify", said.append)
+    said, folder = [], "/Users/" + "/".join([name] * times)
+    monkeypatch.setattr(module, "notify", lambda text, **how: said.append(text))
     monkeypatch.setattr(window.series, "getwdir", lambda: f"{folder}/.PLAN")
     read = SimpleNamespace(rollback=SimpleNamespace(kept=f"{folder}/.import-copies-abcdefgh"))
-    window._tellOfOutside(read)
-    assert len(folder) > 900
+    window._tellOfOutside(read, error=error)
+    # both ends of it, to find it
+    first, last = said[0].split("\n\n")[1].split("\n")[1].split("…")
+    assert f"{folder}/.PLAN".startswith(first) and f"{folder}/.PLAN".endswith(last)
+    assert min(len(first), len(last)) > 100
     box = QMessageBox(QMessageBox.Information, "PyReconstruct", said[0], QMessageBox.Ok)
     box.show()
-    assert box.height() <= 740 and box.rect().contains(box.button(QMessageBox.Ok).geometry())
+    assert box.height() <= 740
+    button, screen = box.button(QMessageBox.Ok), box.screen().availableGeometry()
+    assert screen.contains(QRect(button.mapToGlobal(QPoint(0, 0)), button.size()))
     box.close()
+
+
+def test_a_path_that_is_not_long_is_whole(window):
+    for path in ("/a", "C:/Users/someone/Documents/series/.PLAN", "/" + "a folder name/" * 18):
+        assert window._endsOfPath(path) == path
 
 
 def test_a_save_a_page_turn_and_a_close_look_at_no_more_files(window, monkeypatch):

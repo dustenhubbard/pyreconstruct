@@ -382,8 +382,10 @@ class DialogRecorder:
         self.view_off_image_responses = []
         self.view_off_image_prompts = 0
 
-    def notify(self, message, *args, **kwargs):
+    def notify(self, message, *args, shown=None, **kwargs):
         self.notices.append(message)
+        if shown:
+            shown()
 
     def noUndoWarning(self, *args, **kwargs):
         return self.undo_warning_accepted

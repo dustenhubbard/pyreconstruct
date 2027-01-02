@@ -10,11 +10,13 @@ import shutil
 import struct
 import traceback
 from contextlib import contextmanager, suppress
+from types import SimpleNamespace
 from time import monotonic
 
 from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QKeyCombination, QObject, QTimer
 from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QLabel
 
 from .main_imports import *
 
@@ -4474,68 +4476,112 @@ class MainWindow(QMainWindow):
         except OSError:  # it is another file, or none
             return os.path.isdir(self.series.getwdir())
 
-    def _tellOfOutside(self, read=None, result="PyReconstruct did not make the alignment."):
-        """Say that another program changed the series, and what to do first.
+    @staticmethod
+    def _endsOfPath(path, lines=16, line=290):
+        """A path, or its two ends if it takes more lines than that in a notice
+        on a screen of 800 x 800 pixels. OK stays on the screen then."""
+        box = QMessageBox(text=path)  # not shown. Its label has the font of a notice
+        text = box.findChild(QLabel, "qt_msgbox_label")
+        text.setWordWrap(True)
+        metrics = text.fontMetrics()
+        for room in range(lines, 0, -1):
+            ends = metrics.elidedText(path, Qt.ElideMiddle, room * line)
+            text.setText(ends)
+            if text.heightForWidth(line) <= lines * metrics.lineSpacing():
+                break
+        return ends
+
+    def _tellOfOutside(self, read=None, result="PyReconstruct did not make the alignment.", error=False):
+        """Say that another program changed the series, or that an error stopped
+        the work and one may have, and what to do first.
         Not what it changed, or what a save keeps: nobody has checked that.
 
             Params:
                 read (ReadSections): what the alignment was begun from, if it was
                 result (str): what there is of it
+                error (bool): True after any error. What the files hold then is
+                    not known, and a look at them can fail too
         """
-        # a close asks then, and a save writes the series file
-        self.seriesModified(True)
+        folder = self._endsOfPath(str(self.series.getwdir()))
         copies = read and read.rollback and read.rollback.kept
         if copies:
             result += " Some section files may still have it."
-        notify(
-            f"Another program changed files of this series. {result}\n\n"
+        text = (
+            (f"An error stopped PyReconstruct. {result} Another program may have changed files of this series.\n\n"
+             if error else f"Another program changed files of this series. {result}\n\n") +
             "Before you do anything else in PyReconstruct, copy this whole folder to a different place:\n"
-            f"{self.series.getwdir()}\n\n"
+            f"{folder}\n\n"
             "If you go to a different section, save or close, PyReconstruct can replace or delete files there.\n\n"
             "Your latest edits may not all be in that folder or in this window. Check them."
             # by its name alone: two long paths are higher than a small screen
             + (f"\n\nPyReconstruct kept copies of some section files in {os.path.basename(copies)}, beside that folder."
                if copies else "")
         )
+        def shown():
+            self.told_of_outside = True
+
+        try:
+            # a close asks then, and a save writes the series file
+            self.seriesModified(True)
+        except Exception as error:
+            try:
+                notify(text, shown=shown)
+            finally:
+                raise error
+        notify(text, shown=shown)
 
     def makeAlignment(self):
-        """Make the alignment that is planned in the side view, and show it."""
-        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
-        field, series, view = self.field, self.series, self.side_view
+        """Make the alignment that is planned in the side view, and show it.
+        After any error, say which folder to copy first."""
+        view, series = self.side_view, self.series
         plan = view.align
-        if plan.working or self._refuseWhileBusy() or refuseWhileHeld(field):
+        if plan.working:
             return
+        making = SimpleNamespace(plan=plan, alignment=None, read=None, made=False)
+        self.told_of_outside = False
+        try:
+            self._makeAlignment(making)
+        except Exception as error:
+            # each step here can fail as well, and hides neither the next one
+            # nor the first error
+            try:
+                self._endMaking(plan)
+            finally:
+                try:
+                    if self.series is series and not self.told_of_outside:
+                        if making.made:
+                            self._tellOfOutside(
+                                result=f'The new alignment "{making.alignment}" may be incomplete.', error=True,
+                            )
+                        else:
+                            self._tellOfOutside(making.read, error=True)
+                finally:
+                    raise error
+
+    def _endMaking(self, plan):
+        """Give the choices of the plan back, if it is still there."""
+        if self.side_view.align is plan:
+            plan.setWorking(False)
+
+    def _makeAlignment(self, making):
+        """Write the alignment, and show it.
+
+            Params:
+                making (SimpleNamespace): gets the name, what the alignment was
+                    begun from, and if it is made, for an error's message
+        """
+        field, series, view, plan = self.field, self.series, self.side_view, making.plan
+        if self._refuseWhileBusy() or refuseWhileHeld(field):
+            return
+        name = making.alignment = plan.name()
+        source = plan.source()
         if not view.planSeen()[0] or self._refuseOutsideChange():
             return
-        name, source = plan.name(), plan.source()
         plan.setWorking(True)
-        read = None
-        try:
-            with self._keepingOutside() as refused:
-                self.saveAllData()
-            if self._refuseOutsideChange(refused):
-                return
-            read = ReadSections(series, plan.obj_name)
-            if self.series is not series or view.align is not plan:
-                return
-            # what was read has the change then, and this window's edits not
-            if self._refuseOutsideChange():
-                return
-            if not view.planFits(read) or name in plan.takenNames():
-                if self._changedOnDisk():
-                    self._tellOfOutside()
-                return  # the panel says which
-            changed = addMovedAlignment(series, read, name, source, plan.shifts(), field.series_states)
-        except Exception:
-            if self.series is series and (
-                self._changedOnDisk() if read is None
-                else read.stopped or read.rollback is not None and read.rollback.theirs
-            ):
-                self._tellOfOutside(read)
-            raise
-        finally:
-            if view.align is plan:
-                plan.setWorking(False)
+        begun, changed = self._writePlanned(making, source)
+        self._endMaking(plan)
+        if not begun:
+            return
         if changed is not None:
             replaced = self._keptFromOutside([series] if changed.n is None else [])
             # a section in the field that is one of them keeps its edits. Before
@@ -4543,7 +4589,7 @@ class MainWindow(QMainWindow):
             if all(part is series for part in replaced):
                 field.reload()
             field.table_manager.updateSections(series.sections.keys())
-            self._tellOfOutside(read)
+            self._tellOfOutside(making.read)
             return
         # new here, so its first adjustment by hand has nothing to preserve
         field.profile_adjustments["alignment", name] = source
@@ -4551,21 +4597,44 @@ class MainWindow(QMainWindow):
         # this reads the section again, with no trace selected: with one
         # selected, shown or hidden, the arrow keys would move the trace and
         # not the section
-        try:
-            with self._keepingOutside() as refused:
-                self.changeAlignment(name, overwrite=True)
-        except Exception:
-            if refused or self._changedSinceMade(read):
-                self._tellOfOutside(result=f'An error stopped PyReconstruct. The new alignment "{name}" may be incomplete.')
-            raise
+        with self._keepingOutside() as refused:
+            self.changeAlignment(name, overwrite=True)
         view.alignmentMade(source, name)
         # the progress dialogs leave no window active, and the keys go nowhere
         self.activateWindow()
         field.setFocus()
-        if self._keptFromOutside(refused) or self._changedSinceMade(read):
+        if self._keptFromOutside(refused) or self._changedSinceMade(making.read):
             self._tellOfOutside(
                 result=f'PyReconstruct made the alignment "{name}", but the changed files may not have it.'
             )
+
+    def _writePlanned(self, making, source : str) -> tuple:
+        """Save, read the files and write the planned alignment to them.
+
+            Returns:
+                (bool): False if it was not begun, and a notice or the panel
+                    says why
+                (_Changed): another program's change that stopped it, or None
+        """
+        from PyReconstruct.modules.datatypes.moved_alignment import ReadSections, addMovedAlignment
+        field, series, view, plan = self.field, self.series, self.side_view, making.plan
+        with self._keepingOutside() as refused:
+            self.saveAllData()
+        if self._refuseOutsideChange(refused):
+            return False, None
+        read = making.read = ReadSections(series, plan.obj_name)
+        if self.series is not series or view.align is not plan:
+            return False, None
+        # what was read has the change then, and this window's edits not
+        if self._refuseOutsideChange():
+            return False, None
+        if not view.planFits(read) or making.alignment in plan.takenNames():
+            if self._changedOnDisk():
+                self._tellOfOutside()
+            return False, None  # the panel says which
+        changed = addMovedAlignment(series, read, making.alignment, source, plan.shifts(), field.series_states)
+        making.made = changed is None
+        return True, changed
 
     def openSideView(self, *_, compare=None, trace=None, read=None):
         """Show a cut down through the stack at the selected trace, or at the
