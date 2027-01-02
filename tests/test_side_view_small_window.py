@@ -211,6 +211,13 @@ def test_a_cut_that_is_not_shown_is_read_and_counts(view, window, monkeypatch): 
     assert view.pictures[0, sv.ALONG_Y].jumps == view.pictures[0, sv.ALONG_X].jumps != []
 
 
+def rowSeen(view, axis, n=16):  # noqa: F811
+    """True if the row of a section is in the part of the pictures in view."""
+    picture, area = view.pictures[0, axis], view.scroll.viewport()
+    y = picture.mapTo(area, QPoint(0, round(picture.rowMiddles()[picture.numbers.index(n)]))).y()
+    return 0 <= y <= area.height()
+
+
 def test_rows_of_a_set_height_scroll_to_the_jump_in_the_one_cut(view, window):  # noqa: F811
     resize(window, SMALL)
     view.stretch.setCurrentIndex(view.stretch.findData(20))
@@ -218,18 +225,37 @@ def test_rows_of_a_set_height_scroll_to_the_jump_in_the_one_cut(view, window):  
     settle(view)
     rest(view)
 
-    def seen(axis):
-        picture, area = view.pictures[0, axis], view.scroll.viewport()
-        y = picture.mapTo(area, QPoint(0, round(picture.rowMiddles()[16]))).y()
-        return 0 <= y <= area.height()
-
     assert cutsShown(view) == [sv.ALONG_Y] and view.scroll.verticalScrollBar().maximum() > 0
-    assert seen(sv.ALONG_Y)
+    assert rowSeen(view, sv.ALONG_Y)
     view.scroll.verticalScrollBar().setValue(0)
     press(view.choosers[sv.ALONG_X])
     rest(view)
-    assert cutsShown(view) == [sv.ALONG_X] and seen(sv.ALONG_X)
+    assert cutsShown(view) == [sv.ALONG_X] and rowSeen(view, sv.ALONG_X)
     assert view.chooser.visibleRegion().boundingRect().height() == view.chooser.height()  # it does not scroll
+
+
+def test_the_selected_jump_stays_in_view_when_the_rows_get_higher(view, window):  # noqa: F811
+    resize(window, SMALL)
+    select(view, 1)
+    settle(view)
+    rest(view)
+    bar, before = view.scroll.verticalScrollBar(), 0
+    for change in (
+        lambda: view.stretch.setCurrentIndex(view.stretch.findData(20)),
+        lambda: view.width_um.setValue(0.7 * view.width_um.value()),
+    ):
+        change()
+        settle(view)
+        rest(view)
+        assert bar.maximum() > before and rowSeen(view, sv.ALONG_Y)
+        before = bar.maximum()
+    # a place that was scrolled to stays, if no height changes
+    bar.setValue(0)
+    view.marks.click()
+    view.redraw()
+    settle(view)
+    rest(view)
+    assert bar.value() == 0 and not rowSeen(view, sv.ALONG_Y)
 
 
 def test_another_alignment_to_copy_can_turn_the_selected_jump(window):  # noqa: F811
@@ -417,6 +443,37 @@ def test_rows_are_no_lower_where_their_width_still_makes_the_cut_scroll(many, vi
         assert row == pytest.approx(3.3, abs=0.05) if fits else row > 3.99
         found.add((fits, picture.toScale() * 0.05 > 3))
     assert found == {(True, False), (True, True), (False, True)}
+
+
+def test_a_panel_that_was_wider_leaves_no_bar(many, view, window):  # noqa: F811
+    """The cut that is not shown keeps the width it had, and does not count."""
+    view.setFloating(True)
+    view.resize(440, 700)
+    select(view, 1)
+    settle(view)
+    rest(view)
+    view.width_um.setValue(3)
+    settle(view)
+    rest(view)
+    # a little room above what this cut needs at this width, whatever the font is
+    need = view.pictures[0, sv.ALONG_Y].leastHeight(side_view.LOWEST_ROW)
+    high = view.height() + need + 4 - view.scroll.viewport().height()
+    view.resize(440, high)
+    rest(view)
+    assert whole(view, sv.ALONG_Y)
+    view.resize(700, high)
+    rest(view)
+    for axis in CUTS:  # both had this width
+        press(view.choosers[axis])
+        rest(view)
+        assert not whole(view, axis)
+    view.resize(440, high)
+    rest(view)
+    assert view.pictures[0, sv.ALONG_X].width() > view.pictures[0, sv.ALONG_Y].width()
+    for axis in (sv.ALONG_Y, sv.ALONG_X, sv.ALONG_Y):
+        press(view.choosers[axis])
+        rest(view)
+        assert cutsShown(view) == [axis] and whole(view, axis)
 
 
 ## -------------------------------------------------------- what it says is hidden

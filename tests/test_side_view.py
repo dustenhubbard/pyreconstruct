@@ -810,21 +810,49 @@ def test_a_new_pixel_size_keeps_the_place(main_window, selected):
     check(1.3 * MAG)
 
 
-def test_a_read_stops_when_the_pixel_size_changes(opened, main_window, monkeypatch):
+@pytest.mark.parametrize("begun", [False, True])
+def test_a_read_that_the_pixel_size_changes_under_has_the_new_one(opened, main_window, monkeypatch, begun):
+    """It stops at the first row that a thread takes during the change. If each
+    thread had begun a row before the change, no row stops it: they come with
+    the old size, and every row is read again."""
     main_window.saveAllData()
-    gate = holdReads(monkeypatch)
+    pause, paused = opened._pause, []
+    monkeypatch.setattr(opened, "_pause", lambda: (
+        paused.append(all(row is None for picture in opened.pictures.values() for row in picture.rows)), pause(),
+    ))
+    go, rows = threading.Event(), threading.Semaphore(0)
+    if begun:
+        read = gui.readRows
+        monkeypatch.setattr(gui, "readRows", lambda *row: (rows.release(), go.wait(), read(*row))[-1])
+    else:
+        busy, change = opened._busy, Section.setMag
+
+        def asked():
+            now = busy()
+            if threading.current_thread() is not threading.main_thread():
+                rows.release()
+            return now
+
+        def changing(section, mag):
+            if not go.is_set():
+                go.set()
+                assert rows.acquire(timeout=20)  # by now a thread took a row
+            change(section, mag)
+
+        monkeypatch.setattr(opened, "_busy", asked)
+        monkeypatch.setattr(Section, "setMag", changing)
+        for _ in range(gui.MAX_READERS):
+            opened.readers.submit(go.wait)
     try:
         opened.redraw()
+        if begun:
+            assert all([rows.acquire(timeout=20) for _ in range(gui.MAX_READERS)])
         main_window.field.setMag(1.5 * MAG)
     finally:
-        gate.set()
-    end = time.monotonic() + 20
-    while not opened.paused:
-        assert time.monotonic() < end, "it did not stop"
-        QTest.qWait(1)
-    # not one row of the old size, and then all of them again
-    assert all(row is None for picture in opened.pictures.values() for row in picture.rows)
+        go.set()
     settle(opened)
+    # stopped once, and with not one row of the old size
+    assert paused == ([] if begun else [True])
     assert allAt(opened, [1.5 * v for v in OBJECT]) and allRead(opened)
     assert opened.message == ""
 
