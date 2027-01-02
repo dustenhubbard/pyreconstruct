@@ -941,10 +941,12 @@ map is on. It also tells you what the map cannot show:
   section, or no alignment for it. The color can be away from its vesicles.
 - **No color: section 12 has another image or pixel size**: you inserted or moved
   sections, changed an image name, or calibrated the series after you chose the
-  map. Another program can also change the image name or the pixel size. If you
-  undo the calibration, the color comes back. If you changed only the name of the
-  same image, choose the map again. Also choose it again if the model made the map
-  after the change. For all other changes, the map needs a new place file.
+  map. Another program can also change the image name or the pixel size.
+
+  If you undo the calibration, the color comes back. If the images are the same
+  and only their names changed, refresh the Section list with **List ▸ Refresh**.
+  Then choose the map again. Do the same if the model made the map after the
+  change. For all other changes, the map needs a new place file.
 - **Some of the map cannot be read**: PyReconstruct could not read a part of the
   map. A network drive that stops can cause this. Hide the map and show it to try
   again.
