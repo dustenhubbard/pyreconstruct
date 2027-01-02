@@ -18,6 +18,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QPixmap, 
     QPainter, 
+    QMouseEvent,
     QPointingDevice,
     QCursor,
     QTransform,
@@ -197,7 +198,9 @@ class FieldWidget(QWidget, FieldWidgetView):
             r = super().event(event)
             self.lower()
             return r
-        
+        elif event.type() == QEvent.WindowBlocked:
+            self.endHeldPress()
+
         return super().event(event)
 
     def gestureEvent(self, event : QGestureEvent):
@@ -247,6 +250,16 @@ class FieldWidget(QWidget, FieldWidgetView):
             if event.pointerType() == QPointingDevice.PointerType.Finger:
                 self.setFocus()
                 return
+
+        # Qt can go on reporting a button whose release a dialog took
+        # (endHeldPress), so this press is read without it.
+        if self.lost_buttons:
+            self.lost_buttons &= ~event.button()
+            event = QMouseEvent(
+                event.type(), event.position(), event.globalPosition(),
+                event.button(), event.buttons() & ~self.lost_buttons,
+                event.modifiers(), event.pointingDevice(),
+            )
 
         # Only a press `tracePress` takes as a new trace can end in a slow
         # click; a second button, the menu or a dropped press cannot

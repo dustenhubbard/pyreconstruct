@@ -12,6 +12,7 @@ from PySide6.QtGui import (
     QPainter, 
     QCursor,
 )
+from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.calc import pixmapPointToField, distance, ellipseFromPair, lineDistance
 from PyReconstruct.modules.gui.dialog import QuickDialog
@@ -54,13 +55,7 @@ class FieldWidgetMouse(FieldWidgetData):
         # z-traces, which endPendingEvents also preserves. Selecting the
         # current tool again does not drop its press or cancel its lasso.
         if mode != self.mouse_mode:
-            if (
-                self.is_panzooming
-                and not self.is_gesturing
-                and not self.mainwindow.is_zooming
-            ):
-                # Discard the mouse preview before dropping its release.
-                self.panzoomRelease()
+            self.cancelPan()
             self.cancelLasso()
             self.dropPress()
             # The dropped release cannot clear the old stroke's points, and
@@ -407,7 +402,8 @@ class FieldWidgetMouse(FieldWidgetData):
         to come back too (see the lock rule in ``refuseLockedTraces``).
 
             Params:
-                reason (str): the notice's second line, why the drag ended
+                reason (str): the notice's second line, why the drag ended;
+                    None for no notice
                 put_back (str): the notice's first line, what went back
             Returns:
                 (bool): True if a drag was in progress and was cancelled
@@ -433,7 +429,8 @@ class FieldWidgetMouse(FieldWidgetData):
         # on screen behind it
         self.generateView()
 
-        notify(put_back + "\n" + reason)
+        if reason is not None:
+            notify(put_back + "\n" + reason)
 
         return True
 
@@ -585,6 +582,38 @@ class FieldWidgetMouse(FieldWidgetData):
         self.lclick, self.rclick, self.mclick = False, False, False
         self.pointer_press_recorded = False
         self.press_dropped = True
+
+    def cancelPan(self):
+        """Discard the preview of a pan or zoom made with a mouse button."""
+        if (
+            self.is_panzooming
+            and not self.is_gesturing
+            and not self.mainwindow.is_zooming
+        ):
+            self.panzoomRelease()
+
+    def endHeldPress(self):
+        """End what the held button carries, because a dialog opens.
+
+        The dialog takes the release: Qt sends the field nothing more of this
+        press. What is dragged goes back, with no notice: that would be a
+        second dialog. A line, a z-trace or a host link made with clicks goes
+        on. A dialog opened by a release finds no button held, so that
+        gesture finishes.
+        """
+        held = QApplication.mouseButtons()
+        if not held:
+            return
+        self.lost_buttons = held
+        self.trigger_edit_flag = False
+        self.cancelPan()
+        self.cancelTraceMove(None)
+        self.cancelLasso()
+        self.cancelRoiBoxDrag()
+        self.dropPress()
+        if not (self.is_line_tracing or self.hosted_trace):
+            self.current_trace = []
+        self.update()
 
     def pointerRelease(self, event):
         """Called when mouse is released in pointer mode."""

@@ -178,6 +178,7 @@ class FieldWidgetBase:
         self.rclick : bool                  = False
         self.mclick : bool                  = False
         self.press_dropped : bool           = False  # see dropPress
+        self.lost_buttons                   = Qt.NoButton  # see endHeldPress
 
         self.mouse_boundary_timer : QTimer  = None
         self.hover_display_timer : QTimer   = None

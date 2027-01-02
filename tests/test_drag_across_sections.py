@@ -679,7 +679,10 @@ def test_a_side_button_does_not_touch_a_drag(two_sections, field_notices, tool):
     """What the left button draws or carries goes on from where it was."""
     window, field = two_sections, two_sections.field
     window.series.setOption("trace_mode", "scribble")
-    if tool not in ("lasso", "drag"):
+    if tool == "ROI mode":  # its button can be off the palette
+        from PyReconstruct.modules.gui.main.field_widget_5_mouse import ROI_BOX
+        field.setMouseMode(ROI_BOX)
+    elif tool not in ("lasso", "drag"):
         window.mouse_palette.activateModeButton(tool)
     start = CORNERS[0]
     if tool == "drag":
@@ -696,6 +699,7 @@ def test_a_side_button_does_not_touch_a_drag(two_sections, field_notices, tool):
         )
 
     before = state()
+    assert (field.roi_box_drag_start is not None) == (tool == "ROI mode")
     _side(field, QEvent.MouseButtonPress, (180, 190))
     _side(field, QEvent.MouseButtonRelease, (180, 190))
     assert state() == before
