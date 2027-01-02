@@ -4477,17 +4477,31 @@ class MainWindow(QMainWindow):
             return os.path.isdir(self.series.getwdir())
 
     @staticmethod
-    def _endsOfPath(path, lines=16, line=290):
+    def _endsOfPath(path, lines=16, cut=10, line=290):
         """A path, or its two ends if it takes more lines than that in a notice
-        on a screen of 800 x 800 pixels. OK stays on the screen then."""
+        on a screen of 800 x 800 pixels. OK stays on the screen then, and the
+        whole path under Show Details too.
+
+            Params:
+                lines (int): the most lines of a whole path
+                cut (int): the most lines of its two ends
+                line (int): the width of a line, in pixels
+        """
         box = QMessageBox(text=path)  # not shown. Its label has the font of a notice
         text = box.findChild(QLabel, "qt_msgbox_label")
         text.setWordWrap(True)
         metrics = text.fontMetrics()
-        for room in range(lines, 0, -1):
+
+        def takes(shown):
+            text.setText(shown)
+            return text.heightForWidth(line) / metrics.lineSpacing()
+
+        # a name that is wider than a line makes the notice wide, and not high
+        if metrics.horizontalAdvance(path) <= lines * line and takes(path) <= lines:
+            return path
+        for room in range(cut, 0, -1):
             ends = metrics.elidedText(path, Qt.ElideMiddle, room * line)
-            text.setText(ends)
-            if text.heightForWidth(line) <= lines * metrics.lineSpacing():
+            if takes(ends) <= cut:
                 break
         return ends
 
@@ -4502,7 +4516,10 @@ class MainWindow(QMainWindow):
                 error (bool): True after any error. What the files hold then is
                     not known, and a look at them can fail too
         """
-        folder = self._endsOfPath(str(self.series.getwdir()))
+        whole = str(self.series.getwdir())
+        folder = self._endsOfPath(whole)
+        # two long paths can have the same ends
+        details = whole if folder != whole else ""
         copies = read and read.rollback and read.rollback.kept
         if copies:
             result += " Some section files may still have it."
@@ -4510,7 +4527,8 @@ class MainWindow(QMainWindow):
             (f"An error stopped PyReconstruct. {result} Another program may have changed files of this series.\n\n"
              if error else f"Another program changed files of this series. {result}\n\n") +
             "Before you do anything else in PyReconstruct, copy this whole folder to a different place:\n"
-            f"{folder}\n\n"
+            f"{folder}\n\n" +
+            ("Choose Show Details to see the whole path of the folder.\n\n" if details else "") +
             "If you go to a different section, save or close, PyReconstruct can replace or delete files there.\n\n"
             "Your latest edits may not all be in that folder or in this window. Check them."
             # by its name alone: two long paths are higher than a small screen
@@ -4525,10 +4543,10 @@ class MainWindow(QMainWindow):
             self.seriesModified(True)
         except Exception as error:
             try:
-                notify(text, shown=shown)
+                notify(text, shown=shown, details=details)
             finally:
                 raise error
-        notify(text, shown=shown)
+        notify(text, shown=shown, details=details)
 
     def makeAlignment(self):
         """Make the alignment that is planned in the side view, and show it.

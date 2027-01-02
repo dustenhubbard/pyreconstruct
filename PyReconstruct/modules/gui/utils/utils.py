@@ -623,22 +623,30 @@ def is_unattended() -> bool:
     return os.environ.get(UNATTENDED_ENV_VAR) == "1"
 
 
-def notify(message, title="PyReconstruct", shown=None):
+def notify(message, title="PyReconstruct", shown=None, details=""):
     """Show an informational message to the user.
 
         Params:
             shown (function): called once the message was seen, before the
                 steps after it, which can fail
+            details (str): what the button Show Details shows, as text that can
+                be copied
     """
 
     if user_is_present():
 
-        QMessageBox.information(
-            mainwindow,
-            title,
-            message,
-            QMessageBox.Ok
-        )
+        if details:
+            box = QMessageBox(QMessageBox.Information, title, message, QMessageBox.Ok, mainwindow)
+            box.setDetailedText(details)
+            box.exec()
+            box.deleteLater()
+        else:
+            QMessageBox.information(
+                mainwindow,
+                title,
+                message,
+                QMessageBox.Ok
+            )
         if shown:
             shown()
 
@@ -650,6 +658,8 @@ def notify(message, title="PyReconstruct", shown=None):
     else:
 
         print(message)
+        if details:
+            print(details)
         if shown:
             shown()
         # nobody to press Enter: the notice is printed, and that is all of it

@@ -2328,6 +2328,8 @@ complete. To complete it, click **Redraw** in **View options**.
   files. **CAUTION: Before you do anything else in PyReconstruct, copy this whole
   folder to a different place. If you go to a different section, save or close,
   PyReconstruct can replace or delete files there.**
+- If the path of the folder is very long, the message shows only its start and its
+  end. Click **Show Details** to see and copy the whole path.
 - After you copy the folder, examine your latest edits. Some of them can be
   missing from the folder or from the window.
 - If an error stops **Make alignment**, you get the message **An error stopped
