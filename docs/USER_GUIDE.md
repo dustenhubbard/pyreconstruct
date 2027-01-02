@@ -942,8 +942,9 @@ map is on. It also tells you what the map cannot show:
 - **No color: PyReconstruct cannot match section 12 to the map**: you inserted or
   moved sections, changed an image name or the image folder, or calibrated the
   series after you chose the map. Another program can also change the image name or
-  the pixel size. You also see this label when you open the series again, if the
-  section has no image name, or the same image name as another section.
+  the pixel size. When you choose the map, PyReconstruct remembers a section only if
+  no other section has its image name. The other sections, and those without an
+  image name, have no color when you open the series again.
 
     If you undo the calibration, the color comes back. If the images are the same
     as when you chose the map, refresh the Section list with **List ▸ Refresh**.
@@ -974,12 +975,17 @@ the color, hide the map first.
 
 When you open a series, the map is off. Press `M` to open the map that you chose
 last. PyReconstruct remembers one map for each series code, for your account on
-this computer. If you move the map, or if its zip or place file changes, choose the
-map again.
+this computer. If you move the map, choose it again.
 
-To match a section to the map, PyReconstruct uses the image folder, the image name
-and the pixel size. It cannot detect a new image that replaced the old one with the
-same name in the same folder. If you replace images, do not use the old map.
+PyReconstruct compares the size and the modification time of the zip and its place
+file. For a map folder, it compares only the place file. If a value is different,
+PyReconstruct does not open the map. It cannot detect a change that keeps these
+values. After you replace or change a map or its place file, always choose the map
+again.
+
+To match a section to the map, PyReconstruct uses the full path of the image folder,
+the image name and the pixel size. It cannot detect other images with the same names
+at the same path. If you replace images, do not use the old map.
 
 ### Theme
 

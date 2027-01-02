@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,16 @@ def test_sections_that_share_an_image_name_have_no_color_later(stack, later, gui
     assert stack.color() > 50
 
 
+def test_a_section_keeps_its_color_when_another_gets_its_image_name_later(stack, later):
+    series = stack.window.series
+    stack.window.setImageNames(series, {n: f"s{n}.png" if n != 4 else "s5.png" for n in stack.numbers})
+    later()
+    press_m(stack)
+    assert stack.color() > 50
+    stack.window.changeSection(4)
+    assert refused(stack, 4)
+
+
 @pytest.mark.parametrize("name", ["", "no-image"])
 def test_a_new_section_with_no_image_is_not_the_old_one(stack, later, gui_dialogs, name):
     window = stack.window
@@ -273,6 +284,37 @@ def test_the_same_names_in_another_folder_have_no_color(stack, later, tmp_path, 
     assert stack.color() > 50 and stack.window.series is not series
 
 
+@pytest.mark.parametrize("start", ["the same", "another"])
+@pytest.mark.parametrize("folder", ["images", "./images/", "", "full path"])
+def test_an_image_folder_without_its_full_path_is_known_by_the_start_folder(
+        stack, later, tmp_path, monkeypatch, folder, start):
+    series, starts = stack.window.series, [tmp_path / "start 1", tmp_path / "start 2"]
+    inside = "" if folder == "" else "images"
+    for at in starts:
+        at.mkdir()
+    shutil.copytree(series.src_dir, starts[0] / inside, dirs_exist_ok=True)
+    others = another_stack(stack, tmp_path / "others")
+    shutil.copytree(others, starts[1] / inside, dirs_exist_ok=True)
+    monkeypatch.chdir(starts[0])
+    series.src_dir = str(starts[0] / "images") if folder == "full path" else folder
+    stack.window.seriesModified(True)
+    stack.field.reloadImage()
+    stack.choose(stack.fp)
+    assert stack.color() > 50
+    light = stack.field.section_layer.image.pixelColor(5, 5).value()
+    monkeypatch.chdir(starts[start == "another"])
+    later()
+    assert stack.window.series.src_dir == series.src_dir and stack.field.section_layer.image_found
+    same_image = stack.field.section_layer.image.pixelColor(5, 5).value() == light
+    assert same_image == (start == "the same" or folder == "full path")
+    press_m(stack)
+    assert stack.color() > 50 if same_image else refused(stack, 5)
+    stack.choose(stack.fp)
+    later()
+    press_m(stack)
+    assert stack.color() > 50
+
+
 @pytest.mark.parametrize("images", ["the same", "others"])
 def test_a_copy_of_the_series_with_the_same_code(stack, later, tmp_path, images):
     later(fp=later.copy)
@@ -307,6 +349,27 @@ def test_another_map_at_the_same_place_is_not_opened(stack, later, changed):
     later()
     press_m(stack)
     assert stack.color() > 50 and len(stack.told) == 1
+
+
+@pytest.mark.parametrize("replaced", ["zip", "place file"])
+def test_a_replacement_with_the_same_size_and_time_is_not_seen(stack, later, replaced):
+    files = stack.fp, stack.folder / "ves.zarr.place.json"
+    color, place, stats = stack.color(), files[1].read_text(), [os.stat(fp) for fp in files]
+    later()
+    if replaced == "zip":
+        stack.make(change=lambda prob: prob.__setitem__(slice(None), 120), place={"window": WINDOW})
+        with zipfile.ZipFile(files[0], "a") as z:
+            z.comment = b" " * (stats[0].st_size - os.stat(files[0]).st_size)
+    else:  # sections 3 and 5 changed places
+        place = json.loads(place)
+        place["sections"] = [{3: 5, 5: 3}.get(n, n) for n in place["sections"]]
+        place = json.dumps(place)
+    files[1].write_text(place)
+    for fp, old in zip(files, stats):
+        os.utime(fp, ns=(old.st_atime_ns, old.st_mtime_ns))
+        assert os.stat(fp).st_size == old.st_size
+    press_m(stack)
+    assert 0 < stack.color() != color and not stack.told
 
 
 @pytest.mark.parametrize("replaced", ["an image", "a block of a map folder"])
