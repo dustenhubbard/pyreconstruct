@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QStyle, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QStyle, QTextEdit, QWidget
 from test_align_object import check, copyOf, groups, jumps, keep, keptCopies, tforms
 from test_lazy_sections import _kept, _stubbed
 from test_side_view import (  # noqa: F401
@@ -2075,6 +2075,9 @@ def test_a_notice_says_that_it_was_seen_before_the_steps_after_it(monkeypatch, c
     utils.notify("text", shown=step("shown"))
     assert done == (["box"] if present else []) + ["shown", "after"]
     assert capsys.readouterr().out == ("" if present else "text\n")
+    if not present:
+        utils.notify("text", details="more")
+        assert capsys.readouterr().out == "text\nmore\n"
 
 
 @pytest.mark.parametrize("fails", ["the changed file", "a different file"])
@@ -2163,23 +2166,58 @@ def test_the_message_shows_for_each_stop_by_another_program(view, window, main_w
     ("W" * 15, 27), ("W" * 15, 60), ("W" * 25 + " x", 24), ("W" * 198, 3), ("i" * 40, 48), ("\u6f22" * 12, 60),
 ])
 def test_the_message_fits_on_a_low_screen(window, monkeypatch, error, name, times):
-    """800 pixels high, with paths as long as macOS has them, and longer."""
+    """800 pixels high, with paths as long as macOS has them, and longer. Show
+    Details has the whole path, and fits too."""
     from PyReconstruct.modules.gui.main import main_window as module
     said, folder = [], "/Users/" + "/".join([name] * times)
-    monkeypatch.setattr(module, "notify", lambda text, **how: said.append(text))
+    monkeypatch.setattr(module, "notify", lambda text, details="", **how: said.extend((text, details)))
     monkeypatch.setattr(window.series, "getwdir", lambda: f"{folder}/.PLAN")
     read = SimpleNamespace(rollback=SimpleNamespace(kept=f"{folder}/.import-copies-abcdefgh"))
     window._tellOfOutside(read, error=error)
+    text, details = said
     # both ends of it, to find it
-    first, last = said[0].split("\n\n")[1].split("\n")[1].split("…")
+    first, last = text.split("\n\n")[1].split("\n")[1].split("…")
     assert f"{folder}/.PLAN".startswith(first) and f"{folder}/.PLAN".endswith(last)
-    assert min(len(first), len(last)) > 100
-    box = QMessageBox(QMessageBox.Information, "PyReconstruct", said[0], QMessageBox.Ok)
+    assert min(len(first), len(last)) > 60
+    assert details == f"{folder}/.PLAN" and "Choose Show Details" in text
+    box = QMessageBox(QMessageBox.Information, "PyReconstruct", text, QMessageBox.Ok)
+    box.setDetailedText(details)
     box.show()
-    assert box.height() <= 740
     button, screen = box.button(QMessageBox.Ok), box.screen().availableGeometry()
-    assert screen.contains(QRect(button.mapToGlobal(QPoint(0, 0)), button.size()))
+    for height in (640, 740):
+        assert box.height() <= height
+        assert screen.contains(QRect(button.mapToGlobal(QPoint(0, 0)), button.size()))
+        press(next(other for other in box.buttons() if other is not button))
     box.close()
+
+
+def test_two_long_folders_with_the_same_ends_are_told_apart(window, monkeypatch):
+    """In the real notice: the same text, and each its own whole path, which
+    can be copied from it."""
+    from PyReconstruct.modules.gui.main import main_window as module
+    from PyReconstruct.modules.gui.utils import utils
+    seen, half = [], "A_FOLDER_OF_THE_STUDY/" * 14
+    paths = [f"/{half}Animal-{n}/{half}.PLAN" for n in (1, 2)]
+
+    def look():
+        box = QApplication.activeModalWidget()
+        press(next(button for button in box.buttons() if button is not box.button(QMessageBox.Ok)))
+        whole = box.findChild(QTextEdit)
+        whole.selectAll()
+        whole.copy()
+        seen.append((box.text(), QApplication.clipboard().text()))
+        press(box.button(QMessageBox.Ok))
+
+    monkeypatch.setattr(module, "notify", utils.notify)
+    monkeypatch.setattr(utils, "user_is_present", lambda: True)
+    monkeypatch.setattr(utils, "mainwindow", window)
+    for path in paths:
+        monkeypatch.setattr(window.series, "getwdir", lambda: path)
+        window.told_of_outside = False
+        QTimer.singleShot(0, look)
+        window._tellOfOutside()
+        assert window.told_of_outside
+    assert seen[0][0] == seen[1][0] and [copied for _, copied in seen] == paths
 
 
 def test_a_path_that_is_not_long_is_whole(window):
