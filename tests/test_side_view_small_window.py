@@ -398,18 +398,23 @@ def many(monkeypatch):
 
 def test_rows_are_no_lower_where_their_width_still_makes_the_cut_scroll(many, view, window):  # noqa: F811
     """A section is never flatter than to scale, so a narrow cut is high."""
-    resize(window, SMALL)
+    view.setFloating(True)
+    view.resize(440, 700)
     select(view, 1)
+    settle(view)
+    rest(view)
     picture, found = view.pictures[0, sv.ALONG_Y], set()
-    for width in (10, 2, 1.9, 1.8, 1.7, 1.6, 1.5, 1.4):
-        view.width_um.setValue(width)
+    # room for 48 rows of 3.3 pixels, whatever the font is
+    view.resize(440, view.height() + picture.AXIS + 158 - view.scroll.viewport().height())
+    for to_scale in (1, 3.1, 3.6, 3.8, 4.5):
+        view.width_um.setValue(0.05 * picture.width() / to_scale)
         settle(view)
         rest(view)
-        assert cutsShown(view) == [sv.ALONG_Y]
+        assert cutsShown(view) == [sv.ALONG_Y] and view.scroll.viewport().height() == picture.AXIS + 158
         row = (picture.height() - picture.AXIS) / 48
         fits = whole(view, sv.ALONG_Y)
-        assert fits == (view.scroll.verticalScrollBar().maximum() == 0)
-        assert 2.99 < row < 4 if fits else row > 3.99
+        assert fits == (view.scroll.verticalScrollBar().maximum() == 0) == (to_scale < 3.3)
+        assert row == pytest.approx(3.3, abs=0.05) if fits else row > 3.99
         found.add((fits, picture.toScale() * 0.05 > 3))
     assert found == {(True, False), (True, True), (False, True)}
 
