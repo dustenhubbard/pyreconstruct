@@ -939,12 +939,14 @@ map is on. It also tells you what the map cannot show:
 - **Section 12 is not in the map**: the map does not have this section.
 - **The map can be out of place**: the map has a different alignment for this
   section, or no alignment for it. The color can be away from its vesicles.
-- **No color: section 12 has another image or pixel size**: you inserted or moved
-  sections, changed an image name, or calibrated the series after you chose the
-  map. Another program can also change the image name or the pixel size.
+- **No color: PyReconstruct cannot match section 12 to the map**: you inserted or
+  moved sections, changed an image name or the image folder, or calibrated the
+  series after you chose the map. Another program can also change the image name or
+  the pixel size. You also see this label when you open the series again, if the
+  section has no image name, or the same image name as another section.
 
     If you undo the calibration, the color comes back. If the images are the same
-    and only their names changed, refresh the Section list with **List ▸ Refresh**.
+    as when you chose the map, refresh the Section list with **List ▸ Refresh**.
     Then choose the map again. Do the same if the model made the map after the
     change. For all other changes, the map needs a new place file.
 
@@ -971,13 +973,13 @@ The map is in the picture when you copy or save a view. To get the view without
 the color, hide the map first.
 
 When you open a series, the map is off. Press `M` to open the map that you chose
-last for this series. PyReconstruct remembers where the map is for your account on
-this computer. If you move the map, choose it again. If you changed the images of
-some sections after you chose the map, these sections have no color.
+last. PyReconstruct remembers one map for each series code, for your account on
+this computer. If you move the map, or if its zip or place file changes, choose the
+map again.
 
-If sections have the same image name or no image name, PyReconstruct cannot tell
-their images apart the next time. Choose the map again to see its color on these
-sections.
+To match a section to the map, PyReconstruct uses the image folder, the image name
+and the pixel size. It cannot detect a new image that replaced the old one with the
+same name in the same folder. If you replace images, do not use the old map.
 
 ### Theme
 

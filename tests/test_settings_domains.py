@@ -72,6 +72,7 @@ def _known_keys():
         UPDATE_CHECK_DEFAULT_APPLIED_KEY,
     )
     from PyReconstruct.modules.backend.func import cli_commands
+    from PyReconstruct.modules.datatypes.series import VESICLE_MAP_KEY
     import conftest
 
     keys = {}
@@ -94,6 +95,7 @@ def _known_keys():
         cli_commands.ADDED_KEY: "cli_commands.ADDED_KEY",
         SEED_MARKER: "settings_domain.SEED_MARKER",
         FOLD_MARKER: "settings_domain.FOLD_MARKER",
+        VESICLE_MAP_KEY: "series.VESICLE_MAP_KEY",
     }
     from PyReconstruct.modules.datatypes.series import (
         PERSONAL_COLUMN_OPTIONS, PERSONAL_COLUMNS_PREFIX,

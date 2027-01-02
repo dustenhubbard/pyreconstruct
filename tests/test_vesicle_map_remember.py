@@ -2,15 +2,20 @@
 
 The choice is in the settings of the person's account, not in the series file.
 Sections can change between two sessions, and a saved series opens with new
-file numbers, so the map's images are known again by name and pixel size.
+file numbers, so the map's images are known again by folder, name and pixel
+size, and its files by their size and time.
 """
 # ruff: noqa: F811  (a test takes the imported fixtures by name)
 import json
+import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
+import zarr
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -32,19 +37,30 @@ def later(stack, series_jser, tmp_path):
     other.parent.mkdir()
     shutil.copy(series_jser, other)
 
-    def reopen(section=5, save=True):
+    def reopen(section=5, save=True, fp=series_jser):
         if save:
             window.saveToJser()
         window.series.modified = False
-        window.openSeries(jser_fp=str(other))
-        window.openSeries(jser_fp=str(series_jser), query_prev=False)
-        assert window.series.jser_fp == str(series_jser)
+        window.openSeries(jser_fp=str(other if fp != other else series_jser))
+        window.openSeries(jser_fp=str(fp), query_prev=False)
+        assert window.series.jser_fp == str(fp)
         stack.field.hide_image, stack.field.hide_trace_layer = False, True
         window.changeSection(section)
         assert stack.view.map is None and stack.color() == 0 and stack.label() == ""
         assert not window.vesiclemap_act.isChecked()
 
+    reopen.copy = other
     return reopen
+
+
+def another_stack(maps, folder):
+    """A folder with images of the same names, each with its light and dark changed."""
+    folder.mkdir()
+    for fp in Path(maps.window.series.src_dir).glob("*.png"):
+        image = QImage(str(fp))
+        image.invertPixels()
+        assert image.save(str(folder / fp.name))
+    return folder
 
 
 def press_m(maps):
@@ -200,7 +216,7 @@ def test_a_map_that_is_away_says_where_it_was(stack, later, gone):
     press_m(stack)
     told, = stack.told
     assert str(fp) in told and "View > Vesicle map > Choose map..." in told
-    assert ("connect the drive" in told) == (gone != "place file")
+    assert ("cannot reach it. Connect its drive" in told) == (gone != "place file")
     assert ("ves.zarr.place.json" in told) == (gone == "place file")
     assert stack.view.map is None and stack.label() == ""
     assert not stack.window.vesiclemap_act.isChecked()
@@ -225,7 +241,8 @@ def test_a_map_is_remembered_for_its_series_code_only(stack, later, code):
     "", "{", "[]", "null", "7", '{"map": "x"}', '{"images": {}}', '{"map": "x", "images": []}',
     '{"map": "x", "images": {"5": 1}}', '{"map": "x", "images": {"5": ["s5.png"]}}',
     '{"map": "x", "images": {"five": ["s5.png", 0.02]}}',
-])
+    '{"map": "x", "stamp": null, "folder": "", "images": {}}', "[" * 100000,
+], ids=lambda text: text[:60])
 def test_a_damaged_setting_is_no_map(stack, later, damaged):
     later()
     series = stack.window.series
@@ -234,6 +251,125 @@ def test_a_damaged_setting_is_no_map(stack, later, damaged):
     told, = stack.told
     assert told.startswith("No vesicle map is open.") and "Choose map..." in told
     assert kept(stack) == damaged
+
+
+@pytest.mark.parametrize("when", ["before the save", "after the opening", "with the map open"])
+def test_the_same_names_in_another_folder_have_no_color(stack, later, tmp_path, when):
+    series, folder = stack.window.series, Path(stack.window.series.src_dir)
+    other = str(another_stack(stack, tmp_path / "other stack"))
+    if when == "before the save":
+        stack.window.changeSrcDir(other)
+    later()
+    if when != "after the opening":
+        press_m(stack)
+    stack.window.changeSrcDir(other)
+    if when == "after the opening":
+        press_m(stack)
+    assert refused(stack, 5) and not stack.told
+    stack.window.changeSrcDir(str(folder))  # the images it was chosen for
+    assert stack.color() > 50
+    stack.window.changeSrcDir(other)
+    stack.choose(stack.fp)  # the user says that it fits these
+    assert stack.color() > 50 and stack.window.series is not series
+
+
+@pytest.mark.parametrize("images", ["the same", "others"])
+def test_a_copy_of_the_series_with_the_same_code(stack, later, tmp_path, images):
+    later(fp=later.copy)
+    if images == "others":
+        stack.window.changeSrcDir(str(another_stack(stack, tmp_path / "other stack")))
+    press_m(stack)
+    assert stack.color() > 50 if images == "the same" else refused(stack, 5)
+
+
+@pytest.mark.parametrize("changed", ["nothing", "map", "place file", "time"])
+def test_another_map_at_the_same_place_is_not_opened(stack, later, changed):
+    later()
+    place = stack.folder / "ves.zarr.place.json"
+    if changed == "map":
+        beside = place.read_bytes(), os.stat(place)
+        stack.make(place={"window": WINDOW})  # the same size, with another signal
+        place.write_bytes(beside[0])
+        os.utime(place, ns=(beside[1].st_atime_ns, beside[1].st_mtime_ns))
+    elif changed == "place file":
+        place.write_text(place.read_text().replace("3,", "3.1,", 1))
+    elif changed == "time":
+        os.utime(stack.fp, ns=(0, os.stat(stack.fp).st_mtime_ns + 10 ** 9))
+    press_m(stack)
+    if changed == "nothing":
+        assert stack.color() > 50 and not stack.told
+        return
+    told, = stack.told
+    assert "The map or its place file changed after you chose it." in told and "Choose map..." in told
+    assert stack.view.map is None and stack.color() == 0
+    assert not stack.window.vesiclemap_act.isChecked()
+    stack.choose(stack.fp)
+    later()
+    press_m(stack)
+    assert stack.color() > 50 and len(stack.told) == 1
+
+
+@pytest.mark.parametrize("replaced", ["an image", "a block of a map folder"])
+def test_what_the_guide_says_is_not_seen(stack, later, replaced):
+    if replaced == "an image":
+        fp = Path(stack.window.series.src_dir) / "s5.png"
+        image = QImage(str(fp))
+        image.invertPixels()
+        later()
+        assert image.save(str(fp))
+        stack.field.reloadImage()
+    else:
+        fp = stack.make(name="dir", change=stack.signal, place={"window": WINDOW}, zipped=False)
+        stack.choose(fp)
+        later()
+        zarr.open(str(fp), mode="r+")["prob"][:] = 255
+    press_m(stack)
+    assert stack.color() > 50 and not stack.told
+
+
+@pytest.mark.parametrize("name", ["", "s4.png"])
+def test_the_label_is_true_for_a_section_that_did_not_change(stack, later, name):
+    series = stack.window.series
+    stack.window.setImageNames(series, {n: f"s{n}.png" if n != 5 else name for n in stack.numbers})
+    stack.choose(stack.fp)
+    later()
+    press_m(stack)
+    assert refused(stack, 5) and "another image" not in stack.label()
+    stack.window.changeSection(3)
+    assert stack.color() > 50
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a folder that it may not search")
+@pytest.mark.parametrize("closed", ["folder", "map", "place file"])
+def test_a_map_that_may_not_be_read_is_not_called_missing(stack, later, closed):
+    drive = stack.folder / "drive"
+    drive.mkdir()
+    place = shutil.move(stack.folder / "ves.zarr.place.json", drive / "ves.zarr.place.json")
+    fp = shutil.move(stack.fp, drive / stack.fp.name)
+    stack.choose(fp)
+    later()
+    shut = {"folder": drive, "map": fp, "place file": place}[closed]
+    mode = os.stat(shut).st_mode
+    os.chmod(shut, 0)
+    try:
+        press_m(stack)
+    finally:
+        os.chmod(shut, mode)
+    told, = stack.told
+    assert str(fp) in told and "PyReconstruct cannot reach it." in told and "check the folder permissions" in told
+    assert "no ves.zarr.place.json" not in told and "not there" not in told
+    press_m(stack)
+    assert stack.color() > 50 and len(stack.told) == 1
+
+
+def test_a_series_with_no_code_does_not_read_the_settings_of_all_series(stack, later):
+    later()
+    series = stack.window.series
+    series._settingsStore().set_value(None, VESICLE_MAP_KEY, kept(stack))
+    series.code = ""
+    press_m(stack)
+    told, = stack.told
+    assert told.startswith("No vesicle map is open.")
 
 
 def test_opening_a_series_reads_no_map(stack, later, monkeypatch):
@@ -248,5 +384,7 @@ def test_opening_a_series_reads_no_map(stack, later, monkeypatch):
 
 def test_the_setting_holds_what_tells_the_images_apart(stack):
     value = json.loads(kept(stack))
-    assert value["map"] == str(stack.fp)
+    assert value["map"] == str(stack.fp) and value["folder"] == stack.window.series.src_dir
+    files = [os.stat(fp) for fp in (stack.fp, stack.folder / "ves.zarr.place.json")]
+    assert value["stamp"] == [n for file in files for n in (file.st_size, file.st_mtime_ns)]
     assert value["images"] == {str(n): [f"s{n}.png", 0.02] for n in stack.numbers}

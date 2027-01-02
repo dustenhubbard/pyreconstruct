@@ -16,7 +16,7 @@ from tests.test_vesicle_map import maps  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.gui
 
-NO_COLOR = "No color: section {} has another image or pixel size since you chose the map."
+NO_COLOR = "No color: PyReconstruct cannot match section {} to the map."
 # every section's map covers this window, and section n has the signal 100 + 20 n
 WINDOW = [3, 4.5, 2.56, 1.92]
 # of the corner at (5, 5) of the bright square that each image has

@@ -205,7 +205,8 @@ PERSONAL_COLUMNS_PREFIX = "personal_columns/"
 LOCAL_AUTOSEG_LABELS_KEY = "autoseg_labels_local"
 
 #: The vesicle map this person chose for a series, kept like the copy above as
-#: JSON {"map": file here, "images": {section number: [image name, pixel size]}}.
+#: JSON {"map": file here, "stamp": size and time of its files, "folder": image
+#: folder, "images": {section number: [image name, pixel size]}}.
 VESICLE_MAP_KEY = "vesicle_map"
 
 
@@ -8551,22 +8552,24 @@ class Series():
         """Read the copy of the labels zarr from the settings store again."""
         self._local_autoseg_labels = None
 
-    def rememberVesicleMap(self, fp : str, images : dict):
+    def rememberVesicleMap(self, fp : str, stamp : list, images : dict):
         """Keep the map at fp for this person's next session, out of the series file.
 
         `images` has the image name and pixel size that it fits, by section. A
         series that keeps no labels copy (canKeepLocalAutosegLabels) keeps no map.
         """
         if code := self._personalColumnsScope():
-            value = json.dumps({"map": fp, "images": images})
+            value = json.dumps({"map": fp, "stamp": stamp, "folder": self.src_dir, "images": images})
             self._settingsStore().set_value(code, VESICLE_MAP_KEY, value)
 
     def rememberedVesicleMap(self):
-        """The file and the images kept by rememberVesicleMap, or None."""
+        """The file, its stamp and (name, size, folder) of each image kept, or None."""
+        code = self._personalColumnsScope()
         try:
-            kept = json.loads(self._settingsStore().value(self._personalColumnsScope(), VESICLE_MAP_KEY, str))
-            return str(kept["map"]), {int(n): (src, mag) for n, (src, mag) in kept["images"].items()}
-        except (TypeError, ValueError, KeyError, AttributeError):  # none, or damaged
+            kept = json.loads(code and self._settingsStore().value(code, VESICLE_MAP_KEY, str))
+            images = {int(n): (src, mag, kept["folder"]) for n, (src, mag) in kept["images"].items()}
+            return str(kept["map"]), list(kept["stamp"]), images
+        except (TypeError, ValueError, KeyError, AttributeError, RecursionError):  # none, or damaged
             return None
 
     @property

@@ -1,6 +1,5 @@
 """The vesicle map over the field: choose one, show it, hide it."""
 
-import os
 from collections import Counter
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -13,7 +12,7 @@ from PyReconstruct.modules.gui.dialog import FileDialog
 from PyReconstruct.modules.gui.utils import notify
 
 REDRAW_MS = 50  # blocks that come within this share one redraw
-REPLACED = "No color: section {} has another image or pixel size since you chose the map."
+REPLACED = "No color: PyReconstruct cannot match section {} to the map."
 
 NO_IMAGE = ("", "no-image")  # the image name of a section without one (Section list > Insert section)
 
@@ -21,8 +20,8 @@ NO_IMAGE = ("", "no-image")  # the image name of a section without one (Section 
 class VesicleMapView(QObject):
     """The map chosen for the open series, if any, and whether it shows.
 
-    A series opens on the plain image. The first M opens the map that this
-    person chose before (Series.rememberVesicleMap).
+    A series opens on the plain image. The first M opens the map that this person
+    chose last for the series code, if its files are the same (Series.rememberVesicleMap).
     """
 
     arrived = Signal()  # from a reading thread
@@ -72,16 +71,18 @@ class VesicleMapView(QObject):
         self.field.generateView(generate_image=False, generate_traces=False)
         # a saved series opens with new file numbers: only an image name that no
         # other section has still tells then which section it was
-        names = Counter(src for _, src, _ in images.values())
+        names = Counter(src for _, src, *_ in images.values())
         with user_action():
             series.rememberVesicleMap(
-                self.map.fp,
-                {n: (src, mag) for n, (_, src, mag) in images.items() if names[src] == 1 and src not in NO_IMAGE},
+                self.map.fp, self.map.stamp,
+                {n: (src, mag) for n, (_, src, mag, _) in images.items() if names[src] == 1 and src not in NO_IMAGE},
             )
 
-    def _open(self, fp, images):
+    def _open(self, fp, images, stamp=None):
         """Put the map at fp in place of the one before, or raise MapRefused."""
         chosen = VesicleMap(fp, self.arrived.emit)
+        if stamp not in (None, chosen.stamp):
+            raise MapRefused("The map or its place file changed after you chose it.")
         self.clear()
         self.map, self.images, self.replaced = chosen, images, False
 
@@ -89,14 +90,14 @@ class VesicleMapView(QObject):
         """Open the map of an earlier session, or say how to choose one."""
         series, problem = self.field.series, "No vesicle map is open."
         if kept := series.rememberedVesicleMap():
-            fp, images = kept
-            files = {n: fileNumber(series.sections.get(n, "")) for n in images}
+            fp, stamp, images = kept
             try:
-                self._open(fp, {n: (files[n], *image) for n, image in images.items()})
+                self._open(fp, {n: (fileNumber(series.sections.get(n, "")), *image) for n, image in images.items()}, stamp)
                 return True
             except MapRefused as e:
-                gone = "It is not there now. If it is on a drive, connect the drive."
-                problem = f"The vesicle map cannot be shown:\n{fp}\n\n{e if os.path.exists(fp) else gone}"
+                away = "PyReconstruct cannot reach it. Connect its drive, or check the folder permissions."
+                why = away if isinstance(e.__cause__, OSError) else e
+                problem = f"The vesicle map cannot be shown:\n{fp}\n\n{why}"
         notify(f"{problem}\n\nTo open one, select View > Vesicle map > Choose map...")
         return False
 
@@ -116,7 +117,7 @@ class VesicleMapView(QObject):
         # the field's own section first: its row can be older, or away while the list refreshes
         held = [vars(s) for s in (field.section, field.b_section) if s and s.n == n]
         row = held[0] if held else series.data["sections"].get(n, {})
-        return fileNumber(series.sections.get(n, "")), row.get("src"), row.get("mag")
+        return fileNumber(series.sections.get(n, "")), row.get("src"), row.get("mag"), series.src_dir
 
     def paint(self, view):
         """Draw the map on the field's new picture."""
