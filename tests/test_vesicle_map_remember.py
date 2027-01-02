@@ -319,15 +319,32 @@ def test_an_image_folder_without_its_full_path_has_no_color_later(
     before = light(stack)
     assert stack.color() > 50
     monkeypatch.chdir(starts[start == "another"])
+    written = stack.window.series.src_dir
     for _ in range(2):
         later()
-        assert stack.field.section_layer.image_found
+        assert stack.window.series.src_dir == written and stack.field.section_layer.image_found
         assert (light(stack) == before) == (full or start == "the same")
         press_m(stack)
         assert stack.color() > 50 if full else refused(stack, 5)
         assert not stack.told
         stack.choose(stack.fp)  # for this session
         assert stack.color() > 50
+
+
+@pytest.mark.parametrize("folder", ["images", "full path"])
+def test_a_choice_kept_by_a_test_version_is_not_used(stack, later, tmp_path, monkeypatch, folder):
+    """They kept a folder without its full path, or took a link out of it: these are other images."""
+    others = another_stack(stack, tmp_path / "images")
+    monkeypatch.chdir(tmp_path)
+    use_folder(stack, str(others) if folder == "full path" else folder)
+    series, old = stack.window.series, {**json.loads(kept(stack)), "folder": stack.window.series.src_dir}
+    assert len(old["images"]) == len(stack.numbers)
+    series._settingsStore().set_value(series.code, VESICLE_MAP_KEY, "")
+    series._settingsStore().set_value(series.code, "vesicle_map", json.dumps(old))
+    later()
+    press_m(stack)
+    told, = stack.told
+    assert told.startswith("No vesicle map is open.") and stack.color() == 0
 
 
 @pytest.mark.parametrize("folder, full", [

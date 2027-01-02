@@ -207,7 +207,7 @@ LOCAL_AUTOSEG_LABELS_KEY = "autoseg_labels_local"
 #: The vesicle map this person chose for a series, kept like the copy above as
 #: JSON {"map": file here, "stamp": size and time of its files, "folder": image
 #: folder, "images": {section number: [image name, pixel size]}}.
-VESICLE_MAP_KEY = "vesicle_map"
+VESICLE_MAP_KEY = "chosen_vesicle_map"
 
 
 def addMissingColumns(columns : list, defaults : list) -> bool:
