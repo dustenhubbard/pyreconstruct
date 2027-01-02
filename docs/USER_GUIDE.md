@@ -2230,8 +2230,8 @@ complete. To complete it, click **Redraw** in **View options**.
 
 - **Smallest jump** sets how large a jump must be before PyReconstruct lists it.
   The initial value is 0.2 µm. It is larger if the object is not smooth from
-  section to section. If the value is more than 0.2 µm, a line next to **Jumps to
-  remove** shows it.
+  section to section. If the value is more than 0.2 µm, and four or more sections
+  have the object, a line next to **Jumps to remove** shows the value.
 - PyReconstruct opens **More options** if many single sections are out of
   position. A line there shows how far they are off.
 - **Also move single sections** is for an object that is out of position in many

@@ -29,6 +29,7 @@ from test_side_view import holdReads, settle
 
 from PyReconstruct.modules.backend.view import side_view as sv
 from PyReconstruct.modules.datatypes import Transform
+from PyReconstruct.modules.gui.popup import side_view
 from PyReconstruct.modules.gui.popup.align_panel import SteadyBar
 
 pytestmark = pytest.mark.gui
@@ -247,6 +248,144 @@ def test_another_alignment_to_copy_can_turn_the_selected_jump(window):  # noqa: 
     copyOf(view.align, "older")
     settle(view)
     assert view.align.selected() == 16 and cutsShown(view) == [sv.ALONG_X]
+    # a click on a title is for one alignment
+    press(view.choosers[sv.ALONG_Y])
+    assert cutsShown(view) == [sv.ALONG_Y]
+    for name, axis in (("default", sv.ALONG_Y), ("older", sv.ALONG_X)):
+        copyOf(view.align, name)
+        settle(view)
+        assert cutsShown(view) == [axis]
+
+
+def test_an_edit_that_turns_the_selected_jump_turns_the_cut(view, window):  # noqa: F811
+    """Also an undo, with nobody at the list."""
+    resize(window, SMALL)
+    select(view, 1)
+    window.field.unlockSection()
+
+    def look():
+        settle(view)
+        rest(view)
+        assert view.align.selected() == 16
+        return view.align.selectedAxis(), cutsShown(view)
+
+    assert look() == (sv.ALONG_Y, [sv.ALONG_Y])
+    for edit, axis in (
+        (lambda: window.field.translate(1.2, 0), sv.ALONG_X),
+        (window.undo, sv.ALONG_Y),
+    ):
+        edit()
+        assert look() == (axis, [axis])
+    # not the cut whose title was clicked
+    press(view.choosers[sv.ALONG_Y])
+    window.field.translate(1.2, 0)
+    assert look() == (sv.ALONG_X, [sv.ALONG_Y])
+
+
+def test_a_jump_that_is_mended_leaves_its_cut(view, window):  # noqa: F811
+    """It is no longer in the list, but is what the user looks at."""
+    resize(window, SMALL)
+    select(view, 1)
+    settle(view)
+    view.align.least_box.setValue(0.45)
+    settle(view)
+    rest(view)
+    assert view.align.selected() is None and cutsShown(view) == [sv.ALONG_Y]
+
+
+def test_a_click_on_another_column_of_the_same_jump_keeps_the_cut(view, window):  # noqa: F811
+    resize(window, SMALL)
+    tree = view.align.jump_list
+
+    def click(row, column):
+        where = tree.visualRect(tree.indexFromItem(tree.topLevelItem(row), column)).center()
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=where)
+        settle(view)
+        rest(view)
+        return cutsShown(view)
+
+    assert click(1, 0) == [sv.ALONG_Y]
+    press(view.choosers[sv.ALONG_X])
+    for column in (1, 2, 0):
+        assert click(1, column) == [sv.ALONG_X]
+    assert click(0, 0) == [sv.ALONG_X] and click(1, 0) == [sv.ALONG_Y]
+
+
+@pytest.mark.parametrize("change", [
+    lambda panel: panel.width_um.setValue(0.5),
+    lambda panel: panel.stretch.setCurrentIndex(panel.stretch.findData(20)),
+], ids=["width", "height"])
+@pytest.mark.parametrize("jump", [0, 1])
+def test_pictures_that_outgrow_the_panel_give_way_to_one(view, window, jump, change):  # noqa: F811
+    """Each picture changes by itself. One that is compared with what another
+    had was shown and hidden without end."""
+    resize(window, LARGE)
+    select(view, jump)
+    settle(view)
+    rest(view)
+    assert cutsShown(view) == list(CUTS)
+    shared, share = [], view._showCuts
+    view._showCuts = lambda: shared.append(None) or share()
+    change(view)
+    settle(view)
+    rest(view)
+    assert cutsShown(view) == [(sv.ALONG_X, sv.ALONG_Y)[jump]]
+    assert len(shared) <= 3
+    view.width_um.setValue(10)
+    view.stretch.setCurrentIndex(0)
+    settle(view)
+    rest(view)
+    assert cutsShown(view) == list(CUTS)
+
+
+def test_wider_pictures_that_outgrow_the_panel_give_way_to_one(view, window):  # noqa: F811
+    """At a set row height a wider cut is a higher one, in a panel that keeps
+    its height."""
+    view.setFloating(True)
+    select(view, 1)
+    settle(view)
+    view.stretch.setCurrentIndex(view.stretch.findData(5))
+    view.resize(440, 800)
+    rest(view)
+    titles = sum(title.sizeHint().height() for title in view.titles.values())
+    high = 800 + 2 * (view.pictures[0, sv.ALONG_X].leastHeight() + 40) + titles - view.area.height()
+    for again in (False, True):
+        if again:  # the width alone is enough
+            view.scroll.viewport().removeEventFilter(view)
+        view.resize(440, high)
+        rest(view)
+        assert cutsShown(view) == list(CUTS) and all(whole(view, axis) for axis in CUTS)
+        view.resize(900, high)
+        rest(view)
+        assert cutsShown(view) == [sv.ALONG_Y]
+    # one that was hidden since does not count with the width it had then
+    view.stretch.setCurrentIndex(view.stretch.findData(20))
+    view.resize(440, high)
+    rest(view)
+    assert cutsShown(view) == [sv.ALONG_Y]
+    view.stretch.setCurrentIndex(view.stretch.findData(5))
+    for _ in range(2):
+        assert view.only is None
+        view._shareHeight()
+
+
+def test_rows_are_a_little_lower_where_that_shows_all_of_the_cut(view, window, monkeypatch):  # noqa: F811
+    """And not where the cut has to scroll anyway."""
+    least = 3.5  # the panel is never so low that 24 rows of 3 pixels scroll
+    monkeypatch.setattr(side_view, "LOWEST_ROW", least)
+    view.setFloating(True)
+    picture, found = view.pictures[0, sv.ALONG_X], set()
+    for high in range(view.minimumSizeHint().height(), 900, 2):
+        view.resize(440, high)
+        rest(view)
+        if cutsShown(view) != [sv.ALONG_X]:
+            break
+        fit = (view.scroll.viewport().height() - picture.AXIS) / SECTIONS
+        row = (picture.height() - picture.AXIS) / SECTIONS
+        assert whole(view, sv.ALONG_X) == (fit >= least)
+        assert row == pytest.approx(fit if fit >= least else 4, abs=0.05)
+        found.add("scrolls" if fit < least else "lower" if fit < 4 else "higher")
+    assert found == {"scrolls", "lower", "higher"}
 
 
 ## -------------------------------------------------------- what it says is hidden

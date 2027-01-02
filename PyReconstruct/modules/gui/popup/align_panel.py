@@ -150,8 +150,8 @@ class AlignPanel(QWidget):
     """The choices for one new alignment, and how far each section moves."""
 
     planned = Signal()         # the shifts, or what marks them, changed
-    # a jump was selected: the first section after it, and the way it goes most
-    visited = Signal(int, int)
+    # a jump was selected: the first section after it, and if it is another one
+    visited = Signal(int, bool)
     make = Signal()
     canceled = Signal()
 
@@ -462,7 +462,8 @@ class AlignPanel(QWidget):
     def _visit(self, item, before=None):
         if item is not None:
             self.picked = self.selected()
-            self.visited.emit(self.selected(), self.selectedAxis())
+            # a click on another column of the same jump comes here as well
+            self.visited.emit(self.selected(), item is not before)
             self.planned.emit()
 
     def selectedAxis(self):
