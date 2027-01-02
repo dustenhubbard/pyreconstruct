@@ -201,7 +201,9 @@ class FieldWidget(QWidget, FieldWidgetView):
             r = super().event(event)
             self.lower()
             return r
-        
+        elif event.type() == QEvent.WindowBlocked:
+            self.endHeldPress()
+
         return super().event(event)
 
     def gestureEvent(self, event : QGestureEvent):
@@ -257,13 +259,41 @@ class FieldWidget(QWidget, FieldWidgetView):
         # (see traceRelease).
         self.trace_click_pending = False
 
+        ## Define conditions to restrict showing context menu
+        exclude_context = any(
+            (
+                self.mouse_mode in (PANZOOM, ZTOOL),
+                self.is_line_tracing,
+                self.hosted_trace
+            )
+        )
+
         # A press made while a dropped press is still held joins it, and
         # reading the held buttons below would hand the dropped one back
-        # (`dropPress`).
+        # (`dropPress`). Qt can go on reporting a left button whose release a
+        # dialog took, so a right press still opens the menu then.
         if self.press_dropped:
-            if len(event.buttons()) > 1:
-                return
-            self.press_dropped = False
+            if len(event.buttons()) <= 1:
+                self.press_dropped = False
+            else:
+                if event.button() == Qt.LeftButton:  # pressed again
+                    self.left_lost = False
+                if (
+                    exclude_context or not self.left_lost
+                    or event.buttons() != Qt.LeftButton | Qt.RightButton
+                ):
+                    return
+
+        # A side button pressed with another one held is no press of its own:
+        # it read as a second left press, which started the drag again. A drag
+        # of the selection takes no right press either: the menu left what the
+        # drag carried hidden.
+        if (
+            len(event.buttons()) > sum(get_clicked(event)) > 0
+            and event.button() not in (Qt.LeftButton, Qt.MiddleButton, Qt.RightButton)
+        ) or (self.is_moving_trace and self.lclick and event.button() != Qt.LeftButton):
+            return
+
         # a fresh press: a refused right press whose release never came owes
         # no notice any more
         self.held_notice_section = None
@@ -334,15 +364,6 @@ class FieldWidget(QWidget, FieldWidgetView):
             self.mousePanzoomPress(event)
             return
 
-        ## Define conditions to restrict showing context menu
-        exclude_context = any(
-            (
-                self.mouse_mode in (PANZOOM, ZTOOL), 
-                self.is_line_tracing,
-                self.hosted_trace
-            )
-        )
-        
         if self.rclick and not exclude_context:  # open context menu
 
             # The menu takes the press, and a lasso under way ends as it does

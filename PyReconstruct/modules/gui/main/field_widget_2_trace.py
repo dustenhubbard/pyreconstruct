@@ -64,6 +64,11 @@ def flagShownBy(show_flags : str, flag : Flag) -> bool:
     )
 
 
+def traceOnSection(trace : Trace, section) -> bool:
+    """Whether the section holds this very trace, not one that looks like it."""
+    return any(t is trace for t in section.contours.get(trace.name, []))
+
+
 def refuseHeldSection(field) -> bool:
     """Refuse an edit to the section the field shows while it is a held copy.
 
@@ -449,7 +454,9 @@ class FieldWidgetTrace(FieldWidgetBase):
         if trace in self.section.selected_traces:
             self.section.selected_traces.remove(trace)
                 
-        else:  # otherwise select it
+        # The trace comes from the press, so another section may be shown by
+        # the release. Selected there, an arrow key moved it on both sections.
+        elif traceOnSection(trace, self.section):
             self.section.addSelectedTrace(trace)
 
         self.generateView(generate_image=False)

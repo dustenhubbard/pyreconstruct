@@ -12,12 +12,14 @@ from PySide6.QtGui import (
     QPainter, 
     QCursor,
 )
+from PySide6.QtWidgets import QApplication
 
 from PyReconstruct.modules.calc import pixmapPointToField, distance, ellipseFromPair, lineDistance
 from PyReconstruct.modules.gui.dialog import QuickDialog
 from PyReconstruct.modules.gui.utils import notify
 from PyReconstruct.modules.constants import locations as loc
 
+from .field_widget_2_trace import traceOnSection
 from .field_widget_4_data import FieldWidgetData
 
 from .focus_mode import focus_edit_p, focus_comparison
@@ -53,13 +55,7 @@ class FieldWidgetMouse(FieldWidgetData):
         # z-traces, which endPendingEvents also preserves. Selecting the
         # current tool again does not drop its press or cancel its lasso.
         if mode != self.mouse_mode:
-            if (
-                self.is_panzooming
-                and not self.is_gesturing
-                and not self.mainwindow.is_zooming
-            ):
-                # Discard the mouse preview before dropping its release.
-                self.panzoomRelease()
+            self.cancelPan()
             self.cancelLasso()
             self.dropPress()
             # The dropped release cannot clear the old stroke's points, and
@@ -252,7 +248,11 @@ class FieldWidgetMouse(FieldWidgetData):
         if self.lclick:
 
             self.is_moving_trace = False
-            self.is_selecting_traces = False
+            # a lasso whose release never came leaves nothing to this press
+            if self.is_selecting_traces:
+                self.is_selecting_traces = False
+                self.deactivateMouseBoundaryTimer()
+            self.current_trace = []
             self.clicked_x, self.clicked_y = event.x(), event.y()
             
             self.selected_trace, self.selected_type = self.section_layer.getTrace(
@@ -402,7 +402,8 @@ class FieldWidgetMouse(FieldWidgetData):
         to come back too (see the lock rule in ``refuseLockedTraces``).
 
             Params:
-                reason (str): the notice's second line, why the drag ended
+                reason (str): the notice's second line, why the drag ended;
+                    None for no notice
                 put_back (str): the notice's first line, what went back
             Returns:
                 (bool): True if a drag was in progress and was cancelled
@@ -428,7 +429,8 @@ class FieldWidgetMouse(FieldWidgetData):
         # on screen behind it
         self.generateView()
 
-        notify(put_back + "\n" + reason)
+        if reason is not None:
+            notify(put_back + "\n" + reason)
 
         return True
 
@@ -552,10 +554,11 @@ class FieldWidgetMouse(FieldWidgetData):
           the tools read them, not the buttons.
         * A secondary press comes while the owning press is held: a second
           mouse button, or a tablet's barrel button with the tip down.
-          ``mousePressEvent`` decides what it does. A middle press made with
-          another button is ignored, the knife ignores one mid-cut, and a
-          right press takes over from the left one. Where that opens the
-          context menu, the menu takes the press and ends a lasso under way.
+          ``mousePressEvent`` decides what it does. A middle or side press
+          made with another button is ignored, a drag of the selection and the
+          knife mid-cut ignore a right one, and else a right press takes over
+          from the left one. Where that opens the context menu, the menu takes
+          the press and ends a lasso under way.
         * A press made during a pinch is dropped as it arrives. Every mouse
           event is ignored while gesturing, so no tool sees it, and its click
           flags used to outlast the pinch: the moves after it acted on a
@@ -567,7 +570,8 @@ class FieldWidgetMouse(FieldWidgetData):
           another button down as well joins the dropped one and is ignored.
           ``mousePressEvent`` reads the held buttons afresh, so otherwise the
           dropped button came back with it, for a tool that never saw it
-          pressed.
+          pressed. Only where a dialog took the left button does a right press
+          open the menu; the press stays dropped.
         * The dropped press is over when every button is up: at the release
           that leaves none down, which finishes nothing, or a move that
           reports none. A press of one button alone, outside a pinch, starts
@@ -579,6 +583,39 @@ class FieldWidgetMouse(FieldWidgetData):
         self.lclick, self.rclick, self.mclick = False, False, False
         self.pointer_press_recorded = False
         self.press_dropped = True
+        self.left_lost = False
+
+    def cancelPan(self):
+        """Discard the preview of a pan or zoom made with a mouse button."""
+        if (
+            self.is_panzooming
+            and not self.is_gesturing
+            and not self.mainwindow.is_zooming
+        ):
+            self.panzoomRelease()
+
+    def endHeldPress(self):
+        """End what the held button carries, because a dialog opens.
+
+        The dialog takes the release: Qt sends the field nothing more of this
+        press. What is dragged goes back, with no notice: that would be a
+        second dialog. A line, a z-trace or a host link made with clicks goes
+        on. A dialog opened by a release finds no button held, so that
+        gesture finishes.
+        """
+        held = QApplication.mouseButtons()
+        if not held:
+            return
+        self.trigger_edit_flag = False
+        self.cancelPan()
+        self.cancelTraceMove(None)
+        self.cancelLasso()
+        self.cancelRoiBoxDrag()
+        self.dropPress()
+        self.left_lost = Qt.LeftButton in held
+        if not (self.is_line_tracing or self.hosted_trace):
+            self.current_trace = []
+        self.update()
 
     def pointerRelease(self, event):
         """Called when mouse is released in pointer mode."""
@@ -609,6 +646,7 @@ class FieldWidgetMouse(FieldWidgetData):
                     # the reason a click on a locked object's trace did nothing.
                     if (
                         self.focus_mode and focus_edit_p(event, self.series) and
+                        traceOnSection(self.selected_trace, self.section) and
                         not self.refuseLockedTraces([self.selected_trace])
                     ):
 
@@ -867,9 +905,7 @@ class FieldWidgetMouse(FieldWidgetData):
             self.last_x = event.x()
             self.last_y = event.y()
             self.current_trace = [(self.last_x, self.last_y)]
-            # only a left press made with no other button held can be a
-            # click; a side button pressed during a left press lands here
-            # too, since the held buttons still read as a left press
+            # only a left press made with no other button held can be a click
             self.trace_click_pending = (
                 event.button() == Qt.LeftButton
                 and event.buttons() == Qt.LeftButton

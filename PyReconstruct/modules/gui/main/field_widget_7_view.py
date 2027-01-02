@@ -399,6 +399,9 @@ class FieldWidgetView(FieldWidgetPaint):
     # also runs when the Pointer or a palette trace is chosen: those keep it.
     def createField(self, series):
         self.endLasso()
+        # nor does a line go on in the next series
+        self.deactivateMouseBoundaryTimer()
+        self.current_trace = []
         super().createField(series)
 
     def changeSection(self, new_section_num : int) -> None:

@@ -1,0 +1,1 @@
+- **A click that ends on another section no longer selects an unseen trace.** If a dialog blocks the field during a drag, the traces go back.
