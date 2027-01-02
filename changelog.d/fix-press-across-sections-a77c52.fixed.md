@@ -1,3 +1,1 @@
-- **A click that ends on another section no longer selects an unseen trace.** A
-  side button of the mouse no longer starts your drag again. A dialog that opens
-  during a drag puts the traces back.
+- **A click that ends on another section no longer selects an unseen trace.** If a dialog blocks the field during a drag, the traces go back.

@@ -570,7 +570,8 @@ class FieldWidgetMouse(FieldWidgetData):
           another button down as well joins the dropped one and is ignored.
           ``mousePressEvent`` reads the held buttons afresh, so otherwise the
           dropped button came back with it, for a tool that never saw it
-          pressed.
+          pressed. Only where a dialog took the left button does a right press
+          open the menu; the press stays dropped.
         * The dropped press is over when every button is up: at the release
           that leaves none down, which finishes nothing, or a move that
           reports none. A press of one button alone, outside a pinch, starts
@@ -582,6 +583,7 @@ class FieldWidgetMouse(FieldWidgetData):
         self.lclick, self.rclick, self.mclick = False, False, False
         self.pointer_press_recorded = False
         self.press_dropped = True
+        self.left_lost = False
 
     def cancelPan(self):
         """Discard the preview of a pan or zoom made with a mouse button."""
@@ -604,13 +606,13 @@ class FieldWidgetMouse(FieldWidgetData):
         held = QApplication.mouseButtons()
         if not held:
             return
-        self.lost_buttons = held
         self.trigger_edit_flag = False
         self.cancelPan()
         self.cancelTraceMove(None)
         self.cancelLasso()
         self.cancelRoiBoxDrag()
         self.dropPress()
+        self.left_lost = Qt.LeftButton in held
         if not (self.is_line_tracing or self.hosted_trace):
             self.current_trace = []
         self.update()

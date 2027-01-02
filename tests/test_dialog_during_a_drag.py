@@ -1,8 +1,9 @@
 """A dialog that opens while a mouse button is held can take its release.
 
-The drag ends when the dialog opens, and the next click is a fresh one. What is
-made with clicks goes on: a line, a z-trace, a host link. The mouse events go in
-at the window, where a dialog really blocks them, and the dialogs are real.
+The drag ends when the dialog opens. What is made with clicks goes on: a line, a
+z-trace, a host link. The button can still be down, or only reported as down, so
+another press with it edits nothing. The mouse events go in at the window, where
+a dialog really blocks them, and the dialogs are real.
 """
 
 import json
@@ -360,7 +361,7 @@ def test_the_button_let_go_after_another_click_starts_no_link(two_sections, menu
     window.mouse_palette.activateModeButton("Host")
     mouse.press((140, 140))
     _while_open(_message(window))
-    mouse.click((120, 220), R)
+    mouse.click((140, 140), R)
     assert len(menus) == 1
     mouse.release((140, 140))
     assert field.hosted_trace is None and field.current_trace == []
@@ -418,3 +419,183 @@ def test_a_dialog_of_the_gesture_itself_does_not_end_it(
     field.deselectAllTraces()
     _pans(window, mouse, M)
     assert not (field.press_dropped or field.lclick or field.mclick)
+
+
+def _choose(window, tool, monkeypatch):
+    """Choose a tool. A flag it places needs no answer."""
+    from PyReconstruct.modules.gui.dialog import QuickDialog
+
+    monkeypatch.setattr(QuickDialog, "get", staticmethod(
+        lambda *a, **k: (("mine", (1, 2, 3), ""), True)
+    ))
+    window.series.setOption("trace_mode", "poly")
+    window.series.setOption("sampling_frame_grid", False)
+    window.series.setOption("grid", [1, 1, 1, 1, 1, 1])
+    window.series.setOption("knife_ignore_secondary_click", False)
+    window.field.setMouseMode(ROI_BOX) if tool == "ROI mode" else (
+        window.mouse_palette.activateModeButton(tool))
+
+
+def _work(window):
+    """All that a tool can have changed or begun."""
+    field = window.field
+    return (
+        [t.getList() for t in field.section.tracesAsList()],
+        [t.name for t in field.section.selected_traces],
+        len(field.section.flags), len(window.series.ztraces),
+        list(field.current_trace), list(field.current_ztrace),
+        field.is_line_tracing, field.is_scissoring, field.hosted_trace,
+        field.roi_box_on, list(window.series.window),
+    )
+
+
+@pytest.mark.parametrize("middle", ["no dialog", "still down", "let go", "again"])
+@pytest.mark.parametrize("tool", [
+    "Grid", "Stamp", "Scissors", "Closed Trace", "Open Trace", "Ztool", "Flag",
+    "ROI mode", "Host", "Pointer",
+])
+def test_a_left_click_during_an_interrupted_pan(
+    two_sections, steps, monkeypatch, tool, middle
+):
+    """It does nothing while the middle button is down, with or without a dialog."""
+    window, field, mouse = two_sections, two_sections.field, Mouse(two_sections)
+    _choose(window, tool, monkeypatch)
+    mouse.press((120, 210), M)
+    mouse.move((150, 210))
+    assert field.is_panzooming
+    if middle == "no dialog":
+        mouse.move((120, 210))
+    else:
+        _while_open(_message(window))
+        if middle != "still down":
+            mouse.release((150, 210), M)
+        if middle == "again":
+            mouse.press((120, 210), M)
+    before = _work(window)
+    mouse.click((140, 140))
+    if middle != "let go":
+        mouse.release((120, 210), M)
+    after = _work(window)
+    assert (after != before) == (middle == "let go")
+    if middle != "let go":
+        assert steps == []
+        mouse.click((140, 140))  # every button was up
+        assert _work(window) != before
+        return
+    if tool not in ("Grid", "Stamp"):
+        return
+    assert len(after[0]) == len(before[0]) + 1
+
+
+@pytest.mark.parametrize("middle", ["no dialog", "still down", "let go"])
+def test_a_grid_during_an_interrupted_pan_in_the_file(
+    two_sections, monkeypatch, middle
+):
+    window, field, mouse = two_sections, two_sections.field, Mouse(two_sections)
+    _choose(window, "Grid", monkeypatch)
+    traces = len(field.section.tracesAsList())
+    mouse.press((120, 210), M)
+    mouse.move((150, 210))
+    if middle != "no dialog":
+        _go_to_section(
+            window, monkeypatch,
+            lambda: middle == "let go" and mouse.release((150, 210), M),
+        )
+    mouse.click((140, 140))
+    if middle != "let go":
+        mouse.release((150, 210), M)
+    traces += middle == "let go"
+    assert len(field.section.tracesAsList()) == traces
+
+    path = window.series.jser_fp
+    assert window.saveToJser(notify=False) != "cancel"
+    window.openSeries(jser_fp=path, query_prev=False)
+    with open(path) as file:
+        contours = json.load(file)["sections"][52]["contours"]
+    assert sum(map(len, contours.values())) == traces
+    assert len(window.series.loadSection(52).tracesAsList()) == traces
+
+
+@pytest.mark.parametrize("tool, held", [
+    (tool, held) for held in (L, M) for tool in (
+        "Pointer", "Grid", "Stamp", "Knife", "ROI mode", "a z-trace", "a link",
+        "Pan/Zoom",
+    )
+] + [("a line", L), ("a cut", L)])  # a pan ends these two
+def test_a_right_click_after_a_dialog_edits_nothing(
+    two_sections, steps, menus, monkeypatch, tool, held
+):
+    """With the left button reported it opens the menu, if the tool has one."""
+    window, field, mouse = two_sections, two_sections.field, Mouse(two_sections)
+    under_way = {
+        "a line": "Closed Trace", "a cut": "Scissors", "a z-trace": "Ztool",
+        "a link": "Host",
+    }
+    _choose(window, under_way.get(tool, tool), monkeypatch)
+    if tool in under_way:
+        mouse.click((140, 140))
+    if tool in ("a line", "a z-trace"):
+        mouse.click((200, 140))
+    mouse.press((120, 210), held)
+    _while_open(_message(window))
+    before, made = _work(window), len(steps)
+
+    mouse.press((120, 210), R)
+    opens = held == L and tool not in under_way and tool != "Pan/Zoom"
+    assert len(menus) == opens
+    assert not (field.lclick or field.mclick or field.rclick)
+    mouse.move((125, 240))
+    mouse.release((125, 240), R)
+    mouse.release((125, 240), held)
+    assert _work(window) == before and len(steps) == made
+    assert not field.is_panzooming
+
+    # every button was up: the next right-click is an ordinary one
+    mouse.click((120, 210), R)
+    if tool in under_way:
+        assert not (field.is_line_tracing or field.hosted_trace)
+    elif tool != "Pan/Zoom":
+        assert len(menus) == opens + 1
+
+
+@pytest.mark.parametrize("end", ["release", "move", "another press", "pressed again"])
+def test_a_later_press_has_its_own_rules(two_sections, menus, monkeypatch, end):
+    """What the dialog took is over, so a right press joins a dropped one again."""
+    window, field, mouse = two_sections, two_sections.field, Mouse(two_sections)
+    mouse.press((120, 210))
+    _while_open(
+        _message(window), lambda: end == "move" and mouse.release((120, 210))
+    )
+    if end == "release":
+        mouse.release((120, 210))
+    elif end == "move":
+        mouse.move((125, 210))
+    elif end == "another press":
+        mouse.click((120, 210))
+    if end == "pressed again":  # while the middle button is down
+        mouse.press((120, 210), M)
+        mouse.release((120, 210))
+        mouse.press((120, 210))
+        mouse.release((120, 210), M)
+    else:
+        mouse.press((120, 210))
+        window.mouse_palette.activateModeButton("Grid")  # drops the press
+    mouse.click((120, 210), R)
+    assert menus == []
+    mouse.release((120, 210))
+
+    mouse.press((120, 210))  # an ordinary chord opens the menu
+    mouse.click((120, 210), R)
+    assert len(menus) == 1
+
+
+def test_no_press_hands_the_left_button_back(two_sections, menus):
+    """Also after the menu, and with all three buttons."""
+    window, field, mouse = two_sections, two_sections.field, Mouse(two_sections)
+    mouse.press((120, 210))
+    _while_open(_message(window))
+    mouse.click((120, 210), R)
+    for button in (M, R):  # the middle one stays down
+        mouse.press((120, 210), button)
+        assert not (field.lclick or field.mclick or field.rclick)
+    assert len(menus) == 1

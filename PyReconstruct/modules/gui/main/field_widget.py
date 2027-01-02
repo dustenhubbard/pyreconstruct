@@ -18,7 +18,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QPixmap, 
     QPainter, 
-    QMouseEvent,
     QPointingDevice,
     QCursor,
     QTransform,
@@ -251,28 +250,35 @@ class FieldWidget(QWidget, FieldWidgetView):
                 self.setFocus()
                 return
 
-        # Qt can go on reporting a button whose release a dialog took
-        # (endHeldPress), so this press is read without it.
-        if self.lost_buttons:
-            self.lost_buttons &= ~event.button()
-            event = QMouseEvent(
-                event.type(), event.position(), event.globalPosition(),
-                event.button(), event.buttons() & ~self.lost_buttons,
-                event.modifiers(), event.pointingDevice(),
-            )
-
         # Only a press `tracePress` takes as a new trace can end in a slow
         # click; a second button, the menu or a dropped press cannot
         # (see traceRelease).
         self.trace_click_pending = False
 
+        ## Define conditions to restrict showing context menu
+        exclude_context = any(
+            (
+                self.mouse_mode in (PANZOOM, ZTOOL),
+                self.is_line_tracing,
+                self.hosted_trace
+            )
+        )
+
         # A press made while a dropped press is still held joins it, and
         # reading the held buttons below would hand the dropped one back
-        # (`dropPress`).
+        # (`dropPress`). Qt can go on reporting a left button whose release a
+        # dialog took, so a right press still opens the menu then.
         if self.press_dropped:
-            if len(event.buttons()) > 1:
-                return
-            self.press_dropped = False
+            if len(event.buttons()) <= 1:
+                self.press_dropped = False
+            else:
+                if event.button() == Qt.LeftButton:  # pressed again
+                    self.left_lost = False
+                if (
+                    exclude_context or not self.left_lost
+                    or event.buttons() != Qt.LeftButton | Qt.RightButton
+                ):
+                    return
 
         # A side button pressed with another one held is no press of its own:
         # it read as a second left press, which started the drag again. A drag
@@ -354,15 +360,6 @@ class FieldWidget(QWidget, FieldWidgetView):
             self.mousePanzoomPress(event)
             return
 
-        ## Define conditions to restrict showing context menu
-        exclude_context = any(
-            (
-                self.mouse_mode in (PANZOOM, ZTOOL), 
-                self.is_line_tracing,
-                self.hosted_trace
-            )
-        )
-        
         if self.rclick and not exclude_context:  # open context menu
 
             # The menu takes the press, and a lasso under way ends as it does
