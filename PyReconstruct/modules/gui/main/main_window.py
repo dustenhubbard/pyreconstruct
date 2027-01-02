@@ -4471,6 +4471,28 @@ class MainWindow(QMainWindow):
         except OSError:  # it is another file, or none
             return os.path.isdir(self.series.getwdir())
 
+    def _changeSeen(self, refused, read) -> bool:
+        """After an error: True if a change by another program is known.
+
+            Params:
+                refused (list): what the save left out for such a change. It
+                    counts whatever reads now
+                read (ReadSections): as in _tellOfOutside
+        """
+        rollback = read and read.rollback
+        if refused or (self._changedOnDisk() if read is None else read.stopped or rollback and rollback.theirs):
+            return True
+        left = rollback.notBack() if rollback else ()  # as the alignment has them
+        for part in (self.field.section, self.field.b_section, self.series):
+            if part is None or part is not self.series and part.n in left:
+                continue
+            try:
+                if part.changedOutside():
+                    return True
+            except OSError:
+                pass  # it does not read, which tells nothing
+        return False
+
     def _tellOfOutside(self, read=None, result="PyReconstruct did not make the alignment."):
         """Say that another program changed the series, and what to do first.
         Not what it changed, or what a save keeps: nobody has checked that.
@@ -4506,7 +4528,7 @@ class MainWindow(QMainWindow):
             return
         name, source = plan.name(), plan.source()
         plan.setWorking(True)
-        read = None
+        read, refused = None, []
         try:
             with self._keepingOutside() as refused:
                 self.saveAllData()
@@ -4524,10 +4546,7 @@ class MainWindow(QMainWindow):
                 return  # the panel says which
             changed = addMovedAlignment(series, read, name, source, plan.shifts(), field.series_states)
         except Exception:
-            if self.series is series and (
-                self._changedOnDisk() if read is None
-                else read.stopped or read.rollback is not None and read.rollback.theirs
-            ):
+            if self.series is series and self._changeSeen(refused, read):
                 self._tellOfOutside(read)
             raise
         finally:

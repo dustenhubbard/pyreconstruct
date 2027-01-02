@@ -1891,6 +1891,57 @@ def test_an_error_alone_is_not_laid_to_another_program(view, window, main_window
     assert main_window_dialogs.notices == []
 
 
+@pytest.mark.parametrize("changed", ["the series file", "an open section"])
+def test_a_change_before_an_error_of_the_writing_has_the_message(
+    view, window, main_window_dialogs, monkeypatch, changed,
+):
+    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
+    moveOther(window)
+    settle(view)
+    series, write = window.series, RealignRollback.write
+    path, theirs = series.filepath if changed == "the series file" else series.presentSection(SHOWN), []
+
+    def writing(self, section):
+        if section.n == 5:
+            theirs.append(leaveMark(path))
+            raise OSError("No space left on device")
+        write(self, section)
+
+    monkeypatch.setattr(RealignRollback, "write", writing)
+    with pytest.raises(OSError, match="No space"):
+        window.makeAlignment()
+    assert [Path(path).read_bytes()] == theirs
+    assert main_window_dialogs.notices == [warning(series)]
+
+
+@pytest.mark.parametrize("fails", ["the changed file", "a different file"])
+def test_a_change_that_the_save_found_has_the_message_if_a_file_does_not_read_next(
+    view, window, main_window_dialogs, monkeypatch, fails,
+):
+    from PyReconstruct.modules.datatypes import trace_id
+    moveOther(window)
+    settle(view)
+    series, save, theirs = window.series, window.saveAllData, []
+    path = series.filepath
+    locked = path if fails == "the changed file" else series.presentSection(SHOWN)
+    beforeReplacing(monkeypatch, path, lambda: theirs.append(leaveMark(path)))
+
+    def opening(file, *args, **how):
+        if str(file) == locked:
+            raise PermissionError(13, "Permission denied")
+        return open(file, *args, **how)
+
+    def saving(*args, **how):
+        save(*args, **how)
+        monkeypatch.setattr(trace_id, "open", opening, raising=False)
+
+    monkeypatch.setattr(window, "saveAllData", saving)
+    with pytest.raises(PermissionError):
+        window.makeAlignment()
+    assert [Path(path).read_bytes()] == theirs
+    assert main_window_dialogs.notices == [warning(series)] and series.modified
+
+
 @pytest.mark.parametrize("stop", [
     "a transform", "an open section", "its file does not read", "it is gone", "it does not read later", "a full disk",
     "it is not taken back",
