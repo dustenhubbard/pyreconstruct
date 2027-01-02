@@ -11,7 +11,7 @@ import os
 import shutil
 import sys
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import zarr
@@ -20,6 +20,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from PyReconstruct.modules.datatypes import series as series_module
 from PyReconstruct.modules.datatypes.series import VESICLE_MAP_KEY
 from tests.test_side_view import made_up, series_jser  # noqa: F401  (fixtures)
 from tests.test_vesicle_map import maps  # noqa: F401  (fixture)
@@ -327,6 +328,21 @@ def test_an_image_folder_without_its_full_path_has_no_color_later(
         assert not stack.told
         stack.choose(stack.fp)  # for this session
         assert stack.color() > 50
+
+
+@pytest.mark.parametrize("folder, full", [
+    ("C:\\images", True), ("C:/images", True), ("\\\\nas\\share\\images", True),
+    ("\\images", False), ("/images", False), ("C:images", False), ("images", False), ("", False),
+])
+def test_a_windows_folder_without_its_drive_is_not_a_full_path(stack, monkeypatch, folder, full):
+    """It is on the drive that the app started from. Windows' rule, on each system."""
+    series, images = stack.window.series, {5: ("s5.png", 0.02)}
+    monkeypatch.setattr(series_module, "Path", PureWindowsPath)
+    monkeypatch.setattr(series, "src_dir", folder)
+    series.rememberVesicleMap("map.zip", [1, 2], images)
+    value = json.loads(kept(stack))
+    assert value["map"] == "map.zip" and value["folder"] == folder
+    assert value["images"] == ({"5": ["s5.png", 0.02]} if full else {})
 
 
 @pytest.mark.parametrize("when", ["later", "with the map open"])

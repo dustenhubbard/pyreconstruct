@@ -8561,7 +8561,7 @@ class Series():
         the map is then kept with no images.
         """
         if code := self._personalColumnsScope():
-            images = images if os.path.isabs(self.src_dir) else {}
+            images = images if Path(self.src_dir).is_absolute() else {}
             value = json.dumps({"map": fp, "stamp": stamp, "folder": self.src_dir, "images": images})
             self._settingsStore().set_value(code, VESICLE_MAP_KEY, value)
 
