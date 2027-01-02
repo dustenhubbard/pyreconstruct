@@ -1379,7 +1379,9 @@ def importSection(data_zg, group, snum, series, ids=None, raw_attrs=None,
             if Series.isPixelDust(area, section.mag, min_area_px):
                 continue
 
-            section.addTrace(trace)
+            ## it can finish an old delete of this name (SeriesData.finishDeletes)
+            with _SHARED_SERIES_LOCK:
+                section.addTrace(trace)
             added = True
 
         if not added:  # nothing of this id on this section

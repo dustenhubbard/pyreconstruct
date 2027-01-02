@@ -878,6 +878,8 @@ class SectionStates():
         # whole, whichever branch restored the traces
         target_state = source[-1]
         self.restored_names = set()
+        ids = _objectIds(series)
+        had = {n: ids.peek(section.n, n) for n in section.contours} if ids else {}
 
         if redo:
             modified_contours, modified_ztraces = self._restoreRedoTraces(
@@ -887,6 +889,12 @@ class SectionStates():
             modified_contours, modified_ztraces = self._restoreUndoTraces(
                 section, series
             )
+
+        # the file has the traces this step takes off until it is written, and
+        # their object keeps its hosts by its id (SeriesData.finishDeletes)
+        for name, oid in had.items():
+            if oid and not (ids.peek(section.n, name) or series.host_tree.keptIds(name)):
+                ids.place(section.n, name, oid)
 
         # update the series log
         for cname in modified_contours:
@@ -1660,6 +1668,8 @@ class SeriesStates():
             Params:
                 breakable (bool): True if series state can be broken (aka dissolved and left as individual section events)
         """
+        # the copies made below must not bring back a deleted object's data
+        self.series.data.finishDeletes()
         # A new action ends every redo, series and section alike. A series
         # redo left in place replays its whole snapshot of groups, attributes
         # and z-traces over whatever the user did since, and a section redo can

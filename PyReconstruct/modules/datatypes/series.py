@@ -2059,6 +2059,7 @@ class Series():
                     section. Any temp file is removed and the existing .jser is
                     not replaced, so it is still the last good copy.
         """
+        self.data.finishDeletes()
         self.save()
 
         jser_fp = self.jser_fp if not save_fp else save_fp
@@ -3393,6 +3394,9 @@ class Series():
     ## (see setPassWriteHook).
     _running_passes: tuple["SeriesIterator", ...] = ()
     _pass_write_hook = None
+
+    ## Gives the copies of sections the field holds (FieldWidget.createField)
+    held_sections = staticmethod(lambda: ())
 
     def sectionPassRunning(self) -> bool:
         """True while enumerateSections is going through this series."""
@@ -4977,6 +4981,9 @@ class Series():
                 tag_choices (dict): the attribute dialog's pick-one answers,
                     passed through to Section.editTraceAttributes
         """
+        if name:
+            self.data.finishDeletes(reused=name)  # before other data goes under it
+
         ## Preemptively create log
         if log_event:
             for obj_name in obj_names:
@@ -7605,7 +7612,8 @@ class Series():
                 ids (callable): changes the object ids (ObjectIds) in place
                 current (int): the new current section
         """
-        object_ids = self.data.object_ids
+        object_ids, unwritten = self.data.object_ids, self.data.unwritten
+        numbers = {name: n for n, name in sections.items()}  # no file moves
         lazy = {n for n in self._lazy if sections.get(n) == self.sections[n]}
         old = (
             self.sections, self.current_section, self._mapped, self._lazy, object_ids.state(),
@@ -7615,7 +7623,10 @@ class Series():
             for name, points in ztrace_points.items():
                 self.ztraces[name].points = points
             ids(object_ids)
-            self.data.unwritten = {}  # by the old numbers
+            self.data.unwritten = {
+                (numbers[self.sections[n]], name): delete
+                for (n, name), delete in unwritten.items() if self.sections[n] in numbers
+            }
             self._stub_left = self._stub_left or len(lazy) < len(self._lazy)
             self.sections, self._lazy = sections, lazy
             self.current_section = current
@@ -7623,6 +7634,7 @@ class Series():
         except BaseException:
             self.sections, self.current_section, self._mapped, self._lazy, id_state, points = old
             object_ids.restore(id_state)
+            self.data.unwritten = unwritten
             for name, pts in points.items():
                 self.ztraces[name].points = pts
             raise
