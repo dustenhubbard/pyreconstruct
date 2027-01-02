@@ -943,10 +943,11 @@ map is on. It also tells you what the map cannot show:
   sections, changed an image name, or calibrated the series after you chose the
   map. Another program can also change the image name or the pixel size.
 
-  If you undo the calibration, the color comes back. If the images are the same
-  and only their names changed, refresh the Section list with **List ▸ Refresh**.
-  Then choose the map again. Do the same if the model made the map after the
-  change. For all other changes, the map needs a new place file.
+    If you undo the calibration, the color comes back. If the images are the same
+    and only their names changed, refresh the Section list with **List ▸ Refresh**.
+    Then choose the map again. Do the same if the model made the map after the
+    change. For all other changes, the map needs a new place file.
+
 - **Some of the map cannot be read**: PyReconstruct could not read a part of the
   map. A network drive that stops can cause this. Hide the map and show it to try
   again.
