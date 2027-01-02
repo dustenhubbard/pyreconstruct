@@ -354,6 +354,7 @@ help_shortcuts = [
     ("hideall_act", "Toggle hide all (hide the trace layer)"),
     ("showall_act", "Toggle show all (show hidden traces too)"),
     ("hideimage_act", "Hide image"),
+    ("vesiclemap_act", "Show or hide the vesicle map"),
     ("roibox_act", "Toggle ROI mode (show only the traces inside a box)"),
     ("decbr_act", "Decrease brightness"),
     ("incbr_act", "Increase brightness"),

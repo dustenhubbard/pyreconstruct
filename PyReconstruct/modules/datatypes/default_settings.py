@@ -133,6 +133,9 @@ default_settings = {
     "hideall_act": "H",
     "showall_act": "A",
     "hideimage_act": "I",
+    # a bare letter, like the other keys that show and hide a layer; a user who
+    # has M on another command keeps it there (settings_migrations.free_map_key)
+    "vesiclemap_act": "M",
     "decbr_act": "-",
     "incbr_act": "=",
     "deccon_act": "[",

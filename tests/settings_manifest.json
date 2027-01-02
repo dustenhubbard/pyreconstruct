@@ -144,6 +144,7 @@
     "usescissors_act": "str",
     "usestamp_act": "str",
     "utc": "bool",
+    "vesiclemap_act": "str",
     "ztracelist_act": "str"
   }
 }

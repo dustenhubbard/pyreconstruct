@@ -901,6 +901,77 @@ Palette ▸ Reset palette position**.
 
 **View ▸ Left handed** moves the pencil cursor to the opposite side.
 
+### Vesicle map
+
+A vesicle map shows where a computer model finds synaptic vesicles. The map is a
+color over the image. It changes no traces, and PyReconstruct does not save it
+in the series.
+
+To open a map:
+
+1. Select **View ▸ Vesicle map ▸ Choose map…**.
+2. Select the map, a file such as `ves.zarr.zip`. If the map is a folder, select
+   the file `ves.zarr.place.json` beside it.
+
+If the folder and the zip have the same name before `.zip`, PyReconstruct opens the
+zip. Keep the folder and its place file together in a separate location to open the
+folder.
+
+The map must have a place file, such as `ves.zarr.place.json`, in the same
+folder. The place file tells PyReconstruct where the map is in the series.
+
+Check the series name in the label at the top of the field. The model used this
+series to make the map.
+
+To hide the map or show it again, press `M`. You can also use **View ▸ Vesicle
+map ▸ Show map**, or **View ▸ Toggle vesicle map** in the field menu. If you
+already use `M` for another command, that command keeps the key and the map has
+none. To give it a key, see [Keyboard shortcuts](#13-keyboard-shortcuts).
+
+Orange shows the signal. A stronger color means that the model is more sure.
+Where the signal is very low, you see only the image. The label tells you that the
+map is on. It also tells you what the map cannot show:
+
+- **Loading…**: PyReconstruct reads the map. You can continue to work.
+- **Gray stripes: no map here**: there is no map for this area. The area can have
+  vesicles.
+- **Zoom in to see the map**: the view is too large to read.
+- **Section 12 is not in the map**: the map does not have this section.
+- **The map can be out of place**: the map has a different alignment for this
+  section, or no alignment for it. The color can be away from its vesicles.
+- **No color: section 12 has another image or pixel size**: you inserted or moved
+  sections, changed an image name, or calibrated the series after you chose the
+  map. Another program can also change the image name or the pixel size.
+
+    If you undo the calibration, the color comes back. If the images are the same
+    and only their names changed, refresh the Section list with **List ▸ Refresh**.
+    Then choose the map again. Do the same if the model made the map after the
+    change. For all other changes, the map needs a new place file.
+
+- **Some of the map cannot be read**: PyReconstruct could not read a part of the
+  map. A network drive that stops can cause this. Hide the map and show it to try
+  again.
+- **The map file changed**: a new file replaced the zip of the map. Choose the map
+  again.
+
+PyReconstruct does not detect changes in a map folder. If a program writes the
+folder again, choose the map again.
+
+The place file has the section numbers and the pixel size from the time when the
+model made the map. PyReconstruct cannot detect a change that you made before you
+chose the map. If you insert or move sections, or calibrate the series, after that
+time, the map needs a new place file.
+
+!!! warning
+
+    Look at the image before you use the signal. The model learned from the
+    inside of axons. Signal outside an axon can be false.
+
+The map is in the picture when you copy or save a view. To get the view without
+the color, hide the map first.
+
+When you open a series, the map is off. Choose the map again.
+
 ### Theme
 
 To change the theme, select **View ▸ Change theme…** and select **Default** or
@@ -1318,6 +1389,8 @@ The field menu also has these commands:
       section and the section that you saw before it. Use it to compare the two
       sections.
     - **Toggle hide image** (`I`, magenta border) hides the image.
+    - **Toggle vesicle map** (`M`) shows and hides the [vesicle
+      map](#vesicle-map).
     - **Toggle focus mode** (`X`) starts and stops [focus mode](#focus-mode).
 
 **Toggle hide all** and **Toggle show all** do not change which traces are
@@ -2838,6 +2911,7 @@ You cannot change the shortcuts that have no box. Examples are `Page Up`,
 | Toggle hide all (hide the trace layer) | `H` | `H` |
 | Toggle show all (show hidden traces too) | `A` | `A` |
 | Hide image | `I` | `I` |
+| Show or hide the vesicle map | `M` | `M` |
 | Decrease brightness | `-` | `-` |
 | Increase brightness | `=` | `=` |
 | Decrease contrast | `[` | `[` |

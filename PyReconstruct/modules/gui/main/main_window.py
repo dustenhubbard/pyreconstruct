@@ -32,6 +32,7 @@ from PyReconstruct.modules.datatypes.series import (
     SeriesOptionError,
 )
 from PyReconstruct.modules.backend.crop_zarr import CropError, CropStopped, LOG_NAME
+from PyReconstruct.modules.backend.settings_migrations import free_map_key
 from PyReconstruct.modules.backend.view.image_layer import dropReadAhead
 from PyReconstruct.modules.gui.dialog.crop_zarr import cropWithProgress
 from PyReconstruct.modules.gui.dialog.all_options import SERIES_CODE_NUL
@@ -694,6 +695,7 @@ class MainWindow(QMainWindow):
         ## Take B off ROI mode if an older Dev build stored it, before opening
         ## a series builds the shortcuts
         self.clearRoiBKeyStartup()
+        free_map_key(Series.qsettings_defaults)  # and M off the vesicle map, if it is taken
 
         ## Open series if requested thru CLI
         if filename and Path(filename).exists():
@@ -1047,6 +1049,7 @@ class MainWindow(QMainWindow):
         self.showall_act.setChecked(self.field.show_all_traces)
         self.hideimage_act.setChecked(self.field.hide_image)
         self.blend_act.setChecked(self.field.blend_sections)
+        self.vesiclemap_act.setChecked(self.field.vesicle_map.shown)
 
         ## Focus mode needs a selection to turn ON (it focuses the selected
         ## object); disabling the checkbox when nothing is selected avoids the
@@ -6822,6 +6825,7 @@ class MainWindow(QMainWindow):
         field = getattr(self, "field", None)
         if field is not None:
             field.updateFocusHint()
+            field.vesicle_map.updateHint()  # and the map's label names its key
 
         # a key the user just took from the screen bar's own rows is theirs now
         mac_menubar.claimKeys(self)
@@ -7605,10 +7609,11 @@ class MainWindow(QMainWindow):
         self._dropPendingDraw()
         if self.side_view is not None:
             self.side_view.seriesClosed()
-        # and a label scan under way stops at its next chunk
+        # and a label scan or a vesicle map read stops at its next chunk
         manager = getattr(getattr(self, "field", None), "table_manager", None)
         if manager is not None:
             manager.autoseg_labels.stop()
+            self.field.vesicle_map.clear()
         # the series to reopen after an in-place update, read after the save,
         # which gives a series saved for the first time here its path
         reopen = None
