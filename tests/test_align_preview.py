@@ -1527,7 +1527,7 @@ def test_make_does_not_write_over_a_file_changed_outside(view, window, main_wind
     held = {section.n: section for section in (field.section, field.b_section)}
     assert held[edited].tform.getList() == planned and series.modified
     assert main_window_dialogs.notices == [warning(series)]
-    # as it says: after a save, which keeps what the window has
+    # a save of the window's edits lets it go on
     window.saveToJser()
     settle(view)
     press(view.align.make_button)
@@ -1549,13 +1549,15 @@ def test_make_does_not_write_over_a_series_file_changed_outside(view, window, ma
 
 NOT_MADE = "PyReconstruct did not make the alignment."
 MADE = 'PyReconstruct made the alignment "d1", but the changed files may not have it.'
-INCOMPLETE = 'An error stopped PyReconstruct. The new alignment "d1" may be incomplete.'
+INCOMPLETE = 'The new alignment "d1" may be incomplete.'
 
 
-def warning(series, result=NOT_MADE) -> str:
-    """The one message of a change by another program, in full."""
+def warning(series, result=NOT_MADE, error=False) -> str:
+    """The one message of a change by another program, or of an error, in full."""
     text = (
-        f"Another program changed files of this series. {result}\n\n"
+        f"An error stopped PyReconstruct. {result} Another program may have changed files of this series.\n\n"
+        if error else f"Another program changed files of this series. {result}\n\n"
+    ) + (
         "Before you do anything else in PyReconstruct, copy this whole folder to a different place:\n"
         f"{series.getwdir()}\n\n"
         "If you go to a different section, save or close, PyReconstruct can replace or delete files there.\n\n"
@@ -1860,7 +1862,9 @@ def test_a_change_during_the_switch_is_in_the_copy_too(
             window.makeAlignment()
     else:
         window.makeAlignment()
-    assert main_window_dialogs.notices == [warning(series, INCOMPLETE if late == "an error" else MADE)]
+    assert main_window_dialogs.notices == [
+        warning(series, INCOMPLETE, error=True) if late == "an error" else warning(series, MADE)
+    ]
     assert series.modified
     copy, jser = shutil.copytree(series.getwdir(), tmp_path / "copy"), series.jser_fp
     assert {name: (copy / name).read_bytes() for name in theirs} == theirs
@@ -1875,43 +1879,60 @@ def test_a_change_during_the_switch_is_in_the_copy_too(
     assert ("d1" in saved["tforms"]) == (then == "save" and late != "an error")
 
 
-@pytest.mark.parametrize("error", ["of the switch", "of the writing"])
-def test_an_error_alone_is_not_laid_to_another_program(view, window, main_window_dialogs, monkeypatch, error):
-    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
-
-    def fails(*args, **how):
-        raise OSError("No space left on device")
-
-    if error == "of the switch":
-        monkeypatch.setattr(window.field, "changeAlignment", fails)
-    else:
-        monkeypatch.setattr(RealignRollback, "write", fails)
-    with pytest.raises(OSError):
-        window.makeAlignment()
-    assert main_window_dialogs.notices == []
+ERRORS = [
+    "first check", "save", "reading", "later check", "writing", "putting back", "menus", "switch", "last check",
+]
 
 
-@pytest.mark.parametrize("changed", ["the series file", "an open section"])
-def test_a_change_before_an_error_of_the_writing_has_the_message(
-    view, window, main_window_dialogs, monkeypatch, changed,
-):
-    from PyReconstruct.modules.datatypes.moved_alignment import RealignRollback
+@pytest.mark.parametrize("changed", [None, "the series file", "an open section", "a section not open"])
+@pytest.mark.parametrize("where", ERRORS)
+def test_each_error_has_the_message(view, window, main_window_dialogs, monkeypatch, tmp_path, where, changed):
+    """Also if nothing was changed: what the files hold is not known then. A
+    change that comes with the error is in the copy of the folder, whatever
+    the program knows of it."""
+    from PyReconstruct.modules.datatypes import moved_alignment, trace_import_rollback
     moveOther(window)
     settle(view)
-    series, write = window.series, RealignRollback.write
-    path, theirs = series.filepath if changed == "the series file" else series.presentSection(SHOWN), []
+    series, theirs = window.series, []
+    path = {
+        None: None, "the series file": series.filepath, "an open section": series.presentSection(SHOWN),
+        "a section not open": series.presentSection(3),
+    }[changed]
 
-    def writing(self, section):
-        if section.n == 5:
+    def fails(*args, **how):
+        if path is not None and not theirs:
             theirs.append(leaveMark(path))
-            raise OSError("No space left on device")
-        write(self, section)
+        raise OSError("No space left on device")
 
-    monkeypatch.setattr(RealignRollback, "write", writing)
+    target, name = {
+        "first check": (window, "_refuseOutsideChange"),
+        "save": (window, "saveAllData"),
+        "reading": (moved_alignment, "ReadSections"),
+        "later check": (view, "planFits"),
+        "writing": (moved_alignment.RealignRollback, "write"),
+        "putting back": (trace_import_rollback, "_atomicCopy"),
+        "menus": (window, "createContextMenus"),
+        "switch": (window.field, "changeAlignment"),
+        "last check": (window, "_changedSinceMade"),
+    }[where]
+    monkeypatch.setattr(target, name, fails)
+    if where == "putting back":
+        write = moved_alignment.RealignRollback.write
+
+        def writing(self, section):
+            if section.n == 15:
+                raise OSError("No space left on device")
+            write(self, section)
+
+        monkeypatch.setattr(moved_alignment.RealignRollback, "write", writing)
     with pytest.raises(OSError, match="No space"):
         window.makeAlignment()
-    assert [Path(path).read_bytes()] == theirs
-    assert main_window_dialogs.notices == [warning(series)]
+    made = where in ("menus", "switch", "last check")
+    assert main_window_dialogs.notices == [warning(series, INCOMPLETE if made else NOT_MADE, error=True)]
+    assert series.modified  # so that a close asks first
+    if path is not None:
+        copy = shutil.copytree(series.getwdir(), tmp_path / "copy")
+        assert [(copy / Path(path).name).read_bytes()] == theirs
 
 
 @pytest.mark.parametrize("fails", ["the changed file", "a different file"])
@@ -1939,7 +1960,7 @@ def test_a_change_that_the_save_found_has_the_message_if_a_file_does_not_read_ne
     with pytest.raises(PermissionError):
         window.makeAlignment()
     assert [Path(path).read_bytes()] == theirs
-    assert main_window_dialogs.notices == [warning(series)] and series.modified
+    assert main_window_dialogs.notices == [warning(series, error=True)] and series.modified
 
 
 @pytest.mark.parametrize("stop", [
@@ -1988,18 +2009,20 @@ def test_the_message_shows_for_each_stop_by_another_program(view, window, main_w
     else:
         with pytest.raises(error):
             window.makeAlignment()
-    assert main_window_dialogs.notices == [warning(series)] and series.modified and series.alignment == "default"
+    assert main_window_dialogs.notices == [warning(series, error=error is not None)]
+    assert series.modified and series.alignment == "default"
     assert ("kept copies" in warning(series)) == (stop in ("a full disk", "it is not taken back"))
 
 
-def test_the_message_fits_on_a_low_screen(window, monkeypatch):
+@pytest.mark.parametrize("error", [False, True])
+def test_the_message_fits_on_a_low_screen(window, monkeypatch, error):
     """800 pixels high, with paths as long as macOS has them."""
     from PyReconstruct.modules.gui.main import main_window as module
     said, folder = [], "/Users/" + "/".join(["a folder name of forty characters or so"] * 24)
     monkeypatch.setattr(module, "notify", said.append)
     monkeypatch.setattr(window.series, "getwdir", lambda: f"{folder}/.PLAN")
     read = SimpleNamespace(rollback=SimpleNamespace(kept=f"{folder}/.import-copies-abcdefgh"))
-    window._tellOfOutside(read)
+    window._tellOfOutside(read, error=error)
     assert len(folder) > 900
     box = QMessageBox(QMessageBox.Information, "PyReconstruct", said[0], QMessageBox.Ok)
     box.show()

@@ -4471,35 +4471,15 @@ class MainWindow(QMainWindow):
         except OSError:  # it is another file, or none
             return os.path.isdir(self.series.getwdir())
 
-    def _changeSeen(self, refused, read) -> bool:
-        """After an error: True if a change by another program is known.
-
-            Params:
-                refused (list): what the save left out for such a change. It
-                    counts whatever reads now
-                read (ReadSections): as in _tellOfOutside
-        """
-        rollback = read and read.rollback
-        if refused or (self._changedOnDisk() if read is None else read.stopped or rollback and rollback.theirs):
-            return True
-        left = rollback.notBack() if rollback else ()  # as the alignment has them
-        for part in (self.field.section, self.field.b_section, self.series):
-            if part is None or part is not self.series and part.n in left:
-                continue
-            try:
-                if part.changedOutside():
-                    return True
-            except OSError:
-                pass  # it does not read, which tells nothing
-        return False
-
-    def _tellOfOutside(self, read=None, result="PyReconstruct did not make the alignment."):
+    def _tellOfOutside(self, read=None, result="PyReconstruct did not make the alignment.", error=False):
         """Say that another program changed the series, and what to do first.
         Not what it changed, or what a save keeps: nobody has checked that.
 
             Params:
                 read (ReadSections): what the alignment was begun from, if it was
                 result (str): what there is of it
+                error (bool): True after any error. What the files hold then is
+                    not known, and a look at them can fail too
         """
         # a close asks then, and a save writes the series file
         self.seriesModified(True)
@@ -4507,7 +4487,8 @@ class MainWindow(QMainWindow):
         if copies:
             result += " Some section files may still have it."
         notify(
-            f"Another program changed files of this series. {result}\n\n"
+            (f"An error stopped PyReconstruct. {result} Another program may have changed files of this series.\n\n"
+             if error else f"Another program changed files of this series. {result}\n\n") +
             "Before you do anything else in PyReconstruct, copy this whole folder to a different place:\n"
             f"{self.series.getwdir()}\n\n"
             "If you go to a different section, save or close, PyReconstruct can replace or delete files there.\n\n"
@@ -4524,64 +4505,64 @@ class MainWindow(QMainWindow):
         plan = view.align
         if plan.working or self._refuseWhileBusy() or refuseWhileHeld(field):
             return
-        if not view.planSeen()[0] or self._refuseOutsideChange():
-            return
         name, source = plan.name(), plan.source()
-        plan.setWorking(True)
-        read, refused = None, []
+        read, made = None, False
         try:
-            with self._keepingOutside() as refused:
-                self.saveAllData()
-            if self._refuseOutsideChange(refused):
+            if not view.planSeen()[0] or self._refuseOutsideChange():
                 return
-            read = ReadSections(series, plan.obj_name)
-            if self.series is not series or view.align is not plan:
-                return
-            # what was read has the change then, and this window's edits not
-            if self._refuseOutsideChange():
-                return
-            if not view.planFits(read) or name in plan.takenNames():
-                if self._changedOnDisk():
-                    self._tellOfOutside()
-                return  # the panel says which
-            changed = addMovedAlignment(series, read, name, source, plan.shifts(), field.series_states)
-        except Exception:
-            if self.series is series and self._changeSeen(refused, read):
+            plan.setWorking(True)
+            try:
+                with self._keepingOutside() as refused:
+                    self.saveAllData()
+                if self._refuseOutsideChange(refused):
+                    return
+                read = ReadSections(series, plan.obj_name)
+                if self.series is not series or view.align is not plan:
+                    return
+                # what was read has the change then, and this window's edits not
+                if self._refuseOutsideChange():
+                    return
+                if not view.planFits(read) or name in plan.takenNames():
+                    if self._changedOnDisk():
+                        self._tellOfOutside()
+                    return  # the panel says which
+                changed = addMovedAlignment(series, read, name, source, plan.shifts(), field.series_states)
+            finally:
+                if view.align is plan:
+                    plan.setWorking(False)
+            if changed is not None:
+                replaced = self._keptFromOutside([series] if changed.n is None else [])
+                # a section in the field that is one of them keeps its edits. Before
+                # the notice, as the files can change again while it is open
+                if all(part is series for part in replaced):
+                    field.reload()
+                field.table_manager.updateSections(series.sections.keys())
                 self._tellOfOutside(read)
-            raise
-        finally:
-            if view.align is plan:
-                plan.setWorking(False)
-        if changed is not None:
-            replaced = self._keptFromOutside([series] if changed.n is None else [])
-            # a section in the field that is one of them keeps its edits. Before
-            # the notice, as the files can change again while it is open
-            if all(part is series for part in replaced):
-                field.reload()
-            field.table_manager.updateSections(series.sections.keys())
-            self._tellOfOutside(read)
-            return
-        # new here, so its first adjustment by hand has nothing to preserve
-        field.profile_adjustments["alignment", name] = source
-        self.createContextMenus()
-        # this reads the section again, with no trace selected: with one
-        # selected, shown or hidden, the arrow keys would move the trace and
-        # not the section
-        try:
+                return
+            made = True
+            # new here, so its first adjustment by hand has nothing to preserve
+            field.profile_adjustments["alignment", name] = source
+            self.createContextMenus()
+            # this reads the section again, with no trace selected: with one
+            # selected, shown or hidden, the arrow keys would move the trace and
+            # not the section
             with self._keepingOutside() as refused:
                 self.changeAlignment(name, overwrite=True)
+            view.alignmentMade(source, name)
+            # the progress dialogs leave no window active, and the keys go nowhere
+            self.activateWindow()
+            field.setFocus()
+            if self._keptFromOutside(refused) or self._changedSinceMade(read):
+                self._tellOfOutside(
+                    result=f'PyReconstruct made the alignment "{name}", but the changed files may not have it.'
+                )
         except Exception:
-            if refused or self._changedSinceMade(read):
-                self._tellOfOutside(result=f'An error stopped PyReconstruct. The new alignment "{name}" may be incomplete.')
+            if self.series is series:
+                if made:
+                    self._tellOfOutside(result=f'The new alignment "{name}" may be incomplete.', error=True)
+                else:
+                    self._tellOfOutside(read, error=True)
             raise
-        view.alignmentMade(source, name)
-        # the progress dialogs leave no window active, and the keys go nowhere
-        self.activateWindow()
-        field.setFocus()
-        if self._keptFromOutside(refused) or self._changedSinceMade(read):
-            self._tellOfOutside(
-                result=f'PyReconstruct made the alignment "{name}", but the changed files may not have it.'
-            )
 
     def openSideView(self, *_, compare=None, trace=None, read=None):
         """Show a cut down through the stack at the selected trace, or at the
