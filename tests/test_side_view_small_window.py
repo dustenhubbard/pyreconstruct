@@ -9,6 +9,7 @@ import time
 
 import numpy as np
 import pytest
+import test_align_preview
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QStyle
@@ -388,6 +389,31 @@ def test_rows_are_a_little_lower_where_that_shows_all_of_the_cut(view, window, m
     assert found == {"scrolls", "lower", "higher"}
 
 
+@pytest.fixture
+def many(monkeypatch):
+    """Twice as many sections, all with the object. Ask for it first."""
+    monkeypatch.setattr(test_align_preview, "SECTIONS", 48)
+    monkeypatch.setattr(test_align_preview, "ON", range(48))
+
+
+def test_rows_are_no_lower_where_their_width_still_makes_the_cut_scroll(many, view, window):  # noqa: F811
+    """A section is never flatter than to scale, so a narrow cut is high."""
+    resize(window, SMALL)
+    select(view, 1)
+    picture, found = view.pictures[0, sv.ALONG_Y], set()
+    for width in (10, 2, 1.9, 1.8, 1.7, 1.6, 1.5, 1.4):
+        view.width_um.setValue(width)
+        settle(view)
+        rest(view)
+        assert cutsShown(view) == [sv.ALONG_Y]
+        row = (picture.height() - picture.AXIS) / 48
+        fits = whole(view, sv.ALONG_Y)
+        assert fits == (view.scroll.verticalScrollBar().maximum() == 0)
+        assert 2.99 < row < 4 if fits else row > 3.99
+        found.add((fits, picture.toScale() * 0.05 > 3))
+    assert found == {(True, False), (True, True), (False, True)}
+
+
 ## -------------------------------------------------------- what it says is hidden
 
 def test_it_says_which_jumps_are_not_listed(view):  # noqa: F811
@@ -410,6 +436,22 @@ def test_it_says_so_when_the_jumps_themselves_raise_it(window):  # noqa: F811
     least = plan.least_box.value()
     assert least > 0.2 and plan.more.isHidden()
     assert plan.least_note.isVisible() and plan.least_note.text() == f"Jumps under {least:.2f} µm are not listed."
+
+
+def test_it_says_the_value_with_too_few_sections_for_a_jump(window):  # noqa: F811
+    """No jump is listed or not listed then."""
+    for n in range(4, SECTIONS):
+        section = window.series.loadSection(n)
+        for trace in list(section.contours["d1"]) if "d1" in section.contours else ():
+            section.removeTrace(trace, log_event=False)
+        section.save()
+    window.changeSection(3)
+    plan = place(window, lambda n: (float(n == 3), 0))
+    assert len(plan.traced) == 3
+    assert plan.least_box.value() > 0.2 and plan.more.isHidden()
+    assert plan.least_note.isVisible() and plan.least_note.text() == f"Smallest jump: {plan.least_box.value():.2f} µm."
+    plan.least_box.setValue(0.2)
+    assert plan.least_note.isHidden()
 
 
 def test_the_button_that_is_off_says_what_turns_it_on(window):  # noqa: F811

@@ -338,9 +338,9 @@ class CutPicture(SectionClicks):
     def fitHeight(self):
         self.setFixedHeight(self._high(self.rowScale()))
 
-    def leastHeight(self) -> int:
-        """How high it is with no room to fill."""
-        return self._high(self._scaleFor(0, LEAST_ROW) if self.stretch is None else self.rowScale())
+    def leastHeight(self, least_row=LEAST_ROW) -> int:
+        """How high it is with no room to fill, if a row may be this low."""
+        return self._high(self._scaleFor(0, least_row) if self.stretch is None else self.rowScale())
 
     def _high(self, scale : float) -> int:
         return self.AXIS + max(1, round(self.edges[-1] * scale))
@@ -1130,8 +1130,10 @@ class SideViewWindow(QDockWidget):
             self.only = only
             self._showCuts()
             self.jump_timer.start()
+        squeezed = only is not None and all(
+            picture.leastHeight(LOWEST_ROW) <= room for picture in self.pictures.values() if picture.cut is not None
+        )
         room = max(0, room - CutPicture.AXIS)
-        squeezed = only is not None and room >= LOWEST_ROW * len(self.numbers)
         for picture in self.pictures.values():
             picture.setRoom(room, LOWEST_ROW if squeezed else LEAST_ROW)
         self._sayHeight()

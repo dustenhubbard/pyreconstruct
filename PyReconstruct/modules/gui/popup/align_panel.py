@@ -625,8 +625,11 @@ class AlignPanel(QWidget):
         moving, traced = self.moving(), len(self.traced)
         # what it is raised to hides jumps that are larger than most bends
         least = self.least_box.value()
-        self.least_note.setText(f"Jumps under {least:.2f} µm are not listed.")
-        self.least_note.setVisible(traced >= LEAST_TRACED and least > LEAST_JUMP)
+        self.least_note.setText(
+            f"Jumps under {least:.2f} µm are not listed." if traced >= LEAST_TRACED else
+            f"Smallest jump: {least:.2f} µm."
+        )
+        self.least_note.setVisible(least > LEAST_JUMP)
         self.jump_note.setVisible(bool(self.steps))
         self.jump_list.setVisible(bool(self.steps))
         if traced < LEAST_TRACED:
