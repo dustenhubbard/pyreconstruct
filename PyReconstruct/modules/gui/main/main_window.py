@@ -16,6 +16,7 @@ from time import monotonic
 from shiboken6 import isValid
 from PySide6.QtCore import QEvent, QKeyCombination, QObject, QTimer
 from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QLabel
 
 from .main_imports import *
 
@@ -4472,8 +4473,24 @@ class MainWindow(QMainWindow):
         except OSError:  # it is another file, or none
             return os.path.isdir(self.series.getwdir())
 
+    @staticmethod
+    def _endsOfPath(path, lines=16, line=290):
+        """A path, or its two ends if it takes more lines than that in a notice
+        on a screen of 800 x 800 pixels. OK stays on the screen then."""
+        box = QMessageBox(text=path)  # not shown. Its label has the font of a notice
+        text = box.findChild(QLabel, "qt_msgbox_label")
+        text.setWordWrap(True)
+        metrics = text.fontMetrics()
+        for room in range(lines, 0, -1):
+            ends = metrics.elidedText(path, Qt.ElideMiddle, room * line)
+            text.setText(ends)
+            if text.heightForWidth(line) <= lines * metrics.lineSpacing():
+                break
+        return ends
+
     def _tellOfOutside(self, read=None, result="PyReconstruct did not make the alignment.", error=False):
-        """Say that another program changed the series, and what to do first.
+        """Say that another program changed the series, or that an error stopped
+        the work and one may have, and what to do first.
         Not what it changed, or what a save keeps: nobody has checked that.
 
             Params:
@@ -4482,9 +4499,7 @@ class MainWindow(QMainWindow):
                 error (bool): True after any error. What the files hold then is
                     not known, and a look at them can fail too
         """
-        folder = str(self.series.getwdir())
-        if len(folder) > 600:  # its two ends find it, and OK stays on a small screen
-            folder = f"{folder[:300]}…{folder[-300:]}"
+        folder = self._endsOfPath(str(self.series.getwdir()))
         copies = read and read.rollback and read.rollback.kept
         if copies:
             result += " Some section files may still have it."
@@ -4499,12 +4514,18 @@ class MainWindow(QMainWindow):
             + (f"\n\nPyReconstruct kept copies of some section files in {os.path.basename(copies)}, beside that folder."
                if copies else "")
         )
+        def shown():
+            self.told_of_outside = True
+
         try:
             # a close asks then, and a save writes the series file
             self.seriesModified(True)
-        finally:
-            notify(text)
-            self.told_of_outside = True
+        except Exception as error:
+            try:
+                notify(text, shown=shown)
+            finally:
+                raise error
+        notify(text, shown=shown)
 
     def makeAlignment(self):
         """Make the alignment that is planned in the side view, and show it.

@@ -623,8 +623,13 @@ def is_unattended() -> bool:
     return os.environ.get(UNATTENDED_ENV_VAR) == "1"
 
 
-def notify(message, title="PyReconstruct"):
-    """Show an informational message to the user."""
+def notify(message, title="PyReconstruct", shown=None):
+    """Show an informational message to the user.
+
+        Params:
+            shown (function): called once the message was seen, before the
+                steps after it, which can fail
+    """
 
     if user_is_present():
 
@@ -634,6 +639,8 @@ def notify(message, title="PyReconstruct"):
             message,
             QMessageBox.Ok
         )
+        if shown:
+            shown()
 
         # focus on mainwindow; the first series opens before setMainWindow,
         # and a notice then (a refused open) has no window to go back to
@@ -643,6 +650,8 @@ def notify(message, title="PyReconstruct"):
     else:
 
         print(message)
+        if shown:
+            shown()
         # nobody to press Enter: the notice is printed, and that is all of it
         if not is_unattended():
             input("Press Enter to continue...")
